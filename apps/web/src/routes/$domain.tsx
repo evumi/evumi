@@ -76,7 +76,8 @@ import type {
   HistoryCoverage,
 } from "@evumi/shared";
 import type { Me } from "../lib/session";
-import { api } from "../lib/api";
+import { ApiError, api } from "../lib/api";
+import { authClient } from "@evumi/auth/client";
 import {
   validFilters,
   type ReportFilter,
@@ -182,13 +183,31 @@ export const Route = createFileRoute("/$domain")({
     compareTo: typeof s.compareTo === "string" ? s.compareTo : undefined,
     filters: typeof s.filters === "string" ? s.filters : undefined,
   }),
-  component: () => <AuthGate>{(me) => <SitePage me={me} />}</AuthGate>,
+  component: SiteAccess,
 });
-function SitePage({ me }: { me: Me }) {
+function SiteAccess() {
+  const { domain } = Route.useParams();
+  const session = authClient.useSession();
+  const access = useQuery({
+    queryKey: ["site-access", domain, session.data?.user.id || "anonymous"],
+    queryFn: () => api<Site>(`/api/site-access/${encodeURIComponent(domain)}`),
+    enabled: !session.isPending && !session.error,
+    retry: false,
+  });
+  const error = session.error || access.error;
+  if (error) return <AppFrame>
+    {access.error instanceof ApiError && [401, 403, 404].includes(access.error.status)
+      ? <EmptyState title="站点不存在或没有访问权限" action={<Button asChild><Link to="/sites">返回站点列表</Link></Button>}>私有站点仅向获得权限的成员开放。请使用有权限的账户登录。</EmptyState>
+      : <ErrorState error={new Error(error.message || "暂时无法加载站点")} retry={() => { void session.refetch(); void access.refetch(); }} />}
+  </AppFrame>;
+  if (session.isPending || !access.data) return <AppFrame><Skeleton className="h-96" /></AppFrame>;
+  if (session.data) return <AuthGate>{(me) => <SitePage me={me} site={access.data} />}</AuthGate>;
+  return <SitePage me={null} site={access.data} />;
+}
+function SitePage({ me, site }: { me: Me | null; site: Site }) {
   const { domain } = Route.useParams(),
     search = Route.useSearch(),
     navigate = Route.useNavigate();
-  const site = me.sites.find((s) => s.domain === domain);
   let filters: ReportFilter[] = [];
   try {
     filters = validFilters(search.filters ? JSON.parse(search.filters) : []);
@@ -225,7 +244,9 @@ function SitePage({ me }: { me: Me }) {
         void navigate({ to: "/sites", search: { team } });
       }}
     >
-      {search.view === "settings" ? (
+      {search.view === "settings" && !site.canEdit ? (
+        <EmptyState title="没有站点设置权限">公开分享只提供统计查看权限。</EmptyState>
+      ) : search.view === "settings" ? (
         <SiteSettings
           site={site}
           section={search.settingsTab}
@@ -269,7 +290,7 @@ function SitePage({ me }: { me: Me }) {
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="start" className="w-64">
-                  {me.sites
+                  {(me?.sites.some((s) => s.id === site.id) ? me.sites : [site])
                     .filter((s) => s.teamId === site.teamId)
                     .map((s) => (
                       <DropdownMenuItem asChild key={s.id}>
@@ -386,7 +407,7 @@ function SitePage({ me }: { me: Me }) {
                       包含导入历史
                     </DropdownMenuCheckboxItem>
                   )}
-                  <DropdownMenuItem
+                  {site.canEdit && <DropdownMenuItem
                     onSelect={() => {
                       void navigate({
                         search: { ...search, view: "settings" },
@@ -395,7 +416,7 @@ function SitePage({ me }: { me: Me }) {
                   >
                     <Settings2 />
                     站点设置
-                  </DropdownMenuItem>
+                  </DropdownMenuItem>}
                   <DropdownMenuItem asChild>
                     <Link to="/sites">
                       <ArrowLeft />
@@ -797,7 +818,7 @@ function Analytics({
         onFilter={onFilter}
       />
 
-      {!data.watermark && (
+      {!data.watermark && site.canEdit && (
         <div className="flex flex-wrap items-center justify-between gap-3 px-1 text-sm text-muted-foreground">
           <p>尚未收到事件，请完成统计脚本安装。</p>
           <Button asChild variant="outline">

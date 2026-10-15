@@ -1,3 +1,4 @@
+import { browserDimensions } from "./browser";
 import { createHmac } from "node:crypto";
 import { isIP } from "node:net";
 import { normalizeDomain, type EventInput } from "@evumi/shared";
@@ -59,16 +60,7 @@ export function dimensions(input: EventInput, ua: string) {
       if (host !== input.hostname) source = host;
     } catch {}
   }
-  // These conservative labels are provisional; the full compatibility corpus pins classifier versions in P3.
-  const browser = /Edg\//.test(ua)
-    ? "Edge"
-    : /Firefox\//.test(ua)
-      ? "Firefox"
-      : /Chrome\//.test(ua)
-        ? "Chrome"
-        : /Safari\//.test(ua)
-          ? "Safari"
-          : "";
+  const { browser, browserVersion } = browserDimensions(ua);
   const os = /Android/.test(ua)
     ? "Android"
     : /iPhone|iPad/.test(ua)
@@ -80,20 +72,6 @@ export function dimensions(input: EventInput, ua: string) {
           : /Linux/.test(ua)
             ? "Linux"
             : "";
-  const browserVersion =
-    ua
-      .match(
-        browser === "Edge"
-          ? /Edg\/([\d.]+)/
-          : browser === "Firefox"
-            ? /Firefox\/([\d.]+)/
-            : browser === "Chrome"
-              ? /Chrome\/([\d.]+)/
-              : browser === "Safari"
-                ? /Version\/([\d.]+)/
-                : /$^/,
-      )?.[1]
-      ?.slice(0, 64) || "";
   const osVersion = (
     ua.match(
       os === "Android"

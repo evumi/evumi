@@ -6,6 +6,34 @@ release manifest. See [publishing](docs/publishing.md) for the tag workflow.
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-10-15
+
+### Added
+
+- Better Auth email verification-code sign-in and registration through Resend,
+  with hashed, expiring, single-use codes and existing password login retained.
+- Explicit public, read-only site reports. Private sites remain membership-gated;
+  site settings and mutations require edit or administrative permission.
+- WeChat, WeCom, QQ, Alipay, Weibo and other embedded-browser classification,
+  with app markers taking precedence over Chrome/Safari engine markers.
+- Opt-in dashboard self-tracking with normalized tenant routes and no query
+  strings or document referrer. Tracker clients can set `captureReferrer: false`.
+
+### Changed
+
+- Use Better Auth client sessions and organization APIs. Migrate existing teams
+  and memberships without changing team, site, user or session identifiers.
+- Restrict organization rosters to administrators and remove obsolete site grants
+  immediately when a member leaves or is removed.
+
+### Fixed
+
+- Failed verification-email sends return an error instead of claiming success.
+- Preserve MCP OAuth authorization across password and email-code sign-in.
+- Recheck report visibility and member permissions on every server request;
+  public analytics access never exposes account or integration credentials.
+
+
 ## [0.1.1] - 2026-10-15
 
 ### Changed

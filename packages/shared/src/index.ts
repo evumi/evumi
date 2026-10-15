@@ -15,6 +15,8 @@ export type Site = {
 	timezone: string;
 	createdAt: number;
 	canEdit?: boolean;
+	canManage?: boolean;
+	isPublic?: boolean;
 	isDemo?: boolean;
 };
 export type Properties = Record<string, string>;

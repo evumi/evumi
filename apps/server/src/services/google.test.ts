@@ -36,7 +36,7 @@ test("Google OAuth state is bound to user/site, single use; reports require veri
     const team = db.createTeam("owner", "Example"),
       site = db.createSite("owner", team.id, "example.com", "UTC");
     db.sqlite
-      .query("INSERT INTO memberships VALUES (?,?,?)")
+      .query("INSERT INTO memberships(team_id,user_id,role) VALUES (?,?,?)")
       .run(team.id, "viewer", "viewer");
     const requests: { url: string; body: any }[] = [];
     const google = new GoogleIntegration(

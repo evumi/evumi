@@ -7,6 +7,7 @@ import {
 import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
 import "@evumi/ui/theme.css";
 import "../styles.css";
+import { SelfTracking } from "../components/self-tracking";
 import { VersionFooter } from "../components/version-footer";
 export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
 	{
@@ -45,7 +46,7 @@ function Root() {
 			<body className="flex min-h-dvh flex-col">
 				<QueryClientProvider client={queryClient}>
 					<div className="flex-1"><Outlet /></div>
-                    <VersionFooter />
+                    <SelfTracking /><VersionFooter />
 				</QueryClientProvider>
 				<Scripts />
 			</body>

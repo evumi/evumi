@@ -200,7 +200,7 @@ test("nested module session guards protect private routes without leaking into c
     }
     expect((await f.request("/health/ready")).status).toBe(200);
     expect(await (await f.request("/api/public-config")).json()).toEqual({
-      allowSignup: true,
+      allowSignup: true, emailOtp: false, selfTrackingDomain: null,
     });
     for (const path of [
       "/api/v1/sites",
@@ -537,5 +537,78 @@ test('manual shields and disabled collection suppress bot diagnostics; failed bo
     const result=await f.call(`/api/sites/${f.site.id}/report`,f.json({report:'bots',teamId:'forged',siteId:'forged',start:Date.now()-3600000,end:Date.now()}));
     expect(result.status).toBe(200);
     expect(f.queries.at(-1)).toMatchObject({path:'/bots',body:{teamId:f.site.teamId,siteId:f.site.id}});
+  } finally { await f.close(); }
+});
+
+test("public reports are anonymous read-only, private reports require membership and revocation is immediate", async () => {
+  const f = await fixture();
+  try {
+    const base = `/api/sites/${f.site.id}`;
+    const read = (cookie = "") => f.request(base + "/report", { ...f.json({ report: "overview", start: 0, end: Date.now(), teamId: "forged-team", siteId: "forged-site" }), headers: { ...f.json({}).headers, cookie } });
+    expect((await read()).status).toBe(401);
+    expect(await (await f.request("/api/public/sites")).json()).toEqual([]);
+    const outsider = await f.request("/api/auth/sign-up/email", f.json({ name: "Outsider", email: "outsider@example.test", password: crypto.randomUUID() }));
+    const cookie = outsider.headers.getSetCookie().map(v => v.split(";")[0]).join("; ");
+    expect((await read(cookie)).status).toBe(404);
+    const publish = await f.call(base + "/settings/visibility", { ...f.json({ isPublic: true }), method: "PUT" });
+    expect(publish.status).toBe(200);
+    const visible = await (await f.request("/api/site-access/modules.test")).json();
+    expect(visible).toMatchObject({ id: f.site.id, isPublic: true, canEdit: false, canManage: false });
+    expect(Object.keys(visible).sort()).toEqual(["id", "name", "domain", "teamId", "timezone", "createdAt", "isPublic", "isDemo", "canEdit", "canManage"].sort());
+    for (const token of ["", cookie]) {
+      const response = await read(token);
+      expect(response.status).toBe(200);
+      expect(response.headers.get("cache-control")).toBe("private, no-store");
+      expect(f.queries.at(-1)?.body).toMatchObject({ teamId: f.team.id, siteId: f.site.id });
+    }
+    for (const suffix of ["/goals", "/funnels", "/overview", "/summary", "/seo/status"]) expect((await f.request(base + suffix)).status).toBe(200);
+    for (const suffix of ["/settings", "/settings/people", "/settings/integration-skill", "/google", "/ga4", "/imports", "/ce-imports"]) expect((await f.request(base + suffix)).status).toBe(401);
+    for (const suffix of ["/goals", "/funnels", "/google/connect", "/ga4/connect"]) expect((await f.request(base + suffix, f.json({}))).status).toBe(401);
+    expect((await f.request(base + "/settings/visibility", { ...f.json({ isPublic: false }), method: "PUT" })).status).toBe(401);
+    expect((await f.request(base + "/settings/visibility", { ...f.json({ isPublic: false }), method: "PUT", headers: { ...f.json({}).headers, cookie } })).status).toBe(404);
+    expect((await f.call(base + "/settings")).status).toBe(200);
+    expect((await f.call(base + "/settings/visibility", { ...f.json({ isPublic: false }), method: "PUT" })).status).toBe(200);
+    expect((await read()).status).toBe(401);
+    expect((await read(cookie)).status).toBe(404);
+    expect(await (await f.request("/api/public/sites")).json()).toEqual([]);
+  } finally { await f.close(); }
+});
+
+test("Better Auth organization roles authorize sites, protect the roster and clear revoked guest grants", async () => {
+  const f = await fixture();
+  try {
+    const workspace = await (await f.call("/api/workspace")).json();
+    expect(workspace.user).toBeUndefined();
+    expect(workspace.teams[0].id).toBe(f.team.id);
+    const organizations = await (await f.call("/api/auth/organization/list")).json();
+    expect(organizations[0].id).toBe(f.team.id);
+    const owner = f.db.sqlite.query<{id:string},[string]>("SELECT id FROM memberships WHERE team_id=? AND role='owner'").get(f.team.id)!;
+    expect((await f.call("/api/auth/organization/leave", f.json({ organizationId: f.team.id }))).status).not.toBe(200);
+    expect((await f.call("/api/auth/organization/update-member-role", f.json({ organizationId: f.team.id, memberId: owner.id, role: "viewer" }))).status).not.toBe(200);
+    const target = await f.request("/api/auth/sign-up/email", f.json({ name: "Reader", email: "reader@example.test", password: crypto.randomUUID() }));
+    const user = (await target.json()).user;
+    const cookie = target.headers.getSetCookie().map(v => v.split(";")[0]).join("; ");
+    const guest = (path: string, body?: unknown) => f.request(path, { ...(body ? f.json(body) : {}), headers: { cookie, origin: "http://localhost:8787", "content-type": "application/json" } });
+    const people = `/api/sites/${f.site.id}/settings/people`;
+    expect((await f.call(people, f.json({ email: user.email, role: "viewer" }))).status).toBe(200);
+    const member = f.db.sqlite.query<{id:string;role:string},[string,string]>("SELECT id,role FROM memberships WHERE team_id=? AND user_id=?").get(f.team.id, user.id)!;
+    expect(member.role).toBe("guest");
+    expect((await guest(`/api/sites/${f.site.id}/overview`)).status).toBe(200);
+    expect((await guest(`/api/sites/${f.site.id}/settings`)).status).toBe(403);
+    for (const route of ["get-full-organization", "list-members", "list-invitations"]) expect((await guest(`/api/auth/organization/${route}?organizationId=${f.team.id}`)).status).toBe(403);
+    expect((await guest("/api/auth/organization/update-member-role", { organizationId: f.team.id, memberId: member.id, role: "owner" })).status).toBe(403);
+    expect((await f.call("/api/auth/organization/update-member-role", f.json({ organizationId: f.team.id, memberId: member.id, role: "viewer,admin" }))).status).toBe(400);
+    expect((await guest("/api/auth/organization/leave", { organizationId: f.team.id })).status).toBe(200);
+    expect(f.db.sqlite.query("SELECT * FROM site_grants WHERE user_id=?").all(user.id)).toEqual([]);
+    expect((await guest(`/api/sites/${f.site.id}/overview`)).status).toBe(404);
+    expect((await f.call(people, f.json({ email: user.email, role: "editor" }))).status).toBe(200);
+    expect((await guest(`/api/sites/${f.site.id}/settings`)).status).toBe(200);
+    expect((await guest(`/api/sites/${f.site.id}/goals`, { name: "Allowed", kind: "event", value: "Signup" })).status).toBe(200);
+    expect((await f.call(people + "/" + user.id, { method: "DELETE" })).status).toBe(200);
+    expect((await guest(`/api/sites/${f.site.id}/overview`)).status).toBe(404);
+    const newOrg = await f.call("/api/auth/organization/create", f.json({ name: "Another team", slug: "another-team" }));
+    expect(newOrg.status).toBe(200);
+    const org = await newOrg.json();
+    expect((await f.call("/api/sites", f.json({ teamId: org.id, domain: "second-org.test", timezone: "UTC" }))).status).toBe(200);
   } finally { await f.close(); }
 });

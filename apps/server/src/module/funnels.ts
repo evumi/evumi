@@ -11,9 +11,9 @@ export function funnelsModule(services: ServerServices) {
     aot: false,
   })
     .use(authPlugin(auth))
-    .guard({ auth: true })
     .onParse(parseJsonBody)
-    .get("", async ({ user, params }) => db.funnels(user.id, params.id))
+    .get("", ({ readerId, params }) => db.funnels(readerId, params.id, true), { optionalAuth: true })
+    .guard({ auth: true })
     .post("", async ({ user, params, body }) => {
       const i = object(body);
       return db.saveFunnel(user.id, params.id, {

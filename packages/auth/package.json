@@ -12,7 +12,8 @@
     "@better-auth/oauth-provider": "1.7.7",
     "@evumi/db": "workspace:*",
     "better-auth": "1.7.7",
-    "zod": "4.5.4"
+    "zod": "4.5.4",
+    "resend": "6.12.4"
   },
   "devDependencies": {}
 }

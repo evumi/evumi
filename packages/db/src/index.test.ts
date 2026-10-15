@@ -9,10 +9,10 @@ test("roles isolate guests, reject viewer writes and preserve the last owner", (
         .run(id, id, `${id}@example.test`);
     const team = db.createTeam("owner", "Team");
     db.sqlite
-      .query("INSERT INTO memberships VALUES (?,?,?)")
+      .query("INSERT INTO memberships(team_id,user_id,role) VALUES (?,?,?)")
       .run(team.id, "viewer", "viewer");
     db.sqlite
-      .query("INSERT INTO memberships VALUES (?,?,?)")
+      .query("INSERT INTO memberships(team_id,user_id,role) VALUES (?,?,?)")
       .run(team.id, "guest", "guest");
     const a = db.createSite("owner", team.id, "example.com", "UTC");
     const b = db.createSite("owner", team.id, "other.com", "UTC");
@@ -41,7 +41,7 @@ test("funnel edits are immutable versions, reject stale writers and enforce site
     const team = db.createTeam("owner", "Funnels"),
       site = db.createSite("owner", team.id, "funnels.test", "UTC");
     db.sqlite
-      .query("INSERT INTO memberships VALUES (?,?,?)")
+      .query("INSERT INTO memberships(team_id,user_id,role) VALUES (?,?,?)")
       .run(team.id, "viewer", "viewer");
     const definition = {
       mode: "sequential",
@@ -104,10 +104,10 @@ test("site settings preserve domain aliases and enforce admin and site boundarie
     const team = db.createTeam("owner", "Settings"),
       site = db.createSite("owner", team.id, "settings.test", "UTC");
     db.sqlite
-      .query("INSERT INTO memberships VALUES (?,?,?)")
+      .query("INSERT INTO memberships(team_id,user_id,role) VALUES (?,?,?)")
       .run(team.id, "viewer", "viewer");
     db.sqlite
-      .query("INSERT INTO memberships VALUES (?,?,?)")
+      .query("INSERT INTO memberships(team_id,user_id,role) VALUES (?,?,?)")
       .run(team.id, "editor", "editor");
     expect(() =>
       updateGeneral(db, "editor", site.id, { domain: "renamed.test" }),

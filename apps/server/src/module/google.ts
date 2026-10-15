@@ -24,9 +24,6 @@ export function googleModule(services: ServerServices) {
     .delete("/sites/:id/google", async ({ user, params }) =>
       google.disconnect(user.id, params.id),
     )
-    .post("/sites/:id/seo", async ({ user, params, body }) =>
-      google.report(user.id, params.id, body),
-    )
     .get("/sites/:id/ga4", async ({ user, params }) =>
       google.status(user.id, params.id, "ga4"),
     )

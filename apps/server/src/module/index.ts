@@ -4,6 +4,7 @@ import type { ServerServices } from "../services";
 import { authModule } from "./auth";
 import { ingestModule } from "./ingest";
 import { accountModule } from "./account";
+import { visibilityModule } from "./visibility";
 import { apiKeysModule } from "./api-keys";
 import { reportsModule } from "./reports";
 import { funnelsModule } from "./funnels";
@@ -19,6 +20,7 @@ export function apiModule(services: ServerServices) {
     .use(authModule(services))
     .use(ingestModule(services))
     .use(accountModule(services))
+    .use(visibilityModule(services))
     .use(apiKeysModule(services))
     .use(reportsModule(services))
     .use(funnelsModule(services))

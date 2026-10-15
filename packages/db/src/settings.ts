@@ -305,7 +305,7 @@ export function saveSiteMember(
     if (membership && membership.role !== "guest")
       throw new HttpError(409, "该用户已有团队权限，请在团队设置中管理");
     db.sqlite
-      .query("INSERT OR IGNORE INTO memberships VALUES (?,?,'guest')")
+      .query("INSERT OR IGNORE INTO memberships(team_id,user_id,role) VALUES (?,?,'guest')")
       .run(site.teamId, target.id);
     db.sqlite
       .query(

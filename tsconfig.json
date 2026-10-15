@@ -18,7 +18,12 @@
     "types": [
       "bun"
     ],
-    "noUncheckedIndexedAccess": true
+    "noUncheckedIndexedAccess": true,
+    "paths": {
+      "@evumi/tracker": [
+        "./packages/tracker/src/index.ts"
+      ]
+    }
   },
   "include": [
     "apps/**/*.ts",

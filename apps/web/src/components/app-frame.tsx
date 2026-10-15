@@ -18,40 +18,36 @@ import {
 import { Skeleton } from "@evumi/ui/components/skeleton";
 import { ErrorState } from "@evumi/ui";
 import { ChevronDown, LogOut, Moon, Check, Globe, KeyRound } from "lucide-react";
-import { ApiError } from "../lib/api";
-import { useMe, type Me } from "../lib/session";
+import { useWorkspace, type Me } from "../lib/session";
 import { EvumiBrand } from "./evumi-brand";
 
-export function AuthGate({ children }: { children: (me: Me) => ReactNode }) {
-	const query = useMe();
-	if (query.isPending)
-		return (
-			<div className="mx-auto max-w-6xl px-5 py-8">
-				<Skeleton className="h-8 w-32" />
-				<Skeleton className="mt-16 h-8 w-48" />
-				<Skeleton className="mt-8 h-48 w-full" />
-			</div>
-		);
-	if (query.error instanceof ApiError && query.error.status === 401)
-		return (
-			<AuthPage
-				onSuccess={() => {
-					void query.refetch();
-				}}
-			/>
-		);
-	if (query.error)
-		return (
-			<div className="mx-auto max-w-6xl p-8">
-				<ErrorState
-					error={query.error}
-					retry={() => {
-						void query.refetch();
-					}}
-				/>
-			</div>
-		);
-	return children(query.data!);
+export function AuthGate({ children, anonymous }: { children: (me: Me) => ReactNode; anonymous?: ReactNode }) {
+	const session = authClient.useSession();
+	if (session.isPending) return <AuthLoading />;
+	if (session.error) return <AuthError error={session.error} retry={() => void session.refetch()} />;
+	if (!session.data) return anonymous ?? <AuthPage onSuccess={() => void session.refetch()} />;
+	return <WorkspaceGate key={session.data.user.id} user={session.data.user}>{children}</WorkspaceGate>;
+}
+function WorkspaceGate({ user, children }: { user: Me["user"]; children: (me: Me) => ReactNode }) {
+	const workspace = useWorkspace(user.id);
+	const organizations = authClient.useListOrganizations();
+	const error = workspace.error || organizations.error;
+	if (error) return <AuthError error={error} retry={() => { void workspace.refetch(); void organizations.refetch(); }} />;
+	if (!workspace.data || organizations.isPending || !organizations.data) return <AuthLoading />;
+	const roles = new Map(workspace.data.teams.map((team) => [team.id, team.role]));
+	const teams = organizations.data.flatMap((organization) => {
+		const role = roles.get(organization.id);
+		return role ? [{ id: organization.id, name: organization.name, role }] : [];
+	});
+	return children({ user, teams, sites: workspace.data.sites });
+}
+function AuthLoading() {
+	return <div className="mx-auto max-w-6xl px-5 py-8">
+		<Skeleton className="h-8 w-32" /><Skeleton className="mt-16 h-8 w-48" /><Skeleton className="mt-8 h-48 w-full" />
+	</div>;
+}
+function AuthError({ error, retry }: { error: { message?: string }; retry: () => void }) {
+	return <div className="mx-auto max-w-6xl p-8"><ErrorState error={new Error(error.message || "暂时无法加载账户，请重试。 ")} retry={retry} /></div>;
 }
 export function AppFrame({
 	me,
@@ -59,13 +55,20 @@ export function AppFrame({
 	onTeamChange,
 	children,
 }: {
-	me: Me;
+	me?: Me | null;
 	teamId?: string;
 	onTeamChange?: (id: string) => void;
 	children: ReactNode;
 }) {
 	const client = useQueryClient();
 	const navigate = useNavigate();
+	if (!me) return <div className="min-w-0">
+		<header className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-2 px-4 sm:h-20 sm:px-8">
+			<Link to="/sites" aria-label="Evumi 首页"><EvumiBrand subtitle /></Link>
+			<Button asChild variant="outline"><Link to="/login">登录</Link></Button>
+		</header>
+		<main id="main" className="mx-auto max-w-6xl px-4 pb-16 pt-4 sm:px-8 sm:pt-7">{children}</main>
+	</div>;
 	const team = me.teams.find((t) => t.id === teamId) || me.teams[0];
 	return (
 		<div className="min-w-0">

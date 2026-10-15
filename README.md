@@ -63,6 +63,30 @@ apps/server/src/
 
 See [collection and identity](docs/collection-and-identity.md), [MCP OAuth](docs/mcp.md), and [server architecture](docs/server-architecture.md) for module boundaries, authentication, and testing.
 
+## Authentication and report visibility
+
+Sessions, organizations and MCP OAuth use Better Auth. Configure `RESEND_API_KEY`
+and `EMAIL_FROM` (a sender on a verified Resend domain) to enable six-digit email
+codes. Set `ALLOW_SIGNUP=true` to allow verified-email registration. Codes expire
+in ten minutes; existing password accounts can still sign in. Email provider
+failures are returned to the form. The bootstrap command can initialize an empty
+installation even when email is configured.
+
+Sites are private by default. An organization administrator can publish a site
+under **Site settings → Visibility**; anonymous visitors can then read its reports,
+but cannot access settings or change data. Viewer and guest permissions remain
+server-enforced. Google credentials, member email addresses and API keys are never
+included in public report responses.
+
+To measure this dashboard itself, create a separate private site for its hostname
+and set `SELF_TRACKING_DOMAIN` to that hostname. Self-tracking uses the public SDK,
+replaces tenant paths with `/:domain`, and omits queries and referrer URLs.
+
+Embedded browser detection recognizes explicit WeChat, WeCom, QQ, Alipay, Weibo,
+DingTalk, Douyin and other application markers before browser-engine tokens.
+Browsers that hide their identity cannot be distinguished reliably. Historical
+records cannot be reclassified because raw user agents are not retained.
+
 ## Local development
 
 Requires **Bun 1.3.14** and **Redis 7**. SQLite is a file database, so there is no separate SQLite service to run.

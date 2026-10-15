@@ -45,7 +45,7 @@ async function setup(
   const team = db.createTeam("owner", "Fixture"),
     site = db.createSite("owner", team.id, "fixture.test", "UTC");
   db.sqlite
-    .query("INSERT INTO memberships VALUES (?,?,?)")
+    .query("INSERT INTO memberships(team_id,user_id,role) VALUES (?,?,?)")
     .run(team.id, "viewer", "viewer");
   const jobs = new Map<string, ImportJob>(),
     queue = {

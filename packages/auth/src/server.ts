@@ -5,6 +5,10 @@ import { mcp } from "@better-auth/mcp";
 import { createAuthEndpoint } from "better-auth/api";
 import { getOAuthProviderApi } from "@better-auth/oauth-provider";
 import { z } from "zod";
+import { organizationPlugin } from "./organization";
+import { organizationReadGuard } from "./organization-guard";
+import { authEmailConfig, resendOtpSender, emailPlugin, type OtpSender } from "./email";
+export { authEmailConfig } from "./email";
 export {
   verifyOAuthQueryParams,
   oauthProviderAuthServerMetadata,
@@ -12,8 +16,10 @@ export {
 export const MCP_SCOPES = ["analytics:read", "offline_access"];
 export function createAuth(
   db: ControlDatabase,
-  opts: { appUrl: string; authSecret: string; allowSignup: boolean },
+  opts: { appUrl: string; authSecret: string; allowSignup: boolean; sendOtp?: OtpSender | null },
 ) {
+  const mail = authEmailConfig();
+  const sendOtp = opts.sendOtp === null ? undefined : opts.sendOtp || (mail ? resendOtpSender(mail) : undefined);
   const oauthOptions = {
     loginPage: "/login",
     consentPage: "/oauth/consent",
@@ -32,7 +38,8 @@ export function createAuth(
     refreshTokenReuseInterval: 0,
     clientPrivileges: async () => false,
   };
-  return betterAuth({
+  let createDefaultOrganization: (user: { id: string; name: string }) => Promise<void>;
+  const auth = betterAuth({
     appName: "Evumi",
     baseURL: opts.appUrl,
     basePath: "/api/auth",
@@ -40,16 +47,17 @@ export function createAuth(
     database: drizzleAdapter(db.orm, { provider: "sqlite", schema }),
     emailAndPassword: {
       enabled: true,
-      disableSignUp: !opts.allowSignup,
+      disableSignUp: !opts.allowSignup || !!sendOtp,
       minPasswordLength: 12,
     },
     trustedOrigins: [opts.appUrl],
+    hooks: { before: organizationReadGuard(db) },
     databaseHooks: {
       user: {
         create: {
           after: async (user) => {
             if (!db.teams(user.id).length)
-              db.createTeam(user.id, `${user.name}的团队`);
+              await createDefaultOrganization(user);
           },
         },
       },
@@ -66,6 +74,8 @@ export function createAuth(
     },
     rateLimit: { enabled: true },
     plugins: [
+      organizationPlugin(),
+      ...(sendOtp ? [emailPlugin(opts.allowSignup, sendOtp)] : []),
       mcp(oauthOptions),
       {
         id: "evumi-mcp-verification",
@@ -88,4 +98,12 @@ export function createAuth(
       },
     ],
   });
+  createDefaultOrganization = async (user) => {
+    await auth.api.createOrganization({ body: {
+      name: `${user.name.trim().slice(0, 95) || "我的"}的团队`,
+      slug: `team-${crypto.randomUUID()}`,
+      userId: user.id,
+    } });
+  };
+  return auth;
 }

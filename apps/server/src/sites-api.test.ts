@@ -24,7 +24,7 @@ function fixture() {
     other = db.createTeam("owner", "Other team");
   for (const role of ["admin", "editor", "guest"])
     db.sqlite
-      .query("INSERT INTO memberships VALUES (?,?,?)")
+      .query("INSERT INTO memberships(team_id,user_id,role) VALUES (?,?,?)")
       .run(team.id, role, role);
   const sites = Array.from({ length: 5 }, (_, i) =>
     db.createSite("owner", team.id, `site-${i}.test`, "UTC"),

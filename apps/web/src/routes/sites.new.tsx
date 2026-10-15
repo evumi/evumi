@@ -37,7 +37,7 @@ function NewSite({ me }: { me: Me }) {
 	const save = useMutation({
 		mutationFn: () => api<Site>("/api/sites", { teamId, domain, timezone }),
 		onSuccess: async (site) => {
-			await client.invalidateQueries({ queryKey: ["me"] });
+			await client.invalidateQueries({ queryKey: ["workspace"] });
 			void navigate({
 				to: "/$domain",
 				params: { domain: site.domain },

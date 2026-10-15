@@ -3,17 +3,17 @@ import { Elysia } from "elysia";
 import type { ServerServices } from "../services";
 import { authPlugin } from "../plugins/auth";
 import { integrationSkill } from "../services/integration-skill";
+import { SiteMemberService } from "../services/members";
 import {
   propertyKeys,
   sitePreferences,
   updateGeneral,
   savePreferences,
   siteMembers,
-  saveSiteMember,
-  removeSiteMember,
 } from "@evumi/db";
 export function settingsModule(services: ServerServices) {
   const { db, analytics, auth } = services;
+  const members = new SiteMemberService(services);
   return new Elysia({
     name: "evumi-settings",
     prefix: "/sites/:id/settings",
@@ -21,12 +21,13 @@ export function settingsModule(services: ServerServices) {
   })
     .use(authPlugin(auth))
     .guard({ auth: true })
+    .onBeforeHandle(({ user, params }) => { db.site(user.id, params.id, true); })
     .onParse(parseJsonBody)
     .get("", async ({ user, params }) => {
       const who = user,
         site = db.site(who.id, params.id);
       return {
-        site,
+        site: db.reportSite(who.id, site.id),
         preferences: sitePreferences(db, site.id),
         canManage: ["owner", "admin"].includes(
           db.teamRole(who.id, site.teamId),
@@ -87,9 +88,9 @@ export function settingsModule(services: ServerServices) {
       siteMembers(db, user.id, params.id),
     )
     .post("/people", async ({ user, params, body }) =>
-      saveSiteMember(db, user.id, params.id, body),
+      members.save(user.id, params.id, body),
     )
-    .delete("/people/:userId", async ({ user, params }) =>
-      removeSiteMember(db, user.id, params.id, params.userId),
+    .delete("/people/:userId", async ({ user, params, request }) =>
+      members.remove(user.id, params.id, params.userId, request.headers),
     );
 }

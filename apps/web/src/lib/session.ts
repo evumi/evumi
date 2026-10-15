@@ -6,10 +6,10 @@ export type Me = {
 	teams: { id: string; name: string; role: TeamRole }[];
 	sites: Site[];
 };
-export function useMe() {
+export function useWorkspace(userId: string) {
 	return useQuery({
-		queryKey: ["me"],
-		queryFn: () => api<Me>("/api/me"),
+		queryKey: ["workspace", userId],
+		queryFn: () => api<Omit<Me, "user">>("/api/workspace"),
 		retry: false,
 	});
 }

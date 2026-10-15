@@ -1,4 +1,4 @@
-import { Globe, Link2, Mail, Monitor, Smartphone, Tablet } from "lucide-react";
+import { Globe, Link2, Mail, Monitor, Smartphone, Tablet, MessagesSquare } from "lucide-react";
 import assets from "../../../public/icons/brands/sources.json";
 export function BrandIcon({
   name,
@@ -21,6 +21,7 @@ export function BrandIcon({
     .replace(/\.com$/, "")
     .replaceAll(" ", "-");
   const key = (kind === "browser" ? "browser-" : kind === "os" ? "os-" : "") + normalized;
+  if (kind === "browser" && normalized === "wecom") return <MessagesSquare className="size-[18px] shrink-0 text-muted-foreground" />;
   const asset =
     assets[key as keyof typeof assets] ||
     assets[normalized as keyof typeof assets];
@@ -31,7 +32,7 @@ export function BrandIcon({
         src={"/icons/brands/" + asset.file}
         width={18}
         height={18}
-        className={`size-[18px] shrink-0 object-contain ${["github", "macos"].includes(normalized) ? "dark:brightness-0 dark:invert" : ""}`}
+        className={`size-[18px] shrink-0 object-contain ${["github", "macos", "tiktok", "douyin"].includes(normalized) ? "dark:brightness-0 dark:invert" : ""}`}
         loading="lazy"
       />
     );

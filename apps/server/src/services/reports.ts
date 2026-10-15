@@ -11,9 +11,9 @@ export class ReportService {
     private db: ControlDatabase,
     private analytics: AnalyticsClient,
   ) {}
-  async query(userId: string, siteId: string, body: unknown) {
+  async query(userId: string | null, siteId: string, body: unknown, allowPublic = false) {
     const { db, analytics } = this;
-    const site = db.site(userId, siteId),
+    const site = allowPublic ? db.reportSite(userId, siteId) : db.site(userId!, siteId),
       input = object(body);
     const scope = validateReport({
       ...input,
@@ -66,11 +66,12 @@ export class ReportService {
     });
   }
   overview(
-    userId: string,
+    userId: string | null,
     siteId: string,
     query: Record<string, string | undefined>,
+    allowPublic = false,
   ) {
-    const site = this.db.site(userId, siteId);
+    const site = allowPublic ? this.db.reportSite(userId, siteId) : this.db.site(userId!, siteId);
     const end = Number(query.end || Date.now()),
       start = Number(query.start || end - 30 * 86400000);
     return this.analytics(
@@ -92,8 +93,8 @@ export class ReportService {
       }),
     );
   }
-  summary(userId: string, siteId: string) {
-    const site = this.db.site(userId, siteId),
+  summary(userId: string | null, siteId: string, allowPublic = false) {
+    const site = allowPublic ? this.db.reportSite(userId, siteId) : this.db.site(userId!, siteId),
       end = Date.now();
     return this.analytics("/summary", {
       teamId: site.teamId,

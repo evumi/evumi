@@ -11,13 +11,12 @@ export function goalsModule(services: ServerServices) {
     aot: false,
   })
     .use(authPlugin(auth))
-    .guard({ auth: true })
     .onParse(parseJsonBody)
-    .get("", async ({ user, params }) => {
-      const who = user;
-      db.site(who.id, params.id);
+    .get("", async ({ readerId, params }) => {
+      db.reportSite(readerId, params.id);
       return siteGoals(db, params.id);
-    })
+    }, { optionalAuth: true })
+    .guard({ auth: true })
     .post("", async ({ user, params, body }) =>
       saveGoal(db, user.id, params.id, body),
     )

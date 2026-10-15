@@ -7,7 +7,7 @@ if (!email || !password || password.length < 12) throw new Error('Set BOOTSTRAP_
 const db = new ControlDatabase(cfg.sqlitePath);
 try {
   if (db.sqlite.query('SELECT 1 FROM user LIMIT 1').get()) throw new Error('Bootstrap only runs on an empty installation');
-  const auth = createAuth(db, { ...cfg, allowSignup: true });
+  const auth = createAuth(db, { ...cfg, allowSignup: true, sendOtp: null });
   const result = await auth.api.signUpEmail({ body: { email, password, name: process.env.BOOTSTRAP_NAME || 'Owner' } });
   const team = db.teams(result.user.id)[0] || db.createTeam(result.user.id, process.env.BOOTSTRAP_TEAM || '我的团队');
   db.sqlite.query('UPDATE teams SET name=? WHERE id=?').run(process.env.BOOTSTRAP_TEAM || '我的团队',team.id);

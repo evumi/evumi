@@ -9,6 +9,8 @@ export interface TrackerOptions {
   routePatterns?: readonly string[];
   /** Defaults to campaign attribution parameters only. Hashes are never sent. */
   includeSearchParams?: readonly string[];
+  /** Set false for private applications that must not send document.referrer. */
+  captureReferrer?: boolean;
   captureOnLocalhost?: boolean;
   /** Opt-in first-party browser identity. Also enable it in site settings; default is cookieless. */
   identity?: "cookieless" | "browser";
@@ -45,7 +47,7 @@ export function createTrackerRuntime(options: TrackerOptions, environment?: Trac
   if (!/^https?:$/.test(host.protocol) || host.username || host.password || host.search || host.hash || host.pathname !== "/") throw new Error("apiHost must be an HTTP(S) origin");
   const endpoint = new URL("/api/event", host).href;
   const routes = compileRoutes(options.routePatterns);
-  const fingerprint = JSON.stringify([options.domain, endpoint, options.routePatterns || [], options.includeSearchParams || null, !!options.captureOnLocalhost, !!options.outboundLinks, !!options.fileDownloads, !!options.formSubmissions, environment?.key || "web", options.identity || "cookieless"]);
+  const fingerprint = JSON.stringify([options.domain, endpoint, options.routePatterns || [], options.includeSearchParams || null, !!options.captureOnLocalhost, !!options.outboundLinks, !!options.fileDownloads, !!options.formSubmissions, environment?.key || "web", options.identity || "cookieless", options.captureReferrer !== false]);
   const fail = (cause: unknown): TrackResult => {
     const error = cause instanceof Error ? cause : new Error(String(cause));
     try { options.onError?.(error); } catch { /* Analytics must not break the host app. */ }
@@ -70,7 +72,7 @@ export function createTrackerRuntime(options: TrackerOptions, environment?: Trac
         transformRequest: (payload: import("./upstream.js").Payload) => ({
           ...payload,
           ...(anonymousId ? {evumi_id: anonymousId} : {}),
-          ...(environment?.omitReferrer ? { r: null } : {}),
+          ...(environment?.omitReferrer || options.captureReferrer === false ? { r: null } : {}),
           u: state.currentUrl || reportUrl(environment?.resolveUrl(payload.u) || payload.u, routes, undefined, options.includeSearchParams),
         }),
       });

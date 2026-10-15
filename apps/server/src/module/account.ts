@@ -18,10 +18,17 @@ export function accountModule(services: ServerServices) {
         sites: teams.flatMap((t) => db.sites(who.id, t.id)),
       };
     })
-    .post("/teams", async ({ user, body }) => {
-      const who = user,
-        input = object(body);
-      return db.createTeam(who.id, string(input.name, "team name", 100));
+    .get("/workspace", ({ user }) => {
+      const teams = db.teams(user.id);
+      return { teams, sites: teams.flatMap((team) => db.sites(user.id, team.id)) };
+    })
+    .post("/teams", async ({ request, body }) => {
+      const input = object(body);
+      const team = await auth.api.createOrganization({
+        headers: request.headers,
+        body: { name: string(input.name, "team name", 100), slug: `team-${crypto.randomUUID()}`, keepCurrentActiveOrganization: true },
+      });
+      return { id: team!.id, name: team!.name, role: "owner" };
     })
     .post("/sites", async ({ user, body }) => {
       const who = user,

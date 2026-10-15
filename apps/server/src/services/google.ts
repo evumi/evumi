@@ -488,8 +488,12 @@ export class GoogleIntegration {
     this.cache.clear();
     return { ok: true };
   }
-  async report(userId: string, siteId: string, input: unknown) {
-    const site = this.db.site(userId, siteId);
+  reportStatus(userId: string | null, siteId: string) {
+    const site = this.db.reportSite(userId, siteId), c = this.connection(siteId);
+    return { connected: !!c, property: c?.property || null, canManage: !!site.canManage };
+  }
+  async report(userId: string | null, siteId: string, input: unknown, allowPublic = false) {
+    const site = allowPublic ? this.db.reportSite(userId, siteId) : this.db.site(userId!, siteId);
     const {
       startDate,
       endDate,

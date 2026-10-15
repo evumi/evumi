@@ -20,7 +20,7 @@ function setup() {
   const team = db.createTeam("owner", "Example"),
     site = db.createSite("owner", team.id, "example.com", "UTC");
   db.sqlite
-    .query("INSERT INTO memberships VALUES (?,?,?)")
+    .query("INSERT INTO memberships(team_id,user_id,role) VALUES (?,?,?)")
     .run(team.id, "viewer", "viewer");
   const jobs = new Map<string, ImportJob>(),
     fake = {

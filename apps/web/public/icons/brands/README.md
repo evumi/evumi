@@ -1,0 +1,1 @@
+Brand icons are used to identify traffic sources and browsers. Per-file origins are recorded in sources.json. The added Simple Icons SVGs are from version 15.0.0, licensed CC0-1.0: https://github.com/simple-icons/simple-icons/blob/15.0.0/LICENSE.md. Brand names and marks remain their owners’ trademarks.

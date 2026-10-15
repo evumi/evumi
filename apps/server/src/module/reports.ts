@@ -7,13 +7,13 @@ export function reportsModule({ auth, db, analytics }: ServerServices) {
   const reports = new ReportService(db, analytics);
   return new Elysia({ name: "evumi-reports", prefix: "/sites/:id", aot: false })
     .use(authPlugin(auth))
-    .guard({ auth: true })
+    .guard({ optionalAuth: true })
     .onParse(parseJsonBody)
-    .post("/report", ({ user, params, body }) =>
-      reports.query(user.id, params.id, body),
+    .post("/report", ({ readerId, params, body }) =>
+      reports.query(readerId, params.id, body, true),
     )
-    .get("/overview", ({ user, params, query }) =>
-      reports.overview(user.id, params.id, query),
+    .get("/overview", ({ readerId, params, query }) =>
+      reports.overview(readerId, params.id, query, true),
     )
-    .get("/summary", ({ user, params }) => reports.summary(user.id, params.id));
+    .get("/summary", ({ readerId, params }) => reports.summary(readerId, params.id, true));
 }

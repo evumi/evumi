@@ -40,10 +40,19 @@ export const Route = createFileRoute("/sites")({
 function SitesRoute() {
 	const path = useRouterState({ select: (s) => s.location.pathname });
 	return path === "/sites" ? (
-		<AuthGate>{(me) => <Sites me={me} />}</AuthGate>
+		<AuthGate anonymous={<PublicSites />}>{(me) => <Sites me={me} />}</AuthGate>
 	) : (
 		<Outlet />
 	);
+}
+function PublicSites() {
+	const sites = useQuery({ queryKey: ["public-sites"], queryFn: () => api<Site[]>("/api/public/sites"), retry: false });
+	return <AppFrame><h1 className="border-b border-border pb-5 text-2xl font-semibold">公开站点</h1>
+		<p className="mt-3 text-sm text-muted-foreground">无需登录即可查看统计。登录后管理你有权限的站点。</p>
+		{sites.error ? <ErrorState error={sites.error} retry={() => void sites.refetch()} /> : sites.isPending ? <Skeleton className="mt-6 h-48" /> : sites.data.length ?
+			<div className="mt-6 grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">{sites.data.map(site => <SiteCard key={site.id} site={site} />)}</div> :
+			<EmptyState title="暂无公开站点">私有站点需要登录并获得访问权限。</EmptyState>}
+	</AppFrame>;
 }
 function Sites({ me }: { me: Me }) {
 	const searchParams = Route.useSearch(),
@@ -242,7 +251,7 @@ function SiteCard({ site }: { site: Site }) {
 							查看统计
 						</Link>
 					</DropdownMenuItem>
-					<DropdownMenuItem asChild>
+					{site.canEdit && <DropdownMenuItem asChild>
 						<Link
 							to="/$domain"
 							params={{ domain: site.domain }}
@@ -251,7 +260,7 @@ function SiteCard({ site }: { site: Site }) {
 							<Settings2 />
 							站点设置
 						</Link>
-					</DropdownMenuItem>
+					</DropdownMenuItem>}
 				</DropdownMenuContent>
 			</DropdownMenu>
 		</Card>

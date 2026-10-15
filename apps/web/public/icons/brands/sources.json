@@ -82,5 +82,55 @@
   "os-linux": {
     "file": "os-linux.png",
     "source": "https://demo.openpanel.dev/api/misc/favicon?url=https%3A%2F%2Fupload.wikimedia.org%2Fwikipedia%2Fcommons%2F3%2F35%2FTux.svg"
+  },
+  "browser-wechat": {
+    "file": "browser-wechat.svg",
+    "source": "https://raw.githubusercontent.com/simple-icons/simple-icons/15.0.0/icons/wechat.svg",
+    "license": "CC0-1.0"
+  },
+  "browser-qq": {
+    "file": "browser-qq.svg",
+    "source": "https://raw.githubusercontent.com/simple-icons/simple-icons/15.0.0/icons/qq.svg",
+    "license": "CC0-1.0"
+  },
+  "browser-alipay": {
+    "file": "browser-alipay.svg",
+    "source": "https://raw.githubusercontent.com/simple-icons/simple-icons/15.0.0/icons/alipay.svg",
+    "license": "CC0-1.0"
+  },
+  "browser-weibo": {
+    "file": "browser-weibo.svg",
+    "source": "https://raw.githubusercontent.com/simple-icons/simple-icons/15.0.0/icons/sinaweibo.svg",
+    "license": "CC0-1.0"
+  },
+  "browser-tiktok": {
+    "file": "browser-tiktok.svg",
+    "source": "https://raw.githubusercontent.com/simple-icons/simple-icons/15.0.0/icons/tiktok.svg",
+    "license": "CC0-1.0"
+  },
+  "browser-line": {
+    "file": "browser-line.svg",
+    "source": "https://raw.githubusercontent.com/simple-icons/simple-icons/15.0.0/icons/line.svg",
+    "license": "CC0-1.0"
+  },
+  "browser-instagram": {
+    "file": "browser-instagram.svg",
+    "source": "https://raw.githubusercontent.com/simple-icons/simple-icons/15.0.0/icons/instagram.svg",
+    "license": "CC0-1.0"
+  },
+  "browser-facebook": {
+    "file": "browser-facebook.svg",
+    "source": "https://raw.githubusercontent.com/simple-icons/simple-icons/15.0.0/icons/facebook.svg",
+    "license": "CC0-1.0"
+  },
+  "browser-electron": {
+    "file": "browser-electron.svg",
+    "source": "https://raw.githubusercontent.com/simple-icons/simple-icons/15.0.0/icons/electron.svg",
+    "license": "CC0-1.0"
+  },
+  "browser-douyin": {
+    "file": "browser-tiktok.svg",
+    "source": "https://raw.githubusercontent.com/simple-icons/simple-icons/15.0.0/icons/tiktok.svg",
+    "license": "CC0-1.0"
   }
 }

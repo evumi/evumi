@@ -48,6 +48,7 @@ import {
   ExternalLink,
   Download,
   BookOpen,
+  Eye,
 } from "lucide-react";
 import {
   trackerFeatures,
@@ -67,6 +68,7 @@ type Settings = {
 };
 const sections = [
   { id: "general", label: "基本设置", icon: Rocket },
+  { id: "visibility", label: "可见性", icon: Eye },
   { id: "people", label: "成员", icon: Users },
   { id: "goals", label: "目标", icon: CircleCheck },
   { id: "properties", label: "自定义属性", icon: FileText },
@@ -266,6 +268,7 @@ function SettingsContent({
   onSection: (v: string) => void;
   onSiteChanged: (s: Site) => void;
 }) {
+  if (section === "visibility") return <VisibilitySettings site={settings.site} canManage={settings.canManage} />;
   if (section === "imports") return <ImportSettings site={site} canManage={settings.canManage} source={importSource} onSource={onImport}/>;
   if (section === "mcp") return <McpSettings siteId={site.id}/>;
   if (section === "ai") return <AiIntegration siteId={site.id} onSection={onSection}/>;
@@ -356,7 +359,7 @@ function GeneralForm({
         "PUT",
       ),
     onSuccess: async (updated) => {
-      await client.invalidateQueries({ queryKey: ["me"] });
+      await client.invalidateQueries({ queryKey: ["workspace"] });
       await client.invalidateQueries({ queryKey: ["site-settings", site.id] });
       onSiteChanged(updated);
     },
@@ -1062,4 +1065,27 @@ function PauseSettings({ site, settings }: { site: Site; settings: Settings }) {
       </Dialog>
     </Section>
   );
+}
+
+function VisibilitySettings({ site, canManage }: { site: Site; canManage: boolean }) {
+  const client = useQueryClient();
+  const [isPublic, setIsPublic] = useState(!!site.isPublic);
+  const save = useMutation({
+    mutationFn: () => api<Site>(`/api/sites/${site.id}/settings/visibility`, { isPublic }, "PUT"),
+    onSuccess: async () => {
+      await Promise.all(["site-settings", "site-access", "workspace", "public-sites"].map(key => client.invalidateQueries({ queryKey: [key] })));
+    },
+  });
+  return <Section title="统计页面可见性" description="公开分享只允许查看统计，不会授予任何修改权限。">
+    <div className="max-w-lg space-y-5">
+      <Label className="flex items-start gap-3 leading-6">
+        <Checkbox checked={isPublic} disabled={!canManage || save.isPending} onCheckedChange={value => setIsPublic(value === true)} />
+        <span>公开统计页面<span className="block font-normal text-muted-foreground">任何人无需登录即可查看概览、来源、页面、事件、会话、漏斗和已连接的 SEO 数据。站点设置、凭证和成员资料不会公开。</span></span>
+      </Label>
+      <p className="text-sm leading-6 text-muted-foreground">关闭后，只有组织成员或获得此站点权限的用户能查看。编辑和管理仍由成员角色决定。</p>
+      {site.isPublic && <Button asChild variant="link" className="px-0"><Link to="/$domain" params={{ domain: site.domain }} search={{ view: "overview", days: 28 }}>打开公开统计页面<ExternalLink /></Link></Button>}
+      <div className="flex flex-wrap items-center gap-3"><Button disabled={!canManage || save.isPending || isPublic === !!site.isPublic} onClick={() => save.mutate()}>{save.isPending ? "保存中…" : "保存可见性"}</Button><Feedback error={save.error} success={save.isSuccess} /></div>
+      {!canManage && <p className="text-sm text-muted-foreground">只有组织所有者或管理员可以改变公开状态。</p>}
+    </div>
+  </Section>;
 }

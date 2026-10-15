@@ -1,7 +1,7 @@
 import {test,expect} from 'bun:test';
 import {createHash} from 'node:crypto';
 import {ControlDatabase,createApiKey,listApiKeys,revokeApiKey,authenticateApiKey,apiKeySite} from './index';
-function fixture(){const db=new ControlDatabase(':memory:');for(const id of ['owner','editor','viewer','guest'])db.sqlite.query('INSERT INTO user VALUES (?,?,?,0,NULL,0,0)').run(id,id,id+'@test.invalid');const team=db.createTeam('owner','API team'),other=db.createTeam('owner','Other team');for(const role of ['editor','viewer','guest'])db.sqlite.query('INSERT INTO memberships VALUES (?,?,?)').run(team.id,role,role);const site=db.createSite('owner',team.id,'api.test','UTC'),second=db.createSite('owner',team.id,'second.test','UTC'),outside=db.createSite('owner',other.id,'outside.test','UTC');return {db,team,site,second,outside};}
+function fixture(){const db=new ControlDatabase(':memory:');for(const id of ['owner','editor','viewer','guest'])db.sqlite.query('INSERT INTO user VALUES (?,?,?,0,NULL,0,0)').run(id,id,id+'@test.invalid');const team=db.createTeam('owner','API team'),other=db.createTeam('owner','Other team');for(const role of ['editor','viewer','guest'])db.sqlite.query('INSERT INTO memberships(team_id,user_id,role) VALUES (?,?,?)').run(team.id,role,role);const site=db.createSite('owner',team.id,'api.test','UTC'),second=db.createSite('owner',team.id,'second.test','UTC'),outside=db.createSite('owner',other.id,'outside.test','UTC');return {db,team,site,second,outside};}
 test('API keys are scoped, one-time secrets; membership changes immediately revoke access',()=>{
  const {db,team,site,second,outside}=fixture();try{
  const key=createApiKey(db,'owner',team.id,{name:'deployment',siteIds:[site.id]},1000);

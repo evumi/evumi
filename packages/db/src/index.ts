@@ -95,6 +95,38 @@ CREATE INDEX "oauthConsent_clientId" ON "oauthConsent"("clientId");
 CREATE INDEX "oauthConsent_userId" ON "oauthConsent"("userId");
 CREATE TABLE "oauthClientAssertion" (id TEXT PRIMARY KEY, "expiresAt" INTEGER NOT NULL);
 CREATE TABLE mcp_grants (user_id TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE,client_id TEXT NOT NULL REFERENCES oauthClient(clientId) ON DELETE CASCADE,site_ids TEXT NOT NULL,authorized_at INTEGER NOT NULL,revoked_at INTEGER,PRIMARY KEY(user_id,client_id));`,
+`ALTER TABLE teams ADD COLUMN slug TEXT;
+ALTER TABLE teams ADD COLUMN logo TEXT;
+ALTER TABLE teams ADD COLUMN metadata TEXT;
+UPDATE teams SET slug='team-' || lower(hex(CAST(id AS BLOB)));
+CREATE UNIQUE INDEX teams_slug ON teams(slug);
+ALTER TABLE session ADD COLUMN active_organization_id TEXT;
+CREATE TABLE memberships_v2 (
+  id TEXT PRIMARY KEY NOT NULL DEFAULT (lower(hex(randomblob(16)))),
+  team_id TEXT NOT NULL REFERENCES teams(id),
+  user_id TEXT NOT NULL REFERENCES user(id),
+  role TEXT NOT NULL CHECK(role IN ('owner','admin','editor','viewer','guest')),
+  created_at INTEGER NOT NULL DEFAULT 0,
+  UNIQUE(team_id,user_id)
+);
+INSERT INTO memberships_v2(team_id,user_id,role,created_at)
+  SELECT m.team_id,m.user_id,m.role,t.created_at FROM memberships m JOIN teams t ON t.id=m.team_id;
+DROP TABLE memberships;
+ALTER TABLE memberships_v2 RENAME TO memberships;
+CREATE INDEX memberships_user ON memberships(user_id);
+CREATE TABLE organization_invitations (
+  id TEXT PRIMARY KEY,team_id TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+  email TEXT NOT NULL,role TEXT NOT NULL,status TEXT NOT NULL,
+  inviter_id TEXT NOT NULL REFERENCES user(id),expires_at INTEGER NOT NULL,created_at INTEGER NOT NULL
+);
+CREATE INDEX organization_invitations_team ON organization_invitations(team_id);
+CREATE INDEX organization_invitations_email ON organization_invitations(email);
+-- Leaving through Better Auth and removal through site settings share cleanup.
+-- Old site grants must never reappear if somebody later rejoins an organization.
+CREATE TRIGGER membership_removed_grants AFTER DELETE ON memberships BEGIN
+  DELETE FROM site_grants WHERE user_id=OLD.user_id AND site_id IN (SELECT id FROM sites WHERE team_id=OLD.team_id);
+END;`,
+`ALTER TABLE sites ADD COLUMN is_public INTEGER NOT NULL DEFAULT 0 CHECK(is_public IN (0,1));`,
 ];
 
 export class ControlDatabase {
@@ -132,11 +164,11 @@ export class ControlDatabase {
 		const id = crypto.randomUUID();
 		this.sqlite.transaction(() => {
 			this.sqlite
-				.query("INSERT INTO teams VALUES (?, ?, ?)")
-				.run(id, name, Date.now());
+				.query("INSERT INTO teams(id,name,created_at,slug) VALUES (?, ?, ?, ?)")
+				.run(id, name, Date.now(), `team-${id}`);
 			this.sqlite
-				.query("INSERT INTO memberships VALUES (?, ?, ?)")
-				.run(id, userId, "owner");
+				.query("INSERT INTO memberships(team_id,user_id,role,created_at) VALUES (?, ?, ?, ?)")
+				.run(id, userId, "owner", Date.now());
 		})();
 		return { id, name, role: "owner" as TeamRole };
 	}
@@ -249,16 +281,43 @@ export class ControlDatabase {
 		this.teamRole(userId, teamId);
 		return this.sqlite
 			.query<Site & { effectiveRole: string }, [string, string]>(
-				`SELECT s.id,s.name,s.team_id teamId,s.domain,s.timezone,s.created_at createdAt,EXISTS(SELECT 1 FROM demo_datasets dd WHERE dd.site_id=s.id) isDemo,CASE WHEN m.role='guest' THEN g.role ELSE m.role END effectiveRole FROM sites s JOIN memberships m ON m.team_id=s.team_id LEFT JOIN site_grants g ON g.site_id=s.id AND g.user_id=m.user_id WHERE m.user_id=? AND s.team_id=? AND (m.role != 'guest' OR g.role IS NOT NULL) ORDER BY s.created_at`,
+				`SELECT s.id,s.name,s.team_id teamId,s.domain,s.timezone,s.created_at createdAt,s.is_public isPublic,EXISTS(SELECT 1 FROM demo_datasets dd WHERE dd.site_id=s.id) isDemo,CASE WHEN m.role='guest' THEN g.role ELSE m.role END effectiveRole FROM sites s JOIN memberships m ON m.team_id=s.team_id LEFT JOIN site_grants g ON g.site_id=s.id AND g.user_id=m.user_id WHERE m.user_id=? AND s.team_id=? AND (m.role != 'guest' OR g.role IS NOT NULL) ORDER BY s.created_at`,
 			)
 			.all(userId, teamId)
 			.map(({ effectiveRole, ...s }) => ({
 				...s,
 				canEdit: effectiveRole !== "viewer",
+                canManage: ["owner", "admin"].includes(effectiveRole),
+                isPublic: !!s.isPublic,
 			}));
 	}
-	funnels(userId: string, siteId: string): Funnel[] {
-		this.site(userId, siteId);
+
+    /** Public access is opt-in at report endpoints; management always uses site(). */
+    reportSite(userId: string | null, siteId: string): Site {
+        const row = this.sqlite.query<Site, [string]>(
+            "SELECT s.id,s.name,s.team_id teamId,s.domain,s.timezone,s.created_at createdAt,s.is_public isPublic,EXISTS(SELECT 1 FROM demo_datasets d WHERE d.site_id=s.id) isDemo FROM sites s WHERE s.id=?",
+        ).get(siteId);
+        if (!row) throw new HttpError(404, "Site not found");
+        let effectiveRole: string | undefined;
+        if (userId) effectiveRole = this.sqlite.query<{role:string|null},[string,string,string]>(
+            "SELECT CASE WHEN m.role='guest' THEN g.role ELSE m.role END role FROM memberships m LEFT JOIN site_grants g ON g.user_id=m.user_id AND g.site_id=? WHERE m.team_id=? AND m.user_id=?",
+        ).get(siteId, row.teamId, userId)?.role ?? undefined;
+        if (!effectiveRole && !row.isPublic) throw new HttpError(userId ? 404 : 401, userId ? "Site not found" : "Please sign in");
+        return { ...row, isPublic: !!row.isPublic, isDemo: !!row.isDemo, canEdit: !!effectiveRole && effectiveRole !== "viewer", canManage: ["owner","admin"].includes(effectiveRole || "") };
+    }
+    publicSites(): Site[] {
+        return this.sqlite.query<{id:string},[]>("SELECT id FROM sites WHERE is_public=1 ORDER BY created_at LIMIT 100").all().map(({id})=>this.reportSite(null,id));
+    }
+    setSiteVisibility(userId: string, siteId: string, isPublic: unknown) {
+        const site = this.site(userId, siteId);
+        this.requireTeamAdmin(userId, site.teamId);
+        if (typeof isPublic !== "boolean") throw new HttpError(400, "Invalid visibility");
+        this.sqlite.query("UPDATE sites SET is_public=? WHERE id=?").run(isPublic ? 1 : 0, siteId);
+        return this.reportSite(userId, siteId);
+    }
+	funnels(userId: string | null, siteId: string, allowPublic = false): Funnel[] {
+		if (allowPublic) this.reportSite(userId, siteId);
+        else this.site(userId!, siteId);
 		return this.sqlite
 			.query<any, [string]>(
 				"SELECT f.id,f.name,f.version,f.archived,v.definition FROM funnels f JOIN funnel_versions v ON v.funnel_id=f.id AND v.version=f.version WHERE f.site_id=? AND f.archived=0 ORDER BY f.created_at",

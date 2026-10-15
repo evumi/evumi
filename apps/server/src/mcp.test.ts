@@ -338,7 +338,9 @@ test('OAuth login resumes the signed authorization request and live site permiss
   const consent=await(await f.call('/api/mcp/consent',{oauth_query:query,accept:true,siteIds:[f.site.id]})).json();
   const tokens=await(await f.token({grant_type:'authorization_code',client_id:f.client.client_id,redirect_uri:f.params.get('redirect_uri')!,resource:f.origin+'/api/mcp',code:new URL(consent.url||consent.redirect_uri).searchParams.get('code')!,code_verifier:f.verifier})).json();
   expect(tokens.error).toBeUndefined();
-  f.db.sqlite.query('DELETE FROM memberships WHERE team_id=? AND user_id=?').run(f.site.teamId,f.owner.id);
+  f.db.sqlite.query("INSERT INTO user VALUES ('replacement-owner','Replacement','replacement@example.test',1,NULL,0,0)").run();
+  f.db.sqlite.query("INSERT INTO memberships(team_id,user_id,role) VALUES (?,?,'owner')").run(f.site.teamId,'replacement-owner');
+  expect((await f.call('/api/auth/organization/leave',{organizationId:f.site.teamId})).status).toBe(200);
   const sites=await(await f.rpc(tokens.access_token,'tools/call',{name:'list_sites',arguments:{}})).json();
   expect(JSON.parse(sites.result.content[0].text)).toEqual([]);
   const denied=await(await f.rpc(tokens.access_token,'tools/call',{name:'list_goals',arguments:{siteId:f.site.id}})).json();

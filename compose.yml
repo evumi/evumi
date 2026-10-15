@@ -34,6 +34,11 @@ x-app: &app
 services:
   app:
     <<: *app
+    environment:
+      <<: *environment
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      EMAIL_FROM: ${EMAIL_FROM:-}
+      SELF_TRACKING_DOMAIN: ${SELF_TRACKING_DOMAIN:-}
     ports: ["127.0.0.1:${PORT:-8787}:8787"]
     volumes: ["${SQLITE_DATA_DIR:-evumi-control}:/data/control", "${GEOIP_DATA_DIR:-evumi-geoip}:/data/geoip:ro", "${TRAFFIC_FILTER_DATA_DIR:-evumi-traffic-filter}:/data/traffic-filter:ro", "${IMPORTS_DATA_DIR:-evumi-imports}:/data/imports"]
     mem_limit: 256m

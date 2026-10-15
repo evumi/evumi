@@ -8,6 +8,7 @@ import { Input } from "@evumi/ui/components/input";
 import { Label } from "@evumi/ui/components/label";
 import { Eye, EyeOff, ArrowRight, Loader2 } from "lucide-react";
 import { api } from "../../lib/api";
+import { EmailOtpForm } from "./email-otp-form";
 import { EvumiBrand } from "../../components/evumi-brand";
 export function AuthPage({
   mode = "login",
@@ -20,6 +21,7 @@ export function AuthPage({
     [password, setPassword] = useState(""),
     [name, setName] = useState(""),
     [visible, setVisible] = useState(false),
+    [passwordMode, setPasswordMode] = useState(false),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false);
   const [oauthSearch,setOauthSearch] = useState("");
@@ -29,8 +31,15 @@ export function AuthPage({
     register = mode === "register";
   const config = useQuery({
     queryKey: ["public-config"],
-    queryFn: () => api<{ allowSignup: boolean }>("/api/public-config"),
+    queryFn: () => api<{ allowSignup: boolean; emailOtp: boolean }>("/api/public-config"),
   });
+  async function complete(data: unknown) {
+    const result = data as { redirect?: boolean; url?: string } | null;
+    if (result?.redirect && typeof result.url === "string") { window.location.assign(result.url); return; }
+    client.removeQueries({ queryKey: ["site-access"] });
+    await client.invalidateQueries({ queryKey: ["workspace"] });
+    if (onSuccess) onSuccess(); else await navigate({ to: "/sites" });
+  }
   async function submit(e: FormEvent) {
     e.preventDefault();
     setBusy(true);
@@ -48,13 +57,7 @@ export function AuthPage({
               : result.error.message || "操作失败，请重试。",
         );
       } else {
-        if (result.data && 'redirect' in result.data && result.data.redirect && 'url' in result.data && typeof result.data.url === 'string') {
-          window.location.assign(result.data.url);
-          return;
-        }
-        await client.invalidateQueries({ queryKey: ["me"] });
-        if (onSuccess) onSuccess();
-        else await navigate({ to: "/sites" });
+        await complete(result.data);
       }
     } catch {
       setError("暂时无法连接，请稍后重试。");
@@ -89,6 +92,8 @@ export function AuthPage({
               <Link to="/login">返回登录</Link>
             </Button>
           </div>
+        ) : config.data?.emailOtp && (!passwordMode || register) ? (
+          <EmailOtpForm register={register} onSuccess={complete} />
         ) : (
           <form className="mt-8 space-y-5" onSubmit={submit}>
             {register && (
@@ -177,6 +182,7 @@ export function AuthPage({
             </Button>
           </form>
         )}
+        {!register && config.data?.emailOtp && <div className="mt-4 text-center"><Button variant="ghost" size="36" onClick={() => { setPasswordMode(value => !value); setError(""); }}>{passwordMode ? "使用邮箱验证码登录" : "使用已有密码登录"}</Button></div>}
         <p className="mt-7 text-center text-sm text-muted-foreground">
           {register ? (
             <>

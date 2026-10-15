@@ -35,7 +35,7 @@ async function fixture() {
   const team = db.createTeam("owner", "GA4 test"),
     site = db.createSite("owner", team.id, "example.com", "UTC");
   db.sqlite
-    .query("INSERT INTO memberships VALUES (?,?,?)")
+    .query("INSERT INTO memberships(team_id,user_id,role) VALUES (?,?,?)")
     .run(team.id, "viewer", "viewer");
   const jobs = new Map<string, Ga4Job>(),
     state = {

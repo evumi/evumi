@@ -16,7 +16,8 @@
     "@evumi/shared": "workspace:*",
     "@evumi/ui": "workspace:*",
     "@evumi/data-table": "workspace:*",
-    "lucide-react": "0.555.0"
+    "lucide-react": "0.555.0",
+    "@evumi/tracker": "workspace:*"
   },
   "devDependencies": {
     "vite": "7.3.1",
