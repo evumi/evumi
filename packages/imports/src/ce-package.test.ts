@@ -118,3 +118,30 @@ test('CE config preserves UUID shield IDs and Nanoid tracker IDs while rejecting
   (f.config.rotationRequired as unknown[]).push({secret:'bad'});
   expect(()=>validConfig(f.config,['1'])).toThrow('metadata');
 });
+
+test('CE compatibility columns preserve legacy channel and geography aliases without widening unknown-column acceptance', async () => {
+  const f = ceFixture();
+  const event = f.tables.find(t => t.name === 'events_v2')!;
+  event.columns.push(
+    { name: 'city', type: 'UInt32' },
+    { name: 'country', type: 'LowCardinality(FixedString(2))' },
+    { name: 'city_name', type: 'String' },
+    { name: 'channel', type: 'LowCardinality(String)' },
+  );
+  const extras = { city: '1796236', country: 'CN', city_name: 'Shanghai', channel: 'Organic Search' };
+  f.rows.events_v2 = f.rows.events_v2!.map(row => ({ ...row as object, ...extras }));
+  const dir = await directory();
+  const manifest = await exportCePackage(exportOptions(f.source, dir));
+  expect((await verifyCePackage(dir)).rows).toBe(4);
+  const file = manifest.files.find(file => file.table === 'events_v2')!;
+  const rows = (await readFile(join(dir, file.filename), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+  expect(rows).toHaveLength(2);
+  expect(rows[0]).toMatchObject(extras);
+  expect(rows[1]).toEqual(rows[0]);
+  expect(() => validateTable({ ...event, columns: [...event.columns, { name: 'unrecognized_alias', type: 'String' }] })).toThrow('Unsupported CE columns');
+  expect(() => validateTable({ ...event, columns: event.columns.map(c => c.name === 'city' ? { ...c, type: 'String' } : c) })).toThrow('expected semantics');
+  const sessions = f.tables.find(t => t.name === 'sessions_v2')!;
+  expect(() => validateTable({ ...sessions, columns: [...sessions.columns, { name: 'entry_page_hostname', type: 'String' }] })).not.toThrow();
+  const locations = f.tables.find(t => t.name === 'imported_locations')!;
+  expect(() => validateTable({ ...locations, columns: [...locations.columns, { name: 'country_name', type: 'String' }, { name: 'region_name', type: 'String' }] })).not.toThrow();
+});

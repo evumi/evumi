@@ -111,6 +111,16 @@ After `bun run build`, `bun run dev` serves both the compiled web app and API at
 
 ## Docker Compose
 
+For AI-assisted deployment to your own server, use
+[skills/evumi-deployment/SKILL.md](skills/evumi-deployment/SKILL.md). It covers
+Docker, existing Redis/SQLite, private R2 storage, Resend, HTTPS, verification and
+upgrades. Copy the entire `skills/evumi-deployment` directory to
+`.agents/skills/evumi-deployment` (or `.claude/skills/evumi-deployment`) in your
+working project. Then ask: **“Use $evumi-deployment to deploy Evumi to my server
+at analytics.example.com, with my existing Redis, private R2 bucket and Resend
+sending domain. Preserve existing services.”** Supply the target server and
+credentials through your normal private access mechanism, not the skill file.
+
 Set `APP_URL` and two independent random secrets in `.env` first. When using Compose Redis, remove the example `REDIS_URL` to use the service default. Container-to-container connections must use the service hostname, not `localhost`.
 
 ```sh

@@ -43,6 +43,15 @@ bun run dev:web
 
 ## Docker Compose
 
+让 AI 协助部署到自己的服务器，可使用
+[skills/evumi-deployment/SKILL.md](skills/evumi-deployment/SKILL.md)。覆盖 Docker、
+外部 Redis/SQLite、私有 R2、Resend、HTTPS、验收和升级回滚。将整个
+`skills/evumi-deployment` 目录复制到工作项目的 `.agents/skills/evumi-deployment`
+（Claude Code 使用 `.claude/skills/evumi-deployment`），然后说：
+**“使用 $evumi-deployment，把 Evumi 部署到我的服务器，域名 analytics.example.com，
+复用已有 Redis，使用私有 R2 和 Resend 发件域名，保留服务器上的其他服务。”**
+通过既有私密渠道提供服务器访问方式，不要把凭据写进 Skill 文件。
+
 先在 `.env` 设置 `APP_URL`、两个独立随机密钥。若使用 Compose 的 Redis，删除 `.env` 中示例 `REDIS_URL`，使用服务默认值。不要在容器中使用 `localhost` 连接其他容器。
 
 ```sh

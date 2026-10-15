@@ -6,6 +6,20 @@ release manifest. See [publishing](docs/publishing.md) for the tag workflow.
 
 ## [Unreleased]
 
+## [0.1.5] - 2026-10-15
+
+### Added
+
+- A reusable deployment skill covering Docker on a user-owned VPS, external Redis,
+  SQLite persistence, private R2 object storage, Resend, Google OAuth, verification
+  and rollback. Both README languages include its installation and usage.
+
+### Fixed
+
+- Accept explicitly known Plausible CE compatibility columns when migrating older
+  installations, preserving the original alias values for audit while retaining
+  type validation and rejection of unknown columns.
+
 ## [0.1.4] - 2026-10-15
 
 ### Changed

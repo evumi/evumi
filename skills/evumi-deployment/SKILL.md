@@ -1,0 +1,75 @@
+---
+name: evumi-deployment
+description: Deploy or upgrade Evumi analytics on a user's own server with Docker Compose, existing or bundled Redis, SQLite volumes, optional private Cloudflare R2 storage, Resend email and HTTPS. Verify a real event through queue and storage, and preserve existing services and data during upgrades.
+---
+
+# Deploy Evumi
+
+Use the checked-out Evumi version as the source of truth. Locate `compose.yml`,
+`.env.example`, `docs/duckdb-storage.md` and `docs/publishing.md`. If this skill was
+copied into another project, locate or obtain the Evumi checkout before running
+commands. Do not deploy a different application merely because it shares a host.
+
+## Establish the target
+
+Determine the SSH destination, domain, intended release/commit, available CPU/RAM
+and disk, existing containers/ports, and whether this is a fresh installation or
+an upgrade. Inspect existing deployment files privately before choosing paths.
+Reuse the user's supplied Redis and SQLite directory when requested. SQLite is
+a local file, not a separate server; remote libSQL URLs are not supported.
+
+Record the desired result and rollback target. Preserve unrelated services,
+especially any service already using 80/443. Provision only infrastructure needed
+for the chosen deployment. Use existing authorization; do not infer permission to
+delete data, expose private reports or create paid services from this skill.
+
+## Prepare the deployment
+
+1. Pin an immutable release image from its `release-manifest.json`, or build the
+   reviewed commit. Private GHCR/GitHub Packages require existing registry access.
+   Read [server setup](references/server.md) for Compose, HTTPS, email and upgrades.
+2. Generate independent `BETTER_AUTH_SECRET` and `INTERNAL_API_SECRET`; use a
+   separate 32-byte base64 `TOKEN_ENCRYPTION_KEY` when Google integrations are
+   enabled. Store secrets in a protected environment file or secret manager,
+   never in the repository, generated skill, logs or final response.
+3. Set the final HTTPS `APP_URL`. Decide local DuckDB or experimental R2 **before**
+   first ingestion. For R2 read [object storage](references/r2.md). Existing local
+   analytics cannot be migrated by merely changing the storage environment.
+4. Keep one analytics writer for each storage namespace. App replicas do not
+   own DuckDB. Do not scale analytics replicas against the same files/R2 prefix.
+5. Configure Resend with a verified sending domain if email login/registration is
+   wanted. Start with `ALLOW_SIGNUP=false` unless registration was requested.
+   Google integration requires its own OAuth application and site authorization;
+   Resend configuration does not configure Google.
+
+## Deploy and prove behavior
+
+Check rendered Compose configuration without printing expanded secrets. Confirm
+volume ownership, bounded memory, Redis persistence/noeviction, and free disk for
+queue growth/import staging. On a 1 GiB host include the OS, Docker, TLS, GeoIP and
+other services in the budget; benchmark container limits are not a VPS capacity
+guarantee. Avoid building the entire application on a memory-constrained VPS.
+
+Start the intended services. Verify separately:
+
+- `/health/live`, `/health/ready` and `/health/reports`; intake readiness does not
+  prove analytics queries work. Verify the actual image revision and footer
+  version rather than treating the health payload as release metadata.
+- HTTPS, correct JS/manifest content types, assets parsing, authentication and
+  session persistence. Do not cache auth responses or replace missing assets with
+  the SPA HTML response. Use the existing browser session when one is available.
+- Create/use an explicitly identified validation site, load its tracker from a
+  browser, then confirm the event appears in its report after queue processing.
+  HTTP 202 proves acceptance only. Do not inject fake conversions into a real
+  business site or label seeded events as organic traffic.
+- Private sites reject anonymous report/settings access; public sites permit
+  reports but not settings or mutations. Owners retain site administration.
+- For requested email testing, confirm actual delivery as well as provider
+  acceptance. Report absent DNS/provider credentials as a separate gap.
+- Restart the deployed services and check saved configuration and the validation
+  event remain. For R2, also complete the storage-specific checks below.
+
+Report the domain, revision/version, services, persistence locations, passed
+checks and concrete remaining gaps. Include a screenshot of the relevant live UI
+when browser tooling is available. Never include secrets or promise production
+capacity based only on a successful startup.

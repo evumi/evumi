@@ -17,10 +17,13 @@ export function snapshotId(input: unknown): string {
   return input;
 }
 export const dimensions = ['hostname', 'referrer', 'referrer_source', 'click_id_param', 'utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term', 'country_code', 'subdivision1_code', 'subdivision2_code', 'city_geoname_id', 'screen_size', 'operating_system', 'operating_system_version', 'browser', 'browser_version', 'acquisition_channel'];
+// CE installations can retain compatibility aliases and the former channel column.
+// Export them explicitly so the original values remain available in the audit rows.
+const compatibilityDimensions = ['city', 'country', 'device', 'os', 'os_version', 'region', 'screen', 'source', 'country_name', 'region_name', 'city_name', 'channel'];
 export const ceColumns: Record<string, readonly string[]> = {
-  events_v2: ['site_id', 'user_id', 'session_id', 'timestamp', 'name', 'pathname', 'meta.key', 'meta.value', 'scroll_depth', 'engagement_time', 'revenue_source_amount', 'revenue_source_currency', 'revenue_reporting_amount', 'revenue_reporting_currency', ...dimensions],
-  sessions_v2: ['site_id', 'user_id', 'session_id', 'start', 'timestamp', 'duration', 'is_bounce', 'entry_page', 'exit_page', 'exit_page_hostname', 'pageviews', 'events', 'sign', 'entry_meta.key', 'entry_meta.value', 'transferred_from', ...dimensions],
-  ...Object.fromEntries(Object.entries(schemas).map(([table, fields]) => [table, ['site_id', 'import_id', ...Object.keys(fields), ...(table === 'imported_pages' ? ['exits', 'time_on_page', 'active_visitors', 'scroll_depth', 'pageleave_visitors'] : [])]])),
+  events_v2: ['site_id', 'user_id', 'session_id', 'timestamp', 'name', 'pathname', 'meta.key', 'meta.value', 'scroll_depth', 'engagement_time', 'revenue_source_amount', 'revenue_source_currency', 'revenue_reporting_amount', 'revenue_reporting_currency', ...dimensions, ...compatibilityDimensions],
+  sessions_v2: ['site_id', 'user_id', 'session_id', 'start', 'timestamp', 'duration', 'is_bounce', 'entry_page', 'exit_page', 'entry_page_hostname', 'exit_page_hostname', 'pageviews', 'events', 'sign', 'entry_meta.key', 'entry_meta.value', 'transferred_from', ...dimensions, ...compatibilityDimensions],
+  ...Object.fromEntries(Object.entries(schemas).map(([table, fields]) => [table, ['site_id', 'import_id', ...Object.keys(fields), ...(table === 'imported_pages' ? ['exits', 'time_on_page', 'active_visitors', 'scroll_depth', 'pageleave_visitors'] : []), ...(table === 'imported_locations' ? ['country_name', 'region_name'] : [])]])),
 };
 export const ceTables = Object.keys(ceColumns);
 export type CeColumn = { name: string; type: string };
@@ -60,7 +63,7 @@ export function validateTable(t: CeTable) {
     else if (c.name.startsWith('revenue_') && c.name.endsWith('_amount')) valid = /^Nullable\(Decimal(?:64\(3\)|\(18, ?3\))\)$/.test(bare);
     else if (c.name === 'sign') valid = bare === 'Int8';
     else if (t.name === 'sessions_v2' && ['pageviews', 'events'].includes(c.name)) valid = bare === 'Int32';
-    else if (['duration', 'engagement_time', 'city_geoname_id'].includes(c.name)) valid = bare === 'UInt32';
+    else if (['duration', 'engagement_time', 'city_geoname_id'].includes(c.name) || (!imported && c.name === 'city')) valid = bare === 'UInt32';
     else if (!imported && ['is_bounce', 'scroll_depth'].includes(c.name)) valid = bare === 'UInt8';
     else if (imported && (kind === 'u32' || kind === 'u64' || ['exits', 'time_on_page', 'active_visitors', 'scroll_depth', 'pageleave_visitors'].includes(c.name))) valid = /^(?:Nullable\()?UInt(?:32|64)\)?$/.test(bare);
     else valid = /^(String|FixedString\(\d+\))$/.test(bare);
