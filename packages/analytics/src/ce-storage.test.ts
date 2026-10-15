@@ -14,11 +14,11 @@ afterEach(async () => { for (const s of stores.splice(0)) await s.close(); for (
 const spec: CeTargetSpec = { id: 'migration-a', teamId: 'team-a', siteId: 'site-a', source: 'plausible-ce', timezone: 'UTC', sourceSiteId: '1', start: Date.UTC(2024, 0, 1), end: Date.UTC(2024, 0, 3) };
 const query = { teamId: spec.teamId, siteId: spec.siteId, timezone: 'UTC', start: Date.UTC(2023, 11, 31), end: spec.end };
 const funnel: FunnelDefinition = { steps: [{ name: 'Pricing', kind: 'page', value: '/pricing', match: 'exact' }, { name: 'Purchase', kind: 'event', value: 'Purchase', match: 'exact' }], mode: 'strict', counting: 'sessions', windowMinutes: 0 };
-async function setup(change?: (fixture: ReturnType<typeof targetCeFixture>) => void) {
+async function setup(change?: (fixture: ReturnType<typeof targetCeFixture>) => void, memoryLimit = '256MB') {
   const root = await mkdtemp(join(tmpdir(), 'evumi-ce-target-')); dirs.push(root);
   const fixture = targetCeFixture(); change?.(fixture);
   const directory = join(root, 'package'), manifest = await exportCePackage({ source: fixture.source, directory, snapshotId: 'target-fixture-v1', siteIds: ['1'], version: ceVersion, frozenSnapshot: true });
-  const db = await AnalyticsStore.open(join(root, 'db'), { maxAttached: 1 }); stores.push(db);
+  const db = await AnalyticsStore.open(join(root, 'db'), { maxAttached: 1, memoryLimit }); stores.push(db);
   return { db, directory, root, manifest };
 }
 const receipt = (time: number): Receipt => ({ id: crypto.randomUUID(), sequence: '1', teamId: spec.teamId, siteId: spec.siteId, receivedAt: time, visitorId: 'live', previousVisitorId: 'previous', name: 'pageview', hostname: 'example.com', pathname: '/', props: {}, interactive: true, referrer: '', source: '', utmSource: '', utmMedium: '', utmCampaign: '', utmContent: '', utmTerm: '', browser: '', os: '', device: '', country: '', scrollDepth: null, engagementTime: 0, revenue: null, trackerVersion: 1 });
@@ -153,3 +153,25 @@ test('target keeps only mapped site configuration and members; another site gues
   expect(stored).toContain('owner@fixture.test'); expect(stored).toContain('selected@fixture.test');
   expect(stored).not.toContain('other-guest@fixture.test'); expect(stored).not.toContain('other-team@fixture.test'); expect(stored).not.toContain('Other team');
 });
+
+// A wide normalized event must be decoded once per row. Repeated JSON extraction
+// for every destination column previously exhausted the production memory budget.
+test('publishes wide CE events within a 64MB budget without losing properties or recounting on retry', async () => {
+  const { db, directory } = await setup(f => {
+    const first = f.rows.events_v2![0]!;
+    const count = 2400;
+    f.rows.events_v2!.splice(0, 2, ...Array.from({length: count}, (_, i) => ({
+      ...first, 'meta.key': ['payload'], 'meta.value': [`${i}:` + 'x'.repeat(2048)],
+    })));
+    f.rows.sessions_v2![0]!.events = String(count + 1);
+    f.rows.sessions_v2![0]!.pageviews = String(count);
+  }, '64MB');
+  await db.stageCeImport(spec, directory);
+  expect(await db.publishCeImport(spec.teamId, spec.siteId, spec.id)).toMatchObject({ duplicate: false });
+  expect(await db.publishCeImport(spec.teamId, spec.siteId, spec.id)).toMatchObject({ duplicate: true });
+  const report = await db.overview({...query, start: spec.start});
+  expect(report).toMatchObject({pageviews: 2401, visits: 2, events: 2403});
+  const catalog = await (db as any).catalog(spec.teamId);
+  const properties = await (db as any).rows(`SELECT count(DISTINCT props->>'payload') n FROM ${catalog}.events`);
+  expect(Number(properties[0].n)).toBe(2400);
+}, 30000);

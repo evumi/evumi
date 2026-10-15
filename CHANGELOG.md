@@ -6,6 +6,15 @@ release manifest. See [publishing](docs/publishing.md) for the tag workflow.
 
 ## [Unreleased]
 
+## [0.1.6] - 2026-10-16
+
+### Fixed
+
+- Decode normalized Plausible CE event rows once during atomic history publication,
+  avoiding repeated JSON allocations that exhausted small DuckDB memory limits.
+  A regression test verifies wide event properties, metric counts and idempotent
+  publication under a 64 MB database budget.
+
 ## [0.1.5] - 2026-10-15
 
 ### Added
