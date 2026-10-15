@@ -5,15 +5,41 @@ import type { OtpMessage, OtpSender } from "./email";
 
 function fixture(allowSignup = true, sender?: OtpSender) {
   const db = new ControlDatabase(":memory:"), sent: OtpMessage[] = [];
-  const origin = "http://localhost:8787";
-  const auth = createAuth(db, { appUrl: origin, authSecret: crypto.randomUUID() + crypto.randomUUID(), allowSignup,
+  const origin = "http://localhost:8787", authSecret = crypto.randomUUID() + crypto.randomUUID();
+  const auth = createAuth(db, { appUrl: origin, authSecret, allowSignup,
     sendOtp: sender || (async (message) => { sent.push(message); }) });
   const request = (path: string, body?: unknown, cookie = "") => auth.handler(new Request(origin + "/api/auth" + path, {
     method: body ? "POST" : "GET", headers: { origin, "content-type": "application/json", cookie }, ...(body ? { body: JSON.stringify(body) } : {}),
   }));
   const send = (email: string) => request("/email-otp/send-verification-otp", { email, type: "sign-in" });
-  return { db, sent, request, send, origin };
+  return { db, sent, request, send, origin, authSecret };
 }
+
+test("first mailbox proof keeps migrated ownership but revokes unverified credentials and sessions", async () => {
+  const f = fixture();
+  try {
+    const bootstrap = createAuth(f.db, { appUrl: f.origin, authSecret: f.authSecret, allowSignup: true, sendOtp: null });
+    const password = crypto.randomUUID();
+    const registered = await bootstrap.api.signUpEmail({ body: { email: "bootstrap@example.test", password, name: "Owner" } });
+    const userId = registered.user.id, team = f.db.teams(userId)[0]!;
+    const site = f.db.createSite(userId, team.id, "owned.example.test", "UTC");
+    f.db.sqlite.query("UPDATE user SET email=? WHERE id=?").run("owner@example.test", userId);
+    const previous = await f.request("/sign-in/email", { email: "owner@example.test", password });
+    expect(previous.status).toBe(200);
+    const oldCookie = previous.headers.getSetCookie().map(value => value.split(";")[0]).join("; ");
+    await f.send("owner@example.test");
+    const verified = await f.request("/sign-in/email-otp", { email: "owner@example.test", otp: f.sent.at(-1)!.otp });
+    expect(verified.status).toBe(200);
+    expect((await verified.json()).user).toMatchObject({ id: userId, emailVerified: true });
+    expect(f.db.teams(userId)).toHaveLength(1);
+    expect(f.db.teams(userId)[0]).toMatchObject({ id: team.id, role: "owner" });
+    expect(f.db.reportSite(userId, site.id).id).toBe(site.id);
+    expect(await (await f.request("/get-session", undefined, oldCookie)).json()).toBeNull();
+    expect((await f.request("/sign-in/email", { email: "owner@example.test", password })).status).toBe(401);
+    const cookie = verified.headers.getSetCookie().map(value => value.split(";")[0]).join("; ");
+    expect((await (await f.request("/get-session", undefined, cookie)).json()).user.id).toBe(userId);
+  } finally { f.db.close(); }
+});
 
 test("email OTP verifies new users before creating their organization, consumes codes and keeps existing identities", async () => {
   const f = fixture();
