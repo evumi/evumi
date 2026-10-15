@@ -28,6 +28,8 @@ release manifest. See [publishing](docs/publishing.md) for the tag workflow.
 
 ### Fixed
 
+- Register Better Auth and MCP HTTP methods explicitly so the production web
+  fallback cannot shadow session, organization or MCP GET requests.
 - Failed verification-email sends return an error instead of claiming success.
 - Preserve MCP OAuth authorization across password and email-code sign-in.
 - Recheck report visibility and member permissions on every server request;

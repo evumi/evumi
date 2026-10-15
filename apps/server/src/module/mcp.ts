@@ -22,7 +22,9 @@ export function mcpModule(services: ServerServices) {
     .get("/.well-known/oauth-authorization-server/api/auth", ({ request }) =>
       metadata(request),
     )
-    .all("/api/mcp", ({ request }) => mcp.handle(request), {
+    .get("/api/mcp", ({ request }) => mcp.handle(request))
+    .delete("/api/mcp", ({ request }) => mcp.handle(request), { parse: () => ({}) })
+    .post("/api/mcp", ({ request }) => mcp.handle(request), {
       parse: () => ({}),
     })
     .use(

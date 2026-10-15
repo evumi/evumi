@@ -6,6 +6,7 @@ import { ControlDatabase } from "@evumi/db";
 import type { IngestQueue, ImportQueue } from "@evumi/queue";
 import type { Receipt, BotReceipt } from "@evumi/shared";
 import { createApp } from "./server";
+import { webModule } from "./module/web";
 import { ImportService } from "./services/imports";
 import type { ServerConfig } from "./types";
 
@@ -54,7 +55,7 @@ async function fixture() {
     async close() {},
   } as unknown as ImportQueue;
   const imports = new ImportService(db, importQueue, directory);
-  const app = createApp({ config, db, queue, bots, imports });
+  const app = createApp({ config, db, queue, bots, imports }).use(await webModule());
   let cookie = "";
   const request = (path: string, init: RequestInit = {}) =>
     app.handle(new Request(config.appUrl + path, init));
@@ -80,6 +81,12 @@ async function fixture() {
     .join("; ");
   expect(cookie).toContain("mizu.session_token");
   const me = await (await call("/api/me")).json();
+  const sessionResponse = await call("/api/auth/get-session");
+  expect(sessionResponse.status).toBe(200);
+  expect((await sessionResponse.json()).user.id).toBe(me.user.id);
+  const organizations = await call("/api/auth/organization/list");
+  expect(organizations.status).toBe(200);
+  expect((await organizations.json())[0].id).toBe(me.teams[0].id);
   const team = me.teams[0];
   const created = await call(
     "/api/sites",
