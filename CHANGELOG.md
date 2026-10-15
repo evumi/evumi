@@ -6,6 +6,8 @@ release manifest. See [publishing](docs/publishing.md) for the tag workflow.
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-10-15
+
 ### Changed
 
 - Give each team its own durable ingestion queue, with bounded worker rotation,
