@@ -1,0 +1,70 @@
+# Dedicated disposable fixture. Never merge this with the demo/production Compose project.
+name: evumi-benchmark-1c1g
+x-service: &service
+  image: ${BENCH_IMAGE:-evumi:local}
+  init: true
+  restart: "no"
+  cpuset: "0"
+  stop_grace_period: 60s
+  environment: &environment
+    NODE_ENV: production
+    APP_URL: http://localhost:18090
+    BIND_HOST: 0.0.0.0
+    PORT: 8787
+    SQLITE_PATH: /data/control/control.sqlite
+    REDIS_URL: redis://redis:6379/0
+    ANALYTICS_URL: http://analytics:8788
+    ANALYTICS_PORT: 8788
+    ANALYTICS_DATA_DIR: /data/analytics
+    IMPORTS_DATA_DIR: /data/imports
+    DUCKDB_MEMORY_LIMIT: 128MB
+    DUCKDB_THREADS: 1
+    DUCKDB_MAX_ATTACHED: 4
+    INGEST_ACTIVE_WORKERS: 2
+    BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?Run bun run benchmark:setup}
+    INTERNAL_API_SECRET: ${INTERNAL_API_SECRET:?Run bun run benchmark:setup}
+    # ONLY in this loopback-bound synthetic fixture, to simulate cookieless visitors.
+    TRUST_PROXY: "true"
+    ALLOW_SIGNUP: "false"
+services:
+  app:
+    <<: *service
+    cpus: 0.20
+    mem_limit: 256m
+    memswap_limit: 256m
+    ports: ["127.0.0.1:18090:8787"]
+    volumes: ["control:/data/control", "imports:/data/imports"]
+    depends_on: [redis, analytics]
+  analytics:
+    <<: *service
+    command: [bun, --smol, run, apps/analytics/src/index.ts]
+    cpus: 0.70
+    mem_limit: 512m
+    memswap_limit: 512m
+    volumes: ["analytics:/data/analytics", "imports:/data/imports:ro"]
+  redis:
+    image: redis:7.4.6-alpine
+    restart: "no"
+    cpuset: "0"
+    cpus: 0.10
+    mem_limit: 128m
+    memswap_limit: 128m
+    command:
+      [
+        redis-server,
+        --appendonly,
+        "yes",
+        --appendfsync,
+        always,
+        --maxmemory,
+        64mb,
+        --maxmemory-policy,
+        noeviction,
+      ]
+    ports: ["127.0.0.1:18091:6379"]
+    volumes: ["redis:/data"]
+volumes:
+  control:
+  analytics:
+  imports:
+  redis:

@@ -1,3 +1,8 @@
+import { createBotTable, insertBots, botReport } from "./bots";
+import type { BotReceipt, QueueBatch } from "@evumi/shared";
+import { insertReceipts } from './ingest-batch';
+import { initializeStorage, type StorageOptions } from './storage';
+export { storageFromEnv, installObjectStorage } from './storage';
 import { StatsQueryEngine } from './stats-query';
 import { validStatsQuery, statsRange, statsV1Plan, formatStatsV1, type StatsV1Endpoint, type StatsQuery } from '@evumi/shared';
 import { HistoryReports } from './history-reports';
@@ -33,17 +38,12 @@ const quote = (value: string) => `'${value.replaceAll("'", "''")}'`;
 const teamAlias = (id: string) =>
 	`t_${createHash("sha256").update(id).digest("hex")}`;
 type Row = Record<string, any>;
-const attributionKeys = ['referrer','utmSource','utmMedium','utmCampaign','utmContent','utmTerm','browser','browserVersion','os','osVersion','device','country','region','regionCode','city','cityGeonameId','latitude','longitude'] as const;
-const attributionColumns = ['referrer','utm_source','utm_medium','utm_campaign','utm_content','utm_term','browser','browser_version','os','os_version','device','country','region','region_code','city','city_geoname_id','latitude','longitude'];
-function eventAttribution(event: Receipt) {
-  return Object.fromEntries(attributionKeys.map(key => [key, event[key] ?? null]));
-}
-
 /** One instance, one connection, bounded attached catalogs. All access passes the serial gate. */
 export class AnalyticsStore {
 	private tail: Promise<unknown> = Promise.resolve();
 	private pending = 0;
 	private attached = new Map<string, string>();
+  private initialized = new Set<string>();
 	private closed = false;
 	private importRunning = false;
 	private constructor(
@@ -51,6 +51,7 @@ export class AnalyticsStore {
 		private connection: DuckDBConnection,
 		private dir: string,
 		private maxAttached: number,
+		private storagePath: (alias: string) => string,
 	) {}
 	static async open(
 		dir: string,
@@ -58,6 +59,8 @@ export class AnalyticsStore {
 			memoryLimit?: string;
 			threads?: number;
 			maxAttached?: number;
+			storage?: StorageOptions;
+			extensionDirectory?: string;
 		} = {},
 	) {
 		dir = resolve(dir);
@@ -70,13 +73,15 @@ export class AnalyticsStore {
 			temp_directory: resolve(dir, "spill"),
 			max_temp_directory_size: "2GB",
 			enable_external_access: "true",
+			...(options.extensionDirectory ? { extension_directory: resolve(options.extensionDirectory) } : {}),
 		});
 		try {
 			const connection = await instance.connect();
 			const maxAttached = options.maxAttached ?? 4;
 			if (!Number.isInteger(maxAttached) || maxAttached < 1 || maxAttached > 32)
 				throw new Error("maxAttached must be 1–32");
-			return new AnalyticsStore(instance, connection, dir, maxAttached);
+			const storagePath = await initializeStorage(connection, dir, options.storage || { backend: 'local' });
+			return new AnalyticsStore(instance, connection, dir, maxAttached, storagePath);
 		} catch (error) {
 			instance.closeSync();
 			throw error;
@@ -111,9 +116,10 @@ export class AnalyticsStore {
 			this.attached.delete(oldest);
 		}
 		await this.connection.run(
-			`ATTACH ${quote(resolve(this.dir, `${alias}.duckdb`))} AS ${alias}`,
+			`ATTACH ${quote(this.storagePath(alias))} AS ${alias}`,
 		);
 		try {
+      if (this.initialized.has(alias)) { this.attached.set(alias, teamId); return alias; }
 			await this.connection.run(`
         CREATE TABLE IF NOT EXISTS ${alias}.schema_migrations (version INTEGER PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS ${alias}.ingest_batches (id VARCHAR PRIMARY KEY, committed_at BIGINT NOT NULL, event_count INTEGER NOT NULL);
@@ -127,14 +133,15 @@ export class AnalyticsStore {
           scroll_depth INTEGER, engagement_time BIGINT NOT NULL, revenue_amount DECIMAL(18,3), revenue_currency VARCHAR,
           order_quality VARCHAR NOT NULL DEFAULT 'received', source_id VARCHAR NOT NULL DEFAULT 'native', import_id VARCHAR
         );
-        CREATE INDEX IF NOT EXISTS events_site_time ON ${alias}.events(site_id, received_at);
+        DROP INDEX IF EXISTS ${alias}.events_site_time;
         CREATE TABLE IF NOT EXISTS ${alias}.sessions (
           id VARCHAR PRIMARY KEY, site_id VARCHAR NOT NULL, visitor_id VARCHAR NOT NULL, latest_visitor_id VARCHAR NOT NULL,
           started_at BIGINT NOT NULL, last_at BIGINT NOT NULL, last_behavior_at BIGINT NOT NULL,
           pageviews BIGINT NOT NULL, events BIGINT NOT NULL, is_bounce BOOLEAN NOT NULL,
           entry_page VARCHAR NOT NULL, exit_page VARCHAR NOT NULL, source VARCHAR NOT NULL
         );
-        CREATE INDEX IF NOT EXISTS sessions_lookup ON ${alias}.sessions(site_id, latest_visitor_id, last_at);
+        DROP INDEX IF EXISTS ${alias}.sessions_lookup;
+        CREATE INDEX IF NOT EXISTS sessions_visitor ON ${alias}.sessions(latest_visitor_id);
         ALTER TABLE ${alias}.events ADD COLUMN IF NOT EXISTS region VARCHAR DEFAULT '';
         ALTER TABLE ${alias}.events ADD COLUMN IF NOT EXISTS city VARCHAR DEFAULT '';
         ALTER TABLE ${alias}.events ADD COLUMN IF NOT EXISTS latitude DOUBLE;
@@ -144,8 +151,11 @@ export class AnalyticsStore {
       `);
 			await createImportTables(this.connection, alias);
 			await createCeTables(this.connection, alias);
+      await createBotTable(this.connection, alias);
       await this.connection.run(`ALTER TABLE ${alias}.sessions ADD COLUMN IF NOT EXISTS attribution JSON;
         INSERT INTO ${alias}.schema_migrations VALUES (6) ON CONFLICT DO NOTHING;`);
+      if (this.initialized.size >= 4096) this.initialized.delete(this.initialized.values().next().value!);
+      this.initialized.add(alias);
 			this.attached.set(alias, teamId);
 			return alias;
 		} catch (error) {
@@ -267,8 +277,7 @@ export class AnalyticsStore {
 						a.receivedAt - b.receivedAt ||
 						(BigInt(a.sequence) < BigInt(b.sequence) ? -1 : 1),
 				);
-				for (const event of events)
-					written += await this.insertEvent(db, event);
+				written = await insertReceipts(this.connection, db, events);
 				await this.connection.run(
 					`INSERT INTO ${db}.ingest_batches VALUES (?, ?, ?)`,
 					[batch.id, BigInt(Date.now()), written],
@@ -281,124 +290,17 @@ export class AnalyticsStore {
 			}
 		});
 	}
-	private async insertEvent(db: string, e: Receipt): Promise<number> {
-		if (
-			(await this.rows(`SELECT id FROM ${db}.events WHERE id=?`, [e.id])).length
-		)
-			return 0;
-		const sessions = await this.rows(
-			`SELECT * FROM ${db}.sessions WHERE site_id=? AND latest_visitor_id IN (?, ?) AND last_at >= ? AND started_at <= ? ORDER BY last_at DESC LIMIT 1`,
-			[
-				e.siteId,
-				e.visitorId,
-				e.previousVisitorId,
-				BigInt(e.receivedAt - 1800000),
-				BigInt(e.receivedAt),
-			],
-		);
-		const session = sessions[0];
-		// Engagement alone never creates a visitor/session and never changes bounce or visit duration.
-		if (e.name === "engagement" && !session) return 0;
-		let attribution = eventAttribution(e);
-    if (session) {
-      if (session.attribution) attribution = typeof session.attribution === 'string' ? JSON.parse(session.attribution) : session.attribution;
-      else {
-        // Existing native/CE sessions are upgraded lazily from their first stored event.
-        const [first] = await this.rows(`SELECT ${attributionColumns.join(',')} FROM ${db}.events WHERE site_id=? AND session_id=? ORDER BY received_at,sequence,id LIMIT 1`, [e.siteId,session.id]);
-        if (first) attribution = Object.fromEntries(attributionKeys.map((key,i)=>[key,first[attributionColumns[i]!] ?? null]));
-        await this.connection.run(`UPDATE ${db}.sessions SET attribution=? WHERE id=?`, [JSON.stringify(attribution),session.id]);
-      }
-    }
-    const attributed = {...e, ...attribution} as Receipt;
-    const id = session?.id || crypto.randomUUID();
-		const pageview = e.name === "pageview";
-		if (session) {
-			if (e.name === "engagement") {
-				await this.connection.run(
-					`UPDATE ${db}.sessions SET last_at=greatest(last_at,?) WHERE id=?`,
-					[BigInt(e.receivedAt), id],
-				);
-			} else {
-				await this.connection.run(
-					`UPDATE ${db}.sessions SET latest_visitor_id=?,last_at=greatest(last_at,?),last_behavior_at=greatest(last_behavior_at,?),pageviews=pageviews+?,events=events+1,is_bounce=is_bounce AND NOT (pageviews+? >= 2 OR ?),entry_page=CASE WHEN entry_page='' AND ? THEN ? ELSE entry_page END,exit_page=CASE WHEN ? THEN ? ELSE exit_page END WHERE id=?`,
-					[
-						e.visitorId,
-						BigInt(e.receivedAt),
-						BigInt(e.receivedAt),
-						pageview ? 1 : 0,
-						pageview ? 1 : 0,
-						e.interactive && !pageview,
-						pageview,
-						e.pathname,
-						pageview,
-						e.pathname,
-						id,
-					],
-				);
-			}
-		} else {
-			await this.connection.run(
-				`INSERT INTO ${db}.sessions(id,site_id,visitor_id,latest_visitor_id,started_at,last_at,last_behavior_at,pageviews,events,is_bounce,entry_page,exit_page,source,attribution) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-				[
-					id,
-					e.siteId,
-					e.visitorId,
-					e.visitorId,
-					BigInt(e.receivedAt),
-					BigInt(e.receivedAt),
-					BigInt(e.receivedAt),
-					pageview ? 1 : 0,
-					1,
-					pageview || !e.interactive,
-					pageview ? e.pathname : "",
-					pageview ? e.pathname : "",
-					e.source,
-          JSON.stringify(attribution),
-				],
-			);
-		}
-		const values: DuckDBValue[] = [
-			e.id,
-			e.siteId,
-			BigInt(e.receivedAt),
-			BigInt(e.sequence),
-			e.visitorId,
-			id,
-			e.name,
-			e.hostname,
-			e.pathname,
-			JSON.stringify(e.props),
-			e.interactive,
-			attributed.referrer,
-			session?.source ?? e.source,
-			attributed.utmSource,
-			attributed.utmMedium,
-			attributed.utmCampaign,
-			attributed.utmContent,
-			attributed.utmTerm,
-			attributed.browser,
-			attributed.os,
-			attributed.device,
-			attributed.country,
-			e.scrollDepth,
-			BigInt(e.engagementTime),
-			e.revenue?.amount ?? null,
-			e.revenue?.currency ?? null,
-			attributed.region || "",
-			attributed.city || "",
-      attributed.latitude ?? null,
-      attributed.longitude ?? null,
-      attributed.regionCode || '',
-      attributed.cityGeonameId ?? null,
-      attributed.browserVersion || '',
-      attributed.osVersion || '',
-		];
-		await this.connection.run(
-			`INSERT INTO ${db}.events (id,site_id,received_at,sequence,visitor_id,session_id,name,hostname,pathname,props,interactive,referrer,source,utm_source,utm_medium,utm_campaign,utm_content,utm_term,browser,os,device,country,scroll_depth,engagement_time,revenue_amount,revenue_currency,region,city,latitude,longitude,region_code,city_geoname_id,browser_version,os_version) VALUES (${values.map(() => "?").join(",")})`,
-			values,
-		);
-		return 1;
-	}
+  async ingestBots(batch: QueueBatch<BotReceipt>) {
+    if (this.pending) throw new HttpError(503, 'Interactive analytics has priority');
+    return this.serial(async () => insertBots(this.connection, await this.catalog(batch.teamId), batch));
+  }
+  async bots(q: ReportRequest, search = '', offset = 0) {
+    return this.serial(async () => {
+      const db = await this.catalog(q.teamId), timer = setTimeout(() => this.connection.interrupt(), 15000);
+      try { return await botReport(this.connection, db, q, search, offset); }
+      finally { clearTimeout(timer); }
+    });
+  }
   async statsQuery(scope: {teamId:string;siteId:string;timezone:string},input:unknown,definitions:GoalDefinition[]=[],now=Date.now()) {
     const query=validStatsQuery(input),range=statsRange(query.date_range,scope.timezone,now),goals=validGoalDefinitions(definitions);
     return this.serial(async()=>{

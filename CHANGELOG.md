@@ -4,6 +4,39 @@ Versioned entries below are used verbatim in GitHub Releases. The application an
 tracker share a release version; Docker and npm artifacts are recorded in each
 release manifest. See [publishing](docs/publishing.md) for the tag workflow.
 
+## [Unreleased]
+
+### Changed
+
+- Give each team its own durable ingestion queue, with bounded worker rotation,
+  independent failure recovery and stable optional site-based queue partitions.
+- Replace per-event SQL calls with batch receipt lookup, session merging and
+  transactional bulk inserts. Retain first-touch attribution and retry idempotency.
+- Coalesce ingestion for up to 100ms and reuse overview totals within one report.
+- Use a single-column visitor index and bounded batch lookups instead of scanning
+  session history. Upgrade existing databases without resetting stored events.
+
+### Added
+
+- Separate low-priority per-team bot queues and diagnostic tables, excluded from
+  human metrics. Add site-scoped Bot traffic reports with search and pagination;
+  bounded best-effort capture and a 30-day reporting window. Manual shields and
+  referrer spam remain discarded before either queue.
+- Isolated 1 CPU / 896 MiB benchmark with multiple teams, distinct visitors,
+  per-site persistence reconciliation, burst tests and concurrent reports.
+- Experimental S3/R2 object-storage adapter with signed extensions, separately
+  bounded caches, startup write checks and protection against accidental storage
+  switching. Real R2 recovery and resource acceptance remain pending.
+
+### Fixed
+
+- Database outages no longer remove the collector from readiness or block App startup. Temporary storage errors retry with backoff; paused consumers keep accepting durable queued events within capacity.
+- Bound concurrent intake independently of DuckDB throughput, returning Retry-After on overload.
+- Set the Docker DuckDB buffer budget to 128MB to leave room for native allocations and the runtime.
+- A failed team no longer blocks every other team's ingestion.
+- Multi-domain fan-out checks every destination's capacity before atomic enqueue.
+- Missing queue job data pauses the affected queue instead of skipping its head.
+
 ## [0.1.0] - 2026-10-15
 
 First private Evumi development release. This version is not yet validated as a

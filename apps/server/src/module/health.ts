@@ -9,11 +9,14 @@ export function healthModule(services: ServerServices) {
     .get("/ready", async ({ set }) => {
       try {
         await queue.health();
-        await analytics("/health");
         return { status: "ready" };
       } catch {
         set.status = 503;
         return { status: "not-ready" };
       }
+    })
+    .get('/reports', async ({ set }) => {
+      try { await analytics('/health'); return { status: 'ready' }; }
+      catch { set.status = 503; return { status: 'unavailable' }; }
     });
 }

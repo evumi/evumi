@@ -1,3 +1,4 @@
+import { BotPage } from "../features/details/bot-page";
 import { HistoryNote, mergeHistory } from "../features/reports/history-note";
 import { DetailPage, detailTitles } from "../features/details/detail-page";
 import { RealtimePage } from "../features/details/realtime-page";
@@ -114,6 +115,7 @@ export const Route = createFileRoute("/$domain")({
       | "events"
       | "sessions"
       | "realtime"
+      | "bots"
       | "seo";
     days: number;
     filters?: string;
@@ -131,6 +133,7 @@ export const Route = createFileRoute("/$domain")({
       "sessions",
       "realtime",
       "seo",
+      "bots",
     ].includes(String(s.view))
       ? (s.view as
           | "settings"
@@ -138,7 +141,8 @@ export const Route = createFileRoute("/$domain")({
           | "events"
           | "sessions"
           | "realtime"
-          | "seo")
+          | "bots"
+      | "seo")
       : "overview",
     importSource:
       s.importSource === "ce" || s.importSource === "ga4"
@@ -297,7 +301,7 @@ function SitePage({ me }: { me: Me }) {
               ) : null}
             </div>
             <div className="flex shrink-0 items-center justify-end gap-1">
-              {search.view !== "seo" && (
+              {!["seo", "bots"].includes(search.view) && (
                 <FilterButton
                   includeImported={search.includeImported !== false}
                   filters={filters}
@@ -350,14 +354,14 @@ function SitePage({ me }: { me: Me }) {
                   >
                     统计概览
                   </DropdownMenuItem>
-                  {Object.entries(detailTitles).map(([view, title]) => (
+                  {Object.entries({...detailTitles,bots:"机器人流量"}).map(([view, title]) => (
                     <DropdownMenuItem
                       key={view}
                       onSelect={() =>
                         void navigate({
                           search: {
                             ...search,
-                            view: view as keyof typeof detailTitles,
+                            view: view as keyof typeof detailTitles | "bots",
                           },
                         })
                       }
@@ -402,7 +406,7 @@ function SitePage({ me }: { me: Me }) {
               </DropdownMenu>
             </div>
           </div>
-          {search.view !== "seo" && (
+          {!["seo", "bots"].includes(search.view) && (
             <FilterChips
               includeImported={search.includeImported !== false}
               filters={filters}
@@ -418,7 +422,7 @@ function SitePage({ me }: { me: Me }) {
               }}
             />
           )}
-          {search.view === "seo" ? (
+          {search.view === "bots" ? (<BotPage key={site.id+JSON.stringify([search.period,search.from,search.to])} site={site} selection={search}/>) : search.view === "seo" ? (
             <SeoPage
               site={site}
               selection={search}

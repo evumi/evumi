@@ -68,11 +68,11 @@ docker compose exec -e BOOTSTRAP_EMAIL=owner@example.com -e BOOTSTRAP_PASSWORD='
 
 原版 Plausible tracker 保存在 `packages/tracker-assets/vendor`，固定 v3.2.1、校验 SHA-256，并保留 MIT 许可证。没有重写 tracker。支持按功能名组合的原版脚本变体（如 `script.outbound-links.tagged-events.js`），并提供 `plausible.*.js` 路径别名；新式按站点生成脚本的 URL 适配尚在计划中。
 
-采集接口 `/api/event` 接受 JSON 与 `text/plain`；只有 BullMQ 接受后返回 202。重试通过持久化 receipt / batch 标识去重，真实重复点击保留。Redis 建议 AOF + noeviction；AOF everysec 不保证主机突然断电时零丢失。
+采集接口 `/api/event` 接受 JSON 与 `text/plain`；正常事件只有 BullMQ 接受后才返回不带 dropped 标记的 202；机器人返回的 202 带 dropped 标记，另以尽力而为方式记录。重试通过持久化 receipt / batch 标识去重，真实重复点击保留。Redis 建议 AOF + noeviction；AOF everysec 不保证主机突然断电时零丢失。
 
-队列使用持久 FIFO 账本约束延迟重试与 stalled 恢复，重试耗尽会暂停接收，避免后续事件越过失败批次。升级旧开发版前须先排空旧队列；状态查询和修复后恢复命令见 [采集顺序与故障恢复](docs/ingest-recovery.md)。
+队列使用持久 FIFO 账本约束延迟重试与 stalled 恢复，临时存储故障会退避重试；不可恢复错误只暂停对应分区的消费，新事件仍可入队缓冲，避免后续事件越过失败批次。达到容量或顺序账本损坏才拒绝接收。升级旧开发版前须先排空旧队列；状态查询和修复后恢复命令见 [采集顺序与故障恢复](docs/ingest-recovery.md)。
 
-站点设置 → 安装脚本提供 HTML、JavaScript、React、Next.js App/Pages、TanStack Router/Start、Vue、Electron 和 HTTP 接入向导。框架共用 `@evumi/tracker`，支持 `:id` 路径归并；Electron 使用 `/electron` 入口，在隔离的 renderer 中处理 file / Hash / 自定义协议。当前通过本实例 `/sdk/evumi-tracker-0.1.0.tgz` 分发，尚未发布 npm。见 [SDK 文档](packages/tracker/README.md)。
+站点设置 → 安装脚本提供 HTML、JavaScript、React、Next.js App/Pages、TanStack Router/Start、Vue、Electron 和 HTTP 接入向导。框架共用 `@evumi/tracker`，支持 `:id` 路径归并；Electron 使用 `/electron` 入口，在隔离的 renderer 中处理 file / Hash / 自定义协议。当前通过本实例 `/sdk/evumi-tracker-0.1.0.tgz` 分发，同时已发布到私有 GitHub Packages，未发布到 npmjs.org。见 [SDK 文档](packages/tracker/README.md)。
 
 ## Stats / Sites API
 
@@ -85,6 +85,21 @@ docker compose exec -e BOOTSTRAP_EMAIL=owner@example.com -e BOOTSTRAP_PASSWORD='
 站点设置 → 历史导入支持 Plausible 标准 ZIP/CSV/CSV.gz 的上传、分块校验、发布预览、独立历史报表和撤销。管理员操作；发布前阻止重复包、日期重叠和原生数据冲突。Compose 新增 `evumi-imports` 共享暂存卷，非 Docker 通过 `IMPORTS_DATA_DIR` 指定两个服务可访问的目录。
 
 历史汇总已并入概览、趋势、兼容维度的排行与目标。Google OAuth 选择 GA4 资源、按日分页下载、恢复/重试、质量预览和发布流程也已实现；真实 Google 授权和资源对账仍未验收。原始 CE 迁移尚未完成。见 [Plausible 历史导入](docs/plausible-imports.md) 与 [GA4 导入及恢复说明](docs/ga4-imports.md)。
+
+## 已验证的容量
+
+当前未发布代码在 OrbStack 的 Linux arm64 环境压测：三个容器固定到同一 CPU，配额合计 **1 CPU / 896MiB**，禁止 swap。这不是实机 1GiB VPS；宿主系统、Docker、TLS 和负载生成器不在容器预算内，未加载 GeoIP 数据库。
+
+| 场景 | 时长 | 接受 / 实际落库 | 接收 P95 | 停止发送后排空 |
+| --- | --- | --- | --- | --- |
+| 每秒 100 条事件 | 5 分钟 | 30,000 / 30,000 | 143ms | 1.42 秒 |
+| 每秒 25 条事件 + 连续查询 | 3 分钟 | 4,500 / 4,500 | 115ms | 0.61 秒 |
+
+使用 **3 个团队、6 个站点和不同模拟访客**，起始已有 275,715 条事件；逐站核对全部一致，无事件拒绝、OOM 或容器重启。混合负载完成 1,393 次查询（7.74 次/秒），查询 P95 为 204ms，三个容器的总内存采样峰值为 587MiB。以上是通过验证的负载，**尚未确定绝对最大容量，也不代表能持续处理每秒 1 万事件**。更大历史数据、更多属性值、导入及硬件差异都会影响结果；这些结果不适用于已发布的 v0.1.0 镜像。
+
+独立停机测试在 analytics 关闭期间向 Redis 缓冲 **10,000 / 10,000 条事件**，数据库仍停机时重启接收端，再恢复 analytics，**4.49 秒全部补写**且逐站数量一致。发送耗时 146.82 秒，最多 256 个并发请求，接收 P95 为 5.42 秒。该结果证明有界队列的故障缓冲与恢复，不代表能瞬间接收一万或一百万个请求；Redis 内存仍有容量上限。
+
+完整方法、限制、证据和复现命令见 [压测文档](benchmarks/README.md)。
 
 ## 验证
 
@@ -101,6 +116,10 @@ CE 原始事件、有效会话和配置的源端导出可使用 `bun run ce:migr
 
 ## 采集识别与 MCP
 
-默认兼容 Plausible 的无 Cookie 访客识别，可选开启第一方浏览器匿名 ID。已接入已知机器人/垃圾来源过滤、IP/CIDR/国家屏蔽、会话首次归因及事务幂等。实现边界与测试见 [采集与落库审查](docs/collection-and-identity.md)。
+默认兼容 Plausible 的无 Cookie 访客识别，可选开启第一方浏览器匿名 ID。已接入已知机器人识别、垃圾来源/IP/CIDR/国家屏蔽、会话首次归因及事务幂等。机器人使用独立低优先级团队队列和数据表，在「更多 → 机器人流量」查询、搜索和分页；不计入正常指标，容量不足时允许省略。手动屏蔽和垃圾来源仍直接丢弃。实现边界与测试见 [采集与落库审查](docs/collection-and-identity.md)。
 
 MCP 使用 Better Auth 浏览器 OAuth，授权时选择站点，可在设置撤销。见 [MCP 接入](docs/mcp.md)。
+
+## 团队队列与对象存储
+
+每团队独立持久队列和 DuckDB 数据库，固定数量 worker 轮转消费。按批次去重、计算会话变化、批量 SQL 事务提交；COMMIT 后确认队列。默认本地卷，可选实验性 S3/R2 扩展，缓存独立受限。当前按团队建库；按站点建库尚未作为配置开放。实现、配置与验收边界见 [DuckDB 存储](docs/duckdb-storage.md)。

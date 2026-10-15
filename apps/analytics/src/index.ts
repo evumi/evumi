@@ -1,15 +1,19 @@
 import { Elysia } from 'elysia';
 import { timingSafeEqual } from 'node:crypto';
-import { AnalyticsStore } from '@evumi/analytics';
-import { ingestWorker, importWorker } from '@evumi/queue';
+import { AnalyticsStore, storageFromEnv } from '@evumi/analytics';
+import { ingestWorker, importWorker, botWorker, IngestQueue } from '@evumi/queue';
 import { loadImportSource } from '@evumi/imports';
 import { loadCeImportSource } from '@evumi/imports/ce';
 import { config, HttpError, validateReport, object, string, validDimension, type GoalDefinition, type StatsV1Endpoint } from '@evumi/shared';
 const cfg = config();
 const store = await AnalyticsStore.open(cfg.dataDir, {
+  storage: storageFromEnv(),
+  extensionDirectory: process.env.DUCKDB_EXTENSION_DIRECTORY,
   memoryLimit: process.env.DUCKDB_MEMORY_LIMIT || '256MB', threads: Number(process.env.DUCKDB_THREADS || 1), maxAttached: Number(process.env.DUCKDB_MAX_ATTACHED || 4),
 });
 const consumer = ingestWorker(cfg.redisUrl, batch => store.ingest(batch));
+const humanQueue = new IngestQueue(cfg.redisUrl);
+const bots = botWorker(cfg.redisUrl, batch => store.ingestBots(batch), async () => (await humanQueue.status()).pending > 0);
 const importer=importWorker(cfg.redisUrl,async job=>{if(job.kind==='ce'){const source=await loadCeImportSource(cfg.importsDir,job);return store.stageCeImport(source.spec,source.directory);}const source=await loadImportSource(cfg.importsDir,job);return store.stageImport(source.spec,source.sources);});
 function importScope(body:unknown){const v=object(body);return {teamId:string(v.teamId,'team',200),siteId:string(v.siteId,'site',200),id:typeof v.id==='string'?v.id:''};}
 const app = new Elysia({ aot: false })
@@ -24,6 +28,7 @@ const app = new Elysia({ aot: false })
   .get('/health', () => store.health())
   .post('/stats/query',({body})=>{const v=object(body);return store.statsQuery({teamId:string(v.teamId,'teamId'),siteId:string(v.siteId,'siteId'),timezone:string(v.timezone,'timezone')},v.query,v.goals as GoalDefinition[]);})
   .post('/stats/v1',({body})=>{const v=object(body);return store.statsV1({teamId:string(v.teamId,'teamId'),siteId:string(v.siteId,'siteId'),timezone:string(v.timezone,'timezone')},v.endpoint as StatsV1Endpoint,v.params,v.goals as GoalDefinition[]);})
+  .post('/bots', ({body}) => {const v=object(body);return store.bots(validateReport(body),v.search as string || '',Number(v.offset||0));})
   .post('/overview', ({ body }) => store.overview(validateReport(body)))
   .post('/breakdown', ({ body }) => { const input=object(body); return store.breakdown(validateReport(body),validDimension(input.dimension), Number(input.limit || 9),input.search as string||'', Number(input.offset||0)); })
   .post('/goals', ({body})=>store.goals(validateReport(body),object(body).goals as GoalDefinition[]))
@@ -47,5 +52,5 @@ const app = new Elysia({ aot: false })
   .listen({ port: cfg.analyticsPort, hostname: process.env.BIND_HOST || '127.0.0.1' });
 console.log(`Evumi analytics listening on ${cfg.analyticsPort}`);
 let stopping = false;
-async function stop() { if (stopping) return; stopping = true; await app.stop(); await importer.close();await consumer.close(); await store.close(); }
+async function stop() { if (stopping) return; stopping = true; await app.stop(); await importer.close();await bots.close();await humanQueue.close();await consumer.close(); await store.close(); }
 process.on('SIGTERM', () => { void stop(); }); process.on('SIGINT', () => { void stop(); });

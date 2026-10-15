@@ -61,7 +61,10 @@ export type Receipt = Omit<EventInput, "domains" | "browserId" | "referralSource
 	longitude?: number;
 	source: string;
 };
-export type IngestBatch = { id: string; teamId: string; events: Receipt[] };
+export type QueueEvent = { teamId: string; siteId: string };
+export type QueueBatch<T extends QueueEvent = Receipt> = { id: string; teamId: string; events: T[] };
+export type IngestBatch = QueueBatch<Receipt>;
+export * from "./bots";
 export type ReportRequest = {
 	includeImported?: boolean;
 	teamId: string;

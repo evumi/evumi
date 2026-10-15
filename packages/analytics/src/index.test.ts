@@ -55,6 +55,25 @@ const event = (overrides: Partial<Receipt> = {}): Receipt => ({
 	revenue: null,
 	...overrides,
 });
+test('bulk ingestion keeps distinct visitors separate and rolls back every session update on an invalid row', async () => {
+  const { db } = await store();
+  const events = Array.from({length:128}, (_, i) => event({
+    visitorId:`visitor-${i % 64}`, previousVisitorId:`previous-${i % 64}`,
+    sequence:String(i+1), receivedAt:t+i*1000, pathname:i<64?'/entry':'/exit',
+  }));
+  const batch = {id:'bulk-128',teamId:q.teamId,events};
+  const invalid = {...events[127]!, hostname:null as unknown as string};
+  await expect(db.ingest({...batch,events:[...events.slice(0,127),invalid]})).rejects.toThrow();
+  expect(await db.overview(q)).toMatchObject({events:0,visits:0,visitors:0});
+  expect(await db.ingest(batch)).toMatchObject({written:128,duplicate:false});
+  expect(await db.overview(q)).toMatchObject({events:128,visits:64,visitors:64,pageviews:128,bounceRate:0});
+  expect((await db.breakdown(q,'entry_page')).rows[0]?.name).toBe('/entry');
+  expect((await db.breakdown(q,'exit_page')).rows[0]?.name).toBe('/exit');
+  expect(await db.ingest({...batch,id:'redelivery'})).toMatchObject({written:0});
+  const repeated=event({visitorId:'visitor-0',receivedAt:t+150000,sequence:'129'});
+  expect(await db.ingest({id:'repeated-id-in-batch',teamId:q.teamId,events:[repeated,repeated]})).toMatchObject({written:1});
+  expect(await db.overview(q)).toMatchObject({events:129,visits:64,visitors:64});
+});
 test("native DuckDB persists receipts and retries without dropping legitimate repeat pageviews", async () => {
 	const { db, dir } = await store();
 	const a = event();

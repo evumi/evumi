@@ -11,3 +11,5 @@ coverage/
 packages/tracker-assets/public/
 
 .release/
+
+.benchmark/

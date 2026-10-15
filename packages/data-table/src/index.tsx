@@ -5,6 +5,7 @@ import {
   useReactTable,
   type ColumnDef,
   type SortingState,
+  type RowData,
 } from "@tanstack/react-table";
 import { useState } from "react";
 import { Button } from "@evumi/ui/components/button";
@@ -17,6 +18,12 @@ import {
   TableRow,
   TableCaption,
 } from "@evumi/ui/components/table";
+declare module "@tanstack/react-table" {
+  interface ColumnMeta<TData extends RowData, TValue> {
+    align?: "left" | "right";
+    width?: number;
+  }
+}
 export function DataTable<T>({
   data,
   columns,
@@ -62,11 +69,13 @@ export function DataTable<T>({
               {group.headers.map((header, i) => (
                 <TableHead
                   key={header.id}
-                  className={`${i > 0 ? "text-right" : ""} ${ranking ? "h-8 px-2 first:pl-0 last:pr-0" : "px-3"} font-medium`}
+                  className={`${(header.column.columnDef.meta?.align ?? (i > 0 ? "right" : "left")) === "right" ? "text-right" : "text-left"} ${ranking ? "h-8 px-2 first:pl-0 last:pr-0" : "px-3"} font-medium`}
                   style={
-                    i > 0
-                      ? { width: header.column.columnDef.size || 96 }
-                      : undefined
+                    header.column.columnDef.meta?.width
+                      ? { width: header.column.columnDef.meta.width }
+                      : i > 0
+                        ? { width: header.column.columnDef.size || 96 }
+                        : undefined
                   }
                   aria-sort={
                     header.column.getIsSorted() === "asc"
@@ -80,7 +89,7 @@ export function DataTable<T>({
                     <Button
                       variant="ghost"
                       size="sm"
-                      className={`h-8 min-h-8 px-0 text-muted-foreground hover:bg-transparent ${i > 0 ? "ml-auto" : ""}`}
+                      className={`h-8 min-h-8 px-0 text-muted-foreground hover:bg-transparent ${(header.column.columnDef.meta?.align ?? (i > 0 ? "right" : "left")) === "right" ? "ml-auto" : ""}`}
                       onClick={header.column.getToggleSortingHandler()}
                     >
                       {flexRender(
@@ -93,7 +102,12 @@ export function DataTable<T>({
                         </span>
                       ) : null}
                     </Button>
-                  ) : flexRender(header.column.columnDef.header, header.getContext())}
+                  ) : (
+                    flexRender(
+                      header.column.columnDef.header,
+                      header.getContext(),
+                    )
+                  )}
                 </TableHead>
               ))}
             </TableRow>
@@ -108,7 +122,7 @@ export function DataTable<T>({
               {row.getVisibleCells().map((cell, i) => (
                 <TableCell
                   key={cell.id}
-                  className={`${ranking ? "px-2 py-0.5 first:pl-0 last:pr-0" : "py-3"} ${i > 0 ? "text-right tabular-nums" : "whitespace-normal break-words"}`}
+                  className={`${ranking ? "px-2 py-0.5 first:pl-0 last:pr-0" : "py-3"} ${(cell.column.columnDef.meta?.align ?? (i > 0 ? "right" : "left")) === "right" ? "text-right tabular-nums" : "text-left whitespace-normal break-words"}`}
                 >
                   {flexRender(cell.column.columnDef.cell, cell.getContext())}
                 </TableCell>
@@ -131,4 +145,11 @@ export function DataTable<T>({
   );
 }
 
-export {useReactTable,getCoreRowModel,flexRender,type ColumnDef,type SortingState,type VisibilityState} from '@tanstack/react-table';
+export {
+  useReactTable,
+  getCoreRowModel,
+  flexRender,
+  type ColumnDef,
+  type SortingState,
+  type VisibilityState,
+} from "@tanstack/react-table";

@@ -18,6 +18,8 @@ export function errorHandler() {
               : 500;
       if (error instanceof ApiRateLimitError)
         set.headers["retry-after"] = String(error.retryAfter);
+      if (isEventPath(new URL(request.url).pathname) && set.status === 503)
+        set.headers['retry-after'] = '1';
       return {
         error:
           error instanceof HttpError

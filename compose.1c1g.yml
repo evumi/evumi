@@ -1,0 +1,36 @@
+# Apply after compose.yml: docker compose -f compose.yml -f compose.1c1g.yml --profile local-redis up -d
+# App + analytics + Redis = 1 CPU and 896 MiB. Reserve 128 MiB for the host; verify actual host overhead.
+services:
+  app:
+    cpus: 0.20
+    cpuset: "0"
+    mem_limit: 256m
+    memswap_limit: 256m
+  analytics:
+    command: [bun, --smol, run, apps/analytics/src/index.ts]
+    cpus: 0.70
+    cpuset: "0"
+    mem_limit: 512m
+    memswap_limit: 512m
+    environment:
+      DUCKDB_MEMORY_LIMIT: 128MB
+      DUCKDB_THREADS: 1
+      DUCKDB_MAX_ATTACHED: 4
+      INGEST_ACTIVE_WORKERS: 2
+  redis:
+    cpus: 0.10
+    cpuset: "0"
+    mem_limit: 128m
+    memswap_limit: 128m
+    command:
+      [
+        redis-server,
+        --appendonly,
+        "yes",
+        --appendfsync,
+        always,
+        --maxmemory,
+        64mb,
+        --maxmemory-policy,
+        noeviction,
+      ]

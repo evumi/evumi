@@ -1,0 +1,592 @@
+{
+  "schemaVersion": 1,
+  "note": "Validated local-volume runs on Linux arm64 in OrbStack. Not physical 1 GiB VPS, S3/R2 or published v0.1.0. Bot saturation is verified separately by queue tests, not measured in this workload. Image identity is immutable; base commit plus worktree changes were built before committing this evidence.",
+  "runs": [
+    {
+      "sourceResult": "results-1792052343773.json",
+      "createdAt": "2026-10-15T08:19:03.701Z",
+      "image": "sha256:249cb624280afb2ec87cf0ad88d86dde3801de5a7ade7fadcd3810343bd1c026",
+      "baseCommit": "58cf20e7907ec8655a5320f2ab87b804a133c22a",
+      "uncommittedSourceAtBuild": true,
+      "docker": {
+        "Architecture": "aarch64",
+        "OSType": "linux",
+        "OperatingSystem": "OrbStack",
+        "NCPU": 16,
+        "MemTotal": 16818663424,
+        "Driver": "overlayfs",
+        "ServerVersion": "29.4.0",
+        "KernelVersion": "7.0.14-orbstack-00380-ga7e0a2dc9535"
+      },
+      "resourceLimits": [
+        {
+          "command": [
+            "bun",
+            "run",
+            "apps/server/src/index.ts"
+          ],
+          "name": "/evumi-benchmark-1c1g-app-1",
+          "cpu": 0.2,
+          "memoryBytes": 268435456,
+          "swapBytes": 268435456,
+          "cpuSet": "0",
+          "analyticsConfiguration": {
+            "INGEST_ACTIVE_WORKERS": "2",
+            "DUCKDB_THREADS": "1",
+            "DUCKDB_MAX_ATTACHED": "4",
+            "DUCKDB_MEMORY_LIMIT": "128MB"
+          }
+        },
+        {
+          "command": [
+            "bun",
+            "--smol",
+            "run",
+            "apps/analytics/src/index.ts"
+          ],
+          "name": "/evumi-benchmark-1c1g-analytics-1",
+          "cpu": 0.7,
+          "memoryBytes": 536870912,
+          "swapBytes": 536870912,
+          "cpuSet": "0",
+          "analyticsConfiguration": {
+            "DUCKDB_MAX_ATTACHED": "4",
+            "INGEST_ACTIVE_WORKERS": "2",
+            "DUCKDB_THREADS": "1",
+            "DUCKDB_MEMORY_LIMIT": "128MB"
+          }
+        },
+        {
+          "command": [
+            "redis-server",
+            "--appendonly",
+            "yes",
+            "--appendfsync",
+            "always",
+            "--maxmemory",
+            "64mb",
+            "--maxmemory-policy",
+            "noeviction"
+          ],
+          "name": "/evumi-benchmark-1c1g-redis-1",
+          "cpu": 0.1,
+          "memoryBytes": 134217728,
+          "swapBytes": 134217728,
+          "cpuSet": "0",
+          "analyticsConfiguration": {}
+        }
+      ],
+      "workload": "3 teams / 6 sites; default cookieless; up to 100000 synthetic identities per site, fresh network per run; 100 paths; 80% pageviews, 20% Signup; two property values; no GeoIP database; AOF fsync always; load generator outside resource budget",
+      "stage": {
+        "name": "paced-100-queries-0",
+        "seconds": 300,
+        "concurrency": 256,
+        "offeredRate": 100,
+        "queryConcurrency": 0,
+        "requestCount": null,
+        "databaseOffline": false,
+        "collectorRestartedWhileDatabaseOffline": false,
+        "burstComplete": null,
+        "ingestion": {
+          "sent": 30000,
+          "accepted": 30000,
+          "errors": {},
+          "rps": 99.96,
+          "elapsedSeconds": 300.122,
+          "offeredSeconds": 300,
+          "p50Ms": 94.69,
+          "p95Ms": 142.94,
+          "p99Ms": 403.83,
+          "maxInFlight": 156,
+          "omitted": 0,
+          "schedulerLagMs": 17.79
+        },
+        "reports": null,
+        "persistedDelta": 30000,
+        "distinctVisitorDelta": 30000,
+        "siteCounts": [
+          {
+            "siteId": "6710f92f-c485-42d5-9b63-c91e0d6fdab0",
+            "accepted": 5000,
+            "persisted": 5000
+          },
+          {
+            "siteId": "462fadb2-7b1b-432e-9af0-9dc401c5f390",
+            "accepted": 5000,
+            "persisted": 5000
+          },
+          {
+            "siteId": "4bf62a06-6ef6-4e1c-8994-ef8665d61ea0",
+            "accepted": 5000,
+            "persisted": 5000
+          },
+          {
+            "siteId": "e57a27bb-dfdf-4a06-a08e-6d2b2f6caf52",
+            "accepted": 5000,
+            "persisted": 5000
+          },
+          {
+            "siteId": "55bd5e5c-8c5b-4150-b1c4-23b6b109e869",
+            "accepted": 5000,
+            "persisted": 5000
+          },
+          {
+            "siteId": "fcbacb67-7cf5-4c81-bb1f-5d4e2cae7796",
+            "accepted": 5000,
+            "persisted": 5000
+          }
+        ],
+        "exact": true,
+        "queueAtEnd": {
+          "wait": 47,
+          "active": 2,
+          "delayed": 0,
+          "failed": 0,
+          "pending": 49,
+          "headId": null,
+          "headState": null,
+          "paused": false,
+          "queues": 3,
+          "blockedQueues": 0
+        },
+        "oldestPendingAgeAtEndMs": 1910,
+        "maxSampledQueueAgeMs": 1910,
+        "drainMs": 1418,
+        "stable": true,
+        "states": [
+          {
+            "name": "/evumi-benchmark-1c1g-app-1",
+            "running": true,
+            "oomKilled": false,
+            "restarts": 0
+          },
+          {
+            "name": "/evumi-benchmark-1c1g-analytics-1",
+            "running": true,
+            "oomKilled": false,
+            "restarts": 0
+          },
+          {
+            "name": "/evumi-benchmark-1c1g-redis-1",
+            "running": true,
+            "oomKilled": false,
+            "restarts": 0
+          }
+        ]
+      },
+      "before": {
+        "events": 275715,
+        "pageviews": 220571,
+        "visitors": 149000,
+        "visits": 149000
+      },
+      "after": {
+        "events": 305715,
+        "pageviews": 244571,
+        "visitors": 179000,
+        "visits": 179000
+      },
+      "peakSampledMemoryMiB": {
+        "app": 158.0,
+        "analytics": 257.7,
+        "redis": 41.66
+      },
+      "maxSampledTotalMemoryMiB": 436.07
+    },
+    {
+      "sourceResult": "results-1792052651021.json",
+      "createdAt": "2026-10-15T08:24:10.920Z",
+      "image": "sha256:249cb624280afb2ec87cf0ad88d86dde3801de5a7ade7fadcd3810343bd1c026",
+      "baseCommit": "58cf20e7907ec8655a5320f2ab87b804a133c22a",
+      "uncommittedSourceAtBuild": true,
+      "docker": {
+        "Architecture": "aarch64",
+        "OSType": "linux",
+        "OperatingSystem": "OrbStack",
+        "NCPU": 16,
+        "MemTotal": 16818663424,
+        "Driver": "overlayfs",
+        "ServerVersion": "29.4.0",
+        "KernelVersion": "7.0.14-orbstack-00380-ga7e0a2dc9535"
+      },
+      "resourceLimits": [
+        {
+          "command": [
+            "bun",
+            "run",
+            "apps/server/src/index.ts"
+          ],
+          "name": "/evumi-benchmark-1c1g-app-1",
+          "cpu": 0.2,
+          "memoryBytes": 268435456,
+          "swapBytes": 268435456,
+          "cpuSet": "0",
+          "analyticsConfiguration": {
+            "INGEST_ACTIVE_WORKERS": "2",
+            "DUCKDB_THREADS": "1",
+            "DUCKDB_MAX_ATTACHED": "4",
+            "DUCKDB_MEMORY_LIMIT": "128MB"
+          }
+        },
+        {
+          "command": [
+            "bun",
+            "--smol",
+            "run",
+            "apps/analytics/src/index.ts"
+          ],
+          "name": "/evumi-benchmark-1c1g-analytics-1",
+          "cpu": 0.7,
+          "memoryBytes": 536870912,
+          "swapBytes": 536870912,
+          "cpuSet": "0",
+          "analyticsConfiguration": {
+            "DUCKDB_MAX_ATTACHED": "4",
+            "INGEST_ACTIVE_WORKERS": "2",
+            "DUCKDB_THREADS": "1",
+            "DUCKDB_MEMORY_LIMIT": "128MB"
+          }
+        },
+        {
+          "command": [
+            "redis-server",
+            "--appendonly",
+            "yes",
+            "--appendfsync",
+            "always",
+            "--maxmemory",
+            "64mb",
+            "--maxmemory-policy",
+            "noeviction"
+          ],
+          "name": "/evumi-benchmark-1c1g-redis-1",
+          "cpu": 0.1,
+          "memoryBytes": 134217728,
+          "swapBytes": 134217728,
+          "cpuSet": "0",
+          "analyticsConfiguration": {}
+        }
+      ],
+      "workload": "3 teams / 6 sites; default cookieless; up to 100000 synthetic identities per site, fresh network per run; 100 paths; 80% pageviews, 20% Signup; two property values; no GeoIP database; AOF fsync always; load generator outside resource budget",
+      "stage": {
+        "name": "paced-25-queries-1",
+        "seconds": 180,
+        "concurrency": 256,
+        "offeredRate": 25,
+        "queryConcurrency": 1,
+        "requestCount": null,
+        "databaseOffline": false,
+        "collectorRestartedWhileDatabaseOffline": false,
+        "burstComplete": null,
+        "ingestion": {
+          "sent": 4500,
+          "accepted": 4500,
+          "errors": {},
+          "rps": 25,
+          "elapsedSeconds": 180.032,
+          "offeredSeconds": 180,
+          "p50Ms": 105.13,
+          "p95Ms": 114.74,
+          "p99Ms": 125.18,
+          "maxInFlight": 8,
+          "omitted": 0,
+          "schedulerLagMs": 14.04
+        },
+        "reports": {
+          "sent": 1393,
+          "accepted": 1393,
+          "errors": {},
+          "rps": 7.74,
+          "elapsedSeconds": 180.008,
+          "offeredSeconds": 180,
+          "p50Ms": 120.97,
+          "p95Ms": 203.7,
+          "p99Ms": 230.5,
+          "maxInFlight": 1,
+          "omitted": 0,
+          "schedulerLagMs": 0
+        },
+        "persistedDelta": 4500,
+        "distinctVisitorDelta": 4500,
+        "siteCounts": [
+          {
+            "siteId": "6710f92f-c485-42d5-9b63-c91e0d6fdab0",
+            "accepted": 750,
+            "persisted": 750
+          },
+          {
+            "siteId": "462fadb2-7b1b-432e-9af0-9dc401c5f390",
+            "accepted": 750,
+            "persisted": 750
+          },
+          {
+            "siteId": "4bf62a06-6ef6-4e1c-8994-ef8665d61ea0",
+            "accepted": 750,
+            "persisted": 750
+          },
+          {
+            "siteId": "e57a27bb-dfdf-4a06-a08e-6d2b2f6caf52",
+            "accepted": 750,
+            "persisted": 750
+          },
+          {
+            "siteId": "55bd5e5c-8c5b-4150-b1c4-23b6b109e869",
+            "accepted": 750,
+            "persisted": 750
+          },
+          {
+            "siteId": "fcbacb67-7cf5-4c81-bb1f-5d4e2cae7796",
+            "accepted": 750,
+            "persisted": 750
+          }
+        ],
+        "exact": true,
+        "queueAtEnd": {
+          "wait": 6,
+          "active": 2,
+          "delayed": 0,
+          "failed": 0,
+          "pending": 8,
+          "headId": null,
+          "headState": null,
+          "paused": false,
+          "queues": 3,
+          "blockedQueues": 0
+        },
+        "oldestPendingAgeAtEndMs": 1208,
+        "maxSampledQueueAgeMs": 1928,
+        "drainMs": 609,
+        "stable": true,
+        "states": [
+          {
+            "name": "/evumi-benchmark-1c1g-app-1",
+            "running": true,
+            "oomKilled": false,
+            "restarts": 0
+          },
+          {
+            "name": "/evumi-benchmark-1c1g-analytics-1",
+            "running": true,
+            "oomKilled": false,
+            "restarts": 0
+          },
+          {
+            "name": "/evumi-benchmark-1c1g-redis-1",
+            "running": true,
+            "oomKilled": false,
+            "restarts": 0
+          }
+        ]
+      },
+      "before": {
+        "events": 305715,
+        "pageviews": 244571,
+        "visitors": 179000,
+        "visits": 179000
+      },
+      "after": {
+        "events": 310215,
+        "pageviews": 248171,
+        "visitors": 183500,
+        "visits": 183500
+      },
+      "peakSampledMemoryMiB": {
+        "app": 197.8,
+        "analytics": 398.9,
+        "redis": 34.41
+      },
+      "maxSampledTotalMemoryMiB": 587.34
+    },
+    {
+      "sourceResult": "results-1792053079637.json",
+      "createdAt": "2026-10-15T08:31:19.524Z",
+      "image": "sha256:249cb624280afb2ec87cf0ad88d86dde3801de5a7ade7fadcd3810343bd1c026",
+      "baseCommit": "58cf20e7907ec8655a5320f2ab87b804a133c22a",
+      "uncommittedSourceAtBuild": true,
+      "docker": {
+        "Architecture": "aarch64",
+        "OSType": "linux",
+        "OperatingSystem": "OrbStack",
+        "NCPU": 16,
+        "MemTotal": 16818663424,
+        "Driver": "overlayfs",
+        "ServerVersion": "29.4.0",
+        "KernelVersion": "7.0.14-orbstack-00380-ga7e0a2dc9535"
+      },
+      "resourceLimits": [
+        {
+          "command": [
+            "bun",
+            "run",
+            "apps/server/src/index.ts"
+          ],
+          "name": "/evumi-benchmark-1c1g-app-1",
+          "cpu": 0.2,
+          "memoryBytes": 268435456,
+          "swapBytes": 268435456,
+          "cpuSet": "0",
+          "analyticsConfiguration": {
+            "INGEST_ACTIVE_WORKERS": "2",
+            "DUCKDB_THREADS": "1",
+            "DUCKDB_MAX_ATTACHED": "4",
+            "DUCKDB_MEMORY_LIMIT": "128MB"
+          }
+        },
+        {
+          "command": [
+            "bun",
+            "--smol",
+            "run",
+            "apps/analytics/src/index.ts"
+          ],
+          "name": "/evumi-benchmark-1c1g-analytics-1",
+          "cpu": 0.7,
+          "memoryBytes": 536870912,
+          "swapBytes": 536870912,
+          "cpuSet": "0",
+          "analyticsConfiguration": {
+            "DUCKDB_MAX_ATTACHED": "4",
+            "INGEST_ACTIVE_WORKERS": "2",
+            "DUCKDB_THREADS": "1",
+            "DUCKDB_MEMORY_LIMIT": "128MB"
+          }
+        },
+        {
+          "command": [
+            "redis-server",
+            "--appendonly",
+            "yes",
+            "--appendfsync",
+            "always",
+            "--maxmemory",
+            "64mb",
+            "--maxmemory-policy",
+            "noeviction"
+          ],
+          "name": "/evumi-benchmark-1c1g-redis-1",
+          "cpu": 0.1,
+          "memoryBytes": 134217728,
+          "swapBytes": 134217728,
+          "cpuSet": "0",
+          "analyticsConfiguration": {}
+        }
+      ],
+      "workload": "3 teams / 6 sites; default cookieless; up to 100000 synthetic identities per site, fresh network per run; 100 paths; 80% pageviews, 20% Signup; two property values; no GeoIP database; AOF fsync always; load generator outside resource budget",
+      "stage": {
+        "name": "burst-10000",
+        "seconds": 300,
+        "concurrency": 256,
+        "offeredRate": null,
+        "queryConcurrency": 0,
+        "requestCount": 10000,
+        "databaseOffline": true,
+        "collectorRestartedWhileDatabaseOffline": true,
+        "burstComplete": true,
+        "ingestion": {
+          "sent": 10000,
+          "accepted": 10000,
+          "errors": {},
+          "rps": 68.11,
+          "elapsedSeconds": 146.821,
+          "offeredSeconds": 300,
+          "p50Ms": 3906.2,
+          "p95Ms": 5417.62,
+          "p99Ms": 6993.84,
+          "maxInFlight": 256,
+          "omitted": 0,
+          "schedulerLagMs": 0
+        },
+        "reports": null,
+        "persistedDelta": 10000,
+        "distinctVisitorDelta": 10000,
+        "siteCounts": [
+          {
+            "siteId": "6710f92f-c485-42d5-9b63-c91e0d6fdab0",
+            "accepted": 1667,
+            "persisted": 1667
+          },
+          {
+            "siteId": "462fadb2-7b1b-432e-9af0-9dc401c5f390",
+            "accepted": 1667,
+            "persisted": 1667
+          },
+          {
+            "siteId": "4bf62a06-6ef6-4e1c-8994-ef8665d61ea0",
+            "accepted": 1667,
+            "persisted": 1667
+          },
+          {
+            "siteId": "e57a27bb-dfdf-4a06-a08e-6d2b2f6caf52",
+            "accepted": 1667,
+            "persisted": 1667
+          },
+          {
+            "siteId": "55bd5e5c-8c5b-4150-b1c4-23b6b109e869",
+            "accepted": 1666,
+            "persisted": 1666
+          },
+          {
+            "siteId": "fcbacb67-7cf5-4c81-bb1f-5d4e2cae7796",
+            "accepted": 1666,
+            "persisted": 1666
+          }
+        ],
+        "exact": true,
+        "queueAtEnd": {
+          "wait": 229,
+          "active": 0,
+          "delayed": 0,
+          "failed": 0,
+          "pending": 229,
+          "headId": null,
+          "headState": null,
+          "paused": false,
+          "queues": 3,
+          "blockedQueues": 0
+        },
+        "oldestPendingAgeAtEndMs": 143199,
+        "maxSampledQueueAgeMs": 150865,
+        "drainMs": 4489,
+        "stable": false,
+        "states": [
+          {
+            "name": "/evumi-benchmark-1c1g-app-1",
+            "running": true,
+            "oomKilled": false,
+            "restarts": 0
+          },
+          {
+            "name": "/evumi-benchmark-1c1g-analytics-1",
+            "running": true,
+            "oomKilled": false,
+            "restarts": 0
+          },
+          {
+            "name": "/evumi-benchmark-1c1g-redis-1",
+            "running": true,
+            "oomKilled": false,
+            "restarts": 0
+          }
+        ]
+      },
+      "before": {
+        "events": 318653,
+        "pageviews": 254921,
+        "visitors": 191938,
+        "visits": 191938
+      },
+      "after": {
+        "events": 328653,
+        "pageviews": 262921,
+        "visitors": 201938,
+        "visits": 201938
+      },
+      "peakSampledMemoryMiB": {
+        "app": 172.9,
+        "analytics": 0,
+        "redis": 43.84
+      },
+      "maxSampledTotalMemoryMiB": 213.63
+    }
+  ]
+}

@@ -1,0 +1,5 @@
+# Build the current source as evumi:local first. Use this optional image for experimental S3/R2 storage.
+ARG EVUMI_IMAGE=evumi:local
+FROM ${EVUMI_IMAGE}
+ENV DUCKDB_EXTENSION_DIRECTORY=/app/extensions
+RUN bun run scripts/install-object-storage.ts

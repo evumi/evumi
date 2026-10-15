@@ -45,7 +45,7 @@ function fixture(options: { attempts?: number; retryDelay?: number; capacity?: n
 async function database(dir: string) {
   const db = await AnalyticsStore.open(dir); cleanup.push(() => db.close()); return db;
 }
-function consumer(name: string, consume: Parameters<typeof ingestWorker>[1]) {
+function consumer(name: string, consume: Parameters<typeof ingestWorker<Receipt>>[1]) {
   const worker = ingestWorker(url!, consume, { name, retryDelay: 50, lockDuration: 1000, stalledInterval: 1000 });
   cleanup.push(() => worker.close()); return worker;
 }
@@ -113,7 +113,7 @@ integration('crash after durable commit marker before BullMQ completion safely s
   expect(attempts).toEqual([2, 3]); await verifySession(db);
 }, 20000);
 
-integration('exhausted head pauses intake, persists across restart and requires explicit repair retry', async () => {
+integration('exhausted head pauses consumption but buffers intake across restart and repair', async () => {
   const { queue, name, dir } = fixture({ attempts: 2 }); const db = await database(dir);
   for (let i = 1; i <= 3; i++) await queue.enqueue([receipt(i)]);
   let broken = true; const order: number[] = [];
@@ -125,14 +125,16 @@ integration('exhausted head pauses intake, persists across restart and requires 
   expect((await queue.status()).headState).toBe('failed');
   expect((await queue.status()).pending).toBe(3);
   await expect(queue.health()).rejects.toThrow('recovery');
-  await expect(queue.enqueue([receipt(4)])).rejects.toThrow();
+  await queue.enqueue([receipt(4)]);
+  expect((await queue.status()).pending).toBe(4);
   expect(order).toEqual([]);
   await first.close(); cleanup.pop(); broken = false;
   consumer(name, async batch => { order.push(Number(batch.events[0]!.sequence)); return db.ingest(batch); });
   expect((await queue.status()).paused).toBe(true);
   expect((await queue.retryFailed()).retried).toBe(1);
-  await eventually(async () => (await queue.queue.getJobCounts('completed')).completed === 3);
-  expect(order).toEqual([1, 2, 3]); await verifySession(db);
+  await eventually(async () => (await queue.queue.getJobCounts('completed')).completed === 4);
+  expect(order).toEqual([1, 2, 3, 4]);
+  expect(await db.overview(q)).toMatchObject({visitors:1,visits:1,pageviews:4});
 }, 20000);
 
 integration('untracked legacy jobs stop the queue instead of silently bypassing ordering', async () => {
@@ -155,4 +157,41 @@ integration('concurrent producers enforce capacity without orphaning accepted ba
   const processed: string[] = []; consumer(name, async batch => { processed.push(batch.id); });
   await eventually(async () => (await queue.queue.getJobCounts('completed')).completed === 3);
   expect(new Set(processed).size).toBe(3); expect((await queue.status()).pending).toBe(0);
+}, 20000);
+
+integration('a missing durable head blocks intake and successors instead of silently waiting forever', async () => {
+  const { queue, name } = fixture();
+  await queue.enqueue([receipt(1)]); await queue.enqueue([receipt(2)]);
+  const head = (await queue.status()).headId!;
+  const connection = redis(url!, true);
+  await connection.del(queue.queue.toKey(head)); await connection.quit();
+  let consumed = false;
+  consumer(name, async () => { consumed = true; });
+  await expect(queue.enqueue([receipt(3)])).rejects.toThrow();
+  await eventually(async () => (await queue.status()).paused);
+  expect(consumed).toBe(false);
+  expect((await queue.status()).headState).toBe('missing');
+  await expect(queue.retryFailed()).rejects.toThrow('Missing');
+});
+
+
+integration('temporary storage failures retry past the normal budget and keep accepting durable events', async () => {
+  const {queue,name,dir} = fixture({attempts:1});
+  const db = await database(dir);
+  await queue.enqueue([receipt(1)]);
+  let unavailable = true, failures = 0;
+  const order: number[] = [];
+  consumer(name, async batch => {
+    if(unavailable) { failures++; throw new Error('IO Error: temporary backend unavailable'); }
+    order.push(Number(batch.events[0]!.sequence));
+    return db.ingest(batch);
+  });
+  await eventually(()=>Promise.resolve(failures>=3));
+  await queue.enqueue([receipt(2)]);
+  await queue.enqueue([receipt(3)]);
+  expect(await queue.status()).toMatchObject({pending:3,failed:0,paused:false});
+  unavailable = false;
+  await eventually(async()=>(await queue.status()).pending===0);
+  expect(order).toEqual([1,2,3]);
+  await verifySession(db);
 }, 20000);

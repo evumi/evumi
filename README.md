@@ -15,6 +15,7 @@ Built with Bun workspaces, Elysia, TanStack Start, SQLite, BullMQ, and DuckDB. T
 - Plausible-compatible `/api/event` ingestion and original tracker script variants.
 - Team and site access, scoped API keys, goals, custom properties, and site settings.
 - Cookieless collection by default, optional browser identity, known-bot/spam shields, and transactional receipt deduplication.
+- Separate low-priority bot diagnostics under **More → Bot traffic**, with search and pagination; excluded from human metrics.
 - Read-only MCP tools with Better Auth browser OAuth and explicit site grants.
 - A downloadable, site-specific AI skill for SDK integration and querying analytics through MCP.
 - Traffic, pages, locations, devices, comparisons, filters, funnels, and journey exploration.
@@ -42,6 +43,8 @@ BullMQ / Redis ──► Analytics process ──► Team DuckDB files
        ▲                    ▲
        └─ Background jobs   └─ Authorized report queries
 ```
+
+Each team has a separate durable ingestion queue and DuckDB database. Bounded workers rotate across teams; ingestion uses bulk queries and transactional batch writes. [Storage architecture and experimental S3/R2 configuration](docs/duckdb-storage.md).
 
 Only the analytics process opens DuckDB files. It serializes database operations and applies shared memory and attachment limits. The app checks site access before forwarding reports. Imports use a shared staging directory and explicit preview/publish steps.
 
@@ -111,9 +114,9 @@ For an AI coding assistant, open **Site settings → AI integration**, download 
 
 The original Plausible tracker is pinned to v3.2.1 in `packages/tracker-assets/vendor`, SHA-256 verified, and distributed with its MIT license. Feature combinations such as `script.outbound-links.tagged-events.js` and `plausible.*.js` aliases are supported. Newer site-generated script URLs are not yet supported.
 
-`/api/event` accepts JSON and `text/plain`, returning 202 after BullMQ accepts the event. Stable receipt/batch identities deduplicate retries while preserving genuine repeated events. Redis should use AOF and `noeviction`; `appendfsync everysec` does not guarantee zero loss after a sudden power failure.
+`/api/event` accepts JSON and `text/plain`. Normal events receive 202 without a dropped header only after BullMQ accepts them. Known bots receive a dropped header and are captured separately on a best-effort basis; manual shields and spam are discarded. Stable receipt/batch identities deduplicate retries while preserving genuine repeated events. Redis should use AOF and `noeviction`; `appendfsync everysec` does not guarantee zero loss after a sudden power failure.
 
-A persistent FIFO ledger orders delayed retries and stalled-job recovery. Exhausted retries pause intake to prevent later batches overtaking a failed batch. See [ingestion recovery](docs/ingest-recovery.md) before upgrading an older development queue.
+A persistent FIFO ledger orders delayed retries and stalled-job recovery. Temporary storage outages retry with backoff while intake keeps buffering. An unrecoverable batch pauses its consumer; later batches remain queued in order. Capacity exhaustion or a damaged ledger rejects intake explicitly. See [ingestion recovery](docs/ingest-recovery.md) before upgrading an older development queue.
 
 The site installation guide includes HTML, JavaScript, React, Next.js App/Pages Router, TanStack Router/Start, Vue, Electron, and HTTP examples. Frameworks share `@evumi/tracker`, including explicit route templates such as `:id`. The self-hosted download is `/sdk/evumi-tracker-0.1.0.tgz`. See the [SDK guide](packages/tracker/README.md).
 
@@ -124,6 +127,21 @@ Create revocable team or site-scoped API keys from the account menu. Stats v2 (`
 Plausible history imports accept standard ZIP, CSV, and CSV.gz files with chunked validation, preview, publishing, and revocation. Compatible historical totals feed the overview, trends, breakdowns, and goals. GA4 supports OAuth, resource selection, daily pagination, retry/resume, and quality previews. Actual Google authorization and source reconciliation still require verification. See [Plausible imports](docs/plausible-imports.md) and [GA4 imports](docs/ga4-imports.md).
 
 `bun run ce:migrate` exports CE events, valid sessions, and configuration into a frozen, resumable snapshot. Target import supports staging, reconciliation, atomic publishing, revocation, and selected configuration changes. Complete permission mapping and real-source reconciliation remain pending. See [CE migration](docs/ce-migration.md).
+
+## Measured capacity
+
+The current unreleased checkout was tested on Linux arm64 in OrbStack with all three containers pinned to one CPU, a combined **1 CPU quota / 896 MiB memory limit**, and swap disabled. This is not a physical 1 GiB VPS. The OS, Docker, TLS and load generator are outside this budget; no GeoIP database was loaded.
+
+| Workload | Duration | Accepted and persisted | Ingest P95 | Drain after sending |
+| --- | --- | --- | --- | --- |
+| 100 events/s | 5 min | 30,000 / 30,000 | 143 ms | 1.42 s |
+| 25 events/s + continuous reports | 3 min | 4,500 / 4,500 | 115 ms | 0.61 s |
+
+The sustained runs used **three teams, six sites and distinct simulated visitors**, starting with 275,715 stored events. All sites reconciled exactly, with no rejected events, OOM or container restarts. The mixed run completed 1,393 reports (7.74/s), report P95 204 ms; sampled total container memory peaked at 587 MiB. These are verified operating points, **not an established maximum or a promise of 10,000 events/s**. Higher cardinality, larger history, imports and different hardware can change capacity. This does not describe the published v0.1.0 image.
+
+With analytics stopped, a separate test buffered **10,000 / 10,000 events** in Redis, restarted the collector while the database remained offline, and persisted all events after recovery in **4.49 s**. Sending took 146.82 s at up to 256 concurrent requests (ingest P95 5.42 s). This verifies bounded outage buffering, not instant acceptance of 10,000 or one million requests. Redis memory is finite.
+
+See [methodology, resource limits, evidence and reproduction](benchmarks/README.md).
 
 ## Validation
 

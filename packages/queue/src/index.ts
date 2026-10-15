@@ -1,22 +1,28 @@
 import { DelayedError, Queue, UnrecoverableError, Worker } from 'bullmq';
 import IORedis from 'ioredis';
-import { HttpError, type Receipt, type IngestBatch } from '@evumi/shared';
+import { HttpError, type Receipt, type QueueEvent, type QueueBatch } from '@evumi/shared';
 import { appendOrdered, commitHead, orderKeys, turn } from './order';
 export { ImportQueue, importWorker, type ImportJob } from './imports';
 export const queueName = 'mizu-ingest-v1';
-type Options = { name?: string; attempts?: number; retryDelay?: number; capacity?: number; lockDuration?: number; stalledInterval?: number };
+export type Options = { flushMs?: number; maxBatchBytes?: number; removeCompleted?: boolean; beforeAppend?: () => Promise<void>; name?: string; attempts?: number; retryDelay?: number; capacity?: number; lockDuration?: number; stalledInterval?: number };
 export function redis(url: string, worker = false) {
   return new IORedis(url, { maxRetriesPerRequest: worker ? null : 1, enableOfflineQueue: worker, connectTimeout: 5000 });
 }
-export function ingestWorker(url: string, consume: (batch: IngestBatch) => Promise<unknown>, options: Options = {}) {
+export function orderedWorker<T extends QueueEvent = Receipt>(url: string, consume: (batch: QueueBatch<NoInfer<T>>) => Promise<unknown>, options: Options = {}) {
   const connection = redis(url, true);
   connection.on('error', () => {});
-  const queue = new Queue<IngestBatch>(options.name || queueName, { connection });
+  const queue = new Queue<QueueBatch<T>>(options.name || queueName, { connection });
   queue.on('error', () => {});
-  const worker = new Worker<IngestBatch>(options.name || queueName, async (job, token) => {
+  const worker = new Worker<QueueBatch<T>>(options.name || queueName, async (job, token) => {
+    if (!job.data?.id || !job.data.teamId || !Array.isArray(job.data.events)) {
+      await connection.hset(queue.toKey('meta'), 'evumiIntakeBlocked', '1');
+      await queue.pause();
+      throw new UnrecoverableError('Ingest job data missing; restore this team queue');
+    }
     const position = await turn(queue, connection, job.id!);
     if (position === 'committed') return { duplicate: true };
     if (position === 'untracked') {
+      await connection.hset(queue.toKey('meta'), 'evumiIntakeBlocked', '1');
       await queue.pause();
       throw new UnrecoverableError('Ingest job has no durable order entry; recovery required');
     }
@@ -25,7 +31,19 @@ export function ingestWorker(url: string, consume: (batch: IngestBatch) => Promi
       await job.moveToDelayed(Date.now() + (options.retryDelay || 1000), token);
       throw new DelayedError();
     }
-    const result = await consume(job.data);
+    let result: unknown;
+    try { result = await consume(job.data); }
+    catch (error) {
+      // Storage outages must not exhaust the poison-batch retry budget. Keep the
+      // durable head and back off; intake continues while Redis has capacity.
+      if (error instanceof HttpError && error.status === 503 ||
+          error instanceof Error && /^(IO|HTTP|Connection|Out of Memory) Error:/i.test(error.message)) {
+        const delay = Math.min(30000, (options.retryDelay || 1000) * 2 ** Math.min(job.attemptsStarted - 1, 5));
+        await job.moveToDelayed(Date.now() + delay, token);
+        throw new DelayedError();
+      }
+      throw error;
+    }
     await commitHead(queue, connection, job.id!);
     return result;
   }, { connection, concurrency: 1,
@@ -35,32 +53,34 @@ export function ingestWorker(url: string, consume: (batch: IngestBatch) => Promi
   worker.on('error', () => console.error('Ingestion worker connection error'));
   worker.on('failed', job => {
     console.error('Ingestion batch failed', job?.id);
-    // A poison head is retained, never skipped or aged out. Retry explicitly after repair.
+    // A poison head stops consumption, not durable intake. Retry explicitly after repair.
     void job?.getState().then(state => state === 'failed' ? queue.pause() : undefined)
       .catch(() => console.error('Unable to pause failed ingestion queue'));
   });
   return { worker, connection, close: async () => { await worker.close(); await queue.close(); await connection.quit(); } };
 }
-type Pending = { events: Receipt[]; resolve: () => void; reject: (error: unknown) => void };
-export class IngestQueue {
-  readonly queue: Queue<IngestBatch>;
+type Pending<T extends QueueEvent> = { events: T[]; resolve: () => void; reject: (error: unknown) => void };
+export class OrderedIngestQueue<T extends QueueEvent = Receipt> {
+  readonly queue: Queue<QueueBatch<T>>;
   private connection: IORedis;
-  private pending: Pending[] = [];
+  private pending: Pending<T>[] = [];
   private count = 0;
   private timer?: ReturnType<typeof setTimeout>;
   private flushing: Promise<void> | null = null;
   private closed = false;
   constructor(url: string, private options: Options = {}) {
     this.connection = redis(url); this.connection.on('error', () => {});
-    this.queue = new Queue(options.name || queueName, { connection: this.connection, defaultJobOptions: { attempts: options.attempts || 8, backoff: { type: 'exponential', delay: options.retryDelay || 1000 }, removeOnComplete: { age: 3600, count: 1000 }, removeOnFail: false } });
+    this.queue = new Queue(options.name || queueName, { connection: this.connection, defaultJobOptions: { attempts: options.attempts || 8, backoff: { type: 'exponential', delay: options.retryDelay || 1000 }, removeOnComplete: options.removeCompleted ? true : { age: 3600, count: 1000 }, removeOnFail: false } });
     this.queue.on('error', () => {});
   }
-  enqueue(events: Receipt[]): Promise<void> {
+  enqueue(events: T[]): Promise<void> {
     if (!events.length) return Promise.resolve();
     if (this.closed || this.count + events.length > 256) return Promise.reject(new HttpError(503, 'Event queue is busy'));
     this.count += events.length;
     const result = new Promise<void>((resolve, reject) => this.pending.push({ events, resolve, reject }));
-    if (!this.timer && !this.flushing) this.timer = setTimeout(() => { void this.flush(); }, 20);
+    // A short bounded acknowledgement window produces useful columnar batches even
+    // when traffic is spread across several team queues. Bursts flush immediately.
+    if (!this.timer && !this.flushing) this.timer = setTimeout(() => { void this.flush(); }, this.options.flushMs || 100);
     if (this.pending.reduce((n, p) => n + p.events.length, 0) >= 64 && !this.flushing) void this.flush();
     return result;
   }
@@ -71,17 +91,18 @@ export class IngestQueue {
     if (!pending.length) return Promise.resolve();
     this.flushing = (async () => {
       try {
-        const batches: IngestBatch[] = [];
-        const current = new Map<string, { batch: IngestBatch; bytes: number }>();
+        const batches: QueueBatch<T>[] = [];
+        const current = new Map<string, { batch: QueueBatch<T>; bytes: number }>();
         for (const e of pending.flatMap(p => p.events)) {
           const bytes = Buffer.byteLength(JSON.stringify(e));
           let group = current.get(e.teamId);
-          if (!group || group.batch.events.length >= 64 || group.bytes + bytes > 64000) {
-            const batch = { id: crypto.randomUUID(), teamId: e.teamId, events: [] as Receipt[] };
+          if (!group || group.batch.events.length >= 64 || group.bytes + bytes > (this.options.maxBatchBytes || 64000)) {
+            const batch = { id: crypto.randomUUID(), teamId: e.teamId, events: [] as T[] };
             batches.push(batch); group = { batch, bytes: 0 }; current.set(e.teamId, group);
           }
           group.batch.events.push(e); group.bytes += bytes;
         }
+        await this.options.beforeAppend?.();
         await appendOrdered(this.queue, this.connection, batches, this.options.capacity || 2000);
         pending.forEach(p => p.resolve());
       } catch {
@@ -102,7 +123,7 @@ export class IngestQueue {
     ]);
     const head = headId ? await this.queue.getJob(headId) : undefined;
     return { wait: counts.wait || 0, active: counts.active || 0, delayed: counts.delayed || 0, failed: counts.failed || 0,
-      pending, headId, headState: head ? await head.getState() : headId ? 'missing' : null, paused };
+      pending, headId, headState: head?.data?.id ? await head.getState() : headId ? 'missing' : null, paused };
   }
   async health() {
     const status = await this.status();
@@ -126,6 +147,7 @@ export class IngestQueue {
         retried++;
       }
     }
+    await this.connection.hdel(this.queue.toKey('meta'), 'evumiIntakeBlocked');
     await this.queue.resume();
     return { retried };
   }
@@ -140,3 +162,6 @@ export class IngestQueue {
 }
 
 export { Ga4Queue, ga4Worker, type Ga4Job } from './ga4';
+
+export { IngestQueue, ingestWorker } from './teams';
+export { BotQueue, botWorker } from './bots';

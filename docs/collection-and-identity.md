@@ -30,8 +30,8 @@ Cross-domain collection and cross-domain identification are distinct: allowed ho
 
 1. Bound the request to 64 KiB; validate event names, URLs, properties, revenue and optional UUIDs.
 2. Obtain the socket IP, or the last valid `X-Forwarded-For` hop only when `TRUST_PROXY=true`. The trusted proxy must overwrite forwarding headers and block direct access to the collector. Canonicalize IPv6 and IPv4-mapped IPv6 before hashing, GeoIP and shields.
-3. Drop known User-Agent bots using pinned `isbot` 5.2.2, and known referrer spam using 2,352 pinned public-domain Matomo entries. Missing browser headers or a native/Electron runtime alone are not sufficient evidence of a bot.
-4. Apply optional operator-supplied bot CIDRs, per-site IP/CIDR, country, page and hostname shields, pause state and allowed-origin/page-host rules. Country rules require a local GeoIP database; unknown locations are retained. Blocked events return the compatible 202 + `X-Plausible-Dropped: 1` without queueing.
+3. Classify known User-Agent bots using pinned `isbot` 5.2.2; discard known referrer spam using 2,352 pinned public-domain Matomo entries. Missing browser headers or a native/Electron runtime alone are not sufficient evidence of a bot.
+4. Classify optional operator-supplied bot CIDRs, then apply per-site IP/CIDR, country, page and hostname shields, pause state and allowed-origin/page-host rules. Country rules require a local GeoIP database; unknown locations are retained. Manual shields and spam discard events before either queue. Eligible known bots go to separate diagnostic queues and return 202 + `X-Plausible-Dropped: 1`: excluded from human metrics, with best-effort diagnostic capture.
 5. Resolve source precedence (`utm_source`, then `source`, then `ref`, then external referrer). Strip referrer credentials, query values and fragments. Raw page URLs are reduced to path, hostname and supported attribution fields.
 6. Strip raw browser IDs and gate browser-supplied revenue by the site's setting. Generate a unique receipt ID and monotonic sequence; queue normalized dimensions and anonymous hashes only.
 
@@ -39,9 +39,19 @@ Cross-domain collection and cross-domain identification are distinct: allowed ho
 
 Plausible's hosted product also describes proprietary traffic-pattern filtering and maintained data-center intelligence. OpenPanel distinguishes known bots from weaker combined suspicion signals. Evumi does **not** claim those proprietary systems or identical detection rates, and does not blindly drop VPN or missing-header requests. References: [Plausible bot filtering](https://plausible.io/docs/bot-traffic-filtering), [OpenPanel bot code at the reviewed revision](https://github.com/Openpanel-dev/openpanel/tree/7c4d22ae4b6b20fb08eb5c94a0cd3cfebb3d32ca/apps/api/src).
 
+## Separate bot diagnostics
+
+Open **More → Bot traffic** (机器人流量) for site-scoped date filtering, search and pagination. Rows group by bot, category, host, path and event, with counts and last-seen time. The shared date presets retain their existing semantics: Last 28 days excludes today; select Today for new test traffic. Queries expose at most the last 30 days. Expired rows are deleted on the next bot batch for that team, so inactive teams may retain older rows on disk until another write.
+
+Each team has its own `evumi-bots-v1` queue and a `bot_events` table in its existing team database. Records contain a receipt ID, site/team scope, timestamp, normalized bot label/category, hostname, path and event name. They contain no visitor hashes, raw IP, User-Agent, properties or revenue and never update human events/sessions/goals. Replaying a receipt does not double count it. The original tracker receives the dropped header because it did not generate a human event; this response is **not** a durable acknowledgement of bot capture.
+
+The diagnostic producer admits at most 64 concurrent capture calls per app, coalesces for up to one second into batches of at most 16 KiB, and permits eight pending batches per team. A soft global admission check stops new diagnostics at 128 pending batches or 50% of configured Redis maxmemory. Concurrent producers can cross this soft threshold; it is not a reserved memory partition. Redis must still have a real maxmemory/noeviction configuration. Overflow or unavailable Redis may omit bot diagnostics without blocking human requests.
+
+One bot worker waits while normal ingestion has pending batches. Its writes also yield to already queued human writes/reports at the sole DuckDB owner. This provides lower priority, not zero shared-resource cost or guaranteed diagnostic completion under continuous saturation. Bot batches older than 30 days may expire. See [queue operations](ingest-recovery.md) for independent status and recovery.
+
 ## Writing and counting
 
-The bounded BullMQ queue acknowledges HTTP only after its Redis transaction succeeds. A 202 means accepted into the queue, not committed to DuckDB. Queue unavailability/capacity/recovery failure returns 503. The analytics process is the only DuckDB writer, with one serialized connection and a shared memory budget across team catalogs.
+For normal valid events (202 without the dropped header), the bounded BullMQ queue acknowledges HTTP only after its Redis transaction succeeds. A 202 means accepted into the queue, not committed to DuckDB. Queue unavailability/capacity/recovery failure returns 503. The analytics process is the only DuckDB writer, with one serialized connection and a shared memory budget across team catalogs.
 
 Within a DuckDB transaction, receipt IDs prevent repeat delivery, events update sessions, and the batch commit marker is saved. Only after COMMIT does the worker advance the durable FIFO head and acknowledge the job. A crash after COMMIT but before acknowledgement replays safely. Legitimate identical pageviews/custom events have distinct receipts and remain counted. A client repeating a request after losing its HTTP response cannot be distinguished from a real repeated action in the original Plausible protocol.
 

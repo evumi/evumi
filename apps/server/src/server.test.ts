@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { ControlDatabase } from "@evumi/db";
 import type { IngestQueue, ImportQueue } from "@evumi/queue";
-import type { Receipt } from "@evumi/shared";
+import type { Receipt, BotReceipt } from "@evumi/shared";
 import { createApp } from "./server";
 import { ImportService } from "./services/imports";
 import type { ServerConfig } from "./types";
@@ -13,6 +13,8 @@ async function fixture() {
   const db = new ControlDatabase(":memory:");
   const directory = mkdtempSync(join(tmpdir(), "evumi-modules-"));
   const receipts: Receipt[] = [];
+  const botReceipts: BotReceipt[] = [];
+  const bots = { async enqueue(batch: BotReceipt[]) { botReceipts.push(...batch); return true; } };
   const queries: { path: string; body: Record<string, unknown> }[] = [];
   const upstream = Bun.serve({
     hostname: "127.0.0.1",
@@ -52,7 +54,7 @@ async function fixture() {
     async close() {},
   } as unknown as ImportQueue;
   const imports = new ImportService(db, importQueue, directory);
-  const app = createApp({ config, db, queue, imports });
+  const app = createApp({ config, db, queue, bots, imports });
   let cookie = "";
   const request = (path: string, init: RequestInit = {}) =>
     app.handle(new Request(config.appUrl + path, init));
@@ -89,7 +91,10 @@ async function fixture() {
     db,
     directory,
     receipts,
+    botReceipts,
+    bots,
     queue,
+    upstream,
     queries,
     request,
     call,
@@ -452,6 +457,9 @@ test("collector filters bots and spam before queueing while legitimate repeated 
     }
     expect((await post(human,'https://sub.semalt.com/')).headers.get('x-plausible-dropped')).toBe('1');
     expect(f.receipts).toHaveLength(0);
+    expect(f.botReceipts.map(e=>e.bot)).toEqual(['GPTBot','Slackbot','Headless browser']);
+    expect(JSON.stringify(f.botReceipts)).not.toContain(human);
+    for(const r of f.botReceipts) { expect(r).not.toHaveProperty('ip'); expect(r).not.toHaveProperty('visitorId'); expect(r).not.toHaveProperty('props'); }
     for(let n=0;n<2;n++)expect((await post(human,'https://chatgpt.com/')).headers.get('x-plausible-dropped')).toBeNull();
     expect(f.receipts).toHaveLength(2);expect(f.receipts[0]!.id).not.toBe(f.receipts[1]!.id);
     for(const receipt of f.receipts){expect(JSON.stringify(receipt)).not.toContain(human);expect(receipt).not.toHaveProperty('ip');}
@@ -478,4 +486,56 @@ test('browser identity is opt-in on the site, scoped, hashed and absent from que
     f.queue.enqueue=async()=>{throw new (await import('@evumi/shared')).HttpError(503,'queue down');};
     const unavailable=await send(ids[0]);expect(unavailable.status).toBe(503);expect(unavailable.headers.get('access-control-allow-origin')).toBe('*');
   }finally{await f.close();}
+});
+
+
+test('collector remains ready without analytics, bounds only in-flight intake and releases its slots', async () => {
+  const f = await fixture();
+  let release = () => {};
+  const blocked = new Promise<void>(resolve => { release = resolve; });
+  let enqueued = 0;
+  const requests: Promise<Response>[] = [];
+  try {
+    await f.upstream.stop(true);
+    expect((await f.request('/health/ready')).status).toBe(200);
+    expect((await f.request('/health/reports')).status).toBe(503);
+    f.queue.enqueue = async () => { enqueued++; await blocked; };
+    const send = (body: string) => f.request('/api/event', {method:'POST',headers:{'content-type':'text/plain'},body});
+    const body = JSON.stringify({n:'pageview',d:f.site.domain,u:'https://modules.test/'});
+    for(let i=0;i<256;i++) requests.push(send(body));
+    for(let i=0;i<100 && enqueued<256;i++) await Bun.sleep(10);
+    expect(enqueued).toBe(256);
+    const overloaded = await send('invalid json');
+    expect(overloaded.status).toBe(503);
+    expect(overloaded.headers.get('retry-after')).toBe('1');
+    expect(overloaded.headers.get('access-control-allow-origin')).toBe('*');
+    release();
+    expect((await Promise.all(requests)).every(r=>r.status===202)).toBe(true);
+    expect((await send('invalid json')).status).toBe(400);
+    expect((await send(body)).status).toBe(202);
+  } finally {
+    release(); await Promise.allSettled(requests); await f.close();
+  }
+}, 15000);
+
+test('manual shields and disabled collection suppress bot diagnostics; failed bot capture never touches normal queue', async () => {
+  const f=await fixture();
+  try {
+    const send=(path='/',domain=f.site.domain,ua='GPTBot/1.0')=>f.request('/api/event',{method:'POST',headers:{'content-type':'text/plain','user-agent':ua},body:JSON.stringify({n:'pageview',d:domain,u:'https://modules.test'+path})});
+    const preferences=(value:unknown)=>f.call(`/api/sites/${f.site.id}/settings/preferences`,{...f.json(value),method:'PUT'});
+    expect((await preferences({blockedPages:['/private/*']})).status).toBe(200);
+    expect((await send('/private/a')).headers.get('x-plausible-dropped')).toBe('1');
+    await send('/','unknown.test');
+    expect(f.botReceipts).toHaveLength(0);
+    await preferences({collectionEnabled:false});await send();expect(f.botReceipts).toHaveLength(0);
+    await preferences({collectionEnabled:true});
+    f.queue.enqueue=async()=>{throw new Error('Normal queue must not receive a bot');};
+    f.bots.enqueue=async()=>{throw new Error('Bot queue down');};
+    expect((await send()).status).toBe(202);
+    expect(f.receipts).toHaveLength(0);
+    expect((await f.request(`/api/sites/${f.site.id}/report`,f.json({report:'bots',start:Date.now()-3600000,end:Date.now()}))).status).toBe(401);
+    const result=await f.call(`/api/sites/${f.site.id}/report`,f.json({report:'bots',teamId:'forged',siteId:'forged',start:Date.now()-3600000,end:Date.now()}));
+    expect(result.status).toBe(200);
+    expect(f.queries.at(-1)).toMatchObject({path:'/bots',body:{teamId:f.site.teamId,siteId:f.site.id}});
+  } finally { await f.close(); }
 });

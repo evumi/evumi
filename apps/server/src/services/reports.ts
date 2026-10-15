@@ -35,6 +35,7 @@ export class ReportService {
       )
         throw new HttpError(404, "目标已删除或不属于当前站点，请移除该筛选");
     }
+    if (input.report === "bots") return analytics("/bots", {...scope, search: input.search ?? "", offset: input.offset ?? 0});
     if (input.report === "details")
       return analytics("/details", {
         ...scope,

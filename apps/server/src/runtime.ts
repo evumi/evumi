@@ -1,5 +1,5 @@
 import { ControlDatabase } from "@evumi/db";
-import { IngestQueue, ImportQueue, Ga4Queue } from "@evumi/queue";
+import { IngestQueue, ImportQueue, Ga4Queue, BotQueue } from "@evumi/queue";
 import { CeImportService } from "./services/ce-imports";
 import { ImportService } from "./services/imports";
 import { GoogleIntegration } from "./services/google";
@@ -10,6 +10,7 @@ import type { ServerConfig } from "./types";
 export function createRuntime(config: ServerConfig) {
   const db = new ControlDatabase(config.sqlitePath);
   const queue = new IngestQueue(config.redisUrl);
+  const bots = new BotQueue(config.redisUrl);
   const ga4 = new Ga4Imports(
     db,
     new GoogleIntegration(db, config.appUrl),
@@ -43,7 +44,7 @@ export function createRuntime(config: ServerConfig) {
     });
   }
   return {
-    services: { config, db, queue, ga4, imports, ceImports },
+    services: { config, db, queue, bots, ga4, imports, ceImports },
     start() {
       if (timer) return;
       ga4.startWorker(config.redisUrl);
@@ -57,6 +58,7 @@ export function createRuntime(config: ServerConfig) {
       await ga4.close();
       await imports.close();
       await ceImports.close();
+      await bots.close();
       await queue.close();
       db.close();
     },

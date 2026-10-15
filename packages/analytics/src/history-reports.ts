@@ -37,6 +37,7 @@ function coverageKey(ranges:HistoryRange[]):string {
 /** Called only while AnalyticsStore holds its serial gate. No second DuckDB connection. */
 export class HistoryReports {
   private metadata?:Promise<Row[]>;
+  private totalResult?: Promise<{plan: Plan; total: Record<Metric,number|null>}>;
   constructor(private connection:DuckDBConnection,private db:string,private q:ReportRequest) {}
   private async rows(sql:string,values:DuckDBValue[]=[]):Promise<Row[]> {
     return (await this.connection.runAndReadAll(sql,values)).getRowObjectsJson() as Row[];
@@ -134,9 +135,14 @@ export class HistoryReports {
     }
     return result;
   }
+  private totals() {
+    return this.totalResult ??= (async () => {
+      const plan=await this.plan(), query=await this.combined(plan,'all');
+      return {plan,total:this.result((await this.rows(query.sql,query.values))[0],plan.history)};
+    })();
+  }
   async overview():Promise<Overview> {
-    const q=this.q,plan=await this.plan(),totalSQL=await this.combined(plan,'all'),seriesSQL=await this.combined(plan,'date');
-    const total=this.result((await this.rows(totalSQL.sql,totalSQL.values))[0],plan.history);
+    const q=this.q,{plan,total}=await this.totals(),seriesSQL=await this.combined(plan,'date');
     const series=(await this.rows(seriesSQL.sql+' ORDER BY group_key',seriesSQL.values)).map(r=>{
       const n=this.result(r,plan.history);
       return {date:r.group_key,visitors:n.visitors,visits:n.visits,pageviews:n.pageviews,viewsPerVisit:n.visits&&n.pageviews!==null?n.pageviews/n.visits:null,bounceRate:n.bounce_visits===null||n.bounces===null?null:n.bounce_visits?100*n.bounces/n.bounce_visits:0,visitDuration:n.visits&&n.duration!==null?n.duration/n.visits:null};
@@ -147,8 +153,7 @@ export class HistoryReports {
     return {visitors:total.visitors,visits:total.visits,pageviews:total.pageviews,events:total.events,bounceRate:total.bounce_visits===null||total.bounces===null?null:total.bounce_visits?100*total.bounces/total.bounce_visits:0,visitDuration:total.visits&&total.duration!==null?total.duration/total.visits:null,series,history:plan.history,firstEvent:firsts.length?Math.min(...firsts):null,watermark:safe(timing.last_at),rawOnly:!plan.files.length,pages:pages.rows,sources:sources.rows,eventNames:eventNames.rows,breakdownHistory:{pages:pages.history!,sources:sources.history!,eventNames:eventNames.history!}};
   }
   async breakdown(dimension:ReportDimension,limit:number,search='',offset=0):Promise<DimensionReport> {
-    const plan=await this.plan(dimension),denominator=await this.plan(),query=await this.combined(plan,dimension);
-    const totalSQL=await this.combined(denominator,'all'),total=this.result((await this.rows(totalSQL.sql,totalSQL.values))[0],denominator.history);
+    const plan=await this.plan(dimension),{plan:denominator,total}=await this.totals(),query=await this.combined(plan,dimension);
     const rows=await this.rows(`SELECT * FROM (${query.sql}) combined ${search?'WHERE contains(lower(group_key),lower(?))':''} ORDER BY CAST(visitors AS HUGEINT) DESC NULLS LAST,group_key NULLS LAST LIMIT ? OFFSET ?`,[...query.values,...(search?[search]:[]),limit+1,offset]);
     const sameCoverage=coverageKey(plan.history.included)===coverageKey(denominator.history.included);
     plan.history.denominatorUnavailable=!sameCoverage;

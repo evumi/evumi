@@ -16,9 +16,11 @@ x-app: &app
     IMPORTS_DATA_DIR: /data/imports
     CE_IMPORT_SPOOL_BYTES: ${CE_IMPORT_SPOOL_BYTES:-8589934592}
     ANALYTICS_PORT: 8788
-    DUCKDB_MEMORY_LIMIT: ${DUCKDB_MEMORY_LIMIT:-256MB}
+    DUCKDB_MEMORY_LIMIT: ${DUCKDB_MEMORY_LIMIT:-128MB}
     DUCKDB_THREADS: ${DUCKDB_THREADS:-1}
     DUCKDB_MAX_ATTACHED: ${DUCKDB_MAX_ATTACHED:-4}
+    INGEST_TEAM_PARTITIONS: ${INGEST_TEAM_PARTITIONS:-1}
+    INGEST_ACTIVE_WORKERS: ${INGEST_ACTIVE_WORKERS:-4}
     BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?Set BETTER_AUTH_SECRET}
     INTERNAL_API_SECRET: ${INTERNAL_API_SECRET:?Set INTERNAL_API_SECRET}
     GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
@@ -35,9 +37,6 @@ services:
     ports: ["127.0.0.1:${PORT:-8787}:8787"]
     volumes: ["${SQLITE_DATA_DIR:-evumi-control}:/data/control", "${GEOIP_DATA_DIR:-evumi-geoip}:/data/geoip:ro", "${TRAFFIC_FILTER_DATA_DIR:-evumi-traffic-filter}:/data/traffic-filter:ro", "${IMPORTS_DATA_DIR:-evumi-imports}:/data/imports"]
     mem_limit: 256m
-    depends_on:
-      analytics:
-        condition: service_healthy
     healthcheck:
       test: ["CMD", "bun", "-e", "const r=await fetch('http://127.0.0.1:8787/health/ready');process.exit(r.ok?0:1)"]
       interval: 15s
@@ -45,7 +44,20 @@ services:
       retries: 5
   analytics:
     <<: *app
-    command: ["bun", "run", "apps/analytics/src/index.ts"]
+    environment:
+      <<: *environment
+      DUCKDB_STORAGE: ${DUCKDB_STORAGE:-local}
+      DUCKDB_S3_BUCKET: ${DUCKDB_S3_BUCKET:-}
+      DUCKDB_S3_PREFIX: ${DUCKDB_S3_PREFIX:-evumi}
+      DUCKDB_S3_ENDPOINT: ${DUCKDB_S3_ENDPOINT:-}
+      DUCKDB_S3_REGION: ${DUCKDB_S3_REGION:-auto}
+      DUCKDB_S3_ACCESS_KEY_ID: ${DUCKDB_S3_ACCESS_KEY_ID:-}
+      DUCKDB_S3_SECRET_ACCESS_KEY: ${DUCKDB_S3_SECRET_ACCESS_KEY:-}
+      DUCKDB_S3_SESSION_TOKEN: ${DUCKDB_S3_SESSION_TOKEN:-}
+      DUCKDB_S3_USE_SSL: ${DUCKDB_S3_USE_SSL:-true}
+      DUCKDB_OBJECT_CACHE_BYTES: ${DUCKDB_OBJECT_CACHE_BYTES:-33554432}
+      DUCKDB_OBJECT_METADATA_CACHE_BYTES: ${DUCKDB_OBJECT_METADATA_CACHE_BYTES:-8388608}
+    command: ["bun", "--smol", "run", "apps/analytics/src/index.ts"]
     volumes: ["${ANALYTICS_DATA_DIR:-evumi-analytics}:/data/analytics", "${IMPORTS_DATA_DIR:-evumi-imports}:/data/imports:ro"]
     mem_limit: 512m
     healthcheck:

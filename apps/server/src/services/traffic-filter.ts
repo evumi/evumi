@@ -73,3 +73,14 @@ export function createTrafficFilter(blocklistPath?: string) {
     return null;
   };
 }
+
+/** Only normalized, allowlisted labels leave the collector. Never store the raw UA. */
+export function botLabel(ua: string): Pick<import('@evumi/shared').BotReceipt, 'bot' | 'category'> {
+  for (const name of ['Googlebot','bingbot','GPTBot','ClaudeBot','ChatGPT-User','OAI-SearchBot','PerplexityBot','Applebot','Bytespider','YandexBot','Baiduspider']) {
+    if (ua.toLowerCase().includes(name.toLowerCase())) return {bot:name, category:'crawler'};
+  }
+  for (const name of ['Slackbot','Twitterbot','facebookexternalhit','Discordbot','LinkedInBot','WhatsApp','TelegramBot']) {
+    if (ua.toLowerCase().includes(name.toLowerCase())) return {bot:name, category:'preview'};
+  }
+  return {bot: /headless/i.test(ua) ? 'Headless browser' : /lighthouse/i.test(ua) ? 'Lighthouse' : 'Other automation', category:'automation'};
+}
