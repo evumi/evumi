@@ -1,86 +1,129 @@
+<img src="apps/web/public/brand/evumi-icon.png" width="72" height="72" alt="Evumi otter logo" />
+
 # Evumi Analytics
 
-基于 DuckDB 的轻量网站分析，沿用 meme 的 Bun workspace / Elysia / TanStack Start 架构。兼容 Plausible 事件上报，按团队隔离数据，使用 SQLite 管理账户与配置、BullMQ 管理后台任务。
+**English** · [简体中文](README.zh-CN.md)
 
-**开发中，尚不能替换生产 Plausible。** 完整范围见 [实施计划](docs/v1-plan.md)，实际进度及验收缺口见 [进度记录](docs/progress.md)。
+Lightweight, self-hosted web analytics built on DuckDB. Evumi accepts Plausible events, isolates analytics by team, and combines a familiar dashboard with funnels, journeys, realtime activity, and detailed reports.
 
-产品与 GitHub 组织统一为 **Evumi**，目标私有仓库 `evumi/evumi`；SDK 为 `@evumi/tracker`。发布、安装和旧开发版升级见 [GitHub 发布说明](docs/publishing.md)。
+Built with Bun workspaces, Elysia, TanStack Start, SQLite, BullMQ, and DuckDB. The application does not require PostgreSQL or ClickHouse.
 
-## 本地开发
+**Under development.** Production replacement of Plausible is not yet validated. See the [implementation plan](docs/v1-plan.md) and [verification log](docs/progress.md) for completed work and remaining gaps; these detailed documents are currently in Chinese.
 
-需要 Bun 1.3.14 和 Redis 7。SQLite 是文件数据库，不需要独立数据库服务。可以直接设置 `SQLITE_PATH`、`REDIS_URL` 使用现有存储。
+## Features
+
+- Plausible-compatible `/api/event` ingestion and original tracker script variants.
+- Team and site access, scoped API keys, goals, custom properties, and site settings.
+- Traffic, pages, locations, devices, comparisons, filters, funnels, and journey exploration.
+- Detailed page, event, session, and realtime views; Google Search Console integration for SEO reports.
+- Plausible CSV/ZIP history imports, GA4 OAuth import workflows, and CE snapshot migration tooling.
+- One tracker SDK with React, Next.js, TanStack Router/Start, Vue, and Electron entry points. Dynamic routes such as `/users/:id` share one report path.
+- Docker deployment with an existing Redis instance or an optional Compose-managed Redis. SQLite can use an existing local file or mounted directory.
+
+The repository is private at [evumi/evumi](https://github.com/evumi/evumi). The SDK is `@evumi/tracker`; [publishing and authenticated installation](docs/publishing.md) use GitHub Packages, not npmjs.org.
+
+## Architecture
+
+```text
+Browser / tracker
+       │ POST /api/event
+       ▼
+Elysia app ───── SQLite: accounts, teams, site configuration
+       │
+       ▼
+BullMQ / Redis ──► Analytics process ──► Team DuckDB files
+       ▲                    ▲
+       └─ Background jobs   └─ Authorized report queries
+```
+
+Only the analytics process opens DuckDB files. It serializes database operations and applies shared memory and attachment limits. The app checks site access before forwarding reports. Imports use a shared staging directory and explicit preview/publish steps.
+
+The server follows the Fluxship module structure:
+
+```text
+apps/server/src/
+  index.ts       # Listen, start workers, handle shutdown
+  server.ts      # Compose middleware and Elysia modules
+  runtime.ts     # Own databases, queues, workers, and timers
+  module/        # HTTP routes grouped by feature
+  services/      # Ingestion, reporting, Google, imports, GeoIP
+  plugins/       # Reusable session authentication
+  middleware/   # Origin checks and safe error responses
+```
+
+See [server architecture](docs/server-architecture.md) for module boundaries, authentication, and testing.
+
+## Local development
+
+Requires **Bun 1.3.14** and **Redis 7**. SQLite is a file database, so there is no separate SQLite service to run.
 
 ```sh
 bun install --frozen-lockfile
 cp .env.example .env
-# 分别用 openssl rand -hex 32 生成 BETTER_AUTH_SECRET、INTERNAL_API_SECRET
-# 在 .env 中配置 SQLite 路径、现有 Redis 地址以及 APP_URL
+# Generate separate BETTER_AUTH_SECRET and INTERNAL_API_SECRET values:
+# openssl rand -hex 32
+# Configure SQLITE_PATH, REDIS_URL, and APP_URL in .env.
 bun run tracker:build
 bun run sdk:pack
 BOOTSTRAP_EMAIL=owner@example.com BOOTSTRAP_PASSWORD='replace-with-a-long-password' BOOTSTRAP_DOMAIN=example.com bun run bootstrap
 bun run dev:analytics
-# 第二个终端
+# Second terminal:
 bun run dev
-# 第三个终端；开发时 APP_URL 设为 http://localhost:3000
+# Third terminal; set APP_URL=http://localhost:3000 for web development:
 bun run dev:web
 ```
 
-执行 `bun run build` 后，`bun run dev` 同时提供编译后的前端与 API，默认访问 `http://localhost:8787`。
+After `bun run build`, `bun run dev` serves both the compiled web app and API at `http://localhost:8787` by default.
 
 ## Docker Compose
 
-先在 `.env` 设置 `APP_URL`、两个独立随机密钥。若使用 Compose 的 Redis，删除 `.env` 中示例 `REDIS_URL`，使用服务默认值。不要在容器中使用 `localhost` 连接其他容器。
+Set `APP_URL` and two independent random secrets in `.env` first. When using Compose Redis, remove the example `REDIS_URL` to use the service default. Container-to-container connections must use the service hostname, not `localhost`.
 
 ```sh
-# 无现有 Redis：启动完整依赖
+# Include Redis when you do not already have an instance:
 docker compose --profile local-redis up --build -d
-# 有现有 Redis：配置 REDIS_URL=redis://... 或 rediss://... 后
+# Or configure REDIS_URL=redis://... / rediss://... and use your own Redis:
 docker compose up --build -d
-# 首次初始化；只允许数据库没有用户时执行
+# Initialize an empty installation once:
 docker compose exec -e BOOTSTRAP_EMAIL=owner@example.com -e BOOTSTRAP_PASSWORD='replace-with-a-long-password' -e BOOTSTRAP_DOMAIN=example.com app bun run bootstrap
 ```
 
-默认仅绑定本机 8787，由反向代理提供 HTTPS。可信代理必须覆盖 `X-Forwarded-For`，确认后才能启用 `TRUST_PROXY=true`。未经确认不读取客户端伪造的转发 IP。
+The default binding is localhost port 8787. Use a reverse proxy for HTTPS. Enable `TRUST_PROXY=true` only when that proxy overwrites `X-Forwarded-For`.
 
-`SQLITE_DATA_DIR` 可设为宿主机已有目录，里面的数据库命名为 `control.sqlite`；非 Docker 运行可以通过 `SQLITE_PATH` 使用任意受控文件路径。DuckDB 数据单独挂载 `ANALYTICS_DATA_DIR`。文件目录需要容器 bun 用户有写权限。SQLite 远程 URL 不等于 SQLite 文件，远程 libSQL 适配尚未实现。
+Set `SQLITE_DATA_DIR` to an existing host directory containing `control.sqlite`, or use `SQLITE_PATH` outside Docker. Mount analytics storage with `ANALYTICS_DATA_DIR`; container user `bun` needs write access. Remote libSQL URLs are not currently supported.
 
-不要扩容 analytics 副本。一个进程持有目录的 DuckDB 写锁，统一控制内存与附件数量。备份需同时保存 SQLite、团队 DuckDB 及 Redis；在线复制正在写入的文件不是一致性备份。正式备份恢复工具属于后续验收任务。
+Run **one analytics replica** for each storage directory. Backups must consistently capture SQLite, the team DuckDB files, and Redis; copying live database files is not a consistent backup. Automated backup/restore acceptance is still pending.
 
-## 接入
+## Tracking
 
 ```html
 <script defer data-domain="example.com" src="https://analytics.example.com/js/script.js"></script>
 ```
 
-原版 Plausible tracker 保存在 `packages/tracker-assets/vendor`，固定 v3.2.1、校验 SHA-256，并保留 MIT 许可证。没有重写 tracker。支持按功能名组合的原版脚本变体（如 `script.outbound-links.tagged-events.js`），并提供 `plausible.*.js` 路径别名；新式按站点生成脚本的 URL 适配尚在计划中。
+The original Plausible tracker is pinned to v3.2.1 in `packages/tracker-assets/vendor`, SHA-256 verified, and distributed with its MIT license. Feature combinations such as `script.outbound-links.tagged-events.js` and `plausible.*.js` aliases are supported. Newer site-generated script URLs are not yet supported.
 
-采集接口 `/api/event` 接受 JSON 与 `text/plain`；只有 BullMQ 接受后返回 202。重试通过持久化 receipt / batch 标识去重，真实重复点击保留。Redis 建议 AOF + noeviction；AOF everysec 不保证主机突然断电时零丢失。
+`/api/event` accepts JSON and `text/plain`, returning 202 after BullMQ accepts the event. Stable receipt/batch identities deduplicate retries while preserving genuine repeated events. Redis should use AOF and `noeviction`; `appendfsync everysec` does not guarantee zero loss after a sudden power failure.
 
-队列使用持久 FIFO 账本约束延迟重试与 stalled 恢复，重试耗尽会暂停接收，避免后续事件越过失败批次。升级旧开发版前须先排空旧队列；状态查询和修复后恢复命令见 [采集顺序与故障恢复](docs/ingest-recovery.md)。
+A persistent FIFO ledger orders delayed retries and stalled-job recovery. Exhausted retries pause intake to prevent later batches overtaking a failed batch. See [ingestion recovery](docs/ingest-recovery.md) before upgrading an older development queue.
 
-站点设置 → 安装脚本提供 HTML、JavaScript、React、Next.js App/Pages、TanStack Router/Start、Vue、Electron 和 HTTP 接入向导。框架共用 `@evumi/tracker`，支持 `:id` 路径归并；Electron 使用 `/electron` 入口，在隔离的 renderer 中处理 file / Hash / 自定义协议。当前通过本实例 `/sdk/evumi-tracker-0.1.0.tgz` 分发，尚未发布 npm。见 [SDK 文档](packages/tracker/README.md)。
+The site installation guide includes HTML, JavaScript, React, Next.js App/Pages Router, TanStack Router/Start, Vue, Electron, and HTTP examples. Frameworks share `@evumi/tracker`, including explicit route templates such as `:id`. The self-hosted download is `/sdk/evumi-tracker-0.1.0.tgz`. See the [SDK guide](packages/tracker/README.md).
 
-## Stats / Sites API
+## APIs and imports
 
-账户菜单 → API 密钥，可创建团队或限定站点范围的密钥，并设置有效期与撤销。支持 `/api/v2/query` 与 v1 的实时访客、汇总、时间序列、排行四个 GET 入口；使用 Bearer，不能以网页登录 Cookie 代替。完整兼容尚未验收，使用和具体缺口见 [Stats v2](docs/stats-api.md) 与 [Stats v1](docs/stats-api-v1.md)。
+Create revocable team or site-scoped API keys from the account menu. Stats v2 (`/api/v2/query`) and the four Stats v1 GET endpoints use Bearer tokens. Management keys can create/update sites, goals, and properties. Compatibility remains partial; see [Stats v2](docs/stats-api.md), [Stats v1](docs/stats-api-v1.md), and [Sites API](docs/sites-api.md).
 
-管理密钥可调用 Sites API 创建/更新站点、维护目标与属性，并与网页配置共用数据。默认仍为只读 Stats；旧密钥权限不变。完整管理接口未完成，见 [Sites API](docs/sites-api.md)。
+Plausible history imports accept standard ZIP, CSV, and CSV.gz files with chunked validation, preview, publishing, and revocation. Compatible historical totals feed the overview, trends, breakdowns, and goals. GA4 supports OAuth, resource selection, daily pagination, retry/resume, and quality previews. Actual Google authorization and source reconciliation still require verification. See [Plausible imports](docs/plausible-imports.md) and [GA4 imports](docs/ga4-imports.md).
 
-## 历史导入
+`bun run ce:migrate` exports CE events, valid sessions, and configuration into a frozen, resumable snapshot. Target import supports staging, reconciliation, atomic publishing, revocation, and selected configuration changes. Complete permission mapping and real-source reconciliation remain pending. See [CE migration](docs/ce-migration.md).
 
-站点设置 → 历史导入支持 Plausible 标准 ZIP/CSV/CSV.gz 的上传、分块校验、发布预览、独立历史报表和撤销。管理员操作；发布前阻止重复包、日期重叠和原生数据冲突。Compose 新增 `evumi-imports` 共享暂存卷，非 Docker 通过 `IMPORTS_DATA_DIR` 指定两个服务可访问的目录。
-
-历史汇总已并入概览、趋势、兼容维度的排行与目标。Google OAuth 选择 GA4 资源、按日分页下载、恢复/重试、质量预览和发布流程也已实现；真实 Google 授权和资源对账仍未验收。原始 CE 迁移尚未完成。见 [Plausible 历史导入](docs/plausible-imports.md) 与 [GA4 导入及恢复说明](docs/ga4-imports.md)。
-
-## 验证
+## Validation
 
 ```sh
 bun run check
 bun run test
 bun run test:integration
 bun run build
+bun run sdk:verify
 ```
 
-内存限制是配置，不是性能验收结论。完整 24 小时压力测试、Plausible 指标差异对账、导入及故障恢复完成前，不建议生产切换。
-
-CE 原始事件、有效会话和配置的源端导出可使用 `bun run ce:migrate`，支持冻结快照、分区恢复和离线校验，详见 [CE 快照迁移包](docs/ce-migration.md)。目标端已支持目录上传/队列/暂存/会话对账/原子发布/撤销，以及基础配置选择应用/撤销；完整权限配置映射和真实源对账未完成，不能当成已完成替换；Evumi 的正常部署仍不需要 PostgreSQL/ClickHouse。
+Integration tests require an explicitly configured isolated fixture. Configured memory limits are not performance results. Production cutover still requires sustained load testing, Plausible metric reconciliation, real Google import validation, and failure/restore testing.

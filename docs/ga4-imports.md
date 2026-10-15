@@ -63,7 +63,7 @@ Google metadata 与 checkCompatibility 在下载前检查九种字段组合。�
 
 ## 本地验证
 
-`apps/server/src/ga4.test.ts`：四项测试、45 次断言，覆盖授权隔离、资源分页、401 刷新、管理员权限、连接变化、区间冲突、中断当天替换恢复、队列无 token、真实 DuckDB 发布/合并/撤销及 UInt64 精度。Google 响应使用明确的测试 fixture，未冒充真实外部访问。
+`apps/server/src/services/ga4.test.ts`：四项测试、45 次断言，覆盖授权隔离、资源分页、401 刷新、管理员权限、连接变化、区间冲突、中断当天替换恢复、队列无 token、真实 DuckDB 发布/合并/撤销及 UInt64 精度。Google 响应使用明确的测试 fixture，未冒充真实外部访问。
 
 `packages/queue/src/ga4.test.ts`：独立 Redis 容器一项测试、五次断言，验证跨两个 worker 的全局并发、429 延迟、401 手动重试和仅含 ID 的队列载荷。容器已清理。完整单元运行 58 项通过、393 次断言；受环境控制的队列/HTTP 测试单独运行。
 

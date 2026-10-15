@@ -13,7 +13,7 @@ const run=async(args:string[],cwd?:string)=>{
 };
 const names=(await run(['tar','-tzf',archive])).trim().split('\n');
 for(const name of names){
-  if(!/^package\/(?:dist\/[A-Za-z0-9_./-]+|package\.json|README\.md|LICENSE|THIRD_PARTY_NOTICES\.md)$/.test(name)||name.split('/').includes('..'))throw new Error(`Unexpected package file: ${name}`);
+  if(!/^package\/(?:dist\/[A-Za-z0-9_./-]+|package\.json|README(?:\.zh-CN)?\.md|LICENSE|THIRD_PARTY_NOTICES\.md)$/.test(name)||name.split('/').includes('..'))throw new Error(`Unexpected package file: ${name}`);
 }
 const directory=await mkdtemp(join(tmpdir(),'evumi-package-'));
 try{

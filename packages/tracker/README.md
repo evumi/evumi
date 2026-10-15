@@ -1,64 +1,37 @@
 # @evumi/tracker
 
-GitHub Packages 发布目标为 `@evumi/tracker`，初始为私有；React / Next.js / TanStack / Vue / Electron 均为同一包的子入口。发布状态与认证安装见 [发布说明](../../docs/publishing.md)。
+**English** · [简体中文](README.zh-CN.md)
 
-同一个底层，按框架选择入口。沿用校验过的 Plausible v3.2.1 MIT tracker 实现；适配层负责路由模板、客户端初始化和重复导航抑制。原有 `<script>` 接入方式仍可继续使用。**不要同时启用原版自动 pageview 脚本和 SDK**。
+One analytics core with React, Next.js, TanStack Router/Start, Vue, and Electron adapters. The SDK wraps the verified Plausible v3.2.1 MIT tracker and adds route templates, initialization, and duplicate-navigation suppression.
 
-当前包支持服务内分发和本地构建/打包，尚未发布到 npm；`@evumi` 名称是否可公开使用尚待发布前确认。
+Do not enable both the original automatic pageview script and this SDK on the same page.
 
-```sh
-cd packages/tracker
-bun run build
-npm pack --ignore-scripts
-# 在接入项目中安装生成的 evumi-tracker-0.1.0.tgz
+## Installation
+
+The package uses the private `@evumi` scope on GitHub Packages. Configure your project's `.npmrc`:
+
+```ini
+@evumi:registry=https://npm.pkg.github.com
 ```
 
-站点设置 → 安装脚本可选择框架、复制当前站点代码，也可下载 SDK。部署构建生成 `/sdk/evumi-tracker-0.1.0.tgz`，例如：
+Log in with an account/token that has `read:packages` and access to the package, then install the preview release:
+
+```sh
+npm login --scope=@evumi --auth-type=legacy --registry=https://npm.pkg.github.com
+npm install @evumi/tracker@next
+```
+
+Keep credentials in your own npm configuration, never in source control. See [release status and publication instructions](https://github.com/evumi/evumi/blob/main/docs/publishing.md). The package is not published on npmjs.org.
+
+You can also download the SDK from your self-hosted Evumi installation:
 
 ```sh
 npm install https://stats.example.com/sdk/evumi-tracker-0.1.0.tgz
 ```
 
-## Electron（渲染进程）
+To build locally, run `bun run build` inside `packages/tracker`, then `npm pack --ignore-scripts`. The site installation guide generates examples for your domain and framework.
 
-```ts
-// src/analytics.ts，在 renderer 中使用；不要在 main 或 preload 发送。
-import { createElectronTracker } from '@evumi/tracker/electron'
-export const analytics = createElectronTracker({
-  domain: 'desktop.example.com', // 先在 Evumi 创建这个站点
-  apiHost: 'https://stats.example.com',
-  routePatterns: ['/projects/:id'],
-})
-```
-
-普通 Hash 路由：
-
-```ts
-import { installElectronHashRouter } from '@evumi/tracker/electron'
-import { analytics } from './analytics'
-const stop = installElectronHashRouter(analytics)
-window.addEventListener('beforeunload', stop, { once: true })
-
-// 业务成功回调，不在初始化时调用
-export function onProjectCreated() {
-  void analytics.track('Project created', { props: { plan: 'pro' } })
-}
-```
-
-React / TanStack / Vue 桌面应用将这个 `analytics` 传入对应框架适配器即可，不再同时安装 Hash 监听。手动导航使用 `analytics.pageview({ url: '/projects/123', navigationId: routerKey })`。无 Router 的不同窗口可传各自的应用路径，例如 `/settings`。每个渲染窗口独立初始化，统计仍按服务器的匿名会话规则归并，不新增永久设备 ID。
-
-| 渲染 URL | 上报 URL（配置上述模板） |
-| --- | --- |
-| `file:///Users/alice/app/index.html` | `https://desktop.example.com/` |
-| `file:///…/index.html#/projects/123` | `https://desktop.example.com/projects/:id` |
-| `app://renderer/projects/123` | `https://desktop.example.com/projects/:id` |
-| `http://localhost:5173/#/projects/123` | `https://desktop.example.com/projects/:id` |
-
-默认解析 `#/` 和 `#!/`，可用 `hashRouting: false` 关闭。不自动发送文件路径、文件 URL 的查询参数和 referrer；路由中的 query 继续使用公共白名单规则。显式传入的属性、URL 和事件名由接入方选择，勿传文件目录或用户身份数据。Electron 入口允许本地 renderer 发送，开发环境同样会计数，可按环境决定是否挂载。自动外链/文件下载/表单捕获关闭；使用明确的业务事件记录桌面操作。主进程直接调用会返回 `skipped`，没有实现主进程 Node SDK 或离线持久队列。
-
-无需 Electron 依赖或 preload/IPC 桥；保留 `contextIsolation: true`、`nodeIntegration: false`、`sandbox: true` 和默认 `webSecurity`，在已有 CSP `connect-src` 中添加 Evumi 的 HTTPS origin。普通 `file://` 的跨域请求使用 `/api/event` 的公开 CORS，不需要关闭安全设置。参见 [Electron 安全指南](https://www.electronjs.org/docs/latest/tutorial/security) 和 [上下文隔离](https://www.electronjs.org/docs/latest/tutorial/context-isolation)。
-
-## 公共配置
+## Shared configuration
 
 ```ts
 import { createTracker } from '@evumi/tracker'
@@ -76,11 +49,13 @@ await analytics.track('Signup', { props: { plan: 'pro' } })
 await analytics.track('Purchase', { revenue: { amount: 29, currency: 'USD' } })
 ```
 
-`/users/123`、`/users/456` 会归到 `/users/:id`，但两次实际导航仍产生两次 pageview；静态规则 `/users/new` 优先于动态规则。未命中显式规则的路径原样上报，不通过数字或 UUID 猜测路由。支持 `:id`、Next `[id]`/`[...slug]`/`[[...slug]]`、TanStack `$id`/`$`/`{-$id}`、Vue `:pathMatch(.*)*`；报表统一使用 `:name`。不支持的复杂路由正则会报错，应提供简单模板。
+`/users/123` and `/users/456` both report as `/users/:id`, while still counting two actual navigations. Static patterns take precedence. Unmatched paths are reported unchanged; IDs are never inferred from numeric or UUID-like strings.
 
-默认只保留 UTM、`ref` 和 `source` 参数，不发送 hash；其他参数需要 `includeSearchParams: ['sort']` 显式允许。浏览器默认不统计 localhost，开发验证需要 `captureOnLocalhost: true`。沿用 Plausible `localStorage.plausible_ignore` 排除行为，不创建用户 ID 或 Cookie。
+Supported templates include `:id`, Next `[id]` / `[...slug]` / `[[...slug]]`, TanStack `$id` / `$` / `{-$id}`, and Vue `:pathMatch(.*)*`. Reports normalize parameter names to `:name`. Unsupported complex route regexes throw a configuration error.
 
-`pageview` 和 `track` 返回 `{ status: 'sent' | 'skipped' | 'error' }`。`sent` 表示接收端返回成功 HTTP 状态，不代表统计已入库。可通过 `onError` 接错误；框架适配器不会把网络失败抛到页面。SSR 调用为 `skipped`，不访问浏览器对象。
+Only UTM, `ref`, and `source` query parameters are retained by default. Add explicit query names with `includeSearchParams: ['sort']`. Hashes are excluded. Localhost tracking requires `captureOnLocalhost: true`; Plausible's `localStorage.plausible_ignore` opt-out remains supported. No user ID or tracking cookie is created.
+
+`pageview` and `track` return `{ status: 'sent' | 'skipped' | 'error' }`. `sent` means the receiver accepted the HTTP request, not that analytics storage has committed it. `onError` receives failures; framework adapters do not throw network errors into the page. SSR calls return `skipped` without accessing browser globals.
 
 ## React
 
@@ -88,17 +63,16 @@ await analytics.track('Purchase', { revenue: { amount: 29, currency: 'USD' } })
 import { EvumiProvider, EvumiPageview, useEvumi } from '@evumi/tracker/react'
 import { analytics } from './analytics'
 
-// 接收你实际使用的路由器状态；不另行 patch History API。
 function App({ pathname, locationKey }: { pathname: string; locationKey: string }) {
   return <EvumiProvider tracker={analytics}>
     <EvumiPageview url={pathname} navigationId={locationKey} />
     <YourRoutes />
   </EvumiProvider>
 }
-// 后代组件内：const analytics = useEvumi(); analytics.track('Signup')
+// In a descendant: const analytics = useEvumi(); analytics.track('Signup')
 ```
 
-`navigationId` 可使用路由器的 location key；未传时使用完整导航 URL。相邻重复的导航通知会合并（包括 React StrictMode effect 重放），真实的 A→B→A 导航和连续两次自定义事件保留。props 变化本身不触发重复 pageview。
+Pass the state from your router. The adapter does not patch History API. `navigationId` can be the router's location key; otherwise the full navigation URL is used. Adjacent duplicate notifications, including React StrictMode effect replays, are coalesced. A→B→A navigations and repeated custom events remain separate. Changing props alone does not send another pageview.
 
 ## Next.js App Router
 
@@ -112,10 +86,10 @@ const tracker = createTracker({
   routePatterns: ['/products/[id]', '/users/[id]'],
 })
 export default function Analytics() { return <EvumiNext tracker={tracker} /> }
-// 在 app/layout.tsx 的 body 内只挂载一次 <Analytics />
+// Mount <Analytics /> once inside the body in app/layout.tsx.
 ```
 
-App Router 的 `usePathname()` 只返回真实路径，不提供文件路由模板，因此需显式配置 `routePatterns` 或给 `EvumiNext` 传 `routeTemplate`。组件内置 Suspense 边界；重写路径同样由你显式映射。
+`usePathname()` returns the actual path, not a file route template. Configure `routePatterns` or pass `routeTemplate` explicitly. The adapter includes a Suspense boundary. Rewrites require an explicit mapping too.
 
 ## Next.js Pages Router
 
@@ -128,7 +102,7 @@ export default function App({ Component, pageProps }) {
 }
 ```
 
-读取 `router.pathname`（如 `/products/[id]`），等待 `isReady` 后上报。App/Pages 两个适配器按实际路由架构选用，不在同一页面重复挂载。
+Uses `router.pathname`, such as `/products/[id]`, after `isReady`. Use the adapter for your routing architecture; do not mount both on the same page.
 
 ## TanStack Router / Start
 
@@ -136,11 +110,11 @@ export default function App({ Component, pageProps }) {
 import { EvumiTanStack } from '@evumi/tracker/tanstack'
 import { Outlet } from '@tanstack/react-router'
 import { analytics } from './analytics'
-// 放在 root route 组件内，位于 RouterProvider 下。
+// In the root route component, below RouterProvider:
 export function Root() { return <><EvumiTanStack tracker={analytics} /><Outlet /></> }
 ```
 
-导航成功且匹配完成后，读取最深层 match 的 `fullPath`，把 `/users/$id` 转为 `/users/:id`；不统计预加载、pending 或失败的导航。
+After a successful navigation, the adapter reads the deepest match's `fullPath` and normalizes `/users/$id` to `/users/:id`. Preloads, pending navigations, and failed navigations are not counted.
 
 ## Vue 3 / Vue Router
 
@@ -152,12 +126,51 @@ app.use(createEvumiPlugin({ tracker: analytics, router }))
 app.mount('#app')
 ```
 
-导航成功后读取最深层匹配记录的 `path`，初始路由就绪后补发首次浏览；取消/失败导航不统计。组件内 `useEvumi()` 可发送事件。也可以手动调用 `installVueRouter(analytics, router)`，返回取消订阅函数。应用卸载会移除路由监听；上游 engagement 监听器按页面生命周期保留。
+Successful navigation uses the deepest matched record's `path`; the first pageview waits for the initial route. Cancelled and failed navigations are ignored. `useEvumi()` sends events inside components. For manual wiring, `installVueRouter(analytics, router)` returns an unsubscribe function. Unmounting the app removes the router listener; upstream engagement listeners live for the page lifetime.
 
-## 包边界和参考
+## Electron renderer
 
-只导入 core 不会引入 React、Vue 或 Next。框架是可选 peer dependency；浏览器 runtime 按需动态加载，并复用每页单例，多个框架入口不会重复注册 tracker。不同配置在同页初始化会返回错误。
+```ts
+// src/analytics.ts — renderer only, not main/preload.
+import { createElectronTracker } from '@evumi/tracker/electron'
+export const analytics = createElectronTracker({
+  domain: 'desktop.example.com', // Create this site in Evumi first.
+  apiHost: 'https://stats.example.com',
+  routePatterns: ['/projects/:id'],
+})
+```
 
-- [Next.js usePathname](https://nextjs.org/docs/app/api-reference/functions/use-pathname)
-- [TanStack RouteMatch](https://tanstack.com/router/latest/docs/framework/react/api/router/RouteMatchType)
-- [Vue Router afterEach](https://router.vuejs.org/guide/advanced/navigation-guards.html#Global-After-Hooks)
+For a plain Hash router:
+
+```ts
+import { installElectronHashRouter } from '@evumi/tracker/electron'
+import { analytics } from './analytics'
+const stop = installElectronHashRouter(analytics)
+window.addEventListener('beforeunload', stop, { once: true })
+
+// Call from the successful business action, not during initialization.
+export function onProjectCreated() {
+  void analytics.track('Project created', { props: { plan: 'pro' } })
+}
+```
+
+For React, TanStack, or Vue desktop apps, pass this `analytics` instance to that framework's adapter and omit the Hash listener. Manual navigation can call `analytics.pageview({ url: '/projects/123', navigationId: routerKey })`. Windows without a router can pass application paths such as `/settings`.
+
+| Renderer URL | Reported URL with the pattern above |
+| --- | --- |
+| `file:///Users/alice/app/index.html` | `https://desktop.example.com/` |
+| `file:///…/index.html#/projects/123` | `https://desktop.example.com/projects/:id` |
+| `app://renderer/projects/123` | `https://desktop.example.com/projects/:id` |
+| `http://localhost:5173/#/projects/123` | `https://desktop.example.com/projects/:id` |
+
+`#/` and `#!/` are recognized by default; disable them with `hashRouting: false`. File paths, file-URL query parameters, and referrers are not automatically sent. Route queries use the shared allowlist. Explicit properties, URLs, and event names remain the integrator's responsibility; avoid local directories and identity data.
+
+Each renderer window initializes separately, using the server's anonymous session rules without adding a permanent device identifier. Local renderer traffic, including development traffic, is enabled; mount conditionally by environment if needed. Automatic outbound-link, download, and form capture are disabled. Main-process calls return `skipped`; there is no main-process Node SDK or persistent offline queue.
+
+No Electron dependency, preload bridge, or IPC is required. Keep `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`, and default `webSecurity`. Add your Evumi HTTPS origin to CSP `connect-src`. Public event CORS supports `file://` renderers without disabling security. See [Electron security](https://www.electronjs.org/docs/latest/tutorial/security).
+
+## Package boundaries
+
+Core imports do not pull in React, Vue, or Next. Frameworks are optional peer dependencies. The browser runtime loads on demand and is shared once per page; adapters do not register duplicate tracker instances. Conflicting configurations on the same page return an error.
+
+References: [Next.js usePathname](https://nextjs.org/docs/app/api-reference/functions/use-pathname), [TanStack RouteMatch](https://tanstack.com/router/latest/docs/framework/react/api/router/RouteMatchType), [Vue Router afterEach](https://router.vuejs.org/guide/advanced/navigation-guards.html#Global-After-Hooks).

@@ -1,0 +1,45 @@
+import { Elysia } from "elysia";
+import { API_PREFIX } from "../constants";
+import type { ServerServices } from "../services";
+import { authModule } from "./auth";
+import { ingestModule } from "./ingest";
+import { accountModule } from "./account";
+import { apiKeysModule } from "./api-keys";
+import { reportsModule } from "./reports";
+import { funnelsModule } from "./funnels";
+import { goalsModule } from "./goals";
+import { settingsModule } from "./settings";
+import { googleModule } from "./google";
+import { importsModule } from "./imports";
+import { ceImportsModule } from "./ce-imports";
+import { statsModule } from "./stats";
+import { sitesApiModule } from "./sites-api";
+export function apiModule(services: ServerServices) {
+  return new Elysia({ name: "evumi-api", prefix: API_PREFIX, aot: false })
+    .use(authModule(services))
+    .use(ingestModule(services))
+    .use(accountModule(services))
+    .use(apiKeysModule(services))
+    .use(reportsModule(services))
+    .use(funnelsModule(services))
+    .use(goalsModule(services))
+    .use(settingsModule(services))
+    .use(googleModule(services))
+    .use(importsModule(services))
+    .use(ceImportsModule(services))
+    .use(statsModule(services))
+    .use(
+      sitesApiModule(
+        services.db,
+        services.config.authSecret,
+        (site) =>
+          services.analytics("/properties", {
+            siteId: site.id,
+            teamId: site.teamId,
+            timezone: site.timezone,
+            start: 0,
+            end: Date.now(),
+          }) as Promise<string[]>,
+      ),
+    );
+}
