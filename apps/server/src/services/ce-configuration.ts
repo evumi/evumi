@@ -24,6 +24,7 @@ type PreferenceKey =
   | "blockedCountries"
   | "blockedPages"
   | "blockedHostnames"
+  | "allowedHostnames"
   | "trackerFeatures";
 type Goal = { id: string; name: string; kind: "event" | "page"; value: string };
 type Item = {
@@ -65,6 +66,7 @@ const preferenceKeys: PreferenceKey[] = [
   "blockedCountries",
   "blockedPages",
   "blockedHostnames",
+  "allowedHostnames",
   "trackerFeatures",
 ];
 const goalRules = (db: ControlDatabase, siteId: string) =>
@@ -136,7 +138,7 @@ export function previewCeConfiguration(
     throw new HttpError(422, "CE source site configuration is missing");
   const items: Item[] = [],
     notices: string[] = [
-      "目标与屏蔽规则按新增合并；脚本选项和时区按所选项替换。域名、团队归属与已有登录权限不变。",
+      "目标与屏蔽规则按新增合并；主机名允许列表、脚本选项和时区按所选项替换。域名、团队归属与已有登录权限不变。",
     ];
   const tz = validTimezone(origin.timezone);
   items.push({
@@ -221,7 +223,6 @@ export function previewCeConfiguration(
     ["shield_rules_country", "country_code", "blockedCountries", "国家屏蔽"],
     ["shield_rules_ip", "inet", "blockedIPs", "IP 屏蔽"],
     ["shield_rules_page", "page_path", "blockedPages", "页面屏蔽"],
-    ["shield_rules_hostname", "hostname", "blockedHostnames", "主机名屏蔽"],
   ] as const;
   for (const [table, field, type, label] of mappings) {
     const rules = rows(table);
@@ -249,6 +250,28 @@ export function previewCeConfiguration(
     } catch (e) {
       item.state = "unsupported";
       item.reason = e instanceof Error ? e.message : "规则不受支持";
+    }
+    items.push(item);
+  }
+  const hostnameRules = rows("shield_rules_hostname");
+  if (hostnameRules.length) {
+    const item: Item = {
+      key: "allowedHostnames", type: "allowedHostnames", label: "主机名允许列表",
+      before: prefs.allowedHostnames, after: null, state: "update",
+    };
+    try {
+      if (hostnameRules.some(rule => !["allow", "deny"].includes(String(rule.action))))
+        throw new Error("主机名规则缺少明确的 allow/deny 操作，整组未迁移");
+      // CE tests only allow rules when ANY hostname rules exist. Deny-only means reject all.
+      const next = validatePreferences(prefs, {
+        allowedHostnames: hostnameRules.filter(rule => rule.action === "allow").map(rule => rule.hostname),
+      });
+      item.after = next.allowedHostnames;
+      item.state = same(item.before, item.after) ? "unchanged" : "update";
+      notices.push("主机名允许列表按 CE 的 * / ** 匹配并替换当前列表；仍须满足基本设置中的允许域名和其他屏蔽规则。空允许列表会拒绝所有主机名。");
+    } catch (e) {
+      item.state = "unsupported";
+      item.reason = e instanceof Error ? e.message : "主机名规则不受支持";
     }
     items.push(item);
   }
@@ -355,7 +378,7 @@ export function applyCeConfiguration(
     typeof v.token !== "string" ||
     !Array.isArray(v.keys) ||
     !v.keys.length ||
-    v.keys.length > 1005 ||
+    v.keys.length > 1001 + preferenceKeys.length ||
     v.keys.some((k) => typeof k !== "string") ||
     new Set(v.keys).size !== v.keys.length
   )

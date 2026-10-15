@@ -42,6 +42,8 @@ export type SitePreferences = {
   blockedCountries: string[];
   blockedPages: string[];
   blockedHostnames: string[];
+  /** Plausible Shield allowlist: null disables it; [] rejects every hostname. */
+  allowedHostnames: string[] | null;
   collectionEnabled: boolean;
 };
 export const defaultPreferences = (): SitePreferences => ({
@@ -56,6 +58,7 @@ export const defaultPreferences = (): SitePreferences => ({
   blockedCountries: [],
   blockedPages: [],
   blockedHostnames: [],
+  allowedHostnames: null,
   collectionEnabled: true,
 });
 export type SiteMember = {

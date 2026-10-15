@@ -9,7 +9,8 @@ import {
 } from "../features/settings/site-settings";
 import { Funnels } from "../features/reports/funnels";
 import { Explore } from "../features/reports/explore";
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute, Link, redirect, defaultStringifySearch, type SearchSchemaInput } from "@tanstack/react-router";
+import { validateSiteSearch, compactSiteSearch } from "../lib/site-search";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useEffect, useState, type CSSProperties } from "react";
 import { Button } from "@evumi/ui/components/button";
@@ -96,93 +97,23 @@ import {
 } from "../features/reports/property-report";
 import { FilterButton, FilterChips } from "../features/reports/filters";
 import {
-  periods,
   reportRange,
   comparisonRange,
   seriesPoints,
   type DateSelection,
-  type Period,
 } from "../lib/report-range";
 import { DatePicker } from "../features/reports/date-picker";
 import { AuthGate, AppFrame } from "../components/app-frame";
 export const Route = createFileRoute("/$domain")({
-  validateSearch: (
-    s: Record<string, unknown>,
-  ): DateSelection & {
-    view:
-      | "settings"
-      | "overview"
-      | "pages"
-      | "events"
-      | "sessions"
-      | "realtime"
-      | "bots"
-      | "seo";
-    days: number;
-    filters?: string;
-    panel?: string;
-    settingsTab?: string;
-    importSource?: "csv" | "ce" | "ga4";
-    property?: string;
-    google?: string;
-    includeImported?: boolean;
-  } => ({
-    view: [
-      "settings",
-      "pages",
-      "events",
-      "sessions",
-      "realtime",
-      "seo",
-      "bots",
-    ].includes(String(s.view))
-      ? (s.view as
-          | "settings"
-          | "pages"
-          | "events"
-          | "sessions"
-          | "realtime"
-          | "bots"
-      | "seo")
-      : "overview",
-    importSource:
-      s.importSource === "ce" || s.importSource === "ga4"
-        ? s.importSource
-        : "csv",
-    settingsTab: settingSections.includes(String(s.settingsTab))
-      ? String(s.settingsTab)
-      : "general",
-    panel: ["goals", "properties", "funnels", "explore", "events"].includes(
-      String(s.panel),
-    )
-      ? String(s.panel)
-      : undefined,
-    property:
-      typeof s.property === "string" ? s.property.slice(0, 200) : undefined,
-    includeImported:
-      s.includeImported === false || s.includeImported === "false"
-        ? false
-        : undefined,
-    google: s.google === "denied" ? "denied" : undefined,
-    days: Number(s.days) || 28,
-    period: periods.some((p) => p.id === s.period)
-      ? (s.period as Period)
-      : s.days === 7
-        ? "7d"
-        : s.days === 90
-          ? "91d"
-          : "28d",
-    from: typeof s.from === "string" ? s.from : undefined,
-    to: typeof s.to === "string" ? s.to : undefined,
-    comparison: ["previous_period", "previous_year", "custom"].includes(
-      String(s.comparison),
-    )
-      ? (s.comparison as DateSelection["comparison"])
-      : undefined,
-    compareFrom: typeof s.compareFrom === "string" ? s.compareFrom : undefined,
-    compareTo: typeof s.compareTo === "string" ? s.compareTo : undefined,
-    filters: typeof s.filters === "string" ? s.filters : undefined,
-  }),
+  validateSearch: (s: Record<string, unknown> & SearchSchemaInput) =>
+    validateSiteSearch(s, settingSections),
+  search: { middlewares: [({ search, next }) => compactSiteSearch(next(search)) as typeof search] },
+  beforeLoad: ({ search, location, params }) => {
+    const clean = compactSiteSearch(search);
+    if (location.searchStr !== defaultStringifySearch(clean)) {
+      throw redirect({ to: "/$domain", params, search: clean, replace: true });
+    }
+  },
   component: SiteAccess,
 });
 function SiteAccess() {
@@ -297,7 +228,7 @@ function SitePage({ me, site }: { me: Me | null; site: Site }) {
                         <Link
                           to="/$domain"
                           params={{ domain: s.domain }}
-                          search={search}
+                          search={{}}
                         >
                           <Globe className="size-4" />
                           <span className="flex-1">{s.domain}</span>
@@ -825,7 +756,7 @@ function Analytics({
             <Link
               to="/$domain"
               params={{ domain: site.domain }}
-              search={{ view: "settings", days: 28, ...selection }}
+              search={{ view: "settings", ...selection }}
             >
               <Code2 />
               安装脚本

@@ -153,6 +153,31 @@ test('site details enforce host policy before queueing, separate identities and 
   } finally {await f.close();}
 });
 
+test("CE hostname policy drops humans and bots before queueing without widening CORS or native access", async () => {
+  const f = await fixture();
+  try {
+    const path = `/api/sites/${f.site.id}/settings/preferences`;
+    const save = (value: object) => f.call(path, {...f.json(value), method: "PUT"});
+    const event = (host: string, origin: string, bot = false) => f.request('/api/event', {
+      ...f.json({n: "pageview", d: f.site.domain, u: `https://${host}/`}),
+      headers: {'content-type':'application/json', origin, 'user-agent': bot ? 'Googlebot/2.1' : 'Mozilla/5.0 Chrome/129.0 Safari/537.36'},
+    });
+    expect((await save({allowedHostnames: ['modules.test', 'app*.modules.test'], allowAllDomains: false, allowedDomains: ['modules.test', '*.modules.test']})).status).toBe(200);
+    for (const [host, origin] of [['modules.test', 'https://modules.test'], ['www.modules.test', 'https://www.modules.test'], ['app-prod.modules.test', 'null']])
+      expect((await event(host!, origin!)).headers.get('x-plausible-dropped')).toBeNull();
+    expect(f.receipts).toHaveLength(3);
+    for (const [host, origin] of [['evil.test', 'null'], ['modules.test', 'https://evil.test'], ['shop.modules.test', 'https://shop.modules.test'], ['www.www.modules.test', 'null']])
+      for (const bot of [false, true]) expect((await event(host!, origin!, bot)).headers.get('x-plausible-dropped')).toBe('1');
+    expect(f.receipts).toHaveLength(3);
+    expect(f.botReceipts).toHaveLength(0);
+    expect((await save({allowedHostnames: []})).status).toBe(200);
+    expect((await event('modules.test', 'null')).headers.get('x-plausible-dropped')).toBe('1');
+    expect((await save({allowedHostnames: null})).status).toBe(200);
+    expect((await event('shop.modules.test', 'null')).headers.get('x-plausible-dropped')).toBeNull();
+    expect(f.receipts).toHaveLength(4);
+  } finally {await f.close();}
+});
+
 test("integration skill is site scoped, follows saved configuration, and downloads the same credential-free artifact", async () => {
   const f = await fixture();
   try {

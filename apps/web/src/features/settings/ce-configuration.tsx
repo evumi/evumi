@@ -14,7 +14,8 @@ type Item = { key: string; type: string; label: string; before: unknown; after: 
 type Record = { state: 'applied'|'rolled-back'; appliedAt: number; rolledBackAt: number|null; changes: Item[]; conflicts: string[]; canRollback: boolean };
 type Result = { preview: { token: string; sourceDomain: string; items: Item[]; notices: string[]; missingTables: string[]; missingColumns: {[key:string]:string[]} }|null; application: Record|null };
 const labels = { add:'新增', update:'更新', unchanged:'已一致', conflict:'冲突', unsupported:'未支持' };
-function describe(value: unknown): string {
+function describe(value: unknown, type?: string): string {
+  if (type === 'allowedHostnames') return value === null ? '不限制主机名' : Array.isArray(value) && !value.length ? '拒绝所有主机名' : (value as string[]).join('、');
   if (value === null || value === undefined) return '无';
   if (Array.isArray(value)) return value.length ? value.join('、') : '无';
   if (typeof value === 'object') { const g = value as {name?:string;kind?:string;value?:string}; return `${g.name} · ${goalRuleLabel(value as GoalDefinition)}`; }
@@ -27,7 +28,7 @@ export function CeConfigurationDialog({siteId,run,onClose,restoreFocus}:{siteId:
   useEffect(()=>{setKeys([]);setPage(0);},[query.data?.preview?.token]);
   const action = useMutation({mutationFn:(kind:'apply'|'rollback')=>api<Result>(base+'/'+kind,kind==='apply'?{token:query.data!.preview!.token,keys}:{}),onSuccess:data=>{client.setQueryData(['ce-configuration',siteId,run.id],data);setKeys([]);setConfirmRollback(false);void client.invalidateQueries({predicate:q=>q.queryKey.includes(siteId)&&q.queryKey[0]!=='ce-configuration'});}});
   const p=query.data?.preview, record=query.data?.application;
-  const items=(p?.items||record?.changes||[]).filter(i=>(i.label+' '+describe(i.after)).toLocaleLowerCase().includes(search.toLocaleLowerCase())), pages=Math.max(1,Math.ceil(items.length/10));
+  const items=(p?.items||record?.changes||[]).filter(i=>(i.label+' '+describe(i.after,i.type)).toLocaleLowerCase().includes(search.toLocaleLowerCase())), pages=Math.max(1,Math.ceil(items.length/10));
   const visible=items.slice(page*10,(page+1)*10), canSelect=(i:Item)=>['add','update'].includes(i.state);
   const selectedCount=keys.length;
   return <Dialog open onOpenChange={open=>{if(!open&&!action.isPending)onClose();}}><DialogContent onCloseAutoFocus={restoreFocus} className="max-h-[90dvh] overflow-y-auto sm:max-w-2xl"><DialogHeader><DialogTitle>迁移站点配置</DialogTitle><DialogDescription className="break-all">{run.snapshotId}{p?` · ${p.sourceDomain}`:''}</DialogDescription></DialogHeader>
@@ -38,7 +39,7 @@ export function CeConfigurationDialog({siteId,run,onClose,restoreFocus}:{siteId:
       <div className="divide-y divide-border" aria-label="配置变更列表">{visible.map(item=><div key={item.key} className="py-3 first:pt-0 last:pb-0">
         <div className="flex items-start gap-3">{p&&<Checkbox className="mt-3.5 sm:mt-0.5" id={'ce-config-'+item.key} aria-label={`应用 ${item.label}`} disabled={!canSelect(item)||action.isPending} checked={keys.includes(item.key)} onCheckedChange={checked=>setKeys(k=>checked?[...k,item.key]:k.filter(v=>v!==item.key))}/>}
           <div className="min-w-0 flex-1"><div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">{p?<Label htmlFor={'ce-config-'+item.key} className="flex min-h-11 flex-1 items-center break-words leading-5 sm:min-h-0">{item.label}</Label>:<span className="text-sm font-medium">{item.label}</span>}{p&&<span className={`text-xs ${['conflict','unsupported'].includes(item.state)?'text-destructive':'text-muted-foreground'}`}>{labels[item.state]}</span>}</div>
-            <dl className="mt-2 grid gap-2 text-xs leading-5 sm:grid-cols-2"><div><dt className="text-muted-foreground">{record?'应用前':'当前'}</dt><dd className="break-words">{describe(item.before)}</dd></div><div><dt className="text-muted-foreground">{record?'应用值':'导入后'}</dt><dd className="break-words">{describe(item.after)}</dd></div></dl>
+            <dl className="mt-2 grid gap-2 text-xs leading-5 sm:grid-cols-2"><div><dt className="text-muted-foreground">{record?'应用前':'当前'}</dt><dd className="break-words">{describe(item.before,item.type)}</dd></div><div><dt className="text-muted-foreground">{record?'应用值':'导入后'}</dt><dd className="break-words">{describe(item.after,item.type)}</dd></div></dl>
             {item.reason&&<p className="mt-2 text-xs leading-5 text-destructive">{item.reason}</p>}
           </div>
         </div>

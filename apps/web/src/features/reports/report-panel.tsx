@@ -1,3 +1,4 @@
+import { useReportTab } from "../../lib/use-report-tab";
 import { HistoryNote } from "./history-note";
 import { BrandIcon } from "./brand-icon";
 import { Input } from "@evumi/ui/components/input";
@@ -228,8 +229,8 @@ export function ReportPanel({
   ) => void;
 }) {
   const expandTrigger = useRef<HTMLButtonElement>(null);
-  const [tab, setTab] = useState(initial || tabs[0]!.id),
-    [expanded, setExpanded] = useState(false);
+  const [tab, setTab] = useReportTab(scope.site.id, tabs[0]!.id, tabs.map(t => t.id), initial || tabs[0]!.id);
+  const [expanded, setExpanded] = useState(false);
   const dimension = (tab === "map" ? "country" : tab) as ReportDimension;
   const query = useQuery({
     queryKey: [

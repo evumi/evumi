@@ -179,7 +179,7 @@ export function SiteSettings({
       <Link
         to="/$domain"
         params={{ domain: site.domain }}
-        search={{ view: "overview", days: 28 }}
+        search={{}}
         className="mb-2 inline-flex items-center gap-2 text-sm font-medium text-primary hover:underline"
       >
         <ArrowLeft className="size-4" />
@@ -284,7 +284,7 @@ function SettingsContent({
       </div>
     </Section>
     <Section title="Google Search Console" description="连接搜索数据，在 SEO 报表中查看曝光、点击与关键词排名。此连接与 GA4 导入分别管理。">
-      <GoogleConnection site={site}/><Button asChild variant="link" className="mt-3 px-0"><Link to="/$domain" params={{domain:site.domain}} search={{view:"seo",days:28}}>打开 SEO 报表</Link></Button>
+      <GoogleConnection site={site}/><Button asChild variant="link" className="mt-3 px-0"><Link to="/$domain" params={{domain:site.domain}} search={{view:"seo"}}>打开 SEO 报表</Link></Button>
     </Section>
   </div>;
   if (section === "general")
@@ -320,6 +320,10 @@ function SettingsContent({
     return <InstallationSettings site={site} settings={settings} />;
   if (section === "danger")
     return <PauseSettings site={site} settings={settings} />;
+  if (section === "hostnames") return <div className="space-y-6">
+    <HostnameAllowSettings site={site} settings={settings}/>
+    <ShieldSettings site={site} settings={settings} section={section}/>
+  </div>;
   return <ShieldSettings site={site} settings={settings} section={section} />;
 }
 function usePreferenceSave(siteId: string) {
@@ -940,6 +944,30 @@ function PeopleSettings({
     </Section>
   );
 }
+function HostnameAllowSettings({site, settings}: {site: Site; settings: Settings}) {
+  const rules = settings.preferences.allowedHostnames;
+  const [enabled, setEnabled] = useState(rules !== null);
+  const [text, setText] = useState((rules ?? []).join("\n"));
+  const save = usePreferenceSave(site.id);
+  return <Section title="允许采集的主机名" description="只统计符合允许列表的网页。与基本设置中的允许域名及下方屏蔽规则同时生效。">
+    <form className="space-y-5" onSubmit={event => {
+      event.preventDefault();
+      save.mutate({allowedHostnames: enabled ? text.split("\n").map(value => value.trim()).filter(Boolean) : null});
+    }}>
+      <div className="flex items-center gap-3">
+        <Checkbox id="hostname-allow-enabled" checked={enabled} disabled={!settings.canManage || save.isPending} onCheckedChange={value => {setEnabled(value === true); save.reset();}}/>
+        <Label className="flex min-h-11 items-center" htmlFor="hostname-allow-enabled">启用主机名允许列表</Label>
+      </div>
+      {enabled && <Field id="hostname-allow-rules" label="每行一个主机名或匹配规则" hint="与 Plausible CE 一致，* 和 ** 可匹配任意字符；网页主机名会先去掉 www. 前缀。">
+        <Textarea id="hostname-allow-rules" className="min-h-40 max-w-lg font-mono text-sm" disabled={!settings.canManage || save.isPending} value={text} onChange={event => {setText(event.target.value); save.reset();}} placeholder={"example.com\n*.example.com"}/>
+      </Field>}
+      {enabled && !text.trim() && <p role="status" className="text-sm text-destructive">允许列表为空。保存后，所有主机名的新事件都会被拒绝。</p>}
+      <Feedback error={save.error}/>
+      {save.isSuccess && <p role="status" className="text-sm text-muted-foreground">主机名允许列表已保存。</p>}
+      <Button disabled={!settings.canManage || save.isPending} aria-busy={save.isPending}>{save.isPending ? "正在保存…" : "保存允许列表"}</Button>
+    </form>
+  </Section>;
+}
 function ShieldSettings({
   site,
   settings,
@@ -1083,7 +1111,7 @@ function VisibilitySettings({ site, canManage }: { site: Site; canManage: boolea
         <span>公开统计页面<span className="block font-normal text-muted-foreground">任何人无需登录即可查看概览、来源、页面、事件、会话、漏斗和已连接的 SEO 数据。站点设置、凭证和成员资料不会公开。</span></span>
       </Label>
       <p className="text-sm leading-6 text-muted-foreground">关闭后，只有组织成员或获得此站点权限的用户能查看。编辑和管理仍由成员角色决定。</p>
-      {site.isPublic && <Button asChild variant="link" className="px-0"><Link to="/$domain" params={{ domain: site.domain }} search={{ view: "overview", days: 28 }}>打开公开统计页面<ExternalLink /></Link></Button>}
+      {site.isPublic && <Button asChild variant="link" className="px-0"><Link to="/$domain" params={{ domain: site.domain }} search={{}}>打开公开统计页面<ExternalLink /></Link></Button>}
       <div className="flex flex-wrap items-center gap-3"><Button disabled={!canManage || save.isPending || isPublic === !!site.isPublic} onClick={() => save.mutate()}>{save.isPending ? "保存中…" : "保存可见性"}</Button><Feedback error={save.error} success={save.isSuccess} /></div>
       {!canManage && <p className="text-sm text-muted-foreground">只有组织所有者或管理员可以改变公开状态。</p>}
     </div>

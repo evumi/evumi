@@ -97,7 +97,7 @@ export function DatePicker({
 	const label =
 		value.period === "custom"
 			? `${value.from?.slice(5)} – ${value.to?.slice(5)}`
-			: periods.find((p) => p.id === (value.period || "28d"))!.label;
+			: periods.find((p) => p.id === (value.period || "today"))!.label;
 	const today = calendarDate(Date.now(), timezone),
 		valid =
 			validDate(from) &&
@@ -131,7 +131,7 @@ export function DatePicker({
 								onSelect={() => choose(item.id)}
 							>
 								<span className="flex-1">{item.label}</span>
-								{(value.period || "28d") === item.id && (
+								{(value.period || "today") === item.id && (
 									<Check className="size-3.5" />
 								)}
 								<kbd className="w-5 rounded border border-border text-center text-xs text-muted-foreground">

@@ -95,7 +95,7 @@ export function reportRange(
 	timezone: string,
 	firstEvent?: number | null,
 ): TimeRange {
-	const p = selection.period || "28d",
+	const p = selection.period || "today",
 		today = calendarDate(now, timezone),
 		startOf = (date: string) => dayStart(date, timezone);
 	let start: number,

@@ -188,7 +188,7 @@ function SiteCard({ site }: { site: Site }) {
 			<Link
 				to="/$domain"
 				params={{ domain: site.domain }}
-				search={{ view: "overview", days: 30 }}
+				search={{}}
 				className="block outline-offset-4"
 			>
 				<CardContent className="px-6 py-6">
@@ -245,7 +245,7 @@ function SiteCard({ site }: { site: Site }) {
 						<Link
 							to="/$domain"
 							params={{ domain: site.domain }}
-							search={{ view: "overview", days: 30 }}
+							search={{}}
 						>
 							<ArrowUpRight />
 							查看统计
@@ -255,7 +255,7 @@ function SiteCard({ site }: { site: Site }) {
 						<Link
 							to="/$domain"
 							params={{ domain: site.domain }}
-							search={{ view: "settings", days: 30 }}
+							search={{ view: "settings" }}
 						>
 							<Settings2 />
 							站点设置

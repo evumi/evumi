@@ -8,6 +8,7 @@ import {
   savePreferences,
   sitePreferences,
   updateGeneral,
+  excludes,
 } from "@evumi/db";
 import { AnalyticsStore } from "@evumi/analytics";
 import type { ImportQueue, ImportJob } from "@evumi/queue";
@@ -503,8 +504,8 @@ function configurationFixture(f: ReturnType<typeof targetCeFixture>) {
     {
       id: "00000000-0000-4000-8000-000000000003",
       site_id: "1",
-      hostname: "staging.example.test",
-      action: "deny",
+      hostname: "*.example.test",
+      action: "allow",
     },
   ];
   f.config.tables.team_memberships = [
@@ -624,6 +625,64 @@ test("CE configuration previews complete goal mappings, preserves conditions, ap
   expect((await s.call("rollback")).application!.state).toBe("rolled-back");
 });
 
+test("CE hostname migration preserves mixed-rule semantics, replaces the allowlist and detects rollback conflicts", async () => {
+  const s = await stagedConfiguration(f => {
+    configurationFixture(f);
+    f.config.tables.shield_rules_hostname = [
+      {id: "00000000-0000-4000-8000-000000000001", site_id: "1", hostname: "app**.example.test", action: "allow"},
+      {id: "00000000-0000-4000-8000-000000000002", site_id: "1", hostname: "app-denied.example.test", action: "deny"},
+      {id: "00000000-0000-4000-8000-000000000003", site_id: "1", hostname: "example.test", action: "allow"},
+    ];
+  });
+  savePreferences(s.db, "owner", s.site.id, {allowedHostnames: ["old.test"], blockedHostnames: ["app-blocked.example.test"], allowAllDomains: false, allowedDomains: ["example.test"]});
+  const p = (await s.call("preview")).preview!;
+  expect(p.items.find(item => item.key === "allowedHostnames")).toMatchObject({before: ["old.test"], after: ["app**.example.test", "example.test"], state: "update"});
+  await s.call("apply", {token: p.token, keys: ["allowedHostnames"]});
+  const prefs = sitePreferences(s.db, s.site.id);
+  const blocked = (host: string) => excludes(prefs, {hostname: host, pathname: "/"}, "127.0.0.1");
+  expect(blocked("old.test")).toBe(true);
+  expect(blocked("app-prod.example.test")).toBe(false);
+  expect(blocked("app-denied.example.test")).toBe(false); // CE ignores deny entries in the allowlist.
+  expect(blocked("example.test")).toBe(false);
+  expect(blocked("app-blocked.example.test")).toBe(true); // Existing local exclusions still apply.
+  expect(prefs.allowAllDomains).toBe(false);
+  expect(prefs.allowedDomains).toEqual(["example.test"]);
+  savePreferences(s.db, "owner", s.site.id, {allowedHostnames: ["new.test"]});
+  await expect(s.call("rollback")).rejects.toMatchObject({status: 409});
+  expect(sitePreferences(s.db, s.site.id).allowedHostnames).toEqual(["new.test"]);
+  savePreferences(s.db, "owner", s.site.id, {allowedHostnames: prefs.allowedHostnames});
+  await s.call("rollback");
+  expect(sitePreferences(s.db, s.site.id).allowedHostnames).toEqual(["old.test"]);
+});
+
+test("CE deny-only hostname rules reject every host and rollback restores the disabled allowlist", async () => {
+  const s = await stagedConfiguration(f => {
+    configurationFixture(f);
+    f.config.tables.shield_rules_hostname![0]!.action = "deny";
+  });
+  const p = (await s.call("preview")).preview!;
+  expect(p.items.find(item => item.key === "allowedHostnames")).toMatchObject({before: null, after: []});
+  await s.call("apply", {token: p.token, keys: ["allowedHostnames"]});
+  expect(excludes(sitePreferences(s.db, s.site.id), {hostname: "anything.test", pathname: "/"}, "127.0.0.1")).toBe(true);
+  expect(sitePreferences(s.db, s.site.id).blockedHostnames).toEqual([]);
+  await s.call("rollback");
+  expect(sitePreferences(s.db, s.site.id).allowedHostnames).toBeNull();
+});
+
+test("invalid CE hostname groups are not partially applied and a changed policy invalidates preview", async () => {
+  const s = await stagedConfiguration(f => {
+    configurationFixture(f);
+    f.config.tables.shield_rules_hostname!.push({id: "00000000-0000-4000-8000-000000000002", site_id: "1", hostname: "bad.test", action: "unknown"});
+  });
+  const p = (await s.call("preview")).preview!;
+  expect(p.items.find(item => item.key === "allowedHostnames")?.state).toBe("unsupported");
+  await expect(s.call("apply", {token: p.token, keys: ["goal:1", "allowedHostnames"]})).rejects.toMatchObject({status: 409});
+  expect(sitePreferences(s.db, s.site.id).allowedHostnames).toBeNull();
+  expect(s.db.sqlite.query("SELECT count(*) n FROM goals").get()).toEqual({n: 0});
+  savePreferences(s.db, "owner", s.site.id, {allowedHostnames: ["manual.test"]});
+  await expect(s.call("apply", {token: p.token, keys: ["goal:1"]})).rejects.toMatchObject({status: 409});
+});
+
 test("CE configuration detects stale previews, local rule/name conflicts and cannot overwrite subsequent edits on rollback", async () => {
   const s = await stagedConfiguration();
   saveGoal(s.db, "owner", s.site.id, {
@@ -733,9 +792,10 @@ test("CE configuration rechecks admin after owner response and refuses partial o
   ).rejects.toMatchObject({ status: 403 });
 });
 
-test("CE configuration accepts 1000 goals with all five settings and can roll the complete selection back", async () => {
+test("CE configuration accepts 1000 goals with all available settings and can roll the complete selection back", async () => {
   const s = await stagedConfiguration((f) => {
     configurationFixture(f);
+    f.config.tables.shield_rules_country = [{id: "00000000-0000-4000-8000-000000000004", site_id: "1", country_code: "DE", action: "deny"}];
     f.config.tables.goals = Array.from({ length: 1000 }, (_, i) => ({
       id: String(i + 1),
       site_id: "1",
@@ -750,10 +810,10 @@ test("CE configuration accepts 1000 goals with all five settings and can roll th
   const keys = preview.items
     .filter((i) => ["add", "update"].includes(i.state))
     .map((i) => i.key);
-  expect(keys).toHaveLength(1005);
+  expect(keys).toHaveLength(1006);
   const applied = (await s.call("apply", { token: preview.token, keys }))
     .application!;
-  expect(applied.changes).toHaveLength(1005);
+  expect(applied.changes).toHaveLength(1006);
   expect(s.db.sqlite.query("SELECT count(*) n FROM goals").get()).toEqual({
     n: 1000,
   });

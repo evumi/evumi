@@ -127,10 +127,13 @@ HTTP 路径均绑定当前授权站点：`/api/sites/:id/ce-imports` 创建/列�
 |---|---|
 | 报表时区 | 显式替换当前时区 |
 | 事件 / 页面 / 滚动深度目标 | 最多三个事件属性等值条件、* / ** 页面通配符、0–100 滚动阈值完整保存；只新增，相同规则与名称不重复，同名不同规则或同规则不同名称标为冲突；最多 1000 个目标 |
-| IP / 页面 / 主机名 deny 规则 | 与当前列表去重合并，规则须通过现有输入校验；含 allow 的整组不迁移 |
+| IP / 国家 / 页面 deny 规则 | 与当前列表去重合并，规则须通过现有输入校验；含 allow 的整组不迁移 |
+| 主机名规则 | 按 CE 的 allow 语义整体替换采集主机名允许列表；`*` / `**` 匹配任意字符，其他字符按字面匹配。存在规则但没有 allow 时拒绝所有主机名；deny 条目不会被转换为黑名单 |
 | 统计脚本选项 | 六个选项都明确，且 404/表单追踪关闭时，整体替换；之后需重新复制脚本到网站 |
 
-CE 常规主机名规则是 allow 列表，不能转换成 Evumi 的 deny 列表。允许的自定义属性、成员/Guest/邀请权限、保存分群、国家屏蔽、邮件报告、公开/共享配置仍未完成映射；预览会指出受影响项目，不丢弃条件后导入。应用过程不会发送邀请或邮件，不迁移源登录凭证、OAuth 密钥或分享 token。
+主机名允许列表用于网页事件主机名（去掉 `www.` 前缀后的值），不替换基本设置中的允许域名/CORS 策略，也不清除既有屏蔽规则。两者共同生效；例如迁入 `*.example.com` 不会允许来自未获准 Origin 的请求。列表在「流量屏蔽 → 主机名」中可查看、编辑或关闭，关闭与启用但列表为空是两种不同状态。源包没有主机名规则时不修改现有配置；未知 action 或无法校验的模式会使整组不可选，不能部分导入。匹配器不用可回溯正则，避免多个通配符影响采集耗时。
+
+允许的自定义属性、成员/Guest/邀请权限、保存分群、邮件报告、公开/共享配置仍未完成映射；预览会指出受影响项目，不丢弃条件后导入。应用过程不会发送邀请或邮件，不迁移源登录凭证、OAuth 密钥或分享 token。
 
 提交时服务端重新校验管理员权限、来源归属和预览 token。目标创建、设置修改及 before/after 审计记录在同一 SQLite 事务中提交；中途失败全部回滚。同一 token 与选项重复提交返回原记录。数据变化后旧 token 返回冲突，需刷新预览。
 
@@ -138,7 +141,9 @@ CE 常规主机名规则是 allow 列表，不能转换成 Evumi 的 deny 列表
 
 对应接口为管理员专用的 `GET /api/sites/:id/ce-imports/:runId/configuration` 及 `POST .../configuration/{apply,rollback}`；预览不返回源成员邮箱或完整配置包。SQLite migration 7 持久化应用记录，migration 8 扩展目标规则；既有目标 ID 和旧应用记录保持可读、可撤销。
 
-本轮新增五项配置服务测试和一项导出包 ID 校验测试。完整 1000 个目标与五项基础配置的选择应用及撤销边界已验证。验证了过期预览、未知选项、权限变更、跨站点来源、应用事务故障、幂等、重启、手动改动冲突，以及原始数据移除后独立撤销。CE 屏蔽规则 UUID、tracker Nanoid 和整数 ID 分别验证，避免把合法 UUID 误当成数字 ID 拒绝。真实隔离 PG/CH fixture 也已覆盖 UUID/Nanoid 导出，但未替代生产源迁移。
+完整 1000 个目标与六项基础配置（含国家和主机名允许列表）的选择应用及撤销边界已验证。验证了过期预览、未知选项、权限变更、跨站点来源、应用事务故障、幂等、重启、手动改动冲突，以及原始数据移除后独立撤销。CE 屏蔽规则 UUID、tracker Nanoid 和整数 ID 分别验证，避免把合法 UUID 误当成数字 ID 拒绝。真实隔离 PG/CH fixture 也已覆盖 UUID/Nanoid 导出，但未替代生产源迁移。
+
+主机名行为依据：[Shields.hostname_allowed?](https://github.com/plausible/analytics/blob/v3.2.1/lib/plausible/shields.ex)、[HostnameRuleCache](https://github.com/plausible/analytics/blob/v3.2.1/lib/plausible/shield/hostname_rule_cache.ex)。旧版已经应用的配置审计不重写，可先撤销后创建新的迁移任务；升级不会自动更改任何现存站点的采集策略。
 
 源码依据：[PageRule](https://github.com/plausible/analytics/blob/v3.2.1/lib/plausible/shield/page_rule.ex)、[HostnameRule](https://github.com/plausible/analytics/blob/v3.2.1/lib/plausible/shield/hostname_rule.ex)、[Nanoid 类型](https://github.com/plausible/analytics/blob/v3.2.1/lib/plausible/ecto/types/nanoid.ex)。
 

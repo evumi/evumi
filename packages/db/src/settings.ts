@@ -71,6 +71,14 @@ export function savePreferences(
 }
 export function validatePreferences(current: SitePreferences, raw: unknown): SitePreferences {
   const v = object(raw), next = { ...current };
+  if (v.allowedHostnames !== undefined) {
+    const rules = v.allowedHostnames;
+    // Preserve literal characters/case from CE. Normalizing a pattern can widen its matches.
+    if (rules !== null && (!Array.isArray(rules) || rules.length > 100 || rules.some(rule =>
+      typeof rule !== "string" || !rule.trim() || rule.length > 250 || /[\u0000-\u001f\u007f]/.test(rule))))
+      throw new HttpError(400, "主机名允许列表最多 100 条，每条最多 250 个字符，不支持控制字符");
+    next.allowedHostnames = rules === null ? null : [...new Set(rules as string[])];
+  }
   if (v.visitorIdentity !== undefined) {
     if (v.visitorIdentity !== 'cookieless' && v.visitorIdentity !== 'browser') throw new HttpError(400, 'Invalid visitor identity mode');
     next.visitorIdentity = v.visitorIdentity;
@@ -155,6 +163,21 @@ const glob = (pattern: string, value: string) =>
         .join(".*") +
       "$",
   ).test(value);
+/** CE treats both * and ** as any substring. Avoid backtracking regexes on intake. */
+export function matchesHostnameRule(pattern: string, hostname: string) {
+  const parts = pattern.split(/\*+/);
+  if (parts.length === 1) return hostname === pattern;
+  const first = parts[0]!, last = parts.at(-1)!;
+  if (!hostname.startsWith(first) || !hostname.endsWith(last)) return false;
+  let position = first.length;
+  const end = hostname.length - last.length;
+  for (const part of parts.slice(1, -1)) {
+    const found = hostname.indexOf(part, position);
+    if (found < 0 || found + part.length > end) return false;
+    position = found + part.length;
+  }
+  return position <= end;
+}
 export function excludes(
   prefs: SitePreferences,
   input: { pathname: string; hostname: string; country?: string },
@@ -162,6 +185,8 @@ export function excludes(
 ) {
   if (
     !prefs.collectionEnabled ||
+    (prefs.allowedHostnames !== null && !prefs.allowedHostnames.some(pattern =>
+      matchesHostnameRule(pattern, input.hostname))) ||
     (!!input.country && prefs.blockedCountries.includes(input.country)) ||
     prefs.blockedPages.some((p) => glob(p, input.pathname)) ||
     prefs.blockedHostnames.some((p) =>

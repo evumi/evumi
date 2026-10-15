@@ -41,7 +41,7 @@ function NewSite({ me }: { me: Me }) {
 			void navigate({
 				to: "/$domain",
 				params: { domain: site.domain },
-				search: { view: "settings", days: 30 },
+				search: { view: "settings" },
 			});
 		},
 	});

@@ -6,6 +6,23 @@ release manifest. See [publishing](docs/publishing.md) for the tag workflow.
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-10-15
+
+### Changed
+
+- Open site reports on today in the site's reporting timezone. Default overview,
+  date, settings and import values no longer clutter shared URLs. Existing links
+  are normalized; explicit filters, custom dates and comparisons still round-trip.
+- Remember local breakdown tabs per site without changing the report URL.
+
+### Fixed
+
+- Preserve Plausible CE hostname allowlist semantics during configuration import,
+  including deny-only lists, wildcard matching, preview and conflict-safe rollback.
+  Hostname restrictions apply before queueing both human and bot events, alongside
+  existing origin and traffic rules. Site settings distinguish a disabled allowlist
+  from an enabled empty list that rejects every hostname.
+
 ## [0.1.2] - 2026-10-15
 
 ### Added
