@@ -253,9 +253,9 @@ function SiteCard({ site }: { site: Site }) {
 					</DropdownMenuItem>
 					{site.canEdit && <DropdownMenuItem asChild>
 						<Link
-							to="/$domain"
-							params={{ domain: site.domain }}
-							search={{ view: "settings" }}
+							to="/$domain/settings/$section"
+							params={{ domain: site.domain, section: "general" }}
+							search={{}}
 						>
 							<Settings2 />
 							站点设置

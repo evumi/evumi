@@ -175,13 +175,7 @@ export class GoogleIntegration {
     if (!row)
       throw new HttpError(400, "授权已过期或已使用，请重新连接 Google。");
     const site = this.admin(userId, row.site_id),
-      redirect = new URL("/" + encodeURIComponent(site.domain), this.appUrl);
-    redirect.searchParams.set(
-      "view",
-      row.purpose === "ga4" ? "settings" : "seo",
-    );
-    if (row.purpose === "ga4")
-      redirect.searchParams.set("settingsTab", "integrations");
+      redirect = new URL(`/${encodeURIComponent(site.domain)}/${row.purpose === "ga4" ? "settings/integrations" : "seo"}`, this.appUrl);
     if (query.error) {
       redirect.searchParams.set("google", "denied");
       return redirect.href;

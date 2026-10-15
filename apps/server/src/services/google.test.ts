@@ -86,7 +86,7 @@ test("Google OAuth state is bound to user/site, single use; reports require veri
     ).rejects.toThrow("过期");
     expect(
       await google.callbackResult("owner", { state, code: "test" }),
-    ).toContain("view=seo");
+    ).toBe(`http://localhost:8787/${site.domain}/seo`);
     await expect(
       google.callbackResult("owner", { state, code: "test" }),
     ).rejects.toThrow("过期");

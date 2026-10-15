@@ -39,9 +39,9 @@ function NewSite({ me }: { me: Me }) {
 		onSuccess: async (site) => {
 			await client.invalidateQueries({ queryKey: ["workspace"] });
 			void navigate({
-				to: "/$domain",
-				params: { domain: site.domain },
-				search: { view: "settings" },
+				to: "/$domain/settings/$section",
+				params: { domain: site.domain, section: "general" },
+				search: {},
 			});
 		},
 	});

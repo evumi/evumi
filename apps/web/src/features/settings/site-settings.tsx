@@ -1,3 +1,4 @@
+import { settingSections } from "../../lib/site-routes";
 import { GoogleConnection } from '../details/seo-page';
 import { Ga4Import } from './ga4-import';
 import { ImportSettings } from './import-settings';
@@ -83,7 +84,7 @@ const sections = [
   { id: "hostnames", label: "主机名", icon: Shield, child: true },
   { id: "danger", label: "危险操作", icon: TriangleAlert },
 ];
-export const settingSections = sections.map((s) => s.id);
+
 function Section({
   title,
   description,
@@ -284,7 +285,7 @@ function SettingsContent({
       </div>
     </Section>
     <Section title="Google Search Console" description="连接搜索数据，在 SEO 报表中查看曝光、点击与关键词排名。此连接与 GA4 导入分别管理。">
-      <GoogleConnection site={site}/><Button asChild variant="link" className="mt-3 px-0"><Link to="/$domain" params={{domain:site.domain}} search={{view:"seo"}}>打开 SEO 报表</Link></Button>
+      <GoogleConnection site={site}/><Button asChild variant="link" className="mt-3 px-0"><Link to="/$domain/$view" params={{domain:site.domain,view:"seo"}} search={{}}>打开 SEO 报表</Link></Button>
     </Section>
   </div>;
   if (section === "general")

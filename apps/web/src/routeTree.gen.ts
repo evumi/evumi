@@ -14,9 +14,12 @@ import { Route as DomainRouteImport } from './routes/$domain'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as RegisterRouteImport } from './routes/register'
 import { Route as SitesRouteImport } from './routes/sites'
+import { Route as DomainViewRouteImport } from './routes/$domain_.$view'
 import { Route as OauthConsentRouteImport } from './routes/oauth.consent'
 import { Route as SettingsApiKeysRouteImport } from './routes/settings.api-keys'
 import { Route as SitesNewRouteImport } from './routes/sites.new'
+import { Route as DomainSettingsSectionRouteImport } from './routes/$domain_.settings.$section'
+import { Route as DomainSettingsImportsSourceRouteImport } from './routes/$domain_.settings.imports.$source'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -43,6 +46,11 @@ const SitesRoute = SitesRouteImport.update({
   path: '/sites',
   getParentRoute: () => rootRouteImport,
 } as any)
+const DomainViewRoute = DomainViewRouteImport.update({
+  id: '/$domain_/$view',
+  path: '/$domain/$view',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const OauthConsentRoute = OauthConsentRouteImport.update({
   id: '/oauth/consent',
   path: '/oauth/consent',
@@ -58,6 +66,17 @@ const SitesNewRoute = SitesNewRouteImport.update({
   path: '/new',
   getParentRoute: () => SitesRoute,
 } as any)
+const DomainSettingsSectionRoute = DomainSettingsSectionRouteImport.update({
+  id: '/$domain_/settings/$section',
+  path: '/$domain/settings/$section',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DomainSettingsImportsSourceRoute =
+  DomainSettingsImportsSourceRouteImport.update({
+    id: '/$domain_/settings/imports/$source',
+    path: '/$domain/settings/imports/$source',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
@@ -65,9 +84,12 @@ export interface FileRoutesByFullPath {
   '/login': typeof LoginRoute
   '/register': typeof RegisterRoute
   '/sites': typeof SitesRouteWithChildren
+  '/$domain/$view': typeof DomainViewRoute
   '/oauth/consent': typeof OauthConsentRoute
   '/settings/api-keys': typeof SettingsApiKeysRoute
   '/sites/new': typeof SitesNewRoute
+  '/$domain/settings/$section': typeof DomainSettingsSectionRoute
+  '/$domain/settings/imports/$source': typeof DomainSettingsImportsSourceRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -75,9 +97,12 @@ export interface FileRoutesByTo {
   '/login': typeof LoginRoute
   '/register': typeof RegisterRoute
   '/sites': typeof SitesRouteWithChildren
+  '/$domain/$view': typeof DomainViewRoute
   '/oauth/consent': typeof OauthConsentRoute
   '/settings/api-keys': typeof SettingsApiKeysRoute
   '/sites/new': typeof SitesNewRoute
+  '/$domain/settings/$section': typeof DomainSettingsSectionRoute
+  '/$domain/settings/imports/$source': typeof DomainSettingsImportsSourceRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -86,9 +111,12 @@ export interface FileRoutesById {
   '/login': typeof LoginRoute
   '/register': typeof RegisterRoute
   '/sites': typeof SitesRouteWithChildren
+  '/$domain_/$view': typeof DomainViewRoute
   '/oauth/consent': typeof OauthConsentRoute
   '/settings/api-keys': typeof SettingsApiKeysRoute
   '/sites/new': typeof SitesNewRoute
+  '/$domain_/settings/$section': typeof DomainSettingsSectionRoute
+  '/$domain_/settings/imports/$source': typeof DomainSettingsImportsSourceRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -98,9 +126,12 @@ export interface FileRouteTypes {
     | '/login'
     | '/register'
     | '/sites'
+    | '/$domain/$view'
     | '/oauth/consent'
     | '/settings/api-keys'
     | '/sites/new'
+    | '/$domain/settings/$section'
+    | '/$domain/settings/imports/$source'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
@@ -108,9 +139,12 @@ export interface FileRouteTypes {
     | '/login'
     | '/register'
     | '/sites'
+    | '/$domain/$view'
     | '/oauth/consent'
     | '/settings/api-keys'
     | '/sites/new'
+    | '/$domain/settings/$section'
+    | '/$domain/settings/imports/$source'
   id:
     | '__root__'
     | '/'
@@ -118,9 +152,12 @@ export interface FileRouteTypes {
     | '/login'
     | '/register'
     | '/sites'
+    | '/$domain_/$view'
     | '/oauth/consent'
     | '/settings/api-keys'
     | '/sites/new'
+    | '/$domain_/settings/$section'
+    | '/$domain_/settings/imports/$source'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -129,8 +166,11 @@ export interface RootRouteChildren {
   LoginRoute: typeof LoginRoute
   RegisterRoute: typeof RegisterRoute
   SitesRoute: typeof SitesRouteWithChildren
+  DomainViewRoute: typeof DomainViewRoute
   OauthConsentRoute: typeof OauthConsentRoute
   SettingsApiKeysRoute: typeof SettingsApiKeysRoute
+  DomainSettingsSectionRoute: typeof DomainSettingsSectionRoute
+  DomainSettingsImportsSourceRoute: typeof DomainSettingsImportsSourceRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -170,6 +210,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SitesRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/$domain_/$view': {
+      id: '/$domain_/$view'
+      path: '/$domain/$view'
+      fullPath: '/$domain/$view'
+      preLoaderRoute: typeof DomainViewRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/oauth/consent': {
       id: '/oauth/consent'
       path: '/oauth/consent'
@@ -191,6 +238,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SitesNewRouteImport
       parentRoute: typeof SitesRoute
     }
+    '/$domain_/settings/$section': {
+      id: '/$domain_/settings/$section'
+      path: '/$domain/settings/$section'
+      fullPath: '/$domain/settings/$section'
+      preLoaderRoute: typeof DomainSettingsSectionRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/$domain_/settings/imports/$source': {
+      id: '/$domain_/settings/imports/$source'
+      path: '/$domain/settings/imports/$source'
+      fullPath: '/$domain/settings/imports/$source'
+      preLoaderRoute: typeof DomainSettingsImportsSourceRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
@@ -210,8 +271,11 @@ const rootRouteChildren: RootRouteChildren = {
   LoginRoute: LoginRoute,
   RegisterRoute: RegisterRoute,
   SitesRoute: SitesRouteWithChildren,
+  DomainViewRoute: DomainViewRoute,
   OauthConsentRoute: OauthConsentRoute,
   SettingsApiKeysRoute: SettingsApiKeysRoute,
+  DomainSettingsSectionRoute: DomainSettingsSectionRoute,
+  DomainSettingsImportsSourceRoute: DomainSettingsImportsSourceRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

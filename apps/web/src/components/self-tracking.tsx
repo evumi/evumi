@@ -15,7 +15,7 @@ export function SelfTracking() {
     ? createTracker({ domain, apiHost: window.location.origin, includeSearchParams: [], captureReferrer: false, identity: "cookieless" }) : null, [domain]);
   const view = new URLSearchParams(location.searchStr).get("view") || "overview";
   const safeView = ["settings", "pages", "events", "sessions", "realtime", "seo", "bots"].includes(view) ? view : "overview";
-  const path = selfTrackingPath(location.pathname, safeView);
+  const path = new URLSearchParams(location.searchStr).has("view") ? null : selfTrackingPath(location.pathname, safeView);
   useEffect(() => {
     if (tracker && path) void tracker.pageview({ url: window.location.origin + path, routeTemplate: path, navigationId: location.pathname + ":" + safeView });
   }, [tracker, path, location.pathname, safeView]);

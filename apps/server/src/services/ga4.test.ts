@@ -222,8 +222,8 @@ async function fixture() {
       code: "code",
     }),
   );
-  expect(redirect.searchParams.get("view")).toBe("settings");
-  expect(redirect.searchParams.get("settingsTab")).toBe("integrations");
+  expect(redirect.pathname).toBe(`/${site.domain}/settings/integrations`);
+  expect(redirect.search).toBe("");
   const service = new Ga4Imports(db, google, queue, join(dir, "spool"));
   const store = await AnalyticsStore.open(join(dir, "analytics"), {
     memoryLimit: "128MB",

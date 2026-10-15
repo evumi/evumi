@@ -6,6 +6,17 @@ release manifest. See [publishing](docs/publishing.md) for the tag workflow.
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-10-15
+
+### Changed
+
+- Give Realtime, Pages, Events, Sessions, SEO and Bot Traffic their own site paths.
+  Settings use `/domain/settings/section`, with GA4 and CE imports under
+  `/settings/imports/ga4` and `/settings/imports/ce`. Existing query-based links
+  redirect without adding browser history; dates and filters remain shareable.
+- Keep site access checks across all report and settings routes, update Google
+  OAuth return paths, and anonymize the new paths in dashboard self-tracking.
+
 ## [0.1.3] - 2026-10-15
 
 ### Changed

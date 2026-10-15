@@ -40,9 +40,9 @@ export function validateSiteSearch(s: Record<string, unknown>, settingSections: 
   };
 }
 
-export function compactSiteSearch(s: Partial<SiteSearch>): Partial<SiteSearch> {
+export function compactSiteSearch(s: Partial<SiteSearch>, view?: SiteSearch["view"]): Partial<SiteSearch> {
   const result: Partial<SiteSearch> = {};
-  if (s.view && s.view !== "overview") result.view = s.view;
+  if (view === "settings") return s.google === "denied" ? { google: "denied" } : {};
   if (s.period && s.period !== "today") result.period = s.period;
   if (s.period === "custom") { result.from = s.from; result.to = s.to; }
   if (s.comparison && s.period !== "realtime") {
@@ -51,14 +51,10 @@ export function compactSiteSearch(s: Partial<SiteSearch>): Partial<SiteSearch> {
   }
   if (s.filters) result.filters = s.filters;
   if (s.includeImported === false) result.includeImported = false;
-  if (s.view === "settings") {
-    if (s.settingsTab && s.settingsTab !== "general") result.settingsTab = s.settingsTab;
-    if (s.settingsTab === "imports" && s.importSource && s.importSource !== "csv") result.importSource = s.importSource;
-  }
-  if (!s.view || s.view === "overview") {
+  if (!view || view === "overview") {
     if (s.panel && s.panel !== "goals") result.panel = s.panel;
     if (s.panel === "properties" && s.property) result.property = s.property;
   }
-  if (s.google === "denied" && (s.view === "settings" || s.view === "seo")) result.google = s.google;
+  if (s.google === "denied" && (!view || view === "seo")) result.google = s.google;
   return Object.fromEntries(Object.entries(result).filter(([, value]) => value !== undefined));
 }

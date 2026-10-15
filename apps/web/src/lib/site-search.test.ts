@@ -41,12 +41,12 @@ test("non-default dates, comparisons and real filters survive share/reload; clea
   expect(link(cleared).href).toBe("/demo.evumi.test");
 });
 
-test("settings and conversion UI state does not leak into other views", () => {
-  expect(link({ view: "settings", settingsTab: "general", importSource: "csv" }).href).toBe("/demo.evumi.test?view=settings");
-  expect(link({ view: "settings", settingsTab: "imports", importSource: "ga4" }).href).toBe("/demo.evumi.test?view=settings&settingsTab=imports&importSource=ga4");
+test("navigation state is never serialized into report queries", () => {
+  expect(link({ view: "settings", settingsTab: "general", importSource: "csv" }).href).toBe("/demo.evumi.test");
+  expect(link({ view: "realtime" }).href).toBe("/demo.evumi.test");
   expect(link({ view: "overview", settingsTab: "imports", importSource: "ce", panel: "goals", property: "plan" }).href).toBe("/demo.evumi.test");
-  expect(link({ view: "overview", panel: "properties", property: "plan" }).href).toBe("/demo.evumi.test?panel=properties&property=plan");
-  expect(link({ view: "seo", google: "denied" }).href).toBe("/demo.evumi.test?view=seo&google=denied");
+  expect(link({ panel: "properties", property: "plan" }).href).toBe("/demo.evumi.test?panel=properties&property=plan");
+  expect(compactSiteSearch(validate({ period: "7d", filters: "[]", google: "denied" }), "settings")).toEqual({ google: "denied" });
 });
 
 test("invalid and empty values cannot create redirect loops or non-default filters", () => {
