@@ -185,7 +185,7 @@ export class AnalyticsStore {
 				let batch: Record<string, unknown>[] = [], offset = 0, bytes = 0;
 				const flush = async () => {
 					if (!batch.length) return;
-					await this.withCe(spec.teamId, s => s.append(spec.siteId, spec.id, file, offset, batch));
+					await this.withCe(spec.teamId, s => s.append(spec.siteId, spec.id, file, offset, batch, header));
 					offset += batch.length; batch = []; bytes = 0;
 				};
 				const actual = await inspectCeRows(header.manifest.tables.find(t => t.name === file.table)!, file, fileBytes(resolve(header.directory, file.filename)), undefined, selected ? async row => {

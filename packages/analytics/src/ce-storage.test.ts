@@ -175,3 +175,21 @@ test('publishes wide CE events within a 64MB budget without losing properties or
   const properties = await (db as any).rows(`SELECT count(DISTINCT props->>'payload') n FROM ${catalog}.events`);
   expect(Number(properties[0].n)).toBe(2400);
 }, 30000);
+
+test('stages wide historical source rows under 96MB and preserves exact dimensions and totals', async () => {
+  const count = 2200;
+  const { db, directory } = await setup(f => {
+    const original = f.rows.imported_sources![0]!;
+    f.rows.imported_sources = Array.from({ length: count }, (_, i) => ({
+      ...original, source: `source-${i}`, referrer: `https://fixture.test/${i}/` + 'x'.repeat(1000),
+      utm_campaign: `campaign-${i}` + 'y'.repeat(1000),
+    }));
+  }, '96MB');
+  await db.stageCeImport(spec, directory);
+  await db.publishCeImport(spec.teamId, spec.siteId, spec.id);
+  const catalog = await (db as any).catalog(spec.teamId);
+  const rows = await (db as any).rows(`SELECT count(*) n,count(DISTINCT source) unique_sources,sum(visitors)::VARCHAR visitors,max(length(referrer)) max_referrer,max(length(utm_campaign)) max_campaign FROM ${catalog}.imported_sources`);
+  expect(rows[0]).toMatchObject({ n: String(count), unique_sources: String(count), visitors: String(9 * count), max_referrer: '1026', max_campaign: '1013' });
+  expect((await db.stageCeImport(spec, directory)).state).toBe('published');
+  expect(await db.publishCeImport(spec.teamId, spec.siteId, spec.id)).toMatchObject({ duplicate: true });
+}, 30000);

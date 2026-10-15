@@ -6,6 +6,7 @@ import { canonical, sha, uint64, ceReceiptId, type CeManifest, type CeConfig, ty
 export type CeTargetSpec = ImportSpec & { sourceSiteId: string; start: number; end: number };
 type Row = Record<string, any>;
 type RecordRow = Record<string, unknown>;
+type StagingHeader = { manifest: CeManifest; checksum: string };
 type HistorySource = { sourceIds: string[]; id: string; source: string; status: string; start: string | null; end: string | null };
 const rawTables = ['events_v2', 'sessions_v2'];
 const sqlType = { date: 'DATE', string: 'VARCHAR', u32: 'UINTEGER', u64: 'UBIGINT' };
@@ -76,6 +77,15 @@ export class CeStorage {
     for (const k of ['spec', 'manifest', 'config', 'summary']) if (typeof m[k] === 'string') m[k] = JSON.parse(m[k]);
     return m as Row & { spec: CeTargetSpec; manifest: CeManifest; config: CeConfig };
   }
+  private async stagingManifest(site: string, id: string, header?: StagingHeader) {
+    if (!header) return this.manifest(site, id);
+    // The immutable package was already checked by begin(). Keep each chunk's
+    // state check fresh without decoding the entire multi-year manifest again.
+    const m = (await this.rows(`SELECT id,site_id,sha256,spec,state FROM ${this.db}.ce_manifests WHERE id=? AND site_id=?`, [id, site]))[0];
+    if (!m) throw new HttpError(404, 'CE import not found');
+    if (m.sha256 !== header.checksum) throw new HttpError(409, 'CE source changed during staging');
+    return { ...m, spec: JSON.parse(m.spec) as CeTargetSpec, manifest: header.manifest } as Row & { spec: CeTargetSpec; manifest: CeManifest };
+  }
   async list(site: string) {
     const rows = await this.rows(`SELECT id,state,summary,error FROM ${this.db}.ce_manifests WHERE site_id=? ORDER BY created_at DESC LIMIT 100`, [site]);
     return rows.map(r => ({ ...r, summary: typeof r.summary === 'string' ? JSON.parse(r.summary) : r.summary }));
@@ -113,8 +123,8 @@ export class CeStorage {
       referrer: text(row, 'referrer'), source: text(row, 'referrer_source'), ...Object.fromEntries(['source', 'medium', 'campaign', 'content', 'term'].map(k => ['utm_' + k, text(row, 'utm_' + k)])), browser: text(row, 'browser'), browser_version: text(row, 'browser_version'), os: text(row, 'operating_system'), os_version: text(row, 'operating_system_version'), device: text(row, 'screen_size'), country: clean(row, 'country_code'), region: text(row, 'subdivision1_code'), region2: text(row, 'subdivision2_code'), city: '', city_geoname_id: row.city_geoname_id ?? null, acquisition_channel: row.acquisition_channel || null,
       scroll_depth: row.scroll_depth ?? null, engagement_time: row.engagement_time ?? '0', revenue_amount: row.revenue_source_amount ?? null, revenue_currency: clean(row, 'revenue_source_currency') || null, revenue_reporting_amount: row.revenue_reporting_amount ?? null, revenue_reporting_currency: clean(row, 'revenue_reporting_currency') || null };
   }
-  async append(site: string, id: string, file: CeFile, offset: number, records: RecordRow[]) {
-    const m = await this.manifest(site, id), expected = m.manifest.files.find(f => f.filename === file.filename && f.siteId === m.spec.sourceSiteId);
+  async append(site: string, id: string, file: CeFile, offset: number, records: RecordRow[], header?: StagingHeader) {
+    const m = await this.stagingManifest(site, id, header), expected = m.manifest.files.find(f => f.filename === file.filename && f.siteId === m.spec.sourceSiteId);
     if (!expected || canonical(expected) !== canonical(file) || !['staging', 'ready', 'published'].includes(m.state)) throw new HttpError(409, 'CE import is not writable');
     if (!Number.isSafeInteger(offset) || offset < 0 || !records.length || records.length > 128 || Buffer.byteLength(canonical(records)) > 3 * 1024 ** 2 || offset + records.length > file.rows) throw new HttpError(413, 'CE staging chunk exceeds limits');
     const digest = sha(canonical(records));
@@ -138,7 +148,8 @@ export class CeStorage {
     });
   }
   async finish(site: string, id: string, file: CeFile, actual: { rows: number; bytes: number; sha256: string }) {
-    const m = await this.manifest(site, id);
+    const m = (await this.rows(`SELECT state FROM ${this.db}.ce_manifests WHERE id=? AND site_id=?`, [id, site]))[0];
+    if (!m) throw new HttpError(404, 'CE import not found');
     if (!['staging', 'ready', 'published'].includes(m.state) || actual.rows !== file.rows || actual.bytes !== file.bytes || actual.sha256 !== file.sha256) throw new HttpError(422, 'CE partition checksum or size mismatch');
     const stored = (await this.rows(`SELECT staged_rows FROM ${this.db}.ce_files WHERE import_id=? AND filename=?`, [id, file.filename]))[0];
     if (Number(stored?.staged_rows) !== file.rows) throw new HttpError(422, 'CE partition row reconciliation failed');
@@ -164,13 +175,14 @@ export class CeStorage {
     const files = m.manifest.files.filter(f => f.siteId === m.spec.sourceSiteId), staged = await this.rows(`SELECT * FROM ${this.db}.ce_files WHERE import_id=?`, [id]);
     if (staged.length !== files.length || files.some(f => !staged.some(s => s.filename === f.filename && s.sealed && Number(s.staged_rows) === f.rows))) throw new HttpError(422, 'CE package staging is incomplete');
     const raw = `${this.db}.ce_records`, parameters = [id, id];
-    const counts = (await this.rows(`WITH e AS (SELECT * FROM ${raw} WHERE import_id=? AND source_table='events_v2'),s AS (SELECT * FROM ${raw} WHERE import_id=? AND source_table='sessions_v2')
+    const counts = (await this.rows(`WITH e AS (SELECT session_id,visitor_id,event_at,json_extract_string(normalized,'/name') AS event_name FROM ${raw} WHERE import_id=? AND source_table='events_v2'),
+      s AS (SELECT session_id,visitor_id,event_at,decoded.started_at,decoded.events,decoded.pageviews FROM (SELECT session_id,visitor_id,event_at,from_json(normalized,'{"started_at":"BIGINT","events":"BIGINT","pageviews":"BIGINT"}') decoded FROM ${raw} WHERE import_id=? AND source_table='sessions_v2'))
       SELECT (SELECT count(*) FROM e)::VARCHAR events,(SELECT count(*) FROM s)::VARCHAR sessions,
       (SELECT count(*) FROM (SELECT session_id FROM s GROUP BY session_id HAVING count(*)>1))::VARCHAR ambiguous_session_ids,
       (SELECT count(*) FROM e WHERE NOT EXISTS(SELECT 1 FROM s WHERE s.session_id=e.session_id AND s.visitor_id=e.visitor_id))::VARCHAR orphan_events,
-      (SELECT count(*) FROM e JOIN s USING(session_id) WHERE e.event_at<CAST(json_extract_string(s.normalized,'/started_at') AS BIGINT) OR (json_extract_string(e.normalized,'/name')!='engagement' AND e.event_at>s.event_at))::VARCHAR outside_session,
-      (SELECT count(*) FROM s WHERE CAST(json_extract_string(s.normalized,'/events') AS BIGINT)!=(SELECT count(*) FROM e WHERE e.session_id=s.session_id AND json_extract_string(e.normalized,'/name')!='engagement') OR CAST(json_extract_string(s.normalized,'/pageviews') AS BIGINT)!=(SELECT count(*) FROM e WHERE e.session_id=s.session_id AND json_extract_string(e.normalized,'/name')='pageview'))::VARCHAR session_count_mismatches,
-      (SELECT count(DISTINCT session_id) FROM (SELECT session_id,event_at FROM e WHERE json_extract_string(normalized,'/name')!='engagement' GROUP BY session_id,event_at HAVING count(*)>1))::VARCHAR uncertain_order_sessions`, parameters))[0]!;
+      (SELECT count(*) FROM e JOIN s USING(session_id) WHERE e.event_at<s.started_at OR (e.event_name!='engagement' AND e.event_at>s.event_at))::VARCHAR outside_session,
+      (SELECT count(*) FROM s WHERE s.events!=(SELECT count(*) FROM e WHERE e.session_id=s.session_id AND e.event_name!='engagement') OR s.pageviews!=(SELECT count(*) FROM e WHERE e.session_id=s.session_id AND e.event_name='pageview'))::VARCHAR session_count_mismatches,
+      (SELECT count(DISTINCT session_id) FROM (SELECT session_id,event_at FROM e WHERE event_name!='engagement' GROUP BY session_id,event_at HAVING count(*)>1))::VARCHAR uncertain_order_sessions`, parameters))[0]!;
     for (const key of ['ambiguous_session_ids', 'orphan_events', 'outside_session', 'session_count_mismatches']) if (counts[key] !== '0') throw new HttpError(422, `CE reconciliation failed: ${key}=${counts[key]}`);
     const sources = this.sources(m), known = sources.flatMap(s => s.sourceIds);
     const unknown = await this.rows(`SELECT DISTINCT source_id FROM ${raw} WHERE import_id=? AND source_table NOT IN ('events_v2','sessions_v2') AND source_id NOT IN (SELECT json_extract_string(value,'$') FROM json_each(?)) LIMIT 1`, [id, canonical(known)]);
@@ -190,7 +202,8 @@ export class CeStorage {
       const where = `FROM ${this.db}.ce_records r WHERE import_id=? AND source_table=? AND source_id IN (SELECT json_extract_string(value,'$') FROM json_each(?))`;
       const args = [m.id, table, canonical(source.sourceIds)];
       if ((await this.rows(`SELECT 1 ${where} AND (CAST(${jsonField('date')} AS DATE)<CAST(? AS DATE) OR CAST(${jsonField('date')} AS DATE)>CAST(? AS DATE)) LIMIT 1`, [...args, source.start, source.end])).length) throw new HttpError(422, 'CE history row is outside its source coverage');
-      await this.c.run(`INSERT INTO ${this.db}.${table}(import_id,file_id,row_index,${columns.map(k => '"' + k + '"').join(',')}) SELECT ?,?,row_number() OVER(ORDER BY filename,row_index)-1,${columns.map(k => `CAST(${jsonField(k)} AS ${sqlType[schema[k as keyof typeof schema]]})`).join(',')} ${where}`, [source.id, filename, ...args]);
+      const types = Object.fromEntries(columns.map(k => [k, sqlType[schema[k as keyof typeof schema]]]));
+      await this.c.run(`INSERT INTO ${this.db}.${table}(import_id,file_id,row_index,${columns.map(k => '"' + k + '"').join(',')}) SELECT ?,?,row_number() OVER(ORDER BY filename,row_index)-1,${columns.map(k => `decoded."${k}"`).join(',')} FROM (SELECT filename,row_index,from_json(normalized,?) decoded ${where}) decoded_rows`, [source.id, filename, canonical(types), ...args]);
       const totals = (await this.rows(`SELECT count(*)::VARCHAR n,${metricColumns(table as Dataset).map(k => `CASE WHEN count(*) FILTER(WHERE "${k}" IS NULL)>0 THEN NULL ELSE coalesce(sum("${k}"),0)::VARCHAR END "${k}"`).join(',')} FROM ${this.db}.${table} WHERE import_id=?`, [source.id]))[0]!;
       for (const key of metricColumns(table as Dataset)) if (!columns.includes(key)) totals[key] = null;
       const file = { filename, dataset: table, startDate: source.start, endDate: source.end, columns, rows: Number(totals.n), totals, bytes: 0, sha256: sha(canonical([m.sha256, source.id, table])) };
@@ -220,7 +233,7 @@ export class CeStorage {
       const preview = await this.preview(site, id);
       if (!preview.canPublish) throw new HttpError(409, `CE coverage conflict: ${preview.conflicts[0]!.reason}`);
       const sessionTypes: Record<string, string> = { id: 'VARCHAR', visitor_id: 'VARCHAR', latest_visitor_id: 'VARCHAR', started_at: 'BIGINT', last_at: 'BIGINT', last_behavior_at: 'BIGINT', pageviews: 'BIGINT', events: 'BIGINT', is_bounce: 'BOOLEAN', entry_page: 'VARCHAR', exit_page: 'VARCHAR', source: 'VARCHAR' };
-      await this.c.run(`INSERT INTO ${this.db}.sessions(${Object.keys(sessionTypes).join(',')},site_id,import_id) SELECT ${Object.entries(sessionTypes).map(([k, t]) => `CAST(${jsonField(k)} AS ${t})`).join(',')},?,? FROM ${this.db}.ce_records r WHERE import_id=? AND source_table='sessions_v2'`, [site, id, id]);
+      await this.c.run(`INSERT INTO ${this.db}.sessions(${Object.keys(sessionTypes).join(',')},site_id,import_id) SELECT ${Object.keys(sessionTypes).map(k => `decoded.${k}`).join(',')},?,? FROM (SELECT from_json(normalized,?) decoded FROM ${this.db}.ce_records WHERE import_id=? AND source_table='sessions_v2') r`, [site, id, canonical(sessionTypes), id]);
       const eventTypes: Record<string, string> = { session_id: 'VARCHAR', visitor_id: 'VARCHAR', received_at: 'BIGINT', name: 'VARCHAR', hostname: 'VARCHAR', pathname: 'VARCHAR', props: 'JSON', interactive: 'BOOLEAN', interactive_known: 'BOOLEAN', referrer: 'VARCHAR', source: 'VARCHAR', utm_source: 'VARCHAR', utm_medium: 'VARCHAR', utm_campaign: 'VARCHAR', utm_content: 'VARCHAR', utm_term: 'VARCHAR', browser: 'VARCHAR', browser_version: 'VARCHAR', os: 'VARCHAR', os_version: 'VARCHAR', device: 'VARCHAR', country: 'VARCHAR', region: 'VARCHAR', region2: 'VARCHAR', city: 'VARCHAR', city_geoname_id: 'UINTEGER', acquisition_channel: 'VARCHAR', scroll_depth: 'INTEGER', engagement_time: 'BIGINT', revenue_amount: 'DECIMAL(18,3)', revenue_currency: 'VARCHAR', revenue_reporting_amount: 'DECIMAL(18,3)', revenue_reporting_currency: 'VARCHAR' };
       // Decode the record once. Extracting every column separately parses the same
       // JSON dozens of times and can exceed the memory budget on small servers.

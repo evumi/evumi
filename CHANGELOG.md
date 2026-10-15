@@ -6,6 +6,17 @@ release manifest. See [publishing](docs/publishing.md) for the tag workflow.
 
 ## [Unreleased]
 
+## [0.1.7] - 2026-10-16
+
+### Fixed
+
+- Reuse verified Plausible CE package metadata during chunk staging while checking
+  the stored site, checksum and current state on every write.
+- Decode historical aggregate and session JSON once per row and limit reconciliation
+  to the needed columns, reducing memory use when migrating multi-year histories.
+- Document isolated memory budgets for bulk upload helpers so migrations do not
+  share the live collection application's container limit.
+
 ## [0.1.6] - 2026-10-16
 
 ### Fixed

@@ -89,3 +89,14 @@ no longer needed.
 
 References: [Compose file merging](https://docs.docker.com/compose/how-tos/multiple-compose-files/merge/),
 [Resend domains](https://resend.com/docs/dashboard/domains/introduction).
+
+### Bulk migration processes
+
+Run large migration/upload helpers in a separate, short-lived container with an
+explicit memory budget, leaving enough host memory for the running services.
+A process started with `docker exec` shares the application's container memory
+limit: an otherwise healthy collector can be killed when the helper allocates a
+large manifest. Use Bun's `--smol` mode for bounded background tooling. Upload
+through the normal import service with its checksums and resume checkpoints;
+all DuckDB writes still belong to the existing analytics consumer. Do not launch
+a second analytics writer against the live data directory.
