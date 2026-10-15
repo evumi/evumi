@@ -1,0 +1,124 @@
+import { afterEach,expect,test } from 'bun:test';
+import { mkdtempSync,writeFileSync,rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { AnalyticsStore } from './index';
+import type { Receipt,ReportRequest } from '@evumi/shared';
+const stores:AnalyticsStore[]=[],dirs:string[]=[];
+afterEach(async()=>{for(const s of stores.splice(0))await s.close();for(const d of dirs.splice(0))rmSync(d,{recursive:true,force:true});});
+const q:ReportRequest={teamId:'t',siteId:'s',timezone:'UTC',start:Date.UTC(2024,0,1),end:Date.UTC(2024,0,4)};
+const counts='visitors,visits,pageviews,bounces,visit_duration';
+async function setup(files:Record<string,string>,timezone='UTC',period='20240101_20240102') {
+ const dir=mkdtempSync(join(tmpdir(),'evumi-history-'));dirs.push(dir);const store=await AnalyticsStore.open(join(dir,'db'));stores.push(store);
+ const sources=Object.entries(files).map(([table,content])=>{const filename=`imported_${table}_${period}.csv`,path=join(dir,filename);writeFileSync(path,content);return {filename,path};});
+ await store.stageImport({id:'history',teamId:q.teamId,siteId:q.siteId,source:'plausible-csv',timezone},sources);
+ await store.publishImport(q.teamId,q.siteId,'history');
+ return store;
+}
+function event(id:string,time:number,visitor='native',overrides:Partial<Receipt>={}):Receipt {
+ return {id,sequence:String(time),receivedAt:time,teamId:q.teamId,siteId:q.siteId,visitorId:visitor,previousVisitorId:'previous-'+visitor,name:'pageview',hostname:'example.com',pathname:'/b',props:{},interactive:true,referrer:'',source:'Google',utmSource:'',utmMedium:'',utmCampaign:'',utmContent:'',utmTerm:'',browser:'Chrome',os:'macOS',device:'Desktop',country:'US',scrollDepth:null,engagementTime:0,revenue:null,trackerVersion:1,...overrides};
+}
+test('overview and daily/monthly series merge weighted counts; toggle/revoke and isolation use the same engine',async()=>{
+ const s=await setup({visitors:`date,${counts}\n2024-01-01,10,12,20,3,180\n2024-01-02,15,18,30,4,360\n`});
+ const t=Date.UTC(2024,0,3,12);await s.ingest({id:'native',teamId:q.teamId,events:[event('1',t),event('2',t+5000)]});
+ const r=await s.overview(q);expect(r).toMatchObject({visitors:26,visits:31,pageviews:52,events:null,rawOnly:false,firstEvent:q.start});expect(r.bounceRate).toBeCloseTo(700/31,8);expect(r.visitDuration).toBeCloseTo(545/31,8);
+ expect(r.series.map(d=>d.pageviews)).toEqual([20,30,2]);expect(r.history?.included).toHaveLength(1);
+ const month=await s.overview({...q,interval:'month'});expect(month.series).toHaveLength(1);expect(month.series[0]?.bounceRate).toBeCloseTo(700/31,8);
+ expect((await s.overview({...q,includeImported:false})).pageviews).toBe(2);
+ expect((await s.overview({...q,siteId:'other'})).pageviews).toBe(0);expect((await s.overview({...q,teamId:'other'})).pageviews).toBe(0);
+ await s.revokeImport(q.teamId,q.siteId,'history');expect((await s.overview(q)).pageviews).toBe(2);
+});
+test('ranking adds native and imported groups before sorting, searching, and pagination',async()=>{
+ const s=await setup({visitors:`date,${counts}\n2024-01-01,25,30,50,7,540\n`,pages:'date,hostname,page,visitors,pageviews,visits\n2024-01-01,example.com,/a,10,20,12\n2024-01-01,example.com,/b,9,18,10\n'});
+ const t=Date.UTC(2024,0,3,12);await s.ingest({id:'native',teamId:q.teamId,events:Array.from({length:5},(_,i)=>event('p'+i,t+i,'visitor'+i))});
+ const r=await s.breakdown(q,'page',1);expect(r.rows[0]).toMatchObject({name:'/b',visitors:14,pageviews:23});expect(r.hasMore).toBe(true);expect(r.totalVisitors).toBe(30);
+ expect((await s.breakdown(q,'page',1,'',1)).rows[0]?.name).toBe('/a');expect((await s.breakdown(q,'page',9,'/a')).rows).toHaveLength(1);
+ expect((await s.breakdown(q,'page',9,"' OR 1=1 --")).rows).toHaveLength(0);
+});
+test('only compatible dimensions combine; unsupported combinations and absent datasets explain exclusions',async()=>{
+ const s=await setup({visitors:`date,${counts}\n2024-01-01,25,30,50,7,540\n`,sources:`date,source,utm_medium,utm_campaign,${counts}\n2024-01-01,Google,,launch,10,12,20,3,180\n2024-01-02,Bing,,other,15,18,30,4,360\n`});
+ const filtered={...q,filters:[{dimension:'source' as const,operator:'is' as const,values:['Google']}]};
+ expect((await s.overview(filtered)).visitors).toBe(10);expect((await s.breakdown(filtered,'utm_campaign',9)).rows[0]?.name).toBe('launch');
+ const bad=await s.overview({...filtered,filters:[...filtered.filters,{dimension:'page',operator:'is',values:['/']}]});expect(bad.visitors).toBe(0);expect(bad.history?.excluded[0]?.reason).toBe('unsupported_filters');
+ const pages=await s.breakdown(q,'page',9);expect(pages.rows).toHaveLength(0);expect(pages.totalVisitors).toBeNull();expect(pages.history?.excluded[0]?.reason).toBe('dataset_missing');
+ const channel=await s.breakdown(q,'channel',9);expect(channel.rows[0]).toMatchObject({name:'Organic Search',visitors:25});
+});
+test('partial calendar days and intraday charts never prorate daily aggregates, including DST',async()=>{
+ const s=await setup({visitors:`date,${counts}\n2024-03-10,10,12,20,3,180\n2024-03-11,15,18,30,4,360\n`},'America/New_York','20240310_20240311');
+ const dst={...q,timezone:'America/New_York',start:Date.parse('2024-03-10T05:00:00Z'),end:Date.parse('2024-03-12T04:00:00Z')};
+ expect((await s.overview(dst)).visitors).toBe(25);
+ const partial=await s.overview({...dst,start:dst.start+1});expect(partial.visitors).toBe(15);expect(partial.history?.included[0]?.start).toBe(Date.parse('2024-03-11T04:00:00Z'));expect(partial.history?.excluded[0]?.reason).toBe('partial_day');
+ const hour=await s.overview({...dst,interval:'hour'});expect(hour.visitors).toBe(0);expect(hour.history?.excluded[0]?.reason).toBe('intraday');
+ const mismatch=await s.overview({...dst,timezone:'UTC'});expect(mismatch.visitors).toBe(0);expect(mismatch.history?.excluded[0]?.reason).toBe('timezone_mismatch');
+});
+test('missing optional metrics and unsafe integer counts remain unavailable, including empty source days',async()=>{
+ const s=await setup({visitors:'date,visitors\n2024-01-01,18446744073709551615\n2024-01-02,1\n'});
+ const r=await s.overview(q);expect(r.visitors).toBeNull();expect(r.pageviews).toBeNull();expect(r.visits).toBeNull();expect(r.history?.unavailableMetrics).toContain('visitors');expect(r.series[0]?.visitors).toBeNull();expect(r.series[1]?.visitors).toBe(1);
+ const empty=await setup({visitors:'date,visitors\n'});const e=await empty.overview(q);expect(e.visitors).toBe(0);expect(e.pageviews).toBeNull();expect(e.series.every(d=>d.pageviews===null)).toBe(true);
+});
+test('goals merge exact page/event counts and refuse a conversion denominator with different coverage',async()=>{
+ const s=await setup({visitors:`date,${counts}\n2024-01-01,100,110,200,10,400\n`,custom_events:'date,name,visitors,events\n2024-01-01,Signup,10,12\n',pages:'date,page,visitors,pageviews\n2024-01-01,/pricing,20,25\n'});
+ const goals=[{id:'signup',kind:'event' as const,name:'Signup',value:'Signup'},{id:'pricing',kind:'page' as const,name:'Pricing',value:'/pricing'}];
+ const r=await s.goals(q,goals);expect(r[0]).toMatchObject({visitors:10,events:12,rate:10});expect(r[1]).toMatchObject({visitors:20,events:25,rate:20});
+ const filtered=await s.overview({...q,goalDefinitions:goals,filters:[{dimension:'goal',operator:'is',values:['signup']}]});expect(filtered.visitors).toBe(10);expect(filtered.history?.included).toHaveLength(1);
+ const only=await setup({custom_events:'date,name,visitors,events\n2024-01-01,Signup,10,12\n'});const noTotal=await only.goals(q,goals);expect(noTotal[0]?.rate).toBeNull();expect(noTotal[0]?.history?.denominatorUnavailable).toBe(true);
+});
+test('imported special event properties require an explicit matching event, never arbitrary property joins',async()=>{
+ const s=await setup({custom_events:'date,name,link_url,visitors,events\n2024-01-01,Outbound Link: Click,https://example.com,10,12\n'});
+ const query={...q,filters:[{dimension:'event' as const,operator:'is' as const,values:['Outbound Link: Click']}]};
+ const rows=await s.breakdown(query,'prop:url',9);expect(rows.rows[0]).toMatchObject({name:'https://example.com',visitors:10,events:12});
+ expect((await s.breakdown(q,'prop:url',9)).history?.excluded[0]?.reason).toBe('unsupported_filters');
+ expect((await s.breakdown(query,'prop:plan',9)).history?.excluded[0]?.reason).toBe('unsupported_dimension');
+});
+
+test('missing dimensions and numeric city identifiers are not mixed with native display names',async()=>{
+ const s=await setup({sources:`date,source,${counts}\n2024-01-01,Google,10,12,20,3,180\n`,locations:`date,country,region,city,${counts}\n2024-01-01,US,US-CA,5391959,10,12,20,3,180\n`});
+ expect((await s.breakdown(q,'channel',9)).history?.excluded.some(x=>x.reason==='dimension_missing')).toBe(true);
+ expect((await s.breakdown(q,'city',9)).history?.excluded.every(x=>x.reason==='city_identifier')).toBe(true);
+ expect((await s.breakdown(q,'country',9)).rows[0]).toMatchObject({name:'US',visitors:10});
+});
+
+test('event goals retain the existing native pageview semantics',async()=>{
+ const s=await setup({visitors:`date,${counts}\n2024-01-01,10,12,20,3,180\n`});
+ const at=Date.UTC(2024,0,3,12);await s.ingest({id:'pageview-goal',teamId:q.teamId,events:[event('pv',at)]});
+ const r=await s.goals({...q,start:Date.UTC(2024,0,3)},[{id:'pv',name:'All pageviews',kind:'event',value:'pageview'}]);expect(r[0]).toMatchObject({visitors:1,events:1,rate:100});
+});
+
+import { goalToFunnelStep, validFunnel, type GoalDefinition } from '@evumi/shared';
+test('goal predicates deduplicate raw visitors, preserve property keys and scroll boundaries, filters and templates agree',async()=>{
+ const s=await setup({visitors:`date,${counts}\n2024-01-01,100,110,200,10,400\n`,pages:'date,page,visitors,pageviews\n2024-01-01,/docs/a,20,25\n2024-01-01,/docs/b,20,25\n'});
+ const t=Date.UTC(2024,0,3,12),goals:GoalDefinition[]=[
+  {id:'all',kind:'event',name:'All purchases',value:'Purchase'},
+  {id:'pro',kind:'event',name:'Pro purchases',value:'Purchase',customProps:{plan:'pro','a/~"':"x' OR 1=1 --"}},
+  {id:'docs',kind:'page',name:'Read docs',value:'/docs/*'},
+  {id:'scroll',kind:'page',name:'Read deeply',value:'/docs/**',scrollThreshold:90},
+  {id:'zero',kind:'page',name:'Zero threshold',value:'/docs/*',scrollThreshold:0},
+ ];
+ await s.ingest({id:'rich-goals',teamId:q.teamId,events:[
+  event('a',t,'a',{pathname:'/docs/a'}),event('b',t+1,'a',{pathname:'/docs/nested/b'}),
+  event('c',t+2,'a',{name:'Purchase',props:{plan:'pro','a/~"':"x' OR 1=1 --"}}),
+  event('low',t+3,'a',{name:'engagement',pathname:'/docs/a',scrollDepth:89,interactive:false}),
+  event('high',t+4,'a',{name:'engagement',pathname:'/docs/a',scrollDepth:90,interactive:false}),
+  event('high2',t+5,'a',{name:'engagement',pathname:'/docs/a',scrollDepth:100,interactive:false}),
+  event('d',t,'b',{pathname:'/docs/c'}),event('e',t+2,'b',{name:'Purchase',props:{plan:'free'}}),
+  event('f',t+3,'b',{name:'engagement',pathname:'/docs/c',scrollDepth:0,interactive:false}),
+  event('g',t,'c',{pathname:'/docs-not-a-child'}),event('h',t+3,'c',{name:'Purchase',props:{plan:''}}),
+  event('foreign',t,'x',{siteId:'other',name:'Purchase',props:{plan:'pro','a/~"':"x' OR 1=1 --"}}),
+ ]});
+ const native={...q,start:Date.UTC(2024,0,3)};
+ const report=await s.goals(native,goals);expect(report.map(g=>[g.visitors,g.events])).toEqual([[3,3],[1,1],[2,3],[1,null],[2,null]]);
+ expect(report[1]?.rate).toBeCloseTo(100/3,5);
+ for(const g of goals) {
+   const filtered=await s.overview({...native,goalDefinitions:goals,filters:[{dimension:'goal',operator:'is',values:[g.id]}]});
+   expect(filtered.visitors).toBe(report.find(r=>r.id===g.id)!.visitors);
+ }
+ const scrollQuery={...native,goalDefinitions:goals,filters:[{dimension:'goal' as const,operator:'is' as const,values:['scroll']}]};
+ expect((await s.breakdown(scrollQuery,'page',9)).rows).toMatchObject([{name:'/docs/a',visitors:1}]);
+ expect((await s.breakdown(scrollQuery,'event',9)).rows).toEqual([]);
+ const funnel=validFunnel({mode:'strict',counting:'sessions',windowMinutes:0,steps:[goalToFunnelStep(goals[1]!),goalToFunnelStep(goals[3]!)]});
+ expect((await s.funnel(native,funnel)).steps.map(step=>step.count)).toEqual([1,1]);
+ const history=(await s.goals(q,goals)).find(g=>g.id==='docs')!;
+ expect(history.visitors).toBe(2);expect(history.rate).toBeNull();expect(history.history?.excluded.every(x=>x.reason==='unsupported_filters')).toBe(true);
+ expect(history.history?.denominatorUnavailable).toBe(true);
+ await expect(s.overview({...native,goalDefinitions:goals,filters:[{dimension:'goal',operator:'is',values:['missing']}]})).rejects.toThrow('missing its rule');
+});

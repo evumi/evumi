@@ -1,0 +1,273 @@
+/* Plausible visual baseline, using the meme component token interface.
+   Cards deliberately have no shadow or border per the user UI correction. */
+:root body {
+  --background: #fafafa;
+  --foreground: #18181b;
+  --card: #ffffff;
+  --card-foreground: #18181b;
+  --popover: #ffffff;
+  --popover-foreground: #18181b;
+  --primary: #4f46e5;
+  --primary-foreground: #ffffff;
+  --secondary: #f0f0f0;
+  --secondary-foreground: #1a1a1a;
+  --muted-surface: #f3f3f3;
+  --muted-foreground: #71717a;
+  --accent: #ececec;
+  --accent-foreground: #1a1a1a;
+  --destructive: #c8412c;
+  --destructive-foreground: #ffffff;
+  --success: #2f7d4f;
+  --success-foreground: #ffffff;
+  --warning: #b7791f;
+  --warning-foreground: #ffffff;
+  --border: #e4e4e7;
+  --views-1: #6366f1;
+  --views-2: #c2703d;
+  --views-3: #4f8a5b;
+  --views-4: #8a5a9e;
+  --views-5: #b08a24;
+  --views-other: #c9c9c9;
+  --views-pages: #e4e4e4;
+  --views-pages-line: #b9b9b9;
+  --input: #d6d6d6;
+  --ring: var(--primary);
+  --radius: 0.375rem;
+
+  --ui-label-font-family: var(--font-sans);
+  --ui-label-font-weight: 500;
+  --ui-label-transform: none;
+  --ui-label-tracking-sm: 0;
+  --ui-label-tracking-md: 0;
+  --ui-label-tracking-lg: 0.04em;
+  --ui-shortcut-tracking: 0.04em;
+  --ui-body-font-family: var(--font-sans);
+
+  --ui-control-radius: 6px;
+  --ui-control-border-width: 1px;
+  --ui-control-shadow: none;
+  --ui-control-ring-width: 2px;
+  --ui-card-radius: 6px;
+  --ui-card-border-width: 0px;
+  --ui-card-shadow: none;
+  --ui-card-title-font-family: var(--font-sans);
+  --ui-card-title-font-size: 0.9375rem;
+  --ui-card-title-font-weight: 600;
+  --ui-card-title-line-height: 1.5;
+  --ui-card-title-letter-spacing: 0;
+  --ui-overlay-radius: 8px;
+  --ui-overlay-border-width: 1px;
+  --ui-overlay-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
+  --ui-overlay-inner-shadow: none;
+  --ui-item-border-width: 0px;
+  --ui-divider-border-width: 1px;
+  --ui-divider-strong-border-width: 1px;
+
+  --ui-button-font-family: var(--font-sans);
+  --ui-button-font-size: 0.8125rem;
+  --ui-button-font-weight: 500;
+  --ui-button-line-height: 1.2;
+  --ui-button-letter-spacing: 0;
+  --ui-button-text-transform: none;
+  --ui-button-radius: 999px;
+  --ui-button-border-width: 1px;
+  --ui-button-emphasis-border-width: 1px;
+  --ui-button-shadow: none;
+  --ui-button-emphasis-shadow: none;
+  --ui-button-emphasis-shadow-hover: none;
+  --ui-button-shadow-active: none;
+  --ui-button-hover-translate-x: 0px;
+  --ui-button-hover-translate-y: 0px;
+  --ui-button-active-translate-x: 0px;
+  --ui-button-active-translate-y: 0px;
+  --ui-button-min-height: 2.25rem;
+  --ui-button-padding-x: 0.875rem;
+  --ui-button-padding-y: 0.375rem;
+  --ui-button-default-bg: var(--primary);
+  --ui-button-default-bg-hover: color-mix(in srgb, var(--primary) 86%, transparent);
+  --ui-button-default-bg-active: var(--primary);
+  --ui-button-default-border: var(--primary);
+  --ui-button-default-foreground: var(--primary-foreground);
+  --ui-button-destructive-bg: var(--destructive);
+  --ui-button-destructive-bg-hover: color-mix(in srgb, var(--destructive) 88%, black 12%);
+  --ui-button-destructive-bg-active: color-mix(in srgb, var(--destructive) 80%, black 20%);
+  --ui-button-destructive-border: var(--destructive);
+  --ui-button-destructive-foreground: var(--destructive-foreground);
+  --ui-button-outline-bg: var(--card);
+  --ui-button-outline-bg-hover: var(--muted-surface);
+  --ui-button-outline-border: var(--input);
+  --ui-button-outline-foreground: var(--foreground);
+  --ui-button-secondary-bg: var(--secondary);
+  --ui-button-secondary-bg-hover: var(--accent);
+  --ui-button-secondary-border: var(--secondary);
+  --ui-button-secondary-foreground: var(--secondary-foreground);
+  --ui-button-ghost-foreground: var(--foreground);
+  --ui-button-ghost-bg-hover: var(--muted-surface);
+  --ui-button-ghost-border-hover: transparent;
+  --ui-button-link-color: var(--foreground);
+  --ui-button-link-hover-color: var(--foreground);
+  --ui-button-link-decoration: underline;
+  --ui-button-link-hover-decoration: underline;
+  --ui-button-link-font-family: var(--font-sans);
+  --ui-button-link-font-size: 0.8125rem;
+  --ui-button-link-font-weight: 500;
+  --ui-button-link-letter-spacing: 0;
+  --ui-button-link-text-transform: none;
+
+  --ui-badge-radius: 999px;
+  --ui-badge-border-width: 1px;
+  --ui-badge-font-family: var(--font-sans);
+  --ui-badge-font-size: 0.6875rem;
+  --ui-badge-font-weight: 500;
+  --ui-badge-letter-spacing: 0.01em;
+  --ui-badge-text-transform: none;
+  --ui-badge-default-bg: var(--primary);
+  --ui-badge-default-bg-hover: var(--primary);
+  --ui-badge-default-border: var(--primary);
+  --ui-badge-default-foreground: var(--primary-foreground);
+  --ui-badge-secondary-bg: var(--muted-surface);
+  --ui-badge-secondary-bg-hover: var(--accent);
+  --ui-badge-secondary-border: var(--border);
+  --ui-badge-secondary-foreground: var(--muted-foreground);
+  --ui-badge-outline-bg: transparent;
+  --ui-badge-outline-bg-hover: var(--muted-surface);
+  --ui-badge-outline-border: var(--border);
+  --ui-badge-outline-foreground: var(--muted-foreground);
+  --ui-badge-outline-foreground-hover: var(--foreground);
+  --ui-badge-destructive-bg: var(--destructive);
+  --ui-badge-destructive-bg-hover: var(--destructive);
+  --ui-badge-destructive-border: var(--destructive);
+  --ui-badge-destructive-foreground: var(--destructive-foreground);
+
+  --ui-field-bg: var(--card);
+  --ui-field-border-color: var(--input);
+  --ui-field-border-width: 1px;
+  --ui-field-radius: 6px;
+  --ui-field-shadow: none;
+  --ui-field-min-height: 2.375rem;
+  --ui-field-padding-x: 0.75rem;
+  --ui-field-padding-y: 0.5rem;
+  --ui-field-font-family: var(--font-sans);
+  --ui-field-font-size: 0.875rem;
+  --ui-field-font-weight: 400;
+  --ui-field-line-height: 1.45;
+  --ui-field-foreground: var(--foreground);
+  --ui-field-placeholder: #a3a3a3;
+
+  --ui-menu-radius: 8px;
+  --ui-menu-border-width: 1px;
+  --ui-menu-shadow: var(--ui-overlay-shadow);
+  --ui-menu-item-border-width: 0px;
+  --ui-menu-item-bg-hover: var(--muted-surface);
+  --ui-menu-item-bg-active: var(--muted-surface);
+  --ui-menu-item-border-active: transparent;
+  --ui-menu-item-foreground-active: var(--foreground);
+  --ui-menu-item-font-family: var(--font-sans);
+  --ui-menu-item-font-size: 0.8125rem;
+  --ui-menu-item-font-weight: 400;
+  --ui-menu-label-font-family: var(--font-sans);
+  --ui-menu-label-letter-spacing: 0.04em;
+  --ui-menu-label-text-transform: uppercase;
+  --ui-navigation-item-bg: transparent;
+  --ui-navigation-item-bg-hover: var(--muted-surface);
+  --ui-navigation-item-bg-active: var(--muted-surface);
+  --ui-navigation-item-foreground: var(--muted-foreground);
+  --ui-navigation-item-foreground-active: var(--foreground);
+  --ui-toggle-bg-hover: var(--muted-surface);
+  --ui-toggle-bg-active: var(--accent);
+  --ui-toggle-foreground-hover: var(--foreground);
+  --ui-toggle-foreground-active: var(--foreground);
+  --ui-tabs-trigger-bg-active: var(--card);
+  --ui-tabs-trigger-foreground-active: var(--foreground);
+  --ui-tabs-trigger-shadow-active: none;
+  --ui-tooltip-bg: var(--foreground);
+  --ui-tooltip-foreground: var(--background);
+  --ui-tooltip-radius: 6px;
+  --ui-tooltip-border-width: 0px;
+  --ui-tooltip-shadow: none;
+  --ui-dialog-radius: 10px;
+  --ui-dialog-border-width: 1px;
+  --ui-dialog-shadow: var(--ui-overlay-shadow);
+  --ui-dialog-close-radius: 999px;
+  --ui-dialog-close-border-width: 0px;
+  --ui-dialog-close-shadow: none;
+  --ui-sheet-radius: 0px;
+  --ui-sheet-border-width: 1px;
+  --ui-sheet-shadow: var(--ui-overlay-shadow);
+  --ui-sheet-close-radius: 999px;
+  --ui-accordion-divider-width: 1px;
+  --ui-accordion-trigger-border-width: 0px;
+  --ui-accordion-trigger-bg-hover: var(--muted-surface);
+  --ui-accordion-content-bg: transparent;
+
+  --ui-table-row-border-width: 1px;
+  --ui-table-head-font-family: var(--font-sans);
+  --ui-table-head-font-size: 0.75rem;
+  --ui-table-head-line-height: 1.3;
+  --ui-table-head-letter-spacing: 0;
+  --ui-table-head-text-transform: none;
+  --ui-table-caption-font-family: var(--font-sans);
+  --ui-table-caption-font-size: 0.8125rem;
+  --ui-table-caption-line-height: 1.5;
+  --ui-table-caption-letter-spacing: 0;
+  --ui-table-caption-text-transform: none;
+
+  --ui-sidebar-radius: 0px;
+  --ui-sidebar-border-width: 1px;
+  --ui-sidebar-trigger-radius: 6px;
+  --ui-sidebar-trigger-border-width: 0px;
+  --ui-sidebar-menu-item-border-width: 0px;
+  --ui-sidebar-group-label-font-family: var(--font-sans);
+  --ui-sidebar-group-label-letter-spacing: 0.08em;
+  --ui-sidebar-group-label-text-transform: uppercase;
+  --ui-sidebar-badge-font-family: var(--font-sans);
+
+}
+
+:root.dark body {
+  --background: #09090b;
+  --foreground: #f4f4f5;
+  --card: #18181b;
+  --card-foreground: #f4f4f5;
+  --popover: #1b1b1b;
+  --popover-foreground: #ececec;
+  --primary: #6366f1;
+  --primary-foreground: #ffffff;
+  --secondary: #222222;
+  --secondary-foreground: #ececec;
+  --muted-surface: #1f1f1f;
+  --muted-foreground: #a1a1aa;
+  --accent: #292929;
+  --accent-foreground: #ececec;
+  --destructive: #e0684f;
+  --destructive-foreground: #111111;
+  --success: #6fbf8a;
+  --success-foreground: #111111;
+  --warning: #d9a441;
+  --warning-foreground: #111111;
+  --border: #27272a;
+  --views-1: #818cf8;
+  --views-2: #e0955f;
+  --views-3: #7cb887;
+  --views-4: #b58ccb;
+  --views-5: #d4b24f;
+  --views-other: #5a5a5a;
+  --views-pages: #2a2a2a;
+  --views-pages-line: #555555;
+  --input: #383838;
+  --ring: var(--primary);
+  --ui-field-bg: #27272a;
+  --ui-field-placeholder: #6b6b6b;
+  --ui-overlay-shadow: 0 4px 12px rgba(0, 0, 0, 0.16);
+  --ui-tabs-trigger-shadow-active: none;
+}
+
+
+/* Touch sizing applies to body portals as well as page content. Desktop density stays unchanged. */
+@media (pointer: coarse), (max-width: 639px) {
+  :root { --ui-field-min-height: 2.75rem; }
+  [data-ui-button], [data-slot="input"], [data-slot="select-trigger"] { min-height: 44px; }
+  [data-ui-button-size^="icon"] { min-width: 44px; }
+  [data-slot="dialog-content"] > [data-slot="dialog-close"] { width: 44px; height: 44px; }
+  [data-slot="dialog-title"] { padding-right: 44px; }
+}

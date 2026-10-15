@@ -1,0 +1,10 @@
+import React, { StrictMode } from 'react';
+import { createRoot } from 'react-dom/client';
+import { createRootRoute, createRoute, createRouter, RouterProvider, Outlet } from '@tanstack/react-router';
+import { createTracker } from '../dist/index.js';
+import { EvumiTanStack } from '../dist/tanstack.js';
+const tracker = createTracker({ domain: 'demo.evumi.test', apiHost: 'http://localhost:18087', captureOnLocalhost: true });
+const root = createRootRoute({ component: ()=><><EvumiTanStack tracker={tracker}/><Outlet/></> });
+const user = createRoute({ getParentRoute:()=>root,path:'/sdk-tanstack/users/$id',component:()=><><h1>TanStack SDK fixture</h1><button onClick={()=>void router.navigate({to:'/sdk-tanstack/users/$id',params:{id:'2'}})}>Next user</button></> });
+const router = createRouter({ routeTree:root.addChildren([user]) });
+createRoot(document.getElementById('root')!).render(<StrictMode><RouterProvider router={router}/></StrictMode>);

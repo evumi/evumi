@@ -1,0 +1,86 @@
+{
+  "google": {
+    "file": "google.ico",
+    "source": "https://plausible.io/favicon/sources/Google?ui-mode=light"
+  },
+  "chatgpt": {
+    "file": "chatgpt.webp",
+    "source": "https://plausible.io/favicon/sources/ChatGPT?ui-mode=light"
+  },
+  "bing": {
+    "file": "bing.png",
+    "source": "https://plausible.io/favicon/sources/Bing?ui-mode=light"
+  },
+  "github": {
+    "file": "github.ico",
+    "source": "https://plausible.io/favicon/sources/GitHub?ui-mode=light"
+  },
+  "duckduckgo": {
+    "file": "duckduckgo.ico",
+    "source": "https://plausible.io/favicon/sources/DuckDuckGo?ui-mode=light"
+  },
+  "brave": {
+    "file": "brave.ico",
+    "source": "https://plausible.io/favicon/sources/Brave?ui-mode=light"
+  },
+  "gmail": {
+    "file": "gmail.ico",
+    "source": "https://plausible.io/favicon/sources/Gmail?ui-mode=light"
+  },
+  "hacker-news": {
+    "file": "hacker-news.ico",
+    "source": "https://plausible.io/favicon/sources/Hacker%20News?ui-mode=light"
+  },
+  "x": {
+    "file": "x.png",
+    "source": "https://demo.openpanel.dev/api/misc/favicon?url=https%3A%2F%2Ftwitter.com"
+  },
+  "browser-chrome": {
+    "file": "browser-chrome.svg",
+    "source": "https://plausible.io/images/icon/browser/chrome.svg"
+  },
+  "browser-safari": {
+    "file": "browser-safari.png",
+    "source": "https://plausible.io/images/icon/browser/safari.png"
+  },
+  "browser-firefox": {
+    "file": "browser-firefox.svg",
+    "source": "https://plausible.io/images/icon/browser/firefox.svg"
+  },
+  "browser-edge": {
+    "file": "browser-edge.svg",
+    "source": "https://plausible.io/images/icon/browser/edge.svg"
+  },
+  "browser-samsung-internet": {
+    "file": "browser-samsung-internet.svg",
+    "source": "https://plausible.io/images/icon/browser/samsung-internet.svg"
+  },
+  "browser-opera": {
+    "file": "browser-opera.svg",
+    "source": "https://plausible.io/images/icon/browser/opera.svg"
+  },
+  "browser-duckduckgo": {
+    "file": "browser-duckduckgo.svg",
+    "source": "https://plausible.io/images/icon/browser/duckduckgo.svg"
+  },
+  "os-macos": {
+    "file": "os-macos.png",
+    "source": "https://demo.openpanel.dev/api/misc/favicon?url=https%3A%2F%2Fupload.wikimedia.org%2Fwikipedia%2Fcommons%2Ff%2Ffa%2FApple_logo_black.svg"
+  },
+  "os-windows": {
+    "file": "os-windows.png",
+    "source": "https://demo.openpanel.dev/api/misc/favicon?url=https%3A%2F%2Fupload.wikimedia.org%2Fwikipedia%2Fcommons%2Fc%2Fc7%2FWindows_logo_-_2012.png"
+  },
+  "os-android": {
+    "file": "os-android.ico",
+    "source": "https://demo.openpanel.dev/api/misc/favicon?url=https%3A%2F%2Fupload.wikimedia.org%2Fwikipedia%2Fcommons%2Fthumb%2Fd%2Fd7%2FAndroid_robot.svg%2F1745px-Android_robot.svg.png"
+  },
+  "os-ios": {
+    "file": "os-ios.png",
+    "source": "https://demo.openpanel.dev/api/misc/favicon?url=https%3A%2F%2Fupload.wikimedia.org%2Fwikipedia%2Fcommons%2Fc%2Fca%2FIOS_logo.svg"
+  },
+  "os-linux": {
+    "file": "os-linux.png",
+    "source": "https://demo.openpanel.dev/api/misc/favicon?url=https%3A%2F%2Fupload.wikimedia.org%2Fwikipedia%2Fcommons%2F3%2F35%2FTux.svg"
+  }
+}

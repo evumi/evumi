@@ -1,0 +1,323 @@
+import { Database } from "bun:sqlite";
+import { drizzle } from "drizzle-orm/bun-sqlite";
+import { mkdirSync } from "node:fs";
+import { dirname } from "node:path";
+import { randomBytes } from "node:crypto";
+import {
+	HttpError,
+	normalizeDomain,
+	type Site,
+	type TeamRole,
+	type Funnel,
+	validFunnel,
+	string,
+} from "@evumi/shared";
+import * as schema from "./schema";
+export { schema };
+export * from "./settings";
+export * from "./api-keys";
+
+const migrations = [
+	String.raw`
+CREATE TABLE user (id TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL UNIQUE, email_verified INTEGER NOT NULL DEFAULT 0, image TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+CREATE TABLE session (id TEXT PRIMARY KEY, expires_at INTEGER NOT NULL, token TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, ip_address TEXT, user_agent TEXT, user_id TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE);
+CREATE INDEX session_user ON session(user_id);
+CREATE TABLE account (id TEXT PRIMARY KEY, account_id TEXT NOT NULL, provider_id TEXT NOT NULL, user_id TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE, access_token TEXT, refresh_token TEXT, id_token TEXT, access_token_expires_at INTEGER, refresh_token_expires_at INTEGER, scope TEXT, password TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+CREATE INDEX account_user ON account(user_id);
+CREATE TABLE verification (id TEXT PRIMARY KEY, identifier TEXT NOT NULL, value TEXT NOT NULL, expires_at INTEGER NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+CREATE INDEX verification_identifier ON verification(identifier);
+CREATE TABLE teams (id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at INTEGER NOT NULL);
+CREATE TABLE memberships (team_id TEXT NOT NULL REFERENCES teams(id), user_id TEXT NOT NULL REFERENCES user(id), role TEXT NOT NULL CHECK(role IN ('owner','admin','editor','viewer','guest')), PRIMARY KEY(team_id,user_id));
+CREATE TABLE sites (id TEXT PRIMARY KEY, team_id TEXT NOT NULL REFERENCES teams(id), domain TEXT NOT NULL UNIQUE, timezone TEXT NOT NULL, created_at INTEGER NOT NULL);
+CREATE TABLE site_domains (domain TEXT PRIMARY KEY, site_id TEXT NOT NULL REFERENCES sites(id) ON DELETE CASCADE);
+CREATE TABLE site_grants (site_id TEXT NOT NULL REFERENCES sites(id), user_id TEXT NOT NULL REFERENCES user(id), role TEXT NOT NULL CHECK(role IN ('editor','viewer')), PRIMARY KEY(site_id,user_id));
+CREATE TABLE daily_salts (day TEXT PRIMARY KEY, salt TEXT NOT NULL);
+CREATE TABLE counters (name TEXT PRIMARY KEY, value INTEGER NOT NULL);
+INSERT INTO counters VALUES ('ingress', 0);
+CREATE TABLE goals (id TEXT PRIMARY KEY, site_id TEXT NOT NULL REFERENCES sites(id), name TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('event','page')), value TEXT NOT NULL, created_at INTEGER NOT NULL, UNIQUE(site_id,kind,value));
+CREATE TABLE funnels (id TEXT PRIMARY KEY, site_id TEXT NOT NULL REFERENCES sites(id), name TEXT NOT NULL, version INTEGER NOT NULL, archived INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
+CREATE TABLE funnel_versions (funnel_id TEXT NOT NULL REFERENCES funnels(id), version INTEGER NOT NULL, definition TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY(funnel_id,version));
+CREATE TABLE api_keys (id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES user(id), token_hash TEXT NOT NULL UNIQUE, name TEXT NOT NULL, created_at INTEGER NOT NULL);
+CREATE TABLE outbox (id TEXT PRIMARY KEY, kind TEXT NOT NULL, payload TEXT NOT NULL, created_at INTEGER NOT NULL, dispatched_at INTEGER);
+`,
+`CREATE TABLE site_preferences (site_id TEXT PRIMARY KEY REFERENCES sites(id), preferences TEXT NOT NULL, updated_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS demo_datasets (site_id TEXT PRIMARY KEY REFERENCES sites(id), dataset TEXT NOT NULL, event_count INTEGER NOT NULL, created_at INTEGER NOT NULL);`,
+`CREATE TABLE google_connections (site_id TEXT PRIMARY KEY REFERENCES sites(id) ON DELETE CASCADE, credentials TEXT NOT NULL, property TEXT, connected_at INTEGER NOT NULL);
+CREATE TABLE google_oauth_states (state_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE, site_id TEXT NOT NULL REFERENCES sites(id) ON DELETE CASCADE, verifier TEXT NOT NULL, expires_at INTEGER NOT NULL);`,
+`CREATE TABLE import_runs (id TEXT PRIMARY KEY,site_id TEXT NOT NULL REFERENCES sites(id),team_id TEXT NOT NULL REFERENCES teams(id),user_id TEXT NOT NULL REFERENCES user(id),timezone TEXT NOT NULL,filename TEXT NOT NULL,bytes INTEGER NOT NULL,state TEXT NOT NULL,manifest_sha256 TEXT,created_at INTEGER NOT NULL);
+CREATE INDEX import_runs_site ON import_runs(site_id,created_at);`,
+`ALTER TABLE google_oauth_states ADD COLUMN purpose TEXT NOT NULL DEFAULT 'search-console';
+CREATE TABLE google_ga4_connections (site_id TEXT PRIMARY KEY REFERENCES sites(id) ON DELETE CASCADE,id TEXT NOT NULL,credentials TEXT NOT NULL,connected_at INTEGER NOT NULL);
+ALTER TABLE import_runs ADD COLUMN source TEXT NOT NULL DEFAULT 'plausible-csv';
+CREATE TABLE ga4_import_runs (id TEXT PRIMARY KEY REFERENCES import_runs(id),config TEXT NOT NULL,checkpoint TEXT NOT NULL,progress TEXT NOT NULL,error TEXT);`,
+`CREATE TABLE ce_import_runs (id TEXT PRIMARY KEY,site_id TEXT NOT NULL REFERENCES sites(id),team_id TEXT NOT NULL REFERENCES teams(id),user_id TEXT NOT NULL REFERENCES user(id),source_site_id TEXT NOT NULL,timezone TEXT NOT NULL,start_at INTEGER NOT NULL,end_at INTEGER NOT NULL,snapshot_id TEXT NOT NULL,manifest TEXT NOT NULL,manifest_sha256 TEXT NOT NULL,spool_sha256 TEXT,bytes INTEGER NOT NULL,state TEXT NOT NULL,created_at INTEGER NOT NULL);
+CREATE INDEX ce_import_runs_site ON ce_import_runs(site_id,created_at);
+CREATE TABLE ce_import_files (run_id TEXT NOT NULL REFERENCES ce_import_runs(id),filename TEXT NOT NULL,bytes INTEGER NOT NULL,sha256 TEXT NOT NULL,received INTEGER NOT NULL DEFAULT 0,verified INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(run_id,filename));`,
+`CREATE TABLE ce_config_applications (run_id TEXT PRIMARY KEY REFERENCES ce_import_runs(id),site_id TEXT NOT NULL REFERENCES sites(id),actor_id TEXT NOT NULL REFERENCES user(id),preview_token TEXT NOT NULL,selected_keys TEXT NOT NULL,changes TEXT NOT NULL,applied_at INTEGER NOT NULL,rolled_back_at INTEGER);`,
+`CREATE TABLE goals_v2 (id TEXT PRIMARY KEY,site_id TEXT NOT NULL REFERENCES sites(id),name TEXT NOT NULL,kind TEXT NOT NULL CHECK(kind IN ('event','page')),value TEXT NOT NULL,created_at INTEGER NOT NULL,rule TEXT NOT NULL DEFAULT '{}',UNIQUE(site_id,kind,value,rule));
+INSERT INTO goals_v2(id,site_id,name,kind,value,created_at) SELECT id,site_id,name,kind,value,created_at FROM goals;
+DROP TABLE goals;
+ALTER TABLE goals_v2 RENAME TO goals;`,
+`ALTER TABLE api_keys ADD COLUMN team_id TEXT REFERENCES teams(id);
+ALTER TABLE api_keys ADD COLUMN site_ids TEXT;
+ALTER TABLE api_keys ADD COLUMN prefix TEXT NOT NULL DEFAULT '';
+ALTER TABLE api_keys ADD COLUMN revoked_at INTEGER;
+ALTER TABLE api_keys ADD COLUMN last_used_at INTEGER;
+ALTER TABLE api_keys ADD COLUMN expires_at INTEGER;
+CREATE INDEX api_keys_team ON api_keys(team_id,created_at);
+CREATE TABLE api_key_limits (key_id TEXT PRIMARY KEY REFERENCES api_keys(id) ON DELETE CASCADE,started_at INTEGER NOT NULL,requests INTEGER NOT NULL);`,
+`ALTER TABLE api_keys ADD COLUMN kind TEXT NOT NULL DEFAULT 'stats' CHECK(kind IN ('stats','sites'));
+CREATE INDEX sites_team_cursor ON sites(team_id,id);
+CREATE TABLE site_custom_properties (site_id TEXT NOT NULL REFERENCES sites(id) ON DELETE CASCADE,property TEXT NOT NULL,PRIMARY KEY(site_id,property));`,
+];
+
+export class ControlDatabase {
+	readonly sqlite: Database;
+	readonly orm: ReturnType<typeof drizzle<typeof schema>>;
+	constructor(path: string) {
+		if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
+		this.sqlite = new Database(path, { create: true, strict: true });
+		this.sqlite.exec(
+			"PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;",
+		);
+		this.sqlite.exec(
+			"CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL)",
+		);
+		this.sqlite.transaction(() => {
+			for (const [i, sql] of migrations.entries()) {
+				if (
+					this.sqlite
+						.query("SELECT 1 FROM schema_migrations WHERE version = ?")
+						.get(i + 1)
+				)
+					continue;
+				this.sqlite.exec(sql);
+				this.sqlite
+					.query("INSERT INTO schema_migrations VALUES (?, ?)")
+					.run(i + 1, Date.now());
+			}
+		})();
+		this.orm = drizzle(this.sqlite, { schema });
+	}
+	close() {
+		this.sqlite.close();
+	}
+	createTeam(userId: string, name: string) {
+		const id = crypto.randomUUID();
+		this.sqlite.transaction(() => {
+			this.sqlite
+				.query("INSERT INTO teams VALUES (?, ?, ?)")
+				.run(id, name, Date.now());
+			this.sqlite
+				.query("INSERT INTO memberships VALUES (?, ?, ?)")
+				.run(id, userId, "owner");
+		})();
+		return { id, name, role: "owner" as TeamRole };
+	}
+	teams(userId: string) {
+		return this.sqlite
+			.query<{ id: string; name: string; role: TeamRole }, [string]>(
+				"SELECT t.id,t.name,m.role FROM teams t JOIN memberships m ON m.team_id=t.id WHERE m.user_id=? ORDER BY t.created_at",
+			)
+			.all(userId);
+	}
+	teamRole(userId: string, teamId: string): TeamRole {
+		const row = this.sqlite
+			.query<{ role: TeamRole }, [string, string]>(
+				"SELECT role FROM memberships WHERE user_id=? AND team_id=?",
+			)
+			.get(userId, teamId);
+		if (!row) throw new HttpError(404, "Team not found");
+		return row.role;
+	}
+	requireTeamAdmin(userId: string, teamId: string) {
+		if (!["owner", "admin"].includes(this.teamRole(userId, teamId)))
+			throw new HttpError(403, "Team administrator access required");
+	}
+	updateRole(actor: string, teamId: string, userId: string, role: TeamRole) {
+		if (!["owner", "admin", "editor", "viewer", "guest"].includes(role))
+			throw new HttpError(400, "Invalid role");
+		this.sqlite.transaction(() => {
+			this.requireTeamAdmin(actor, teamId);
+			const before = this.teamRole(userId, teamId),
+				actorRole = this.teamRole(actor, teamId);
+			if ((before === "owner" || role === "owner") && actorRole !== "owner")
+				throw new HttpError(403, "Only an owner can change ownership");
+			if (before === "owner" && role !== "owner") {
+				const { n } = this.sqlite
+					.query<{ n: number }, [string]>(
+						"SELECT count(*) n FROM memberships WHERE team_id=? AND role='owner'",
+					)
+					.get(teamId)!;
+				if (n <= 1)
+					throw new HttpError(409, "A team must retain at least one owner");
+			}
+			this.sqlite
+				.query("UPDATE memberships SET role=? WHERE team_id=? AND user_id=?")
+				.run(role, teamId, userId);
+		})();
+	}
+	createSite(
+		userId: string,
+		teamId: string,
+		domain: string,
+		timezone: string,
+	): Site {
+		this.requireTeamAdmin(userId, teamId);
+		domain = normalizeDomain(domain);
+		if (
+			!/^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?::\d+)?$/.test(
+				domain,
+			) ||
+			domain.length > 253
+		)
+			throw new HttpError(400, "Invalid tracking domain");
+		const site = {
+			id: crypto.randomUUID(),
+			teamId,
+			domain,
+			timezone,
+			createdAt: Date.now(),
+		};
+		if (this.resolveDomain(domain))
+			throw new HttpError(409, "Tracking domain is already registered");
+		this.sqlite.transaction(() => {
+			this.sqlite
+				.query("INSERT INTO sites VALUES (?, ?, ?, ?, ?)")
+				.run(site.id, teamId, domain, timezone, site.createdAt);
+			this.sqlite
+				.query("INSERT INTO site_domains VALUES (?, ?)")
+				.run(domain, site.id);
+		})();
+		return site;
+	}
+	resolveDomain(domain: string): Site | null {
+		return this.sqlite
+			.query<Site, [string]>(
+				"SELECT s.id, s.team_id teamId, s.domain, s.timezone, s.created_at createdAt FROM sites s JOIN site_domains d ON d.site_id=s.id WHERE d.domain=?",
+			)
+			.get(domain);
+	}
+	site(userId: string, siteId: string, write = false): Site {
+		const site = this.sqlite
+			.query<Site, [string]>(
+				"SELECT id, team_id teamId, domain, timezone, created_at createdAt FROM sites WHERE id=?",
+			)
+			.get(siteId);
+		if (!site) throw new HttpError(404, "Site not found");
+		let role = this.teamRole(userId, site.teamId);
+		if (role === "guest") {
+			const grant = this.sqlite
+				.query<{ role: "editor" | "viewer" }, [string, string]>(
+					"SELECT role FROM site_grants WHERE site_id=? AND user_id=?",
+				)
+				.get(siteId, userId);
+			if (!grant) throw new HttpError(404, "Site not found");
+			role = grant.role;
+		}
+		if (write && role === "viewer")
+			throw new HttpError(403, "Site editor access required");
+		return site;
+	}
+	sites(userId: string, teamId: string): Site[] {
+		this.teamRole(userId, teamId);
+		return this.sqlite
+			.query<Site & { effectiveRole: string }, [string, string]>(
+				`SELECT s.id,s.team_id teamId,s.domain,s.timezone,s.created_at createdAt,EXISTS(SELECT 1 FROM demo_datasets dd WHERE dd.site_id=s.id) isDemo,CASE WHEN m.role='guest' THEN g.role ELSE m.role END effectiveRole FROM sites s JOIN memberships m ON m.team_id=s.team_id LEFT JOIN site_grants g ON g.site_id=s.id AND g.user_id=m.user_id WHERE m.user_id=? AND s.team_id=? AND (m.role != 'guest' OR g.role IS NOT NULL) ORDER BY s.created_at`,
+			)
+			.all(userId, teamId)
+			.map(({ effectiveRole, ...s }) => ({
+				...s,
+				canEdit: effectiveRole !== "viewer",
+			}));
+	}
+	funnels(userId: string, siteId: string): Funnel[] {
+		this.site(userId, siteId);
+		return this.sqlite
+			.query<any, [string]>(
+				"SELECT f.id,f.name,f.version,f.archived,v.definition FROM funnels f JOIN funnel_versions v ON v.funnel_id=f.id AND v.version=f.version WHERE f.site_id=? AND f.archived=0 ORDER BY f.created_at",
+			)
+			.all(siteId)
+			.map((f) => ({
+				...f,
+				archived: !!f.archived,
+				definition: JSON.parse(f.definition),
+			}));
+	}
+	saveFunnel(
+		userId: string,
+		siteId: string,
+		input: {
+			id?: string;
+			version?: number;
+			name: unknown;
+			definition: unknown;
+		},
+	): Funnel {
+		this.site(userId, siteId, true);
+		const name = string(input.name, "funnel name"),
+			definition = validFunnel(input.definition),
+			id = input.id || crypto.randomUUID();
+		return this.sqlite.transaction(() => {
+			let version = 1;
+			if (input.id) {
+				const existing = this.sqlite
+					.query<{ version: number }, [string, string]>(
+						"SELECT version FROM funnels WHERE id=? AND site_id=? AND archived=0",
+					)
+					.get(id, siteId);
+				if (!existing) throw new HttpError(404, "Funnel not found");
+				if (input.version !== existing.version)
+					throw new HttpError(
+						409,
+						"This funnel changed. Reload before saving.",
+					);
+				version = existing.version + 1;
+				this.sqlite
+					.query("UPDATE funnels SET name=?,version=? WHERE id=?")
+					.run(name, version, id);
+			} else
+				this.sqlite
+					.query("INSERT INTO funnels VALUES (?,?,?,?,0,?)")
+					.run(id, siteId, name, version, Date.now());
+			this.sqlite
+				.query("INSERT INTO funnel_versions VALUES (?,?,?,?)")
+				.run(id, version, JSON.stringify(definition), Date.now());
+			return { id, name, definition, version, archived: false };
+		})();
+	}
+	archiveFunnel(userId: string, siteId: string, id: string) {
+		this.site(userId, siteId, true);
+		if (
+			!this.sqlite
+				.query(
+					"UPDATE funnels SET archived=1 WHERE site_id=? AND id=? AND archived=0",
+				)
+				.run(siteId, id).changes
+		)
+			throw new HttpError(404, "Funnel not found");
+		return { archived: true };
+	}
+	nextSequence(): string {
+		return String(
+			this.sqlite
+				.query<{ value: number }, []>(
+					"UPDATE counters SET value=value+1 WHERE name='ingress' RETURNING value",
+				)
+				.get()!.value,
+		);
+	}
+	salts(now: number): [string, string] {
+		return [0, 1].map((offset) => {
+			const day = new Date(now - offset * 86400000).toISOString().slice(0, 10);
+			this.sqlite
+				.query("INSERT OR IGNORE INTO daily_salts VALUES (?, ?)")
+				.run(day, randomBytes(32).toString("hex"));
+			return this.sqlite
+				.query<{ salt: string }, [string]>(
+					"SELECT salt FROM daily_salts WHERE day=?",
+				)
+				.get(day)!.salt;
+		}) as [string, string];
+	}
+}

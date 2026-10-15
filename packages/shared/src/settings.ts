@@ -1,0 +1,55 @@
+export const trackerFeatures = [
+  {
+    id: "outbound-links",
+    label: "出站链接",
+    description: "统计点击外部网站的链接。",
+  },
+  {
+    id: "file-downloads",
+    label: "文件下载",
+    description: "统计 PDF、压缩包等文件的下载。",
+  },
+  {
+    id: "tagged-events",
+    label: "自定义事件",
+    description: "使用 CSS 类名标记按钮和表单事件。",
+  },
+  {
+    id: "pageview-props",
+    label: "页面自定义属性",
+    description: "通过脚本属性为页面浏览附加属性。",
+  },
+  {
+    id: "hash",
+    label: "Hash 路由",
+    description: "将 URL 中的 # 路径作为独立页面。",
+  },
+  {
+    id: "revenue",
+    label: "收入跟踪",
+    description: "允许事件携带收入金额和货币。",
+  },
+] as const;
+export type SitePreferences = {
+  trackerFeatures: string[];
+  hiddenProperties: string[];
+  blockedIPs: string[];
+  blockedPages: string[];
+  blockedHostnames: string[];
+  collectionEnabled: boolean;
+};
+export const defaultPreferences = (): SitePreferences => ({
+  trackerFeatures: [],
+  hiddenProperties: [],
+  blockedIPs: [],
+  blockedPages: [],
+  blockedHostnames: [],
+  collectionEnabled: true,
+});
+export type SiteMember = {
+  id: string;
+  name: string;
+  email: string;
+  role: string;
+  scope: "team" | "site";
+};

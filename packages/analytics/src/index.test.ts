@@ -1,0 +1,323 @@
+import { afterEach, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { AnalyticsStore } from "./index";
+import type { Receipt, ReportRequest } from "@evumi/shared";
+const dirs: string[] = [];
+const stores: AnalyticsStore[] = [];
+afterEach(async () => {
+	for (const s of stores.splice(0)) await s.close();
+	for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+});
+async function store() {
+	const dir = mkdtempSync(join(tmpdir(), "evumi-duckdb-"));
+	dirs.push(dir);
+	const db = await AnalyticsStore.open(dir, { maxAttached: 1 });
+	stores.push(db);
+	return { db, dir };
+}
+const t = Date.UTC(2026, 9, 14, 1);
+const q: ReportRequest = {
+	teamId: "team-a",
+	siteId: "site-a",
+	start: t - 1,
+	end: t + 3600000,
+	timezone: "Asia/Shanghai",
+};
+const event = (overrides: Partial<Receipt> = {}): Receipt => ({
+	id: crypto.randomUUID(),
+	sequence: "1",
+	receivedAt: t,
+	teamId: q.teamId,
+	siteId: q.siteId,
+	visitorId: "visitor",
+	previousVisitorId: "prev",
+	name: "pageview",
+	hostname: "example.com",
+	pathname: "/",
+	referrer: "",
+	source: "",
+	props: {},
+	interactive: true,
+	scrollDepth: null,
+	engagementTime: 0,
+	trackerVersion: 1,
+	utmSource: "",
+	utmMedium: "",
+	utmCampaign: "",
+	utmContent: "",
+	utmTerm: "",
+	browser: "Safari",
+	os: "Mac",
+	device: "Desktop",
+	country: "",
+	revenue: null,
+	...overrides,
+});
+test("native DuckDB persists receipts and retries without dropping legitimate repeat pageviews", async () => {
+	const { db, dir } = await store();
+	const a = event();
+	const b = event({ sequence: "2", receivedAt: t + 1000 });
+	const batch = { id: "batch-one", teamId: q.teamId, events: [a, b] };
+	expect((await db.ingest(batch)).written).toBe(2);
+	expect((await db.ingest(batch)).duplicate).toBe(true);
+	expect((await db.ingest({ ...batch, id: "another-batch" })).written).toBe(0);
+	const result = await db.overview(q);
+	expect(result).toMatchObject({
+		visitors: 1,
+		visits: 1,
+		pageviews: 2,
+		events: 2,
+		bounceRate: 0,
+		visitDuration: 1,
+	});
+	expect(result.series).toEqual([
+		{
+			date: "2026-10-14",
+			visitors: 1,
+			pageviews: 2,
+			visits: 1,
+			viewsPerVisit: 2,
+			bounceRate: 0,
+			visitDuration: 1,
+		},
+	]);
+	await db.close();
+	stores.splice(stores.indexOf(db), 1);
+	const recovered = await AnalyticsStore.open(dir);
+	stores.push(recovered);
+	await recovered.ingest({
+		id: "after-restart",
+		teamId: q.teamId,
+		events: [event({ sequence: "3", receivedAt: t + 2000, name: "Signup" })],
+	});
+	expect(await recovered.overview(q)).toMatchObject({
+		visits: 1,
+		events: 3,
+		pageviews: 2,
+	});
+});
+test("team attachment eviction preserves isolation and session boundaries", async () => {
+	const { db } = await store();
+	await db.ingest({ id: "a", teamId: q.teamId, events: [event()] });
+	await db.ingest({
+		id: "b",
+		teamId: "team-b",
+		events: [event({ teamId: "team-b", siteId: "site-b" })],
+	});
+	expect((await db.overview(q)).pageviews).toBe(1);
+	expect((await db.overview({ ...q, siteId: "site-b" })).pageviews).toBe(0);
+	await db.ingest({
+		id: "later",
+		teamId: q.teamId,
+		events: [event({ receivedAt: t + 1800001 })],
+	});
+	expect((await db.overview(q)).visits).toBe(2);
+});
+test("engagement cannot create visits and does not change bounce or visit duration", async () => {
+	const { db } = await store();
+	await db.ingest({
+		id: "orphan",
+		teamId: q.teamId,
+		events: [event({ name: "engagement", engagementTime: 1000 })],
+	});
+	expect((await db.overview(q)).visitors).toBe(0);
+	await db.ingest({ id: "view", teamId: q.teamId, events: [event()] });
+	await db.ingest({
+		id: "heart",
+		teamId: q.teamId,
+		events: [
+			event({ name: "engagement", receivedAt: t + 3000, engagementTime: 3000 }),
+		],
+	});
+	expect(await db.overview(q)).toMatchObject({
+		visits: 1,
+		events: 1,
+		bounceRate: 100,
+		visitDuration: 0,
+	});
+});
+
+test("site summaries respect 24-hour/current-visitor boundaries and site isolation", async () => {
+	const { db } = await store();
+	const now = t + 86400000;
+	await db.ingest({
+		id: "summary",
+		teamId: q.teamId,
+		events: [
+			event({ receivedAt: t - 1, visitorId: "previous" }),
+			event({ receivedAt: t, visitorId: "start" }),
+			event({ receivedAt: now - 299999, visitorId: "current" }),
+			event({ receivedAt: now - 1, siteId: "other-site", visitorId: "other" }),
+			event({ receivedAt: now - 1, name: "engagement", visitorId: "orphan" }),
+			event({ receivedAt: now, visitorId: "future" }),
+		],
+	});
+	const summary = await db.summary({ ...q, end: now });
+	expect(summary).toMatchObject({
+		visitors: 2,
+		previousVisitors: 1,
+		currentVisitors: 1,
+	});
+	expect(summary.hours.reduce((sum, h) => sum + h.visitors, 0)).toBe(2);
+});
+
+test("report dimensions and parameterized filters keep one consistent site/time scope", async () => {
+	const { db } = await store();
+	await db.ingest({
+		id: "dimensions",
+		teamId: q.teamId,
+		events: [
+			event({
+				visitorId: "one",
+				browser: "Chrome",
+				pathname: "/pricing",
+				source: "Google",
+				country: "US",
+				props: { plan: "pro' OR 1=1 --" },
+			}),
+			event({
+				visitorId: "two",
+				browser: "Safari",
+				pathname: "/docs",
+				source: "",
+				country: "DE",
+				props: { plan: "free" },
+			}),
+			event({
+				visitorId: "other",
+				siteId: "other",
+				browser: "Chrome",
+				pathname: "/pricing",
+				country: "US",
+			}),
+		],
+	});
+	expect(
+		(await db.breakdown(q, "browser")).rows.map((r) => [r.name, r.visitors]),
+	).toEqual([
+		["Chrome", 1],
+		["Safari", 1],
+	]);
+	const filtered = {
+		...q,
+		filters: [
+			{
+				dimension: "prop:plan" as const,
+				operator: "is" as const,
+				values: ["pro' OR 1=1 --"],
+			},
+		],
+	};
+	expect((await db.overview(filtered)).visitors).toBe(1);
+	expect((await db.breakdown(filtered, "country")).rows[0]?.name).toBe("US");
+	expect((await db.breakdown(filtered, "entry_page")).rows[0]?.name).toBe(
+		"/pricing",
+	);
+	expect(await db.properties(q)).toEqual(["plan"]);
+	expect((await db.breakdown(q, "channel")).rows.map((r) => r.name)).toEqual([
+		"Direct",
+		"Organic Search",
+	]);
+	expect((await db.breakdown(q, "browser", 1)).hasMore).toBe(true);
+	expect(
+		(
+			await db.overview({
+				...q,
+				filters: [
+					{ dimension: "prop:missing", operator: "is_not", values: ["x"] },
+				],
+			})
+		).visitors,
+	).toBe(0);
+});
+
+test("goal conversion counts and missing/empty property values remain distinct", async () => {
+	const { db } = await store();
+	await db.ingest({
+		id: "goals",
+		teamId: q.teamId,
+		events: [
+			event({ visitorId: "one", props: { plan: "" } }),
+			event({ visitorId: "two", name: "Signup", props: { plan: "paid" } }),
+			event({ visitorId: "two", name: "Signup" }),
+			event({ visitorId: "three" }),
+		],
+	});
+	const goals = await db.goals(q, [
+		{ id: "goal", name: "注册", kind: "event", value: "Signup" },
+		{ id: "zero", name: "购买", kind: "event", value: "Purchase" },
+	]);
+	expect(goals[0]).toMatchObject({ visitors: 1, events: 2 });
+	expect(goals[0]!.rate).toBeCloseTo(100 / 3);
+	expect(goals[1]).toMatchObject({ visitors: 0, events: 0, rate: 0 });
+	const props = await db.breakdown(q, "prop:plan");
+	expect(props.rows.some((r) => r.missing && r.visitors === 2)).toBe(true);
+	expect(
+		props.rows.some((r) => !r.missing && r.name === "" && r.visitors === 1),
+	).toBe(true);
+});
+
+test("DuckDB journeys preserve order, apply cohort filters only to entry, and read completion after range end", async () => {
+	const { db } = await store();
+	await db.ingest({
+		id: "journey",
+		teamId: q.teamId,
+		events: [
+			event({ sequence: "3", receivedAt: t + 2000, name: "C" }),
+			event({ sequence: "1", name: "A", props: { plan: "pro" } }),
+			event({ sequence: "2", receivedAt: t + 1000, name: "B" }),
+			event({ visitorId: "other", siteId: "other-site", name: "C" }),
+		],
+	});
+	const definition = {
+		mode: "sequential",
+		counting: "sessions",
+		windowMinutes: 0,
+		steps: ["A", "B", "C"].map((value) => ({
+			name: value,
+			kind: "event",
+			value,
+			match: "exact",
+		})),
+	};
+	const result = await db.funnel(
+		{
+			...q,
+			end: t + 500,
+			filters: [{ dimension: "prop:plan", operator: "is", values: ["pro"] }],
+		},
+		definition,
+	);
+	expect(result.steps.map((s) => s.count)).toEqual([1, 1, 1]);
+	expect(result.medianSeconds).toBe(2);
+	expect(
+		(
+			await db.explore(q, {
+				direction: "backward",
+				path: [{ kind: "event", value: "C" }],
+			})
+		).rows,
+	).toEqual([{ kind: "event", value: "B", count: 1 }]);
+	expect(
+		(await db.breakdown(q, "event", 9, "B")).rows.map((r) => r.name),
+	).toEqual(["B"]);
+	expect(
+		(await db.overview({ ...q, interval: "hour" })).series[0],
+	).toMatchObject({ date: String(t), visits: 1 });
+});
+
+test('detail pages paginate, sort and isolate site scope; timelines exclude other sessions',async()=>{
+ const {db}=await store();
+ await db.ingest({id:'details-fixture',teamId:q.teamId,events:[event({pathname:'/a',country:'US',city:'Mountain View',latitude:37.4,longitude:-122.1}),event({sequence:'2',receivedAt:t+1000,pathname:'/b'}),event({sequence:'3',receivedAt:t+2000,name:'Signup',props:{plan:'pro'}}),event({sequence:'4',receivedAt:t+3000,siteId:'private-site',pathname:'/secret'})]});
+ const page=await db.details(q,{kind:'pages',limit:1,sort:'name',direction:'asc'});expect(page.total).toBe(2);expect(page.hasMore).toBe(true);expect(page.rows[0]?.name).toBe('/a');expect(page.rows[0]?.trend?.length).toBe(28);expect(page.rows[0]?.trend?.reduce((sum,p)=>sum+p.value,0)).toBe(1);
+ const second=await db.details(q,{kind:'pages',limit:1,offset:1,sort:'name',direction:'asc'});expect(second.rows[0]?.name).toBe('/b');expect(second.hasMore).toBe(false);
+ expect((await db.details(q,{kind:'events'})).rows[0]?.name).toBe('Signup');
+ expect((await db.details(q,{kind:'pages',search:"' OR 1=1"})).rows).toHaveLength(0);
+ const sessions=await db.details(q,{kind:'sessions'});expect(sessions.rows).toHaveLength(1);expect(sessions.rows[0]).toMatchObject({events:3,entryPage:'/a',exitPage:'/b',duration:2});
+ const timeline=await db.sessionTimeline(q,sessions.rows[0]!.id);expect(timeline.map(e=>e.name)).toEqual(['pageview','pageview','Signup']);
+ await expect(db.sessionTimeline({...q,siteId:'private-site'},sessions.rows[0]!.id)).rejects.toThrow('Session not found');
+ await expect(db.details(q,{kind:'pages',sort:'name;DROP TABLE events'})).rejects.toThrow('Invalid detail sort');
+ const live=await db.details(q,{kind:'realtime'});expect(live.rows).toHaveLength(3);expect(live.rows.at(-1)).toMatchObject({city:'Mountain View',latitude:37.4,longitude:-122.1});
+});

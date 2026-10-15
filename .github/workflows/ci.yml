@@ -1,0 +1,38 @@
+name: Validate Evumi
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.14
+      - run: bun install --frozen-lockfile
+      - run: bun run check
+      - run: bun run test
+      - run: bun run build
+      - run: bun run sdk:verify
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: evumi-tracker
+          path: |
+            packages/tracker-assets/public/evumi-tracker-*.tgz
+            packages/tracker-assets/public/evumi-tracker-*.tgz.sha256
+          if-no-files-found: error
+          retention-days: 7

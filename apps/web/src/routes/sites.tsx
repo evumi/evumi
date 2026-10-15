@@ -1,0 +1,258 @@
+import {
+	createFileRoute,
+	Link,
+	Outlet,
+	useRouterState,
+} from "@tanstack/react-router";
+import { useQuery } from "@tanstack/react-query";
+import { useState } from "react";
+import { Button } from "@evumi/ui/components/button";
+import { Input } from "@evumi/ui/components/input";
+import { Card, CardContent } from "@evumi/ui/components/card";
+import {
+	DropdownMenu,
+	DropdownMenuTrigger,
+	DropdownMenuContent,
+	DropdownMenuItem,
+} from "@evumi/ui/components/dropdown-menu";
+import { Skeleton } from "@evumi/ui/components/skeleton";
+import { EmptyState, ErrorState, Sparkline, formatNumber } from "@evumi/ui";
+import {
+	ArrowUpRight,
+	ChevronLeft,
+	ChevronRight,
+	Globe,
+	MoreHorizontal,
+	Plus,
+	Search,
+	Settings2,
+} from "lucide-react";
+import type { Site, SiteSummary } from "@evumi/shared";
+import { api } from "../lib/api";
+import { AuthGate, AppFrame } from "../components/app-frame";
+import type { Me } from "../lib/session";
+export const Route = createFileRoute("/sites")({
+	validateSearch: (search: Record<string, unknown>): { team?: string } => ({
+		team: typeof search.team === "string" ? search.team : undefined,
+	}),
+	component: SitesRoute,
+});
+function SitesRoute() {
+	const path = useRouterState({ select: (s) => s.location.pathname });
+	return path === "/sites" ? (
+		<AuthGate>{(me) => <Sites me={me} />}</AuthGate>
+	) : (
+		<Outlet />
+	);
+}
+function Sites({ me }: { me: Me }) {
+	const searchParams = Route.useSearch(),
+		navigate = Route.useNavigate();
+	const teamId =
+		me.teams.find((t) => t.id === searchParams.team)?.id ||
+		me.teams[0]?.id ||
+		"";
+	const [search, setSearch] = useState(""),
+		[page, setPage] = useState(0);
+	const team = me.teams.find((t) => t.id === teamId);
+	const canAdd = Boolean(team && ["owner", "admin"].includes(team.role));
+	const sites = me.sites.filter(
+		(s) =>
+			s.teamId === teamId &&
+			s.domain.toLowerCase().includes(search.toLowerCase()),
+	);
+	return (
+		<AppFrame
+			me={me}
+			teamId={teamId}
+			onTeamChange={(id) => {
+				void navigate({ search: { team: id } });
+				setPage(0);
+			}}
+		>
+			<div className="flex items-center justify-between border-b border-border pb-5">
+				<h1 className="text-2xl font-semibold tracking-tight">
+					{team?.name || "我的站点"}
+				</h1>
+			</div>
+			<div className="flex items-center justify-between gap-4 pt-5">
+				<div className="relative w-full max-w-72">
+					<Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
+					<Input
+						aria-label="搜索站点"
+						placeholder="搜索站点…"
+						className="pl-9"
+						value={search}
+						onChange={(e) => {
+							setSearch(e.target.value);
+							setPage(0);
+						}}
+					/>
+				</div>
+				{team && ["owner", "admin"].includes(team.role) && (
+					<Button asChild>
+						<Link to="/sites/new" search={{ team: teamId }}>
+							<Plus />
+							添加网站
+						</Link>
+					</Button>
+				)}
+			</div>
+			{sites.length ? (
+				<>
+					<div className="mt-6 grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">
+						{sites.slice(page * 12, (page + 1) * 12).map((site) => (
+							<SiteCard key={site.id} site={site} />
+						))}
+					</div>
+					{sites.length > 12 && (
+						<div className="mt-6 flex items-center justify-end gap-4">
+							<span className="text-sm text-muted-foreground">
+								{page + 1} / {Math.ceil(sites.length / 12)}
+							</span>
+							<Button
+								variant="outline"
+								size="icon"
+								disabled={page === 0}
+								aria-label="上一页"
+								onClick={() => setPage((p) => p - 1)}
+							>
+								<ChevronLeft />
+							</Button>
+							<Button
+								variant="outline"
+								size="icon"
+								disabled={(page + 1) * 12 >= sites.length}
+								aria-label="下一页"
+								onClick={() => setPage((p) => p + 1)}
+							>
+								<ChevronRight />
+							</Button>
+						</div>
+					)}
+				</>
+			) : (
+				<EmptyState
+					title={
+						search
+							? "没有找到站点"
+							: canAdd
+								? "添加你的第一个网站"
+								: "还没有可访问的站点"
+					}
+					action={
+						search ? (
+							<Button variant="outline" onClick={() => setSearch("")}>
+								清除搜索
+							</Button>
+						) : canAdd ? (
+							<Button asChild>
+								<Link to="/sites/new" search={{ team: teamId }}>
+									<Plus />
+									添加网站
+								</Link>
+							</Button>
+						) : undefined
+					}
+				>
+					{search
+						? "换一个域名关键词试试。"
+						: canAdd
+							? "获取简洁、尊重隐私的统计数据，了解你的网站访客。"
+							: "请联系团队管理员分配站点访问权限。"}
+				</EmptyState>
+			)}
+		</AppFrame>
+	);
+}
+function SiteCard({ site }: { site: Site }) {
+	const query = useQuery({
+		queryKey: ["site-summary", site.teamId, site.id],
+		queryFn: () => api<SiteSummary>(`/api/sites/${site.id}/summary`),
+		refetchInterval: 30000,
+	});
+	const change = query.data?.previousVisitors
+		? Math.round((query.data.visitors / query.data.previousVisitors - 1) * 100)
+		: null;
+	return (
+		<Card className="group relative gap-0 py-0">
+			<Link
+				to="/$domain"
+				params={{ domain: site.domain }}
+				search={{ view: "overview", days: 30 }}
+				className="block outline-offset-4"
+			>
+				<CardContent className="px-6 py-6">
+					<div className="flex items-center gap-2.5 pr-7">
+						<Globe className="size-5 shrink-0 text-muted-foreground" />
+						<h2 className="truncate text-base font-medium group-hover:text-primary">{site.domain}</h2>
+					</div>
+					{query.isPending ? (
+						<div className="mt-6 grid gap-4">
+							<Skeleton className="h-16 w-full" />
+							<Skeleton className="h-5 w-40" />
+						</div>
+					) : query.error ? (
+						<ErrorState error={query.error} />
+					) : (
+						<>
+							<div className="mt-5 -mx-4">
+								<Sparkline data={query.data!.hours} />
+							</div>
+							<div className="mt-2 flex items-baseline justify-between gap-2">
+								<p className="text-xs text-muted-foreground">
+									<strong className="mr-1 text-lg font-semibold tabular-nums text-foreground">
+										{formatNumber(query.data!.visitors)}
+									</strong>
+									位访客 · 过去 24 小时
+								</p>
+								{change !== null && (
+									<span
+										className={`text-xs tabular-nums ${change >= 0 ? "text-success" : "text-destructive"}`}
+									>
+										{change > 0 ? "+" : ""}
+										{change}%
+									</span>
+								)}
+							</div>
+						</>
+					)}
+				</CardContent>
+			</Link>
+			<DropdownMenu>
+				<DropdownMenuTrigger asChild>
+					<Button
+						variant="ghost"
+						size="icon"
+						className="absolute top-4 right-3 size-8"
+						aria-label={`${site.domain} 操作`}
+					>
+						<MoreHorizontal />
+					</Button>
+				</DropdownMenuTrigger>
+				<DropdownMenuContent align="end">
+					<DropdownMenuItem asChild>
+						<Link
+							to="/$domain"
+							params={{ domain: site.domain }}
+							search={{ view: "overview", days: 30 }}
+						>
+							<ArrowUpRight />
+							查看统计
+						</Link>
+					</DropdownMenuItem>
+					<DropdownMenuItem asChild>
+						<Link
+							to="/$domain"
+							params={{ domain: site.domain }}
+							search={{ view: "settings", days: 30 }}
+						>
+							<Settings2 />
+							站点设置
+						</Link>
+					</DropdownMenuItem>
+				</DropdownMenuContent>
+			</DropdownMenu>
+		</Card>
+	);
+}

@@ -1,0 +1,19 @@
+{
+  "repository": "https://github.com/plausible/analytics",
+  "tag": "v3.2.1",
+  "files": {
+    "src/autocapture.js": "495d10e609788f009dfbc0313b7ffe6a1510a9abbb8a87148bdafdaccdd695c1",
+    "src/config.js": "77d9efd7a3ca56bfc0bb625b5737308201876c97a19d1f6212ce0fea74738817",
+    "src/custom-events.js": "29e00161496594c9a3d6cf1198f0ee1f91cde99ee8995c620ca72b21471c6dd0",
+    "src/engagement.js": "56d6e07524046ddceb7652d551f3c36b6b22744374a8d15e1469389f3322509c",
+    "src/networking.js": "41a39c9bb2b95e080a2b60b8577c8788891369d11d20f8445df3a9baa6f482fc",
+    "src/plausible.js": "767dd43e9ed6fd02d5761229b14c5d9cf38672a83c1bd755c502ba1ff0589361",
+    "src/track.js": "0ba46d2de20c0b256f2402a4936613fcfcff1d3ab2be5be29cd458beaf9db154",
+    "src/web-snippet.js": "bc840bae35123ea2c6130d5c4d05c17f866b66791aba01c0e8f277b14f655e1b",
+    "npm_package/LICENSE.md": "9704f7d3dbcffcef54c049dd800ef4aa46f7661d9fce51e413bdb5edec8a1fac",
+    "compiler/generate-variants.js": "a91e5d276d6068f00a370aea787e8b77c4c72994c6be54adb7ef6d7f3080f7e3",
+    "compiler/worker-thread.js": "ccc66744f08db8bcee6632ae5ee57a1a4e3a5aea021915af4ce813c9803b7d4d",
+    "compiler/index.js": "d98811315a9af822098f362441bef7ad3f6184f8b0cb2576828eb37f60a6d5c0",
+    "package.json": "bea121393339290e104b0f29e5c569791722b4e892b9132210f5b5caa5388d21"
+  }
+}

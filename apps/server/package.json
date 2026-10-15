@@ -1,0 +1,21 @@
+{
+  "name": "@evumi/server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@evumi/auth": "workspace:*",
+    "@evumi/db": "workspace:*",
+    "@evumi/plausible-compat": "workspace:*",
+    "@evumi/queue": "workspace:*",
+    "@evumi/shared": "workspace:*",
+    "@evumi/tracker-assets": "workspace:*",
+    "elysia": "1.4.30",
+    "mmdb-lib": "3.0.3",
+    "@evumi/imports": "workspace:*"
+  },
+  "devDependencies": {}
+}

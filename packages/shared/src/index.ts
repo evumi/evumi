@@ -1,0 +1,225 @@
+import type { HistoryCoverage } from './history';
+export * from './history';
+import { validFilters, type ReportFilter } from "./reports";
+export * from "./reports";
+export * from "./funnels";
+export * from "./settings";
+export * from "./goals";
+import { validGoal } from "./goals";
+export type TeamRole = "owner" | "admin" | "editor" | "viewer" | "guest";
+export type Site = {
+	id: string;
+	teamId: string;
+	domain: string;
+	timezone: string;
+	createdAt: number;
+	canEdit?: boolean;
+	isDemo?: boolean;
+};
+export type Properties = Record<string, string>;
+export type EventInput = {
+	name: string;
+	domains: string[];
+	hostname: string;
+	pathname: string;
+	referrer: string;
+	props: Properties;
+	interactive: boolean;
+	scrollDepth: number | null;
+	engagementTime: number;
+	trackerVersion: number;
+	utmSource: string;
+	utmMedium: string;
+	utmCampaign: string;
+	utmContent: string;
+	utmTerm: string;
+	revenue: { amount: string; currency: string } | null;
+};
+/** Transport contains normalized dimensions and anonymous IDs, never raw IP/UA. */
+export type Receipt = Omit<EventInput, "domains"> & {
+	id: string;
+	sequence: string;
+	receivedAt: number;
+	teamId: string;
+	siteId: string;
+	visitorId: string;
+	previousVisitorId: string;
+	browser: string;
+	os: string;
+	device: string;
+	country: string;
+	region?: string;
+	regionCode?: string;
+	cityGeonameId?: number;
+	browserVersion?: string;
+	osVersion?: string;
+	city?: string;
+	latitude?: number;
+	longitude?: number;
+	source: string;
+};
+export type IngestBatch = { id: string; teamId: string; events: Receipt[] };
+export type ReportRequest = {
+	includeImported?: boolean;
+	teamId: string;
+	siteId: string;
+	start: number;
+	end: number;
+	timezone: string;
+	interval?: "minute" | "hour" | "day" | "month";
+	filters?: ReportFilter[];
+	/** Resolved by the authenticated server, never trusted from a public request. */
+	goalDefinitions?: GoalDefinition[];
+};
+export type Breakdown = {
+	name: string;
+	visitors: number | null;
+	pageviews: number | null;
+	events: number | null;
+};
+export type GoalDefinition = {
+	customProps?: Record<string,string>;
+	scrollThreshold?: number;
+	id: string;
+	name: string;
+	kind: "event" | "page";
+	value: string;
+};
+export type GoalReport = GoalDefinition & {
+	history?: HistoryCoverage;
+	visitors: number | null;
+	events: number | null;
+	rate: number | null;
+};
+export type SiteSummary = {
+	visitors: number;
+	previousVisitors: number;
+	currentVisitors: number;
+	hours: { hour: string; visitors: number }[];
+};
+export type Overview = {
+  breakdownHistory?: {pages:HistoryCoverage;sources:HistoryCoverage;eventNames:HistoryCoverage};
+	history?: HistoryCoverage;
+	visitors: number | null;
+	pageviews: number | null;
+	events: number | null;
+	visits: number | null;
+	bounceRate: number | null;
+	visitDuration: number | null;
+	series: {
+		date: string;
+		visitors: number | null;
+		pageviews: number | null;
+		visits: number | null;
+		viewsPerVisit: number | null;
+		bounceRate: number | null;
+		visitDuration: number | null;
+	}[];
+	firstEvent: number | null;
+	pages: Breakdown[];
+	sources: Breakdown[];
+	eventNames: Breakdown[];
+	watermark: number | null;
+	rawOnly: boolean;
+};
+export class HttpError extends Error {
+	constructor(
+		public status: number,
+		message: string,
+		public code = "request_error",
+	) {
+		super(message);
+	}
+}
+export function object(value: unknown): Record<string, unknown> {
+	if (!value || typeof value !== "object" || Array.isArray(value))
+		throw new HttpError(400, "Expected an object");
+	return value as Record<string, unknown>;
+}
+export function string(value: unknown, name: string, max = 200): string {
+	if (typeof value !== "string" || !value.trim() || value.length > max)
+		throw new HttpError(400, `Invalid ${name}`);
+	return value.trim();
+}
+export function validTimezone(value: unknown): string {
+	const tz = string(value, "timezone", 100);
+	try {
+		new Intl.DateTimeFormat("en", { timeZone: tz }).format();
+	} catch {
+		throw new HttpError(400, "Invalid timezone");
+	}
+	return tz;
+}
+export function normalizeDomain(value: string): string {
+	return value
+		.trim()
+		.replace(/^www\./, "")
+		.toLowerCase();
+}
+export function config() {
+	const secret = (key: string) => {
+		const value = process.env[key];
+		if (!value || value.length < 32)
+			throw new Error(`${key} must contain at least 32 characters`);
+		return value;
+	};
+	return {
+		appUrl: process.env.APP_URL || "http://localhost:8787",
+		port: Number(process.env.PORT || 8787),
+		sqlitePath: process.env.SQLITE_PATH || "./data/control.sqlite",
+		redisUrl: process.env.REDIS_URL || "redis://localhost:6379/0",
+		analyticsUrl: process.env.ANALYTICS_URL || "http://localhost:8788",
+		analyticsPort: Number(process.env.ANALYTICS_PORT || 8788),
+		dataDir: process.env.ANALYTICS_DATA_DIR || "./data/analytics",
+		importsDir: process.env.IMPORTS_DATA_DIR || "./data/imports",
+		authSecret: secret("BETTER_AUTH_SECRET"),
+		internalSecret: secret("INTERNAL_API_SECRET"),
+		trustProxy: process.env.TRUST_PROXY === "true",
+		allowSignup: process.env.ALLOW_SIGNUP === "true",
+	};
+}
+export function validateReport(input: unknown): ReportRequest {
+	const v = object(input);
+ if(v.includeImported !== undefined && typeof v.includeImported !== "boolean") throw new HttpError(400,"Invalid includeImported");
+	const start = Number(v.start),
+		end = Number(v.end);
+	if (
+		!Number.isSafeInteger(start) ||
+		!Number.isSafeInteger(end) ||
+		start < 0 ||
+		end <= start ||
+		end - start > 100 * 366 * 86400000
+	) {
+		throw new HttpError(
+			400,
+			"Date range must be a positive interval of at most 100 years",
+		);
+	}
+	if (
+		v.interval !== undefined &&
+		!["minute", "hour", "day", "month"].includes(String(v.interval))
+	)
+		throw new HttpError(400, "Invalid interval");
+	const unit = v.interval === 'minute' ? 60000 : v.interval === 'hour' ? 3600000 : v.interval === 'month' ? 28*86400000 : 86400000;
+ if (v.interval && (end-start)/unit > 5000) throw new HttpError(422, 'Choose a coarser chart interval for this date range');
+	return {
+		interval: v.interval as ReportRequest["interval"],
+ includeImported: v.includeImported !== false,
+		teamId: string(v.teamId, "teamId"),
+		siteId: string(v.siteId, "siteId"),
+		start,
+		end,
+		timezone: validTimezone(v.timezone),
+		filters: validFilters(v.filters),
+		...(v.goalDefinitions === undefined ? {} : {goalDefinitions: validGoalDefinitions(v.goalDefinitions)}),
+	};
+}
+export * from './details';
+
+export function validGoalDefinitions(value:unknown):GoalDefinition[] {
+  if(!Array.isArray(value)||value.length>1000)throw new HttpError(400,'Invalid goal definitions');
+  return value.map(g=>({...validGoal(g),id:string(object(g).id,'goal id')}));
+}
+
+export * from './stats';
+export * from './stats-v1';

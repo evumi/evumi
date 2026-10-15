@@ -1,0 +1,119 @@
+import { compileRoutes, reportUrl, type CompiledRoutes } from "./routes.js";
+export type Properties = Record<string, string | number | boolean>;
+export interface TrackerOptions {
+  domain: string;
+  /** Origin of your Evumi server, e.g. https://stats.example.com. */
+  apiHost: string;
+  /** Explicit templates; more specific static paths win. */
+  routePatterns?: readonly string[];
+  /** Defaults to campaign attribution parameters only. Hashes are never sent. */
+  includeSearchParams?: readonly string[];
+  captureOnLocalhost?: boolean;
+  outboundLinks?: boolean;
+  fileDownloads?: boolean;
+  formSubmissions?: boolean;
+  /** Errors are also returned; adapters never throw into the application UI. */
+  onError?: (error: Error) => void;
+}
+export interface EventOptions { props?: Properties; revenue?: { amount: number | string; currency: string }; interactive?: boolean; }
+export interface PageviewOptions { url?: string; routeTemplate?: string; props?: Properties; /** Use router location keys to distinguish repeat visits to the same URL. */ navigationId?: string; }
+export type TrackResult = { status: "sent" | "skipped" | "error"; error?: Error; httpStatus?: number };
+export interface Tracker {
+  pageview(options?: PageviewOptions): Promise<TrackResult>;
+  track(name: string, options?: EventOptions): Promise<TrackResult>;
+}
+type Upstream = typeof import("./upstream.js");
+type Runtime = { fingerprint: string; ready: Promise<Upstream>; routes: CompiledRoutes; currentUrl?: string; lastNavigation?: string; serial: Promise<unknown>; pending: number; };
+const registryKey = Symbol.for("mizu.tracker.runtime.v1");
+
+/** Internal renderer adaptation; public framework entrypoints share this transport. */
+export interface TrackerEnvironment {
+  key: string;
+  resolveUrl: (url: string) => string;
+  omitReferrer?: boolean;
+}
+export function createTracker(options: TrackerOptions): Tracker {
+  return createTrackerRuntime(options);
+}
+export function createTrackerRuntime(options: TrackerOptions, environment?: TrackerEnvironment): Tracker {
+  if (!options.domain.trim() || /[\s/,]/.test(options.domain)) throw new Error("A single site domain is required");
+  const host = new URL(options.apiHost);
+  if (!/^https?:$/.test(host.protocol) || host.username || host.password || host.search || host.hash || host.pathname !== "/") throw new Error("apiHost must be an HTTP(S) origin");
+  const endpoint = new URL("/api/event", host).href;
+  const routes = compileRoutes(options.routePatterns);
+  const fingerprint = JSON.stringify([options.domain, endpoint, options.routePatterns || [], options.includeSearchParams || null, !!options.captureOnLocalhost, !!options.outboundLinks, !!options.fileDownloads, !!options.formSubmissions, environment?.key || "web"]);
+  const fail = (cause: unknown): TrackResult => {
+    const error = cause instanceof Error ? cause : new Error(String(cause));
+    try { options.onError?.(error); } catch { /* Analytics must not break the host app. */ }
+    return { status: "error", error };
+  };
+  function runtime(): Runtime {
+    const browser = window as Window & { [registryKey]?: Runtime; plausible?: { l?: boolean } };
+    const existing = browser[registryKey];
+    if (existing) {
+      if (existing.fingerprint !== fingerprint) throw new Error("Evumi tracker is already configured differently on this page");
+      return existing;
+    }
+    if (browser.plausible?.l || document.querySelector('script[data-domain]')) throw new Error("Remove the existing Plausible script before enabling the Evumi SDK to avoid double counting");
+    const state: Runtime = { fingerprint, routes, ready: undefined!, serial: Promise.resolve(), pending: 0 };
+    state.ready = import("./upstream.js").then((upstream) => {
+      upstream.init({
+        domain: options.domain, endpoint, autoCapturePageviews: false, bindToWindow: true,
+        captureOnLocalhost: !!options.captureOnLocalhost,
+        outboundLinks: !!options.outboundLinks, fileDownloads: !!options.fileDownloads,
+        formSubmissions: !!options.formSubmissions, logging: false,
+        transformRequest: (payload: import("./upstream.js").Payload) => ({
+          ...payload,
+          ...(environment?.omitReferrer ? { r: null } : {}),
+          u: state.currentUrl || reportUrl(environment?.resolveUrl(payload.u) || payload.u, routes, undefined, options.includeSearchParams),
+        }),
+      });
+      return upstream;
+    });
+    browser[registryKey] = state;
+    return state;
+  }
+  function dispatch(name: string, eventOptions: EventOptions, page?: PageviewOptions): Promise<TrackResult> {
+    if (typeof window === "undefined" || typeof document === "undefined") return Promise.resolve({ status: "skipped" });
+    try {
+      const state = runtime();
+      // Snapshot the navigation now; a slow chunk load must not rewrite queued pageviews to the latest URL.
+      const baseUrl = environment?.resolveUrl(location.href) || location.href;
+      const actualUrl = page?.url
+        ? environment?.resolveUrl(new URL(page.url, baseUrl).href) || new URL(page.url, baseUrl).href
+        : baseUrl;
+      const normalizedUrl = page ? reportUrl(actualUrl, routes, page.routeTemplate, options.includeSearchParams) : undefined;
+      const navigation = page ? (page.navigationId ?? actualUrl.split("#")[0]) : undefined;
+      if (state.pending >= 64) return Promise.resolve(fail(new Error("Tracker queue is full")));
+      state.pending++;
+      let finish!: (result: TrackResult) => void;
+      const task = new Promise<TrackResult>(resolve => { finish = resolve; });
+      let settled = false;
+      const done = (result: TrackResult) => { if (!settled) { settled = true; state.pending--; finish(result); } };
+      // Serialize initialization and dispatch only. Slow requests must not delay navigation events.
+      state.serial = state.serial.then(async () => {
+        const upstream = await state.ready;
+        if (page) {
+          if (state.lastNavigation === navigation) { done({status:"skipped"}); return; }
+          state.currentUrl = normalizedUrl;
+          state.lastNavigation = navigation;
+        }
+        const timeout = setTimeout(() => { if(page&&state.lastNavigation===navigation)state.lastNavigation=undefined; done(fail(new Error("Tracker request timed out"))); }, 10_000);
+        try {
+          upstream.track(name, { ...eventOptions, callback: (response?: { status?: number; error?: Error }) => {
+            clearTimeout(timeout);
+            if (response?.error || (response?.status !== undefined && response.status >= 400)) {
+              if (page && state.lastNavigation === navigation) state.lastNavigation = undefined;
+              done(fail(response.error || new Error(`Tracker request failed (${response.status})`)));
+            } else done({status:response?.status===undefined?"skipped":"sent",httpStatus:response?.status});
+          } });
+        } catch(error) { clearTimeout(timeout); if(page&&state.lastNavigation===navigation)state.lastNavigation=undefined; throw error; }
+      }).catch(error=>done(fail(error)));
+      return task;
+    } catch (error) { return Promise.resolve(fail(error)); }
+  }
+  return {
+    pageview: (page = {}) => dispatch("pageview", { props: page.props }, page),
+    track: (name, event = {}) => name === "pageview" ? Promise.resolve(fail(new Error("Use pageview() for navigation tracking"))) : dispatch(name, event),
+  };
+}

@@ -1,0 +1,15 @@
+{
+  "name": "@evumi/queue",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "bullmq": "6.3.15",
+    "ioredis": "5.11.0",
+    "@evumi/shared": "workspace:*"
+  },
+  "devDependencies": {}
+}

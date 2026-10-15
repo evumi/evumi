@@ -1,0 +1,71 @@
+name: evumi
+x-app: &app
+  build: .
+  image: evumi:local
+  restart: unless-stopped
+  init: true
+  stop_grace_period: 60s
+  environment: &environment
+    APP_URL: ${APP_URL:-http://localhost:8787}
+    BIND_HOST: 0.0.0.0
+    PORT: 8787
+    SQLITE_PATH: /data/control/control.sqlite
+    REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+    ANALYTICS_URL: http://analytics:8788
+    ANALYTICS_DATA_DIR: /data/analytics
+    IMPORTS_DATA_DIR: /data/imports
+    CE_IMPORT_SPOOL_BYTES: ${CE_IMPORT_SPOOL_BYTES:-8589934592}
+    ANALYTICS_PORT: 8788
+    DUCKDB_MEMORY_LIMIT: ${DUCKDB_MEMORY_LIMIT:-256MB}
+    DUCKDB_THREADS: ${DUCKDB_THREADS:-1}
+    DUCKDB_MAX_ATTACHED: ${DUCKDB_MAX_ATTACHED:-4}
+    BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?Set BETTER_AUTH_SECRET}
+    INTERNAL_API_SECRET: ${INTERNAL_API_SECRET:?Set INTERNAL_API_SECRET}
+    GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+    GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+    IP_GEOLOCATION_DB: ${IP_GEOLOCATION_DB:-}
+    TOKEN_ENCRYPTION_KEY: ${TOKEN_ENCRYPTION_KEY:-}
+    TRUST_PROXY: ${TRUST_PROXY:-false}
+    ALLOW_SIGNUP: ${ALLOW_SIGNUP:-false}
+services:
+  app:
+    <<: *app
+    ports: ["127.0.0.1:${PORT:-8787}:8787"]
+    volumes: ["${SQLITE_DATA_DIR:-evumi-control}:/data/control", "${GEOIP_DATA_DIR:-evumi-geoip}:/data/geoip:ro", "${IMPORTS_DATA_DIR:-evumi-imports}:/data/imports"]
+    mem_limit: 256m
+    depends_on:
+      analytics:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "bun", "-e", "const r=await fetch('http://127.0.0.1:8787/health/ready');process.exit(r.ok?0:1)"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+  analytics:
+    <<: *app
+    command: ["bun", "run", "apps/analytics/src/index.ts"]
+    volumes: ["${ANALYTICS_DATA_DIR:-evumi-analytics}:/data/analytics", "${IMPORTS_DATA_DIR:-evumi-imports}:/data/imports:ro"]
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD", "bun", "-e", "const r=await fetch('http://127.0.0.1:8788/health',{headers:{authorization:'Bearer '+process.env.INTERNAL_API_SECRET}});process.exit(r.ok?0:1)"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+  redis:
+    image: redis:7.4.6-alpine
+    profiles: [local-redis]
+    restart: unless-stopped
+    command: [redis-server, --appendonly, "yes", --appendfsync, everysec, --maxmemory, 128mb, --maxmemory-policy, noeviction]
+    volumes: ["evumi-redis:/data"]
+    mem_limit: 192m
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+volumes:
+  evumi-geoip:
+  evumi-control:
+  evumi-analytics:
+  evumi-redis:
+  evumi-imports:

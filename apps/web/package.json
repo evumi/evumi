@@ -1,0 +1,32 @@
+{
+  "name": "@evumi/web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "react": "19.2.7",
+    "react-dom": "19.2.7",
+    "@tanstack/react-query": "5.101.0",
+    "@tanstack/react-router": "1.170.41",
+    "@tanstack/react-start": "1.168.60",
+    "@evumi/auth": "workspace:*",
+    "@evumi/shared": "workspace:*",
+    "@evumi/ui": "workspace:*",
+    "@evumi/data-table": "workspace:*",
+    "lucide-react": "0.555.0"
+  },
+  "devDependencies": {
+    "vite": "7.3.1",
+    "@vitejs/plugin-react": "5.0.4",
+    "tailwindcss": "4.3.1",
+    "@tailwindcss/vite": "4.3.1",
+    "tailwindcss-animate": "1.0.7"
+  },
+  "scripts": {
+    "dev": "vite --host 127.0.0.1 --port 3000",
+    "build": "vite build"
+  }
+}

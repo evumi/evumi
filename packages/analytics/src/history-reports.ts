@@ -1,0 +1,217 @@
+import type { DuckDBConnection, DuckDBValue } from '@duckdb/node-api';
+import type { DimensionReport, GoalDefinition, GoalReport, HistoryCoverage, HistoryExclusion, HistoryRange, Overview, ReportDimension, ReportRequest } from '@evumi/shared';
+import { goalJSON } from './goal-sql';
+import { field, filterSQL, reportScope, channelFallbackSQL, bounceEligibility } from './report-sql';
+
+type Row = Record<string, any>;
+type File = HistoryRange & { filename: string; columns: string[]; first: string; until: string };
+type Plan = { table: string; files: File[]; history: HistoryCoverage };
+type SQL = { sql: string; values: DuckDBValue[] };
+const metricNames = ['visitors','visits','pageviews','events','bounces','duration','bounce_visits'] as const;
+type Metric = typeof metricNames[number];
+const columns: Record<string,string> = { source:'source',page:'page',hostname:'hostname',entry_page:'entry_page',exit_page:'exit_page',event:'name',browser:'browser',os:'operating_system',device:'device',country:'country',region:'region',city:'city_name',utm_source:'utm_source',utm_medium:'utm_medium',utm_campaign:'utm_campaign',utm_content:'utm_content',utm_term:'utm_term','prop:url':'link_url','prop:path':'path' };
+const tables: Record<string,string> = { source:'sources',channel:'sources',utm_source:'sources',utm_medium:'sources',utm_campaign:'sources',utm_content:'sources',utm_term:'sources',page:'pages',hostname:'pages',entry_page:'entry_pages',exit_page:'exit_pages',event:'custom_events',browser:'browsers',os:'operating_systems',device:'devices',country:'locations',region:'locations',city:'locations','prop:url':'custom_events','prop:path':'custom_events' };
+const emptyCoverage = (): HistoryCoverage => ({ included:[],excluded:[],unavailableMetrics:[],dailyAggregates:false,groupedVisitors:false });
+const sum = (name:string) => `CASE WHEN count(*) FILTER(WHERE ${name} IS NULL)>0 THEN NULL ELSE coalesce(sum(${name}),0) END`;
+function safe(value: unknown): number | null {
+  if(value == null) return null;
+  const n=Number(value);
+  return Number.isFinite(n) && Math.abs(n)<=Number.MAX_SAFE_INTEGER ? n : null;
+}
+function importedField(dimension:ReportDimension):SQL {
+  return {sql:dimension==='channel' ? `coalesce(r.channel,${channelFallbackSQL.replaceAll('e.','r.')})` : `r."${columns[dimension]}"::VARCHAR`,values:[]};
+}
+function metrics(table:string):Record<Metric,string|null> {
+  return {visitors:'visitors',visits:table.endsWith('custom_events')?null:table.endsWith('entry_pages')?'entrances':table.endsWith('exit_pages')?'exits':'visits',pageviews:table.endsWith('custom_events')?null:'pageviews',events:table.endsWith('custom_events')?'events':table.endsWith('pages')?'pageviews':null,bounces:table==='imported_pages'||table.endsWith('custom_events')?null:'bounces',duration:table==='imported_pages'||table.endsWith('custom_events')?null:'visit_duration',bounce_visits:table==='imported_pages'||table.endsWith('custom_events')?null:table.endsWith('entry_pages')?'entrances':table.endsWith('exit_pages')?'exits':'visits'};
+}
+function coverageKey(ranges:HistoryRange[]):string {
+  const merged:Array<[number,number]>=[];
+  for(const range of [...ranges].sort((a,b)=>a.start-b.start)) {
+    const last=merged.at(-1);
+    if(last && range.start<=last[1]) last[1]=Math.max(last[1],range.end);
+    else merged.push([range.start,range.end]);
+  }
+  return JSON.stringify(merged);
+}
+
+/** Called only while AnalyticsStore holds its serial gate. No second DuckDB connection. */
+export class HistoryReports {
+  private metadata?:Promise<Row[]>;
+  constructor(private connection:DuckDBConnection,private db:string,private q:ReportRequest) {}
+  private async rows(sql:string,values:DuckDBValue[]=[]):Promise<Row[]> {
+    return (await this.connection.runAndReadAll(sql,values)).getRowObjectsJson() as Row[];
+  }
+  private files() {
+    return this.metadata ??= this.rows(`SELECT m.id,m.source,m.timezone,f.filename,f.dataset,f.columns_json,
+      epoch_ms(timezone(m.timezone,CAST(f.start_date AS TIMESTAMP))) start_at,
+      epoch_ms(timezone(m.timezone,CAST(f.end_date AS TIMESTAMP)+INTERVAL '1 day')) end_at
+      FROM ${this.db}.import_manifests m JOIN ${this.db}.import_files f ON f.import_id=m.id
+      WHERE m.site_id=? AND m.state='published' ORDER BY start_at,m.id,f.filename`,[this.q.siteId]);
+  }
+  private historyFilters() {
+    return (this.q.filters||[]).map(f=>{
+      if(f.dimension!=='goal')return f;
+      const goals=f.values.map(id=>this.q.goalDefinitions?.find(g=>g.id===id));
+      if(goals.some(g=>!g||g.scrollThreshold!==undefined||Object.keys(g.customProps||{}).length||g.kind==='page'&&g.value.includes('*')) || new Set(goals.map(g=>g!.kind)).size!==1)return f;
+      return {...f,dimension:goals[0]!.kind==='page'?'page' as const:'event' as const,values:goals.map(g=>g!.value)};
+    });
+  }
+  async plan(dimension?:ReportDimension,additionalDimensions:ReportDimension[]=[]):Promise<Plan> {
+    const q=this.q, history=emptyCoverage(), dims=[...this.historyFilters().map(f=>f.dimension),...(dimension?[dimension]:[]),...additionalDimensions];
+    const targets=new Set(dims.map(d=>tables[d]));
+    const table='imported_'+(targets.size===1?[...targets][0]:'visitors');
+    let reason:HistoryExclusion['reason']|undefined;
+    if(q.includeImported===false) reason='disabled';
+    else if(q.interval==='hour'||q.interval==='minute') reason='intraday';
+    else if(dims.some(d=>!tables[d])) reason=dimension&&!tables[dimension]?'unsupported_dimension':'unsupported_filters';
+    else if(targets.size>1) reason='unsupported_filters';
+    else if(dims.some(d=>d.startsWith('prop:'))) {
+      const allowed=dims.includes('prop:path')?['404']:['Outbound Link: Click','File Download','Cloaked Link: Click'];
+      if(dims.includes('prop:path')&&dims.includes('prop:url') || !this.historyFilters().some(f=>f.dimension==='event'&&f.operator==='is'&&f.values.length>0&&f.values.every(v=>allowed.includes(v)))) reason='unsupported_filters';
+    }
+    const all=(await this.files()).filter(f=>Number(f.start_at)<q.end&&Number(f.end_at)>q.start);
+    const files:File[]=[];
+    const toRange=(f:Row):HistoryRange=>({importId:f.id,source:f.source,dataset:f.dataset,start:Math.max(q.start,Number(f.start_at)),end:Math.min(q.end,Number(f.end_at)),timezone:f.timezone});
+    if(reason) {
+      history.excluded=all.map(f=>({...toRange(f),reason:reason!}));
+      return {table,files,history};
+    }
+    if(!all.length)return {table,files,history};
+    // Whole source calendar days only, including 23/25-hour DST days.
+    const bounds=(await this.rows(`WITH local AS (SELECT timezone(?,to_timestamp(?/1000.0)) a,timezone(?,to_timestamp(?/1000.0)) b), days AS (SELECT CAST(CAST(a AS DATE)+CASE WHEN a=CAST(CAST(a AS DATE) AS TIMESTAMP) THEN 0 ELSE 1 END AS DATE) first_day,CAST(b AS DATE) until_day FROM local) SELECT first_day::VARCHAR first_day,until_day::VARCHAR until_day,epoch_ms(timezone(?,CAST(first_day AS TIMESTAMP))) start_at,epoch_ms(timezone(?,CAST(until_day AS TIMESTAMP))) end_at FROM days`,[q.timezone,BigInt(q.start),q.timezone,BigInt(q.end),q.timezone,q.timezone]))[0]!;
+    const targetFiles=all.filter(f=>f.dataset===table);
+    // Warn about uncovered parts even if this import contains the target table for other days.
+    for(const id of new Set(all.map(f=>f.id))) {
+      const source=all.find(f=>f.id===id)!;
+      const extents=JSON.parse(coverageKey(all.filter(f=>f.id===id).map(toRange))) as [number,number][];
+      const covered=JSON.parse(coverageKey(targetFiles.filter(f=>f.id===id).map(toRange))) as [number,number][];
+      for(const [a,b] of extents) {
+        let cursor=a;
+        for(const [x,y] of covered) {
+          if(y<=cursor || x>=b)continue;
+          if(x>cursor)history.excluded.push({...toRange(source),dataset:table,start:cursor,end:Math.min(x,b),reason:'dataset_missing'});
+          cursor=Math.max(cursor,y);
+        }
+        if(cursor<b)history.excluded.push({...toRange(source),dataset:table,start:cursor,end:b,reason:'dataset_missing'});
+      }
+    }
+    for(const f of targetFiles) {
+      const range=toRange(f), present=JSON.parse(f.columns_json) as string[];
+      const required=dims.flatMap(d=>d==='channel'?(present.includes('channel')?['channel']:['source','utm_medium']):[columns[d]!]);
+      const why=f.timezone!==q.timezone?'timezone_mismatch':dims.includes('city')&&!present.includes('city_name')?'city_identifier':required.some(k=>!present.includes(k))?'dimension_missing':undefined;
+      if(why) {history.excluded.push({...range,reason:why});continue;}
+      const start=Math.max(range.start,Number(bounds.start_at)),end=Math.min(range.end,Number(bounds.end_at));
+      if(start>=end) {history.excluded.push({...range,reason:'partial_day'});continue;}
+      if(start>range.start)history.excluded.push({...range,end:start,reason:'partial_day'});
+      if(end<range.end)history.excluded.push({...range,start:end,reason:'partial_day'});
+      const included={...range,start,end};
+      history.included.push(included);
+      files.push({...included,filename:f.filename,columns:present,first:bounds.first_day,until:bounds.until_day});
+    }
+    history.dailyAggregates=files.length>0;
+    history.groupedVisitors=files.length>0&&table!=='imported_visitors';
+    return {table,files,history};
+  }
+  private native(group:'all'|'date'|ReportDimension,includePageviewEvents=false):SQL {
+    const q=this.q,{from,values}=reportScope(q,this.db),interval=q.interval||(q.end-q.start>366*86400000?'month':'day');
+    const bucket=interval==='hour'||interval==='minute'?{sql:`CAST(CAST(floor(e.received_at/${interval==='minute'?60000:3600000})*${interval==='minute'?60000:3600000} AS BIGINT) AS VARCHAR)`,values:[]}: {sql:`strftime(timezone(?,to_timestamp(e.received_at/1000.0)),'${interval==='month'?'%Y-%m-01':'%Y-%m-%d'}')`,values:[q.timezone]};
+    const bounce=bounceEligibility(q,group==='all'||group==='date'?undefined:group);
+    const expr=group==='all'?{sql:"'all'",values:[]}:group==='date'?bucket:field(group);
+    const extra=group==='page'?" AND e.name IN ('pageview','engagement')":group==='event'&&!includePageviewEvents?" AND e.name NOT IN ('pageview','engagement')":'';
+    return {sql:`WITH filtered AS (SELECT ${expr.sql} group_key,e.visitor_id,e.session_id,e.name,s.is_bounce,${bounce.sql} bounce_eligible,(s.last_behavior_at-s.started_at)/1000.0 duration ${from}${extra}), counts AS (SELECT group_key,count(DISTINCT visitor_id)::HUGEINT visitors,count(DISTINCT session_id)::HUGEINT visits,count(*) FILTER(WHERE name='pageview')::HUGEINT pageviews,count(*)::HUGEINT events FROM filtered GROUP BY group_key), sessions AS (SELECT group_key,count(*) FILTER(WHERE is_bounce AND bounce_eligible)::HUGEINT bounces,sum(duration) duration,count(*) FILTER(WHERE bounce_eligible)::HUGEINT bounce_visits FROM (SELECT DISTINCT group_key,session_id,is_bounce,duration,bounce_eligible FROM filtered) GROUP BY group_key) SELECT c.*,s.bounces,s.duration,s.bounce_visits FROM counts c JOIN sessions s ON c.group_key IS NOT DISTINCT FROM s.group_key`,values:[...expr.values,...bounce.values,...values]};
+  }
+  private async combined(plan:Plan,group:'all'|'date'|ReportDimension,includePageviewEvents=false):Promise<SQL> {
+    const native=this.native(group,includePageviewEvents),interval=this.q.interval||(this.q.end-this.q.start>366*86400000?'month':'day');
+    const imported=plan.files.length?(await this.statsContribution(group==='all'?[]:[group],interval,false)).query:null;
+    const historySQL=imported?`SELECT ${group==='all'?'group_key':'d0'} group_key,${metricNames.join(',')} FROM (${imported.sql}) h`:null;
+    return {sql:`WITH contributions AS (SELECT * FROM (${native.sql}) n${historySQL?` UNION ALL ${historySQL}`:''}) SELECT group_key,${metricNames.map(k=>`${sum(k)}::VARCHAR ${k}`).join(',')} FROM contributions GROUP BY group_key`,values:[...native.values,...(imported?.values||[])]};
+  }
+  private result(row:Row|undefined,history:HistoryCoverage) {
+    const result={} as Record<Metric,number|null>;
+    for(const k of metricNames) {
+      result[k]=row?safe(row[k]):0;
+      if(result[k]===null&&!history.unavailableMetrics.includes(k))history.unavailableMetrics.push(k);
+    }
+    return result;
+  }
+  async overview():Promise<Overview> {
+    const q=this.q,plan=await this.plan(),totalSQL=await this.combined(plan,'all'),seriesSQL=await this.combined(plan,'date');
+    const total=this.result((await this.rows(totalSQL.sql,totalSQL.values))[0],plan.history);
+    const series=(await this.rows(seriesSQL.sql+' ORDER BY group_key',seriesSQL.values)).map(r=>{
+      const n=this.result(r,plan.history);
+      return {date:r.group_key,visitors:n.visitors,visits:n.visits,pageviews:n.pageviews,viewsPerVisit:n.visits&&n.pageviews!==null?n.pageviews/n.visits:null,bounceRate:n.bounce_visits===null||n.bounces===null?null:n.bounce_visits?100*n.bounces/n.bounce_visits:0,visitDuration:n.visits&&n.duration!==null?n.duration/n.visits:null};
+    });
+    const timing=(await this.rows(`SELECT min(received_at) FILTER(WHERE name!='engagement') first_at,max(received_at) last_at FROM ${this.db}.events WHERE site_id=?${q.includeImported===false?" AND source_id='native'":''}`,[q.siteId]))[0]!;
+    const firsts=[safe(timing.first_at),...(q.includeImported===false?[]:(await this.files()).filter(f=>f.timezone===q.timezone).map(f=>Number(f.start_at)))].filter((n):n is number=>n!==null);
+    const pages=await this.breakdown('page',20),sources=await this.breakdown('source',20),eventNames=await this.breakdown('event',20);
+    return {visitors:total.visitors,visits:total.visits,pageviews:total.pageviews,events:total.events,bounceRate:total.bounce_visits===null||total.bounces===null?null:total.bounce_visits?100*total.bounces/total.bounce_visits:0,visitDuration:total.visits&&total.duration!==null?total.duration/total.visits:null,series,history:plan.history,firstEvent:firsts.length?Math.min(...firsts):null,watermark:safe(timing.last_at),rawOnly:!plan.files.length,pages:pages.rows,sources:sources.rows,eventNames:eventNames.rows,breakdownHistory:{pages:pages.history!,sources:sources.history!,eventNames:eventNames.history!}};
+  }
+  async breakdown(dimension:ReportDimension,limit:number,search='',offset=0):Promise<DimensionReport> {
+    const plan=await this.plan(dimension),denominator=await this.plan(),query=await this.combined(plan,dimension);
+    const totalSQL=await this.combined(denominator,'all'),total=this.result((await this.rows(totalSQL.sql,totalSQL.values))[0],denominator.history);
+    const rows=await this.rows(`SELECT * FROM (${query.sql}) combined ${search?'WHERE contains(lower(group_key),lower(?))':''} ORDER BY CAST(visitors AS HUGEINT) DESC NULLS LAST,group_key NULLS LAST LIMIT ? OFFSET ?`,[...query.values,...(search?[search]:[]),limit+1,offset]);
+    const sameCoverage=coverageKey(plan.history.included)===coverageKey(denominator.history.included);
+    plan.history.denominatorUnavailable=!sameCoverage;
+    return {dimension,totalVisitors:sameCoverage?total.visitors:null,hasMore:rows.length>limit,history:plan.history,rows:rows.slice(0,limit).map(r=>{const n=this.result(r,plan.history);return {name:r.group_key??'',missing:r.group_key===null,visitors:n.visitors,pageviews:n.pageviews,events:n.events};})};
+  }
+
+  /** Public API contributions, before metrics/ordering. Keeps aggregation in the owner database. */
+  async statsContribution(dimensions:Array<ReportDimension|'date'>,interval='day',normalizeSource=true) {
+    const ordinary=dimensions.filter((d):d is ReportDimension=>d!=='date'),plan=await this.plan(ordinary[0],ordinary.slice(1)),q=this.q;
+    if(!plan.files.length)return {query:null,history:plan.history};
+    const m=metrics(plan.table),filters=filterSQL(this.historyFilters(),importedField);
+    const expressions=dimensions.map(d=>d==='date'?`strftime(date_trunc('${interval}',r.date),'%Y-%m-%d')`:d==='source'&&normalizeSource?"CASE WHEN coalesce(r.source,'')='' THEN 'Direct / None' ELSE r.source END":`coalesce(${importedField(d).sql},${d.startsWith('prop:')?"'(none)'":"''"})`);
+    const selections=expressions.map((sql,i)=>`${sql} d${i}`).join(',')||"'all' group_key",keys=dimensions.map((_,i)=>'d'+i).join(',')||'group_key';
+    const fileJSON=JSON.stringify(plan.files.map(f=>({id:f.importId,filename:f.filename,first:f.first,until:f.until,start:f.start,end:f.end,missing:metricNames.filter(k=>!m[k]||!f.columns.includes(m[k]!))})));
+    const select=metricNames.map(k=>`${m[k]?`r."${m[k]}"::${k==='duration'?'DOUBLE':'HUGEINT'}`:'NULL::HUGEINT'} ${k}`).join(',');
+    const scaffold=!ordinary.length?` UNION ALL SELECT ${dimensions.length?dimensions.map((_,i)=>`strftime(date_trunc('${interval}',d.day),'%Y-%m-%d') d${i}`).join(','):"'all' group_key"},${metricNames.map(k=>`CASE WHEN json_contains(f.missing,to_json('${k}')) THEN NULL ELSE 0 END ${k}`).join(',')} FROM eligible_imports f,generate_series(timezone(?,to_timestamp(f.start_at/1000.0)),timezone(?,to_timestamp(f.end_at/1000.0))-INTERVAL '1 day',INTERVAL '1 day') d(day)` : '';
+    const raw=`WITH eligible_imports AS (SELECT value->>'id' id,value->>'filename' filename,value->>'first' first_day,value->>'until' until_day,(value->>'start')::BIGINT start_at,(value->>'end')::BIGINT end_at,value->'missing' missing FROM json_each(?))
+      SELECT ${selections},${select} FROM ${this.db}.${plan.table} r JOIN eligible_imports f ON f.id=r.import_id AND f.filename=r.file_id WHERE r.date>=CAST(f.first_day AS DATE) AND r.date<CAST(f.until_day AS DATE) AND epoch_ms(timezone(?,CAST(r.date AS TIMESTAMP)))>=f.start_at AND epoch_ms(timezone(?,CAST(r.date AS TIMESTAMP)))<f.end_at${filters.sql}${scaffold}`;
+    let query:SQL={sql:`SELECT ${keys},${metricNames.map(k=>`${sum(k)} ${k}`).join(',')},NULL::DOUBLE scroll_depth,NULL::DOUBLE time_on_page FROM (${raw}) h GROUP BY ${keys}`,values:[fileJSON,q.timezone,q.timezone,...filters.values,...(scaffold?[q.timezone,q.timezone]:[])]};
+    // Page totals and entrances are independent datasets. Never use page visits as the bounce divisor.
+    if(plan.table==='imported_pages'&&(ordinary.includes('page')||q.filters?.some(f=>f.dimension==='page'))) {
+      const entrances=new HistoryReports(this.connection,this.db,{...q,filters:q.filters?.map(f=>f.dimension==='page'?{...f,dimension:'entry_page'}:f)});
+      const entry=await entrances.statsContribution(dimensions.map(d=>d==='page'?'entry_page':d),interval,normalizeSource);
+      const key=(ranges:HistoryRange[])=>JSON.stringify([...new Set(ranges.map(r=>r.importId))].sort().map(id=>[id,coverageKey(ranges.filter(r=>r.importId===id))]));
+      if(entry.query&&key(plan.history.included)===key(entry.history.included)) {
+        const join=dimensions.length?dimensions.map((_,i)=>`p.d${i} IS NOT DISTINCT FROM b.d${i}`).join(' AND '):'true';
+        // An absent entrance row is zero; a present row with an absent metric remains null.
+        const projection=metricNames.map(k=>['bounces','bounce_visits'].includes(k)?`CASE WHEN b.present THEN b.${k} ELSE 0 END ${k}`:`p.${k}`).join(',');
+        query={sql:`SELECT ${dimensions.length?dimensions.map((_,i)=>`p.d${i}`).join(','):'p.group_key'},${projection},p.scroll_depth,p.time_on_page FROM (${query.sql}) p LEFT JOIN (SELECT *,true present FROM (${entry.query.sql}) e) b ON ${join}`,values:[...query.values,...entry.query.values]};
+      } else plan.history.unavailableMetrics.push('bounces','bounce_visits');
+    }
+    return {history:plan.history,query};
+  }
+  async propertyKeys():Promise<string[]> {
+    const plan=await this.plan('event');
+    return ['url','path'].filter(name=>plan.files.some(f=>f.columns.includes(name==='url'?'link_url':'path')));
+  }
+  async goals(definitions:GoalDefinition[]):Promise<GoalReport[]> {
+    const denominator=await this.plan(),totalSQL=await this.combined(denominator,'all'),total=this.result((await this.rows(totalSQL.sql,totalSQL.values))[0],denominator.history);
+    const {from,values}=reportScope(this.q,this.db,true);
+    const raw=await this.rows(`WITH rules AS (SELECT value->>'id' id,value->>'event' event_name,value->>'path' path,value->>'pattern' pattern,(value->>'threshold')::INTEGER threshold,value->'props' props FROM json_each(?))
+      SELECT g.id,count(DISTINCT e.visitor_id)::VARCHAR visitors,count(*)::VARCHAR events ${from.replace(' WHERE ',' CROSS JOIN rules g WHERE ')}
+      AND e.name=g.event_name AND (g.path IS NULL OR CASE WHEN g.pattern IS NULL THEN e.pathname=g.path ELSE regexp_matches(e.pathname,g.pattern) END)
+      AND (g.threshold IS NULL OR e.scroll_depth BETWEEN g.threshold AND 100)
+      AND NOT EXISTS(SELECT 1 FROM json_each(g.props) p WHERE json_extract_string(e.props,'/'||replace(replace(p.key,'~','~0'),'/','~1')) IS DISTINCT FROM json_extract_string(p.value,'$')) GROUP BY g.id`,[goalJSON(definitions),...values]);
+    const imported=new Map<string,{rows:Row[];history:HistoryCoverage}>();
+    for(const kind of new Set(definitions.map(g=>g.kind))) {
+      const dimension=kind==='page'?'page':'event',plan=await this.plan(dimension);
+      let rows:Row[]=[];
+      if(plan.files.length) { const sql=(await this.statsContribution([dimension])).query!; rows=await this.rows(`SELECT d0 group_key,${sum('visitors')}::VARCHAR visitors,${sum(kind==='page'?'pageviews':'events')}::VARCHAR events FROM (${sql.sql}) h GROUP BY d0`,sql.values); }
+      imported.set(kind,{rows,history:plan.history});
+    }
+    const excluded=await new HistoryReports(this.connection,this.db,{...this.q,filters:[...(this.q.filters||[]),{dimension:'goal',operator:'is',values:['coverage-only']}]}).plan();
+    const add=(a:number|null,b:number|null)=>a===null||b===null?null:safe(BigInt(a)+BigInt(b));
+    return definitions.map(g=>{
+      // Daily exports cannot reconstruct distinct visitors across paths, property combinations or scroll observations.
+      const complex=g.scrollThreshold!==undefined || !!Object.keys(g.customProps||{}).length || g.kind==='page'&&g.value.includes('*');
+      const report=imported.get(g.kind)!,history=structuredClone(complex?excluded.history:report.history),n=raw.find(r=>r.id===g.id),h=complex?undefined:report.rows.find(r=>r.group_key===g.value);
+      const visitors=add(n?safe(n.visitors):0,h?safe(h.visitors):0), events=g.scrollThreshold!==undefined?null:add(n?safe(n.events):0,h?safe(h.events):0);
+      if(events===null&&g.scrollThreshold===undefined)history.unavailableMetrics.push('events');
+      if(visitors===null)history.unavailableMetrics.push('visitors');
+      history.denominatorUnavailable=coverageKey(history.included)!==coverageKey(denominator.history.included);
+      return {...g,visitors,events,rate:!history.denominatorUnavailable&&total.visitors&&visitors!==null?visitors/total.visitors*100:null,history};
+    });
+  }
+}

@@ -1,0 +1,69 @@
+@import "tailwindcss";
+
+@source "../../../packages/ui/src/**/*.{ts,tsx}";
+@source "../../../packages/data-table/src/**/*.{ts,tsx}";
+
+@plugin "tailwindcss-animate";
+@custom-variant dark (&:is(.dark *));
+
+/* Tailwind colour utilities (bg-card, text-muted-foreground, …) map onto the
+   shared design tokens defined in packages/ui/src/theme.css. */
+@theme inline {
+  --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Helvetica Neue", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+  --font-display: var(--font-sans);
+  --font-serif: "Noto Serif SC", "Songti SC", "STSong", "Source Han Serif SC", Georgia, serif;
+
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted-surface);
+  --color-muted-surface: var(--muted-surface);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-success: var(--success);
+  --color-success-foreground: var(--success-foreground);
+  --color-warning: var(--warning);
+  --color-warning-foreground: var(--warning-foreground);
+  --radius-sm: max(0px, calc(var(--radius) - 2px));
+  --radius-md: var(--radius);
+  --radius-lg: calc(var(--radius) + 2px);
+  --radius-xl: calc(var(--radius) + 4px);
+}
+
+
+@layer base {
+  html { min-width: 320px; font-family: var(--font-sans); -webkit-font-smoothing: antialiased; }
+  body { margin: 0; min-height: 100dvh; color: var(--foreground); background: var(--background); }
+  button, [role=button], summary { cursor: pointer; }
+  a { color: inherit; text-decoration: none; }
+  button, input, select, textarea { font: inherit; }
+  :focus-visible { outline-offset: 3px; }
+}
+.report-bar { position: relative; isolation: isolate; }
+.report-bar::before { content: ''; position: absolute; z-index: -1; inset: 0 auto 0 0; width: var(--share,0%); border-radius: 3px; background: var(--muted-surface); }
+.chart-frame { color: var(--muted-foreground); }
+.chart-frame svg { overflow: visible; }
+@media(prefers-reduced-motion:reduce) { *,*::before,*::after { animation-duration: .01ms!important; transition-duration:.01ms!important; } }
+:root body { --map-empty: #e4e4e7; }
+:root.dark body { --map-empty: #312e81; }
+
+.evumi-chart-tooltip { max-width: 280px; padding: 8px 12px; border-radius: 6px; background: var(--popover); color: var(--popover-foreground); border: 1px solid var(--border); font-size: 12px; pointer-events: none; }
+
+.auth-surface { background: var(--card); }
+
+.report-bar { height: 32px; min-height: 32px; padding: 0 8px; }
+@media (pointer: coarse) { .report-bar { height: 44px; min-height: 44px; } }

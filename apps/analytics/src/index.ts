@@ -1,0 +1,51 @@
+import { Elysia } from 'elysia';
+import { timingSafeEqual } from 'node:crypto';
+import { AnalyticsStore } from '@evumi/analytics';
+import { ingestWorker, importWorker } from '@evumi/queue';
+import { loadImportSource } from '@evumi/imports';
+import { loadCeImportSource } from '@evumi/imports/ce';
+import { config, HttpError, validateReport, object, string, validDimension, type GoalDefinition, type StatsV1Endpoint } from '@evumi/shared';
+const cfg = config();
+const store = await AnalyticsStore.open(cfg.dataDir, {
+  memoryLimit: process.env.DUCKDB_MEMORY_LIMIT || '256MB', threads: Number(process.env.DUCKDB_THREADS || 1), maxAttached: Number(process.env.DUCKDB_MAX_ATTACHED || 4),
+});
+const consumer = ingestWorker(cfg.redisUrl, batch => store.ingest(batch));
+const importer=importWorker(cfg.redisUrl,async job=>{if(job.kind==='ce'){const source=await loadCeImportSource(cfg.importsDir,job);return store.stageCeImport(source.spec,source.directory);}const source=await loadImportSource(cfg.importsDir,job);return store.stageImport(source.spec,source.sources);});
+function importScope(body:unknown){const v=object(body);return {teamId:string(v.teamId,'team',200),siteId:string(v.siteId,'site',200),id:typeof v.id==='string'?v.id:''};}
+const app = new Elysia({ aot: false })
+  .onBeforeHandle(({ request }) => {
+    const token = Buffer.from(request.headers.get('authorization') || ''); const expected = Buffer.from(`Bearer ${cfg.internalSecret}`);
+    if (token.length !== expected.length || !timingSafeEqual(token, expected)) return new Response('Unauthorized', { status: 401 });
+  })
+  .onError(({ error, set }) => {
+    set.status = error instanceof HttpError ? error.status : 500;
+    return { error: error instanceof HttpError ? error.message : 'Analytics operation failed' };
+  })
+  .get('/health', () => store.health())
+  .post('/stats/query',({body})=>{const v=object(body);return store.statsQuery({teamId:string(v.teamId,'teamId'),siteId:string(v.siteId,'siteId'),timezone:string(v.timezone,'timezone')},v.query,v.goals as GoalDefinition[]);})
+  .post('/stats/v1',({body})=>{const v=object(body);return store.statsV1({teamId:string(v.teamId,'teamId'),siteId:string(v.siteId,'siteId'),timezone:string(v.timezone,'timezone')},v.endpoint as StatsV1Endpoint,v.params,v.goals as GoalDefinition[]);})
+  .post('/overview', ({ body }) => store.overview(validateReport(body)))
+  .post('/breakdown', ({ body }) => { const input=object(body); return store.breakdown(validateReport(body),validDimension(input.dimension), Number(input.limit || 9),input.search as string||'', Number(input.offset||0)); })
+  .post('/goals', ({body})=>store.goals(validateReport(body),object(body).goals as GoalDefinition[]))
+  .post('/properties', ({body}) => store.properties(validateReport(body)))
+  .post('/funnel', ({body}) => store.funnel(validateReport(body),object(body).definition))
+  .post('/explore', ({body}) => store.explore(validateReport(body),object(body).journey))
+  .post('/details', ({body})=>store.details(validateReport(body),object(body).options as Parameters<AnalyticsStore['details']>[1]))
+  .post('/session-timeline', ({body})=>store.sessionTimeline(validateReport(body),object(body).sessionId))
+  .post('/summary', ({ body }) => store.summary(validateReport(body)))
+  .post('/ce-imports/configuration',({body})=>{const s=importScope(body);return store.ceConfiguration(s.teamId,s.siteId,s.id);})
+  .post('/ce-imports/list',({body})=>{const s=importScope(body);return store.listCeImports(s.teamId,s.siteId);})
+  .post('/ce-imports/preview',({body})=>{const s=importScope(body);return store.previewCeImport(s.teamId,s.siteId,s.id);})
+  .post('/ce-imports/publish',({body})=>{const s=importScope(body);return store.publishCeImport(s.teamId,s.siteId,s.id);})
+  .post('/ce-imports/revoke',({body})=>{const s=importScope(body);return store.revokeCeImport(s.teamId,s.siteId,s.id);})
+  .post('/imports/check',({body})=>{const s=importScope(body);return store.checkImportCoverage(s.teamId,s.siteId,object(body) as Parameters<AnalyticsStore['checkImportCoverage']>[2]);})
+  .post('/imports/list',({body})=>{const s=importScope(body);return store.listImports(s.teamId,s.siteId);})
+  .post('/imports/preview',({body})=>{const s=importScope(body);return store.previewImport(s.teamId,s.siteId,s.id);})
+  .post('/imports/publish',({body})=>{const s=importScope(body);return store.publishImport(s.teamId,s.siteId,s.id);})
+  .post('/imports/revoke',({body})=>{const s=importScope(body);return store.revokeImport(s.teamId,s.siteId,s.id);})
+  .post('/imports/report',({body})=>{const s=importScope(body);return store.importedReport(s.teamId,s.siteId,object(body) as Parameters<AnalyticsStore['importedReport']>[2]);})
+  .listen({ port: cfg.analyticsPort, hostname: process.env.BIND_HOST || '127.0.0.1' });
+console.log(`Evumi analytics listening on ${cfg.analyticsPort}`);
+let stopping = false;
+async function stop() { if (stopping) return; stopping = true; await app.stop(); await importer.close();await consumer.close(); await store.close(); }
+process.on('SIGTERM', () => { void stop(); }); process.on('SIGINT', () => { void stop(); });

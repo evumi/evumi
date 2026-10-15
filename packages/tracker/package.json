@@ -1,0 +1,93 @@
+{
+  "name": "@evumi/tracker",
+  "version": "0.1.0",
+  "description": "Plausible-compatible analytics with shared route templates and framework adapters",
+  "type": "module",
+  "license": "MIT",
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md"
+  ],
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./react": {
+      "types": "./dist/react.d.ts",
+      "import": "./dist/react.js"
+    },
+    "./nextjs": {
+      "types": "./dist/nextjs.d.ts",
+      "import": "./dist/nextjs.js"
+    },
+    "./nextjs/pages": {
+      "types": "./dist/nextjs/pages.d.ts",
+      "import": "./dist/nextjs/pages.js"
+    },
+    "./tanstack": {
+      "types": "./dist/tanstack.d.ts",
+      "import": "./dist/tanstack.js"
+    },
+    "./vue": {
+      "types": "./dist/vue.d.ts",
+      "import": "./dist/vue.js"
+    },
+    "./electron": {
+      "types": "./dist/electron.d.ts",
+      "import": "./dist/electron.js"
+    }
+  },
+  "scripts": {
+    "build": "bun run build.ts",
+    "prepack": "bun run build"
+  },
+  "peerDependencies": {
+    "react": ">=18 <20",
+    "next": ">=14 <17",
+    "@tanstack/react-router": "^1.170.41",
+    "vue": "^3.5.0",
+    "vue-router": "^4.0.0 || ^5.0.0"
+  },
+  "peerDependenciesMeta": {
+    "react": {
+      "optional": true
+    },
+    "next": {
+      "optional": true
+    },
+    "@tanstack/react-router": {
+      "optional": true
+    },
+    "vue": {
+      "optional": true
+    },
+    "vue-router": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "esbuild": "0.25.12",
+    "react": "19.2.7",
+    "next": "16.4.0",
+    "@tanstack/react-router": "1.170.41",
+    "vue": "3.5.44",
+    "vue-router": "5.4.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/evumi/evumi.git",
+    "directory": "packages/tracker"
+  },
+  "homepage": "https://github.com/evumi/evumi#readme",
+  "bugs": {
+    "url": "https://github.com/evumi/evumi/issues"
+  },
+  "publishConfig": {
+    "registry": "https://npm.pkg.github.com",
+    "access": "restricted"
+  }
+}
