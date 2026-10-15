@@ -6,6 +6,18 @@ release manifest. See [publishing](docs/publishing.md) for the tag workflow.
 
 ## [Unreleased]
 
+## [0.1.8] - 2026-10-16
+
+### Fixed
+
+- Add an explicit administrator migration policy for complete GA4 days that overlap
+  native collection: use GA4 in aggregate reports and Stats APIs while retaining
+  native events for funnels, journeys and session details.
+- Persist the source preference atomically with publication, preserve site isolation
+  and published-source conflict checks, and restore native aggregates on revocation.
+- Keep the normal import workflow strict: overlapping raw data is rejected unless
+  the operator explicitly chooses this GA4-only policy.
+
 ## [0.1.7] - 2026-10-16
 
 ### Fixed

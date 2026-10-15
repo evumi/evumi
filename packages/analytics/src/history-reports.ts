@@ -114,7 +114,7 @@ export class HistoryReports {
     return {table,files,history};
   }
   private native(group:'all'|'date'|ReportDimension,includePageviewEvents=false):SQL {
-    const q=this.q,{from,values}=reportScope(q,this.db),interval=q.interval||(q.end-q.start>366*86400000?'month':'day');
+    const q=this.q,{from,values}=reportScope(q,this.db,false,true),interval=q.interval||(q.end-q.start>366*86400000?'month':'day');
     const bucket=interval==='hour'||interval==='minute'?{sql:`CAST(CAST(floor(e.received_at/${interval==='minute'?60000:3600000})*${interval==='minute'?60000:3600000} AS BIGINT) AS VARCHAR)`,values:[]}: {sql:`strftime(timezone(?,to_timestamp(e.received_at/1000.0)),'${interval==='month'?'%Y-%m-01':'%Y-%m-%d'}')`,values:[q.timezone]};
     const bounce=bounceEligibility(q,group==='all'||group==='date'?undefined:group);
     const expr=group==='all'?{sql:"'all'",values:[]}:group==='date'?bucket:field(group);
@@ -193,7 +193,7 @@ export class HistoryReports {
   }
   async goals(definitions:GoalDefinition[]):Promise<GoalReport[]> {
     const denominator=await this.plan(),totalSQL=await this.combined(denominator,'all'),total=this.result((await this.rows(totalSQL.sql,totalSQL.values))[0],denominator.history);
-    const {from,values}=reportScope(this.q,this.db,true);
+    const {from,values}=reportScope(this.q,this.db,true,true);
     const raw=await this.rows(`WITH rules AS (SELECT value->>'id' id,value->>'event' event_name,value->>'path' path,value->>'pattern' pattern,(value->>'threshold')::INTEGER threshold,value->'props' props FROM json_each(?))
       SELECT g.id,count(DISTINCT e.visitor_id)::VARCHAR visitors,count(*)::VARCHAR events ${from.replace(' WHERE ',' CROSS JOIN rules g WHERE ')}
       AND e.name=g.event_name AND (g.path IS NULL OR CASE WHEN g.pattern IS NULL THEN e.pathname=g.path ELSE regexp_matches(e.pathname,g.pattern) END)

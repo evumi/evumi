@@ -237,8 +237,8 @@ export class AnalyticsStore {
 		} finally { this.importRunning = false; }
 	}
 	checkImportCoverage(teamId:string,siteId:string,input:Parameters<ImportStorage['checkCoverage']>[1]) { return this.withImports(teamId,s=>s.checkCoverage(siteId,input)); }
-	previewImport(teamId: string, siteId: string, id: string) { return this.withImports(teamId, s => s.preview(siteId,id)); }
-	publishImport(teamId: string, siteId: string, id: string) { return this.withImports(teamId, s => s.publish(siteId,id)); }
+	previewImport(teamId: string, siteId: string, id: string, options?: Parameters<ImportStorage['preview']>[2]) { return this.withImports(teamId, s => s.preview(siteId,id,options)); }
+	publishImport(teamId: string, siteId: string, id: string, options?: Parameters<ImportStorage['publish']>[2]) { return this.withImports(teamId, s => s.publish(siteId,id,options)); }
 	revokeImport(teamId: string, siteId: string, id: string) { return this.withImports(teamId, s => s.revoke(siteId,id)); }
 	listImports(teamId: string, siteId: string) { return this.withImports(teamId, s => s.list(siteId)); }
 	importedReport(teamId: string, siteId: string, input: Parameters<ImportStorage['report']>[1]) { return this.withImports(teamId, s => s.report(siteId,input)); }

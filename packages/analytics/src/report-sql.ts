@@ -78,11 +78,15 @@ export function bounceEligibility(q: ReportRequest, group?: ReportDimension) {
     values: pages.values,
   };
 }
-export function reportScope(q: ReportRequest, db: string, includeEngagement=false) {
+/** Aggregate precedence never removes raw events from timelines or funnels. */
+export function nativePrecedenceSQL(db: string, alias = 'e') {
+  return ` AND NOT (${alias}.source_id='native' AND EXISTS (SELECT 1 FROM ${db}.import_native_precedence p WHERE p.site_id=${alias}.site_id AND ${alias}.received_at>=p.start_at AND ${alias}.received_at<p.end_at))`;
+}
+export function reportScope(q: ReportRequest, db: string, includeEngagement=false, aggregate=false) {
 	const filters = filterSQL(q.filters,field,q.goalDefinitions);
   const scrollFilter=q.filters?.some(f=>f.dimension==='goal'&&f.values.some(id=>q.goalDefinitions?.some(g=>g.id===id&&g.scrollThreshold!==undefined)));
 	return {
-		from: `FROM ${db}.events e JOIN ${db}.sessions s ON e.session_id=s.id WHERE e.site_id=? AND e.received_at>=? AND e.received_at<? ${includeEngagement||scrollFilter?'':"AND e.name!='engagement'"}${q.includeImported === false ? " AND e.source_id='native'" : ''}${filters.sql}`,
+		from: `FROM ${db}.events e JOIN ${db}.sessions s ON e.session_id=s.id WHERE e.site_id=? AND e.received_at>=? AND e.received_at<? ${includeEngagement||scrollFilter?'':"AND e.name!='engagement'"}${q.includeImported === false ? " AND e.source_id='native'" : aggregate ? nativePrecedenceSQL(db) : ''}${filters.sql}`,
 		values: [
 			q.siteId,
 			BigInt(q.start),

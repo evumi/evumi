@@ -324,9 +324,13 @@ export class ImportService {
     id: string,
     action: "preview" | "publish" | "revoke" | "retry",
     analytics: Analytics,
+    options: { nativePolicy?: 'preserve-sequences' } = {},
   ) {
-    const site = this.authorize(userId, siteId, action !== "preview"),
+    const site = this.authorize(userId, siteId, action !== "preview" || options.nativePolicy !== undefined),
       run = this.run(siteId, id);
+    // Explicit operator migration policy. Ordinary UI/API publication continues
+    // to reject overlapping raw data unless an authorized caller opts in.
+    if (options.nativePolicy !== undefined && (options.nativePolicy !== 'preserve-sequences' || !['preview','publish'].includes(action) || run.source !== 'ga4' || run.state !== 'queued')) throw new HttpError(422, 'Native precedence requires a completed GA4 import');
     if (run.state === "revoked") {
       if (action !== "revoke") throw new HttpError(409, "Import was removed");
       await rm(importDirectory(this.dir, id), { recursive: true, force: true });
@@ -365,7 +369,7 @@ export class ImportService {
       await rm(importDirectory(this.dir, id), { recursive: true, force: true });
       return { id, state: "revoked" };
     }
-    return analytics(`/imports/${action}`, { teamId: site.teamId, siteId, id });
+    return analytics(`/imports/${action}`, { teamId: site.teamId, siteId, id, ...options });
   }
   async report(
     userId: string,

@@ -16,6 +16,7 @@ const humanQueue = new IngestQueue(cfg.redisUrl);
 const bots = botWorker(cfg.redisUrl, batch => store.ingestBots(batch), async () => (await humanQueue.status()).pending > 0);
 const importer=importWorker(cfg.redisUrl,async job=>{if(job.kind==='ce'){const source=await loadCeImportSource(cfg.importsDir,job);return store.stageCeImport(source.spec,source.directory);}const source=await loadImportSource(cfg.importsDir,job);return store.stageImport(source.spec,source.sources);});
 function importScope(body:unknown){const v=object(body);return {teamId:string(v.teamId,'team',200),siteId:string(v.siteId,'site',200),id:typeof v.id==='string'?v.id:''};}
+function importPolicy(body:unknown){const policy=object(body).nativePolicy;if(policy!==undefined&&policy!=='preserve-sequences')throw new HttpError(422,'Invalid native event policy');return {nativePolicy:policy as 'preserve-sequences'|undefined};}
 const app = new Elysia({ aot: false })
   .onBeforeHandle(({ request }) => {
     const token = Buffer.from(request.headers.get('authorization') || ''); const expected = Buffer.from(`Bearer ${cfg.internalSecret}`);
@@ -45,8 +46,8 @@ const app = new Elysia({ aot: false })
   .post('/ce-imports/revoke',({body})=>{const s=importScope(body);return store.revokeCeImport(s.teamId,s.siteId,s.id);})
   .post('/imports/check',({body})=>{const s=importScope(body);return store.checkImportCoverage(s.teamId,s.siteId,object(body) as Parameters<AnalyticsStore['checkImportCoverage']>[2]);})
   .post('/imports/list',({body})=>{const s=importScope(body);return store.listImports(s.teamId,s.siteId);})
-  .post('/imports/preview',({body})=>{const s=importScope(body);return store.previewImport(s.teamId,s.siteId,s.id);})
-  .post('/imports/publish',({body})=>{const s=importScope(body);return store.publishImport(s.teamId,s.siteId,s.id);})
+  .post('/imports/preview',({body})=>{const s=importScope(body);return store.previewImport(s.teamId,s.siteId,s.id,importPolicy(body));})
+  .post('/imports/publish',({body})=>{const s=importScope(body);return store.publishImport(s.teamId,s.siteId,s.id,importPolicy(body));})
   .post('/imports/revoke',({body})=>{const s=importScope(body);return store.revokeImport(s.teamId,s.siteId,s.id);})
   .post('/imports/report',({body})=>{const s=importScope(body);return store.importedReport(s.teamId,s.siteId,object(body) as Parameters<AnalyticsStore['importedReport']>[2]);})
   .listen({ port: cfg.analyticsPort, hostname: process.env.BIND_HOST || '127.0.0.1' });

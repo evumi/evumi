@@ -3,7 +3,7 @@ import { HttpError, statsFilterHasDimension, statsDate, statsDayStart, shiftStat
 import { HistoryReports } from './history-reports';
 import type { ReportDimension, ReportFilter, HistoryCoverage } from '@evumi/shared';
 import { goalSQL, goalJSON } from './goal-sql';
-import { channelFallbackSQL } from './report-sql';
+import { channelFallbackSQL, nativePrecedenceSQL } from './report-sql';
 
 type SQL={sql:string;values:DuckDBValue[]};
 type Row=Record<string,any>;
@@ -79,7 +79,7 @@ export class StatsQueryEngine {
   }
   private base():SQL{
     const s=this.scope;
-    return {sql:`WITH site_events AS (SELECT * FROM ${this.db}.events WHERE site_id=?),eligible AS (SELECT * FROM site_events WHERE received_at>=? AND received_at<?),session_meta AS (
+    return {sql:`WITH site_events AS (SELECT * FROM ${this.db}.events WHERE site_id=?),eligible AS (SELECT * FROM site_events e WHERE received_at>=? AND received_at<?${this.q.include.imports ? nativePrecedenceSQL(this.db) : ''}),session_meta AS (
       SELECT a.session_id,arg_min(a,row(CASE WHEN a.name='pageview' THEN 0 ELSE 1 END,a.received_at,a.sequence,a.id)) entry_event,
       arg_max(a,row(CASE WHEN a.name='pageview' THEN 1 ELSE 0 END,a.received_at,a.sequence,a.id)) exit_event
       FROM site_events a JOIN (SELECT DISTINCT session_id FROM eligible) selected ON selected.session_id=a.session_id GROUP BY a.session_id)`,values:[s.siteId,BigInt(s.start),BigInt(s.end)]};

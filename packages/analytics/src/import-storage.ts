@@ -4,6 +4,7 @@ import { HttpError, validTimezone } from '@evumi/shared';
 import { schemas, dataset, day, metricColumns, normalizeRow, parseFilename, validColumns, type ImportSpec, type ImportFile, type ImportChunk, type ParsedFile, type Dataset } from '@evumi/imports';
 
 type Row = Record<string, any>;
+export type ImportPublishOptions = { nativePolicy?: 'preserve-sequences' };
 const fingerprint = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const sqlType = { date: 'DATE', string: 'VARCHAR', u32: 'UINTEGER', u64: 'UBIGINT' };
 const metricsSql = (table: Dataset, alias = '') => metricColumns(table).map(k => `CASE WHEN count(*) FILTER(WHERE ${alias}"${k}" IS NULL)>0 THEN NULL ELSE coalesce(sum(${alias}"${k}"),0)::VARCHAR END AS "${k}"`).join(',');
@@ -26,6 +27,10 @@ export async function createImportTables(connection: DuckDBConnection, db: strin
       PRIMARY KEY(import_id,dataset,start_at,end_at)
     );
     CREATE INDEX IF NOT EXISTS source_coverage_lookup ON ${db}.source_coverage(site_id,dataset,start_at,end_at);
+    CREATE TABLE IF NOT EXISTS ${db}.import_native_precedence (
+      import_id VARCHAR,site_id VARCHAR,start_at BIGINT,end_at BIGINT,
+      PRIMARY KEY(import_id,start_at,end_at)
+    );
     INSERT INTO ${db}.schema_migrations VALUES (4) ON CONFLICT DO NOTHING;
   `);
   for (const [table, columns] of Object.entries(schemas)) await connection.run(`
@@ -150,11 +155,21 @@ export class ImportStorage {
     for(const table of new Set(input.datasets.map(dataset))){const overlap=await this.rows(`SELECT import_id FROM ${this.db}.source_coverage WHERE site_id=? AND (dataset=? OR dataset='ce-raw') AND start_at<? AND end_at>? LIMIT 20`,[siteId,table,BigInt(bounds.b),BigInt(bounds.a)]);conflicts.push(...overlap.map(r=>({reason:'published_coverage',dataset:table,importId:r.import_id})));}
     return {start:Number(bounds.a),end:Number(bounds.b),conflicts,canImport:conflicts.length===0};
   }
-  async preview(siteId: string, id: string) {
+  async preview(siteId: string, id: string, options: ImportPublishOptions = {}) {
     const manifest = await this.manifest(siteId,id);
     if (manifest.ce_parent_id) throw new HttpError(409, 'Manage this history source through its CE migration');
     if (!['ready','published'].includes(manifest.state)) throw new HttpError(409, 'Import has not finished validation');
     const ranges = await this.ranges(manifest), conflicts: Array<{ filename?: string; reason: string; importId?: string }> = [];
+    if (options.nativePolicy !== undefined && options.nativePolicy !== 'preserve-sequences') throw new HttpError(422, 'Invalid native event policy');
+    const stored = await this.rows(`SELECT 1 FROM ${this.db}.import_native_precedence WHERE import_id=? LIMIT 1`, [id]);
+    const preserveSequences = options.nativePolicy === 'preserve-sequences' || stored.length > 0;
+    if (preserveSequences) {
+      if (!/^ga4:properties\/\d+$/.test(manifest.source)) throw new HttpError(422, 'Native precedence requires a GA4 source');
+      const totals = ranges.filter(r=>r.dataset==='imported_visitors');
+      // GA4 exports may use one file per day. Every dimension must have an exact
+      // overview range so replacing a date cannot hide unrelated native counts.
+      if (!totals.length || ranges.some(r=>!totals.some(t=>t.start_at===r.start_at && t.end_at===r.end_at))) throw new HttpError(422, 'GA4 precedence requires matching overview coverage');
+    }
     const duplicate = (await this.rows(`SELECT id FROM ${this.db}.import_manifests WHERE site_id=? AND timezone=? AND sha256=? AND state='published' AND id!=? LIMIT 1`, [siteId,manifest.timezone,manifest.sha256,id]))[0];
     if (duplicate) conflicts.push({ reason: 'duplicate_package', importId: duplicate.id });
     for (const [index,range] of ranges.entries()) {
@@ -162,19 +177,20 @@ export class ImportStorage {
       if (ranges.slice(0,index).some(r=>r.dataset===range.dataset && Number(r.start_at)<Number(range.end_at) && Number(r.end_at)>Number(range.start_at))) conflicts.push({ filename: range.filename, reason: 'overlapping_package_files' });
       const overlaps = await this.rows(`SELECT import_id FROM ${this.db}.source_coverage WHERE site_id=? AND (dataset=? OR dataset='ce-raw') AND start_at<? AND end_at>? AND import_id!=? LIMIT 20`, [siteId,range.dataset,BigInt(range.end_at),BigInt(range.start_at),id]);
       for (const overlap of overlaps) conflicts.push({ filename: range.filename, reason: 'published_coverage', importId: overlap.import_id });
-      const native = await this.rows(`SELECT id FROM ${this.db}.events WHERE site_id=? AND received_at>=? AND received_at<? LIMIT 1`, [siteId,BigInt(range.start_at),BigInt(range.end_at)]);
+      const native = await this.rows(`SELECT id FROM ${this.db}.events WHERE site_id=? AND received_at>=? AND received_at<? ${preserveSequences ? "AND source_id IS DISTINCT FROM 'native'" : ''} LIMIT 1`, [siteId,BigInt(range.start_at),BigInt(range.end_at)]);
       if (native.length) conflicts.push({ filename: range.filename, reason: 'native_event_coverage' });
     }
-    return { id, state: manifest.state, timezone: manifest.timezone, source: manifest.source, sha256: manifest.sha256, summary: JSON.parse(manifest.summary), ranges, conflicts, canPublish: !conflicts.length };
+    return { id, state: manifest.state, timezone: manifest.timezone, source: manifest.source, sha256: manifest.sha256, summary: JSON.parse(manifest.summary), nativePolicy: preserveSequences ? 'preserve-sequences' : 'reject-overlap', ranges, conflicts, canPublish: !conflicts.length };
   }
-  async publish(siteId: string, id: string) {
+  async publish(siteId: string, id: string, options: ImportPublishOptions = {}) {
     return this.transaction(async () => {
       const manifest = await this.manifest(siteId,id);
       if (manifest.ce_parent_id) throw new HttpError(409, 'Manage this history source through its CE migration');
       if (manifest.state === 'published') return { id, state: 'published', duplicate: true };
-      const preview = await this.preview(siteId,id);
+      const preview = await this.preview(siteId,id,options);
       if (preview.conflicts.length) throw new HttpError(409, `Import coverage conflict: ${preview.conflicts[0]!.reason}`);
       for (const range of preview.ranges) await this.connection.run(`INSERT INTO ${this.db}.source_coverage VALUES (?,?,?,?,?,?)`, [id,siteId,range.dataset,BigInt(range.start_at),BigInt(range.end_at),manifest.timezone]);
+      if (preview.nativePolicy === 'preserve-sequences') for (const range of preview.ranges.filter(r=>r.dataset==='imported_visitors')) await this.connection.run(`INSERT INTO ${this.db}.import_native_precedence VALUES (?,?,?,?)`, [id,siteId,BigInt(range.start_at),BigInt(range.end_at)]);
       await this.connection.run(`UPDATE ${this.db}.import_manifests SET state='published',published_at=? WHERE id=?`, [BigInt(Date.now()),id]);
       return { id, state: 'published', duplicate: false };
     });
@@ -183,7 +199,7 @@ export class ImportStorage {
     if ((await this.manifest(siteId,id)).ce_parent_id) throw new HttpError(409, 'Manage this history source through its CE migration');
     return this.transaction(async () => {
       for (const table of Object.keys(schemas)) await this.connection.run(`DELETE FROM ${this.db}.${table} WHERE import_id=?`, [id]);
-      for (const table of ['source_coverage','import_chunks','import_files']) await this.connection.run(`DELETE FROM ${this.db}.${table} WHERE import_id=?`, [id]);
+      for (const table of ['import_native_precedence','source_coverage','import_chunks','import_files']) await this.connection.run(`DELETE FROM ${this.db}.${table} WHERE import_id=?`, [id]);
       await this.connection.run(`UPDATE ${this.db}.import_manifests SET state='revoked' WHERE id=?`, [id]);
       return { id, state: 'revoked' };
     });

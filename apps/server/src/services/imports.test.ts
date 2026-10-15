@@ -8,6 +8,22 @@ import type { ImportJob, ImportQueue } from "@evumi/queue";
 import { ImportService } from "./imports";
 const filename = "imported_visitors_20240101_20240101.csv",
   content = "date,visitors,pageviews\n2024-01-01,10,20\n";
+test('GA4 aggregate precedence is an explicit administrator-only migration action', async () => {
+  const s = setup();
+  try {
+    const run = s.service.create('owner', s.site.id, { filename, bytes: content.length });
+    const policy = { nativePolicy: 'preserve-sequences' as const };
+    const calls: unknown[] = [], analytics = async (path: string, body: unknown) => { calls.push({ path, body }); return {}; };
+    await expect(s.service.action('owner', s.site.id, run.id, 'publish', analytics, policy)).rejects.toThrow('completed GA4');
+    s.db.sqlite.query("UPDATE import_runs SET source='ga4',state='queued' WHERE id=?").run(run.id);
+    await expect(s.service.action('viewer', s.site.id, run.id, 'preview', analytics, policy)).rejects.toThrow('administrator');
+    await expect(s.service.action('other', s.site.id, run.id, 'publish', analytics, policy)).rejects.toThrow();
+    await expect(s.service.action('owner', 'wrong-site', run.id, 'publish', analytics, policy)).rejects.toThrow();
+    expect(calls).toHaveLength(0);
+    await s.service.action('owner', s.site.id, run.id, 'publish', analytics, policy);
+    expect(calls).toEqual([{ path: '/imports/publish', body: { teamId: s.team.id, siteId: s.site.id, id: run.id, ...policy } }]);
+  } finally { await s.close(); }
+});
 function setup() {
   const dir = mkdtempSync(join(tmpdir(), "evumi-spool-")),
     db = new ControlDatabase(":memory:");
