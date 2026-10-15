@@ -8,6 +8,14 @@
 
 产品与 GitHub 组织统一为 **Evumi**，私有仓库 [`evumi/evumi`](https://github.com/evumi/evumi)；SDK 为 `@evumi/tracker`。发布、安装和旧开发版升级见 [GitHub 发布说明](docs/publishing.md)。
 
+## 版本发布
+
+普通分支和 PR 提交只执行单测。`v*` 标签触发 Docker 镜像（Linux amd64/arm64）、tracker 包、校验文件和 Release 发布；日志引用 [CHANGELOG.md](CHANGELOG.md)，footer 展示当前版本并链接对应 Release。发布操作与私有 registry 访问见 [发布说明](docs/publishing.md)。
+
+## AI 接入
+
+在 **站点设置 → AI 接入** 复制或下载 `SKILL.md`，放到项目的 `.agents/skills/evumi-integration/SKILL.md`（Claude Code 可使用 `.claude/skills/evumi-integration/SKILL.md`）。文件自动包含当前站点配置、SDK 框架示例、采集验证步骤，以及通过 OAuth 连接 MCP 查询统计的说明，不包含凭证。[通用 Skill 源文件](skills/evumi-integration/SKILL.md) 也保存在仓库。MCP 授权需另行在浏览器中完成。
+
 ## 服务端结构
 
 参考 Fluxship，以 Elysia 模块组织服务端：`index.ts` 启停进程，`server.ts` 组装插件，`module/` 按业务注册路由，`services/` 处理业务与外部服务，`plugins/` 提供会话鉴权，`middleware/` 统一来源校验和错误响应。模块导入不会启动后台任务；`runtime.ts` 统一管理数据库、队列、worker 和关闭流程。具体边界见 [服务端架构](docs/server-architecture.md)。
@@ -90,3 +98,9 @@ bun run build
 内存限制是配置，不是性能验收结论。完整 24 小时压力测试、Plausible 指标差异对账、导入及故障恢复完成前，不建议生产切换。
 
 CE 原始事件、有效会话和配置的源端导出可使用 `bun run ce:migrate`，支持冻结快照、分区恢复和离线校验，详见 [CE 快照迁移包](docs/ce-migration.md)。目标端已支持目录上传/队列/暂存/会话对账/原子发布/撤销，以及基础配置选择应用/撤销；完整权限配置映射和真实源对账未完成，不能当成已完成替换；Evumi 的正常部署仍不需要 PostgreSQL/ClickHouse。
+
+## 采集识别与 MCP
+
+默认兼容 Plausible 的无 Cookie 访客识别，可选开启第一方浏览器匿名 ID。已接入已知机器人/垃圾来源过滤、IP/CIDR/国家屏蔽、会话首次归因及事务幂等。实现边界与测试见 [采集与落库审查](docs/collection-and-identity.md)。
+
+MCP 使用 Better Auth 浏览器 OAuth，授权时选择站点，可在设置撤销。见 [MCP 接入](docs/mcp.md)。

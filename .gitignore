@@ -9,3 +9,5 @@ dist/
 coverage/
 *.log
 packages/tracker-assets/public/
+
+.release/

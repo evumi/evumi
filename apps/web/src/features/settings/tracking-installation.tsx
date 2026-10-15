@@ -34,13 +34,13 @@ function CodeBlock({code,label}:{code:string;label:string}){
  </div>;
 }
 
-export function TrackingInstallation({site,features,origin}:{site:Site;features:string[];origin:string}){
+export function TrackingInstallation({site,features,origin,visitorIdentity="cookieless"}:{site:Site;features:string[];origin:string;visitorIdentity?:"cookieless"|"browser"}){
  const [framework,setFramework]=useState<Framework|null>(null),[manager,setManager]=useState('npm'),[nextRouter,setNextRouter]=useState<'app'|'pages'>('app');
  const trigger=useRef<HTMLButtonElement|null>(null);
  const summary=useQuery({queryKey:['site-summary',site.teamId,site.id],queryFn:()=>api<SiteSummary>(`/api/sites/${site.id}/summary`)});
  const selected=frameworks.find(f=>f.id===framework),usesPackage=framework!==null&&!['html','rest','plausible'].includes(framework);
  const script=trackingGuide('html',{domain:site.domain,features,origin})[0]!.code;
- const steps=framework?trackingGuide(framework,{domain:site.domain,features,origin,packageManager:manager,nextRouter}):[];
+ const steps=framework?trackingGuide(framework,{domain:site.domain,features,origin,packageManager:manager,nextRouter,visitorIdentity}):[];
  return <div className="space-y-6">
   <div className="flex flex-wrap items-center justify-between gap-3">
    <p role="status" className={`flex min-w-0 items-center gap-2 text-sm ${summary.error?'text-destructive':'text-muted-foreground'}`}>
@@ -61,7 +61,7 @@ export function TrackingInstallation({site,features,origin}:{site:Site;features:
     {usesPackage&&<div className="space-y-3"><div className="flex flex-wrap items-center justify-between gap-3"><Label htmlFor="sdk-package-manager">包管理器</Label><Select value={manager} onValueChange={setManager}><SelectTrigger id="sdk-package-manager" className="w-28"><SelectValue/></SelectTrigger><SelectContent>{['npm','pnpm','yarn','bun'].map(m=><SelectItem key={m} value={m}>{m}</SelectItem>)}</SelectContent></Select></div><p className="text-xs leading-5 text-muted-foreground">当前 SDK 通过此 Evumi 实例分发，无需等待 npm 发布。</p><Button asChild variant="outline" size="32" iconLeft={<Download/>}><a href={`/sdk/${sdkFilename}`} download={sdkFilename}>下载 SDK 安装包</a></Button></div>}
     {framework==='nextjs'&&<Tabs value={nextRouter} onValueChange={v=>setNextRouter(v as 'app'|'pages')}><TabsList className="h-auto w-full"><TabsTrigger className="min-h-11" value="app">App Router</TabsTrigger><TabsTrigger className="min-h-11" value="pages">Pages Router</TabsTrigger></TabsList></Tabs>}
     {steps.map((step,i)=><section key={`${framework}-${nextRouter}-${i}`} className="min-w-0 space-y-3"><h3 className="text-sm font-medium">{i+1}. {step.title}</h3>{step.description&&<p className="text-xs leading-6 text-muted-foreground">{step.description}</p>}<CodeBlock code={step.code} label={step.filename||step.title}/></section>)}
-    {usesPackage&&<div className="space-y-2 border-t border-border pt-5"><h3 className="text-sm font-medium">动态路由归并</h3><p className="text-xs leading-6 text-muted-foreground">{framework==='electron'?'/projects/123 和 /projects/456 会显示为 /projects/:id':'/products/123 和 /products/456 会显示为 /products/:id'}，实际访问仍分别计数。Next.js App Router 和普通 React 需要显式模板；Next.js Pages、TanStack 和 Vue Router 可读取已匹配的模板。</p><p className="text-xs leading-6 text-muted-foreground">SDK 在浏览器或 Electron 渲染进程运行，不创建访客 Cookie。不要把 Stats / Sites API 管理密钥放进前端代码。</p></div>}
+    {usesPackage&&<div className="space-y-2 border-t border-border pt-5"><h3 className="text-sm font-medium">动态路由归并</h3><p className="text-xs leading-6 text-muted-foreground">{framework==='electron'?'/projects/123 和 /projects/456 会显示为 /projects/:id':'/products/123 和 /products/456 会显示为 /products/:id'}，实际访问仍分别计数。Next.js App Router 和普通 React 需要显式模板；Next.js Pages、TanStack 和 Vue Router 可读取已匹配的模板。</p><p className="text-xs leading-6 text-muted-foreground">SDK 默认不保存访客 ID；可在基本设置与 SDK 中同时开启第一方浏览器匿名 ID。不要把 Stats / Sites API 管理密钥放进前端代码。</p></div>}
    </div>
   </DialogContent></Dialog>
  </div>;

@@ -9,13 +9,16 @@
   "dependencies": {
     "@evumi/auth": "workspace:*",
     "@evumi/db": "workspace:*",
+    "@evumi/imports": "workspace:*",
     "@evumi/plausible-compat": "workspace:*",
     "@evumi/queue": "workspace:*",
     "@evumi/shared": "workspace:*",
     "@evumi/tracker-assets": "workspace:*",
+    "@modelcontextprotocol/sdk": "1.32.1",
     "elysia": "1.4.30",
+    "isbot": "5.2.2",
     "mmdb-lib": "3.0.3",
-    "@evumi/imports": "workspace:*"
+    "zod": "4.6.7"
   },
   "devDependencies": {}
 }

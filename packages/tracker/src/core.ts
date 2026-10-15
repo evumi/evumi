@@ -1,3 +1,4 @@
+import { browserIdentity } from "./browser-identity.js";
 import { compileRoutes, reportUrl, type CompiledRoutes } from "./routes.js";
 export type Properties = Record<string, string | number | boolean>;
 export interface TrackerOptions {
@@ -9,6 +10,8 @@ export interface TrackerOptions {
   /** Defaults to campaign attribution parameters only. Hashes are never sent. */
   includeSearchParams?: readonly string[];
   captureOnLocalhost?: boolean;
+  /** Opt-in first-party browser identity. Also enable it in site settings; default is cookieless. */
+  identity?: "cookieless" | "browser";
   outboundLinks?: boolean;
   fileDownloads?: boolean;
   formSubmissions?: boolean;
@@ -36,12 +39,13 @@ export function createTracker(options: TrackerOptions): Tracker {
   return createTrackerRuntime(options);
 }
 export function createTrackerRuntime(options: TrackerOptions, environment?: TrackerEnvironment): Tracker {
+  if (options.identity && !["cookieless", "browser"].includes(options.identity)) throw new Error("Invalid identity mode");
   if (!options.domain.trim() || /[\s/,]/.test(options.domain)) throw new Error("A single site domain is required");
   const host = new URL(options.apiHost);
   if (!/^https?:$/.test(host.protocol) || host.username || host.password || host.search || host.hash || host.pathname !== "/") throw new Error("apiHost must be an HTTP(S) origin");
   const endpoint = new URL("/api/event", host).href;
   const routes = compileRoutes(options.routePatterns);
-  const fingerprint = JSON.stringify([options.domain, endpoint, options.routePatterns || [], options.includeSearchParams || null, !!options.captureOnLocalhost, !!options.outboundLinks, !!options.fileDownloads, !!options.formSubmissions, environment?.key || "web"]);
+  const fingerprint = JSON.stringify([options.domain, endpoint, options.routePatterns || [], options.includeSearchParams || null, !!options.captureOnLocalhost, !!options.outboundLinks, !!options.fileDownloads, !!options.formSubmissions, environment?.key || "web", options.identity || "cookieless"]);
   const fail = (cause: unknown): TrackResult => {
     const error = cause instanceof Error ? cause : new Error(String(cause));
     try { options.onError?.(error); } catch { /* Analytics must not break the host app. */ }
@@ -56,7 +60,8 @@ export function createTrackerRuntime(options: TrackerOptions, environment?: Trac
     }
     if (browser.plausible?.l || document.querySelector('script[data-domain]')) throw new Error("Remove the existing Plausible script before enabling the Evumi SDK to avoid double counting");
     const state: Runtime = { fingerprint, routes, ready: undefined!, serial: Promise.resolve(), pending: 0 };
-    state.ready = import("./upstream.js").then((upstream) => {
+    state.ready = import("./upstream.js").then(async (upstream) => {
+      const anonymousId = options.identity === "browser" ? await browserIdentity(options.domain) : null;
       upstream.init({
         domain: options.domain, endpoint, autoCapturePageviews: false, bindToWindow: true,
         captureOnLocalhost: !!options.captureOnLocalhost,
@@ -64,6 +69,7 @@ export function createTrackerRuntime(options: TrackerOptions, environment?: Trac
         formSubmissions: !!options.formSubmissions, logging: false,
         transformRequest: (payload: import("./upstream.js").Payload) => ({
           ...payload,
+          ...(anonymousId ? {evumi_id: anonymousId} : {}),
           ...(environment?.omitReferrer ? { r: null } : {}),
           u: state.currentUrl || reportUrl(environment?.resolveUrl(payload.u) || payload.u, routes, undefined, options.includeSearchParams),
         }),

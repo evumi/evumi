@@ -21,6 +21,7 @@ import { canonical, sha, type CeConfig } from "@evumi/imports/ce";
 
 type PreferenceKey =
   | "blockedIPs"
+  | "blockedCountries"
   | "blockedPages"
   | "blockedHostnames"
   | "trackerFeatures";
@@ -61,6 +62,7 @@ export type CeConfigurationPreview = {
 const same = (a: unknown, b: unknown) => canonical(a) === canonical(b);
 const preferenceKeys: PreferenceKey[] = [
   "blockedIPs",
+  "blockedCountries",
   "blockedPages",
   "blockedHostnames",
   "trackerFeatures",
@@ -216,6 +218,7 @@ export function previewCeConfiguration(
     items.push(item);
   }
   const mappings = [
+    ["shield_rules_country", "country_code", "blockedCountries", "国家屏蔽"],
     ["shield_rules_ip", "inet", "blockedIPs", "IP 屏蔽"],
     ["shield_rules_page", "page_path", "blockedPages", "页面屏蔽"],
     ["shield_rules_hostname", "hostname", "blockedHostnames", "主机名屏蔽"],
@@ -293,7 +296,6 @@ export function previewCeConfiguration(
   }
   const pending = {
     segments: "保存分群",
-    shield_rules_country: "国家屏蔽",
     weekly_reports: "每周邮件报告",
     monthly_reports: "每月邮件报告",
     shared_links: "共享链接",

@@ -2,6 +2,7 @@ import { parseJsonBody } from "../middleware/json-body";
 import { Elysia } from "elysia";
 import type { ServerServices } from "../services";
 import { authPlugin } from "../plugins/auth";
+import { integrationSkill } from "../services/integration-skill";
 import {
   propertyKeys,
   sitePreferences,
@@ -42,9 +43,27 @@ export function settingsModule(services: ServerServices) {
           .get(site.id),
       };
     })
+    .get("/integration-skill", ({ user, params, set }) => {
+      set.headers["cache-control"] = "private, no-store";
+      return integrationSkill(db, user.id, params.id, services.config.appUrl);
+    })
+    .get("/integration-skill/download", ({ user, params }) => {
+      const skill = integrationSkill(db, user.id, params.id, services.config.appUrl);
+      return new Response(skill.markdown, { headers: {
+        "content-type": "text/markdown; charset=utf-8",
+        "content-disposition": 'attachment; filename="SKILL.md"',
+        "cache-control": "private, no-store",
+        "x-content-type-options": "nosniff",
+      } });
+    })
     .put("/general", async ({ user, params, body }) =>
       updateGeneral(db, user.id, params.id, body),
     )
+    .put("/details", ({ user, params, body }) => db.sqlite.transaction(() => {
+      const site = updateGeneral(db, user.id, params.id, body);
+      const preferences = savePreferences(db, user.id, params.id, body);
+      return { site, preferences };
+    })())
     .put("/preferences", async ({ user, params, body }) =>
       savePreferences(db, user.id, params.id, body),
     )

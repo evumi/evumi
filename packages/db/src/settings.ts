@@ -71,10 +71,24 @@ export function savePreferences(
 }
 export function validatePreferences(current: SitePreferences, raw: unknown): SitePreferences {
   const v = object(raw), next = { ...current };
+  if (v.visitorIdentity !== undefined) {
+    if (v.visitorIdentity !== 'cookieless' && v.visitorIdentity !== 'browser') throw new HttpError(400, 'Invalid visitor identity mode');
+    next.visitorIdentity = v.visitorIdentity;
+  }
+  if (v.allowedDomains !== undefined)
+    next.allowedDomains = [...new Set(list(v.allowedDomains, "allowed domains").map(normalizeAllowedDomain))];
+  for (const key of ["allowAllDomains", "crossDomain", "clientRevenue"] as const) {
+    if (v[key] === undefined) continue;
+    if (typeof v[key] !== "boolean") throw new HttpError(400, `Invalid ${key}`);
+    next[key] = v[key];
+  }
+  if (!next.allowAllDomains && !next.allowedDomains.length)
+    throw new HttpError(400, "请至少添加一个允许采集的域名");
   for (const key of [
     "trackerFeatures",
     "hiddenProperties",
     "blockedIPs",
+    "blockedCountries",
     "blockedPages",
     "blockedHostnames",
   ] as const)
@@ -84,6 +98,9 @@ export function validatePreferences(current: SitePreferences, raw: unknown): Sit
   )
     throw new HttpError(400, "Invalid tracker feature");
   next.blockedIPs.forEach(ipBlock);
+  next.blockedCountries = next.blockedCountries.map(code => code.toUpperCase());
+  if (next.blockedCountries.some(code => !/^[A-Z]{2}$/.test(code) || ['ZZ', 'XX'].includes(code)))
+    throw new HttpError(400, '请输入两位国家代码，例如 CN、US、DE');
   if (next.blockedPages.some((v) => !v.startsWith("/") || v.length > 500))
     throw new HttpError(400, "页面路径必须以 / 开头，支持 * 通配符");
   if (
@@ -97,6 +114,38 @@ export function validatePreferences(current: SitePreferences, raw: unknown): Sit
   }
   return next;
 }
+
+/** Hosts only: paths, credentials, ports and arbitrary wildcard patterns are not policies. */
+export function normalizeAllowedDomain(value: string) {
+  let host = value.trim().toLowerCase();
+  if (/^https?:\/\//.test(host)) {
+    let url: URL;
+    try { url = new URL(host); } catch { throw new HttpError(400, "请输入有效域名"); }
+    if (url.username || url.password || url.port || url.search || url.hash || url.pathname !== "/")
+      throw new HttpError(400, "请输入域名，不含路径、端口或登录信息");
+    host = url.hostname;
+  }
+  const wildcard = host.startsWith("*.");
+  host = wildcard ? host.slice(2) : host;
+  if (host.length > 253 || !/^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(host))
+    throw new HttpError(400, "请输入有效域名，例如 example.com 或 *.example.com");
+  return (wildcard ? "*." : "") + normalizeDomain(host);
+}
+export function allowsHostname(prefs: SitePreferences, hostname: string) {
+  const host = normalizeDomain(hostname);
+  return prefs.allowAllDomains || prefs.allowedDomains.some((domain) =>
+    domain.startsWith("*.") ? host.endsWith(domain.slice(1)) : host === domain,
+  );
+}
+export function allowsCollection(prefs: SitePreferences, hostname: string, origin: string | null) {
+  if (!allowsHostname(prefs, hostname)) return false;
+  // Native/Electron clients have an opaque Origin; their configured tracking host still applies.
+  if (!origin || origin === "null") return true;
+  try {
+    const url = new URL(origin);
+    return ["http:", "https:"].includes(url.protocol) && url.origin === origin && allowsHostname(prefs, url.hostname);
+  } catch { return false; }
+}
 const glob = (pattern: string, value: string) =>
   new RegExp(
     "^" +
@@ -108,11 +157,12 @@ const glob = (pattern: string, value: string) =>
   ).test(value);
 export function excludes(
   prefs: SitePreferences,
-  input: { pathname: string; hostname: string },
+  input: { pathname: string; hostname: string; country?: string },
   ip: string,
 ) {
   if (
     !prefs.collectionEnabled ||
+    (!!input.country && prefs.blockedCountries.includes(input.country)) ||
     prefs.blockedPages.some((p) => glob(p, input.pathname)) ||
     prefs.blockedHostnames.some((p) =>
       glob(p.toLowerCase(), input.hostname.toLowerCase()),
@@ -137,6 +187,7 @@ export function updateGeneral(
   const site = db.site(userId, siteId);
   db.requireTeamAdmin(userId, site.teamId);
   const input = object(raw);
+  const name = input.name === undefined ? (site.name ?? "") : string(input.name, "name", 100).trim();
   const domain =
       input.domain === undefined
         ? site.domain
@@ -159,9 +210,9 @@ export function updateGeneral(
       .query("INSERT OR IGNORE INTO site_domains VALUES (?,?)")
       .run(domain, siteId);
     db.sqlite
-      .query("UPDATE sites SET domain=?,timezone=? WHERE id=?")
-      .run(domain, timezone, siteId);
-    return { ...site, domain, timezone };
+      .query("UPDATE sites SET domain=?,timezone=?,name=? WHERE id=?")
+      .run(domain, timezone, name, siteId);
+    return { ...site, domain, timezone, name };
   })();
 }
 export function saveGoal(

@@ -53,9 +53,17 @@ await analytics.track('Purchase', { revenue: { amount: 29, currency: 'USD' } })
 
 Supported templates include `:id`, Next `[id]` / `[...slug]` / `[[...slug]]`, TanStack `$id` / `$` / `{-$id}`, and Vue `:pathMatch(.*)*`. Reports normalize parameter names to `:name`. Unsupported complex route regexes throw a configuration error.
 
-Only UTM, `ref`, and `source` query parameters are retained by default. Add explicit query names with `includeSearchParams: ['sort']`. Hashes are excluded. Localhost tracking requires `captureOnLocalhost: true`; Plausible's `localStorage.plausible_ignore` opt-out remains supported. No user ID or tracking cookie is created.
+Only UTM, `ref`, and `source` query parameters are retained by default. Add explicit query names with `includeSearchParams: ['sort']`. Hashes are excluded. Localhost tracking requires `captureOnLocalhost: true`; Plausible's `localStorage.plausible_ignore` opt-out remains supported. By default no persistent visitor ID or tracking cookie is created.
 
 `pageview` and `track` return `{ status: 'sent' | 'skipped' | 'error' }`. `sent` means the receiver accepted the HTTP request, not that analytics storage has committed it. `onError` receives failures; framework adapters do not throw network errors into the page. SSR calls return `skipped` without accessing browser globals.
+
+## Optional browser identity
+
+The default is Plausible-compatible cookieless identification. To keep one anonymous visitor across reloads, tabs and days, enable **Browser anonymous ID** in site settings and set `identity: 'browser'` in the shared tracker options. React, Next, TanStack, Vue and Electron use the same implementation.
+
+The SDK stores one first-party random UUID in IndexedDB per origin and tracked site, with transactional creation across concurrent tabs. The server hashes it per site and removes the raw ID before queueing. Unavailable storage falls back to cookieless mode. Clearing site data or using another browser profile/device creates a different ID. Shared browser profiles cannot distinguish different people; there is no cross-origin linker or logged-in-account identification. Original Plausible scripts retain their default behavior.
+
+Browser-side revenue is accepted only when enabled in site settings. Public collector requests and anonymous IDs are not authentication.
 
 ## React
 

@@ -9,6 +9,7 @@ import { validGoal } from "./goals";
 export type TeamRole = "owner" | "admin" | "editor" | "viewer" | "guest";
 export type Site = {
 	id: string;
+	name?: string;
 	teamId: string;
 	domain: string;
 	timezone: string;
@@ -18,6 +19,8 @@ export type Site = {
 };
 export type Properties = Record<string, string>;
 export type EventInput = {
+  browserId?: string;
+  referralSource?: string;
 	name: string;
 	domains: string[];
 	hostname: string;
@@ -36,7 +39,7 @@ export type EventInput = {
 	revenue: { amount: string; currency: string } | null;
 };
 /** Transport contains normalized dimensions and anonymous IDs, never raw IP/UA. */
-export type Receipt = Omit<EventInput, "domains"> & {
+export type Receipt = Omit<EventInput, "domains" | "browserId" | "referralSource"> & {
 	id: string;
 	sequence: string;
 	receivedAt: number;

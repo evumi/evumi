@@ -59,7 +59,7 @@ function Sites({ me }: { me: Me }) {
 	const sites = me.sites.filter(
 		(s) =>
 			s.teamId === teamId &&
-			s.domain.toLowerCase().includes(search.toLowerCase()),
+			`${s.name || ""} ${s.domain}`.toLowerCase().includes(search.toLowerCase()),
 	);
 	return (
 		<AppFrame
@@ -185,8 +185,9 @@ function SiteCard({ site }: { site: Site }) {
 				<CardContent className="px-6 py-6">
 					<div className="flex items-center gap-2.5 pr-7">
 						<Globe className="size-5 shrink-0 text-muted-foreground" />
-						<h2 className="truncate text-base font-medium group-hover:text-primary">{site.domain}</h2>
+						<h2 className="truncate text-base font-medium group-hover:text-primary">{site.name || site.domain}</h2>
 					</div>
+					{site.name && site.name !== site.domain && <p className="mt-1 truncate text-xs text-muted-foreground">{site.domain}</p>}
 					{query.isPending ? (
 						<div className="mt-6 grid gap-4">
 							<Skeleton className="h-16 w-full" />

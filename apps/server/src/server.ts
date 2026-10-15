@@ -6,6 +6,7 @@ import { assetsModule } from "./module/assets";
 import { healthModule } from "./module/health";
 import { createServices } from "./services";
 import type { ServerOptions } from "./types";
+import { mcpModule } from './module/mcp';
 export function createApp(options: ServerOptions) {
   const services = createServices(options);
   return new Elysia({ name: "evumi", aot: false })
@@ -13,5 +14,6 @@ export function createApp(options: ServerOptions) {
     .use(errorHandler())
     .use(healthModule(services))
     .use(assetsModule())
+    .use(mcpModule(services))
     .use(apiModule(services));
 }

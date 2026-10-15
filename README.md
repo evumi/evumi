@@ -14,6 +14,9 @@ Built with Bun workspaces, Elysia, TanStack Start, SQLite, BullMQ, and DuckDB. T
 
 - Plausible-compatible `/api/event` ingestion and original tracker script variants.
 - Team and site access, scoped API keys, goals, custom properties, and site settings.
+- Cookieless collection by default, optional browser identity, known-bot/spam shields, and transactional receipt deduplication.
+- Read-only MCP tools with Better Auth browser OAuth and explicit site grants.
+- A downloadable, site-specific AI skill for SDK integration and querying analytics through MCP.
 - Traffic, pages, locations, devices, comparisons, filters, funnels, and journey exploration.
 - Detailed page, event, session, and realtime views; Google Search Console integration for SEO reports.
 - Plausible CSV/ZIP history imports, GA4 OAuth import workflows, and CE snapshot migration tooling.
@@ -21,6 +24,10 @@ Built with Bun workspaces, Elysia, TanStack Start, SQLite, BullMQ, and DuckDB. T
 - Docker deployment with an existing Redis instance or an optional Compose-managed Redis. SQLite can use an existing local file or mounted directory.
 
 The repository is private at [evumi/evumi](https://github.com/evumi/evumi). The SDK is `@evumi/tracker`; [publishing and authenticated installation](docs/publishing.md) use GitHub Packages, not npmjs.org.
+
+## Releases
+
+Ordinary branch and PR commits run unit tests only. A `v*` tag publishes the versioned Docker image (Linux amd64/arm64), tracker package, checksums, a digest-pinned Compose override and GitHub Release notes from [CHANGELOG.md](CHANGELOG.md). The application footer shows its version and links to that release. See [publishing](docs/publishing.md) for the version/tag procedure and private registry access.
 
 ## Architecture
 
@@ -51,7 +58,7 @@ apps/server/src/
   middleware/   # Origin checks and safe error responses
 ```
 
-See [server architecture](docs/server-architecture.md) for module boundaries, authentication, and testing.
+See [collection and identity](docs/collection-and-identity.md), [MCP OAuth](docs/mcp.md), and [server architecture](docs/server-architecture.md) for module boundaries, authentication, and testing.
 
 ## Local development
 
@@ -95,6 +102,8 @@ Set `SQLITE_DATA_DIR` to an existing host directory containing `control.sqlite`,
 Run **one analytics replica** for each storage directory. Backups must consistently capture SQLite, the team DuckDB files, and Redis; copying live database files is not a consistent backup. Automated backup/restore acceptance is still pending.
 
 ## Tracking
+
+For an AI coding assistant, open **Site settings → AI integration**, download `SKILL.md`, and save it as `.agents/skills/evumi-integration/SKILL.md` in your project (or `.claude/skills/evumi-integration/SKILL.md` for Claude Code). The file includes current site settings, framework examples, verification steps, and MCP OAuth/query guidance without credentials. The [reusable source skill](skills/evumi-integration/SKILL.md) is also in this repository. Downloading the skill does not authorize an MCP client; complete browser OAuth separately.
 
 ```html
 <script defer data-domain="example.com" src="https://analytics.example.com/js/script.js"></script>

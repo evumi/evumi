@@ -22,6 +22,8 @@ function properties(value: unknown): Properties {
 /** Public protocol adapter; deliberately independent of Plausible's backend implementation. */
 export function parseEvent(payload: unknown): EventInput {
   const v = object(payload);
+  const browserId = v.evumi_id;
+  if (browserId !== undefined && (typeof browserId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(browserId))) fail('Invalid browser identifier');
   const rawName = v.n ?? v.name;
   const name = typeof rawName === 'string' || (typeof rawName === 'number' && Number.isInteger(rawName)) ? String(rawName) : '';
   if (!name.trim() || [...name].length > 120) fail('Event name is required and must be at most 120 characters');
@@ -50,6 +52,8 @@ export function parseEvent(payload: unknown): EventInput {
   }
   const ref = v.r ?? v.referrer;
   return {
+    ...(browserId ? {browserId: String(browserId).toLowerCase()} : {}),
+    referralSource: url.searchParams.get('source') || url.searchParams.get('ref') || '',
     name, domains, hostname, pathname: decode(url.pathname || '/').trimEnd() + hash,
     referrer: typeof ref === 'string' ? ref.slice(0, 2000) : '',
     props: properties(v.m ?? v.meta ?? v.p ?? v.props),

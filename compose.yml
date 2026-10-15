@@ -25,13 +25,15 @@ x-app: &app
     GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
     IP_GEOLOCATION_DB: ${IP_GEOLOCATION_DB:-}
     TOKEN_ENCRYPTION_KEY: ${TOKEN_ENCRYPTION_KEY:-}
+    MCP_ALLOWED_ORIGINS: ${MCP_ALLOWED_ORIGINS:-}
+    BOT_IP_BLOCKLIST_PATH: ${BOT_IP_BLOCKLIST_PATH:-}
     TRUST_PROXY: ${TRUST_PROXY:-false}
     ALLOW_SIGNUP: ${ALLOW_SIGNUP:-false}
 services:
   app:
     <<: *app
     ports: ["127.0.0.1:${PORT:-8787}:8787"]
-    volumes: ["${SQLITE_DATA_DIR:-evumi-control}:/data/control", "${GEOIP_DATA_DIR:-evumi-geoip}:/data/geoip:ro", "${IMPORTS_DATA_DIR:-evumi-imports}:/data/imports"]
+    volumes: ["${SQLITE_DATA_DIR:-evumi-control}:/data/control", "${GEOIP_DATA_DIR:-evumi-geoip}:/data/geoip:ro", "${TRAFFIC_FILTER_DATA_DIR:-evumi-traffic-filter}:/data/traffic-filter:ro", "${IMPORTS_DATA_DIR:-evumi-imports}:/data/imports"]
     mem_limit: 256m
     depends_on:
       analytics:
@@ -55,7 +57,7 @@ services:
     image: redis:7.4.6-alpine
     profiles: [local-redis]
     restart: unless-stopped
-    command: [redis-server, --appendonly, "yes", --appendfsync, everysec, --maxmemory, 128mb, --maxmemory-policy, noeviction]
+    command: [redis-server, --appendonly, "yes", --appendfsync, always, --maxmemory, 128mb, --maxmemory-policy, noeviction]
     volumes: ["evumi-redis:/data"]
     mem_limit: 192m
     healthcheck:
@@ -64,6 +66,7 @@ services:
       timeout: 3s
       retries: 5
 volumes:
+  evumi-traffic-filter:
   evumi-geoip:
   evumi-control:
   evumi-analytics:

@@ -33,6 +33,11 @@ const quote = (value: string) => `'${value.replaceAll("'", "''")}'`;
 const teamAlias = (id: string) =>
 	`t_${createHash("sha256").update(id).digest("hex")}`;
 type Row = Record<string, any>;
+const attributionKeys = ['referrer','utmSource','utmMedium','utmCampaign','utmContent','utmTerm','browser','browserVersion','os','osVersion','device','country','region','regionCode','city','cityGeonameId','latitude','longitude'] as const;
+const attributionColumns = ['referrer','utm_source','utm_medium','utm_campaign','utm_content','utm_term','browser','browser_version','os','os_version','device','country','region','region_code','city','city_geoname_id','latitude','longitude'];
+function eventAttribution(event: Receipt) {
+  return Object.fromEntries(attributionKeys.map(key => [key, event[key] ?? null]));
+}
 
 /** One instance, one connection, bounded attached catalogs. All access passes the serial gate. */
 export class AnalyticsStore {
@@ -139,6 +144,8 @@ export class AnalyticsStore {
       `);
 			await createImportTables(this.connection, alias);
 			await createCeTables(this.connection, alias);
+      await this.connection.run(`ALTER TABLE ${alias}.sessions ADD COLUMN IF NOT EXISTS attribution JSON;
+        INSERT INTO ${alias}.schema_migrations VALUES (6) ON CONFLICT DO NOTHING;`);
 			this.attached.set(alias, teamId);
 			return alias;
 		} catch (error) {
@@ -292,7 +299,18 @@ export class AnalyticsStore {
 		const session = sessions[0];
 		// Engagement alone never creates a visitor/session and never changes bounce or visit duration.
 		if (e.name === "engagement" && !session) return 0;
-		const id = session?.id || crypto.randomUUID();
+		let attribution = eventAttribution(e);
+    if (session) {
+      if (session.attribution) attribution = typeof session.attribution === 'string' ? JSON.parse(session.attribution) : session.attribution;
+      else {
+        // Existing native/CE sessions are upgraded lazily from their first stored event.
+        const [first] = await this.rows(`SELECT ${attributionColumns.join(',')} FROM ${db}.events WHERE site_id=? AND session_id=? ORDER BY received_at,sequence,id LIMIT 1`, [e.siteId,session.id]);
+        if (first) attribution = Object.fromEntries(attributionKeys.map((key,i)=>[key,first[attributionColumns[i]!] ?? null]));
+        await this.connection.run(`UPDATE ${db}.sessions SET attribution=? WHERE id=?`, [JSON.stringify(attribution),session.id]);
+      }
+    }
+    const attributed = {...e, ...attribution} as Receipt;
+    const id = session?.id || crypto.randomUUID();
 		const pageview = e.name === "pageview";
 		if (session) {
 			if (e.name === "engagement") {
@@ -320,7 +338,7 @@ export class AnalyticsStore {
 			}
 		} else {
 			await this.connection.run(
-				`INSERT INTO ${db}.sessions(id,site_id,visitor_id,latest_visitor_id,started_at,last_at,last_behavior_at,pageviews,events,is_bounce,entry_page,exit_page,source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				`INSERT INTO ${db}.sessions(id,site_id,visitor_id,latest_visitor_id,started_at,last_at,last_behavior_at,pageviews,events,is_bounce,entry_page,exit_page,source,attribution) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 				[
 					id,
 					e.siteId,
@@ -335,6 +353,7 @@ export class AnalyticsStore {
 					pageview ? e.pathname : "",
 					pageview ? e.pathname : "",
 					e.source,
+          JSON.stringify(attribution),
 				],
 			);
 		}
@@ -350,29 +369,29 @@ export class AnalyticsStore {
 			e.pathname,
 			JSON.stringify(e.props),
 			e.interactive,
-			e.referrer,
-			session?.source || e.source,
-			e.utmSource,
-			e.utmMedium,
-			e.utmCampaign,
-			e.utmContent,
-			e.utmTerm,
-			e.browser,
-			e.os,
-			e.device,
-			e.country,
+			attributed.referrer,
+			session?.source ?? e.source,
+			attributed.utmSource,
+			attributed.utmMedium,
+			attributed.utmCampaign,
+			attributed.utmContent,
+			attributed.utmTerm,
+			attributed.browser,
+			attributed.os,
+			attributed.device,
+			attributed.country,
 			e.scrollDepth,
 			BigInt(e.engagementTime),
 			e.revenue?.amount ?? null,
 			e.revenue?.currency ?? null,
-			e.region || "",
-			e.city || "",
-      e.latitude ?? null,
-      e.longitude ?? null,
-      e.regionCode || '',
-      e.cityGeonameId ?? null,
-      e.browserVersion || '',
-      e.osVersion || '',
+			attributed.region || "",
+			attributed.city || "",
+      attributed.latitude ?? null,
+      attributed.longitude ?? null,
+      attributed.regionCode || '',
+      attributed.cityGeonameId ?? null,
+      attributed.browserVersion || '',
+      attributed.osVersion || '',
 		];
 		await this.connection.run(
 			`INSERT INTO ${db}.events (id,site_id,received_at,sequence,visitor_id,session_id,name,hostname,pathname,props,interactive,referrer,source,utm_source,utm_medium,utm_campaign,utm_content,utm_term,browser,os,device,country,scroll_depth,engagement_time,revenue_amount,revenue_currency,region,city,latitude,longitude,region_code,city_geoname_id,browser_version,os_version) VALUES (${values.map(() => "?").join(",")})`,

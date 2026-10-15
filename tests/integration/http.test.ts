@@ -38,6 +38,22 @@ integration('Docker serves SSR, original tracker, CORS and protected APIs', asyn
   const crossOrigin = await call('/api/sites', { method: 'POST', headers: { origin: 'https://attacker.test', 'content-type': 'application/json' }, body: '{}' });
   expect(crossOrigin.status).toBe(403);
 });
+integration('deployed AI skill download matches preview and the footer points to the package version', async () => {
+  const path=`/api/sites/${siteId}/settings/integration-skill`;
+  expect((await fetch(`${base}${path}/download`)).status).toBe(401);
+  const preview=await call(path);expect(preview.status).toBe(200);
+  const data=await preview.json();
+  const context=JSON.parse(data.markdown.match(/```json\n([\s\S]+?)\n```/)[1]);
+  expect(context).toMatchObject({siteId,domain,mcpEndpoint:base+'/api/mcp'});
+  expect((await fetch(context.sdkInstallUrl)).status).toBe(200);
+  const download=await call(path+'/download');expect(download.status).toBe(200);
+  expect(download.headers.get('content-disposition')).toContain('SKILL.md');
+  expect(await download.text()).toBe(data.markdown);
+  const html=await(await call('/login')).text();
+  const metadata=await import('../../package.json');
+  expect(html).toContain(`https://github.com/evumi/evumi/releases/tag/v${metadata.default.version}`);
+});
+
 integration('event -> BullMQ -> DuckDB -> authenticated reports retains identical real clicks', async () => {
   const start = Date.now() - 60000, end = Date.now() + 60000;
   const report = async () => (await call(`/api/sites/${siteId}/overview?start=${start}&end=${end}`)).json();
@@ -243,3 +259,28 @@ integration('deployed Sites API uses scoped management keys and the same goals/p
  }
  expect((await request('')).status).toBe(401);
 });
+
+integration('visitor modes, multi-tab pageviews and bot drops reach the real DuckDB correctly', async () => {
+ const path=`/api/sites/${siteId}/settings/preferences`;
+ const original=(await (await call(`/api/sites/${siteId}/settings`)).json()).preferences;
+ const configure=(visitorIdentity:string)=>call(path,{method:'PUT',headers:{origin:base!,'content-type':'application/json'},body:JSON.stringify({visitorIdentity})});
+ const qa=`identity-${crypto.randomUUID()}`,ids=[crypto.randomUUID(),crypto.randomUUID()];
+ const ua='Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36';
+ const send=(group:string,id:string,agent=ua,referrer='')=>fetch(`${base}/api/event`,{method:'POST',headers:{'content-type':'application/json','user-agent':agent},body:JSON.stringify({n:'pageview',u:`https://${domain}/identity-qa`,d:domain,evumi_id:id,r:referrer,p:{qa,group}})});
+ const report=async(group:string)=>(await(await call(`/api/sites/${siteId}/report`,{method:'POST',headers:{origin:base!,'content-type':'application/json'},body:JSON.stringify({report:'overview',start:Date.now()-60000,end:Date.now()+1000,filters:[{dimension:'prop:qa',operator:'is',values:[qa]},{dimension:'prop:group',operator:'is',values:[group]}]})})).json());
+ try {
+  expect((await configure('cookieless')).status).toBe(200);
+  for(const id of ids)expect((await send('default',id!)).status).toBe(202);
+  expect((await configure('browser')).status).toBe(200);
+  for(const id of [ids[0],ids[0],ids[1]])expect((await send('browser',id!)).status).toBe(202);
+  expect((await send('browser',ids[0]!,ua.replace('143.0.0.0','144.0.0.0'))).status).toBe(202);
+  for(const agent of ['Googlebot/2.1 (+http://www.google.com/bot.html)','curl/8.0','Slackbot-LinkExpanding 1.0']){
+   const dropped=await send('bots',ids[0]!,agent);expect(dropped.status).toBe(202);expect(dropped.headers.get('x-plausible-dropped')).toBe('1');
+  }
+  let actual:any;
+  for(let i=0;i<50;i++){actual=await report('browser');if(actual.pageviews===4)break;await Bun.sleep(100);}
+  expect(actual).toMatchObject({visitors:2,visits:2,pageviews:4});
+  expect(await report('default')).toMatchObject({visitors:1,visits:1,pageviews:2});
+  expect(await report('bots')).toMatchObject({visitors:0,visits:0,pageviews:0});
+ }finally{expect((await configure(original.visitorIdentity)).status).toBe(200);}
+},15000);

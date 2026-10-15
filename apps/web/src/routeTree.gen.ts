@@ -14,6 +14,7 @@ import { Route as DomainRouteImport } from './routes/$domain'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as RegisterRouteImport } from './routes/register'
 import { Route as SitesRouteImport } from './routes/sites'
+import { Route as OauthConsentRouteImport } from './routes/oauth.consent'
 import { Route as SettingsApiKeysRouteImport } from './routes/settings.api-keys'
 import { Route as SitesNewRouteImport } from './routes/sites.new'
 
@@ -42,6 +43,11 @@ const SitesRoute = SitesRouteImport.update({
   path: '/sites',
   getParentRoute: () => rootRouteImport,
 } as any)
+const OauthConsentRoute = OauthConsentRouteImport.update({
+  id: '/oauth/consent',
+  path: '/oauth/consent',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const SettingsApiKeysRoute = SettingsApiKeysRouteImport.update({
   id: '/settings/api-keys',
   path: '/settings/api-keys',
@@ -59,6 +65,7 @@ export interface FileRoutesByFullPath {
   '/login': typeof LoginRoute
   '/register': typeof RegisterRoute
   '/sites': typeof SitesRouteWithChildren
+  '/oauth/consent': typeof OauthConsentRoute
   '/settings/api-keys': typeof SettingsApiKeysRoute
   '/sites/new': typeof SitesNewRoute
 }
@@ -68,6 +75,7 @@ export interface FileRoutesByTo {
   '/login': typeof LoginRoute
   '/register': typeof RegisterRoute
   '/sites': typeof SitesRouteWithChildren
+  '/oauth/consent': typeof OauthConsentRoute
   '/settings/api-keys': typeof SettingsApiKeysRoute
   '/sites/new': typeof SitesNewRoute
 }
@@ -78,6 +86,7 @@ export interface FileRoutesById {
   '/login': typeof LoginRoute
   '/register': typeof RegisterRoute
   '/sites': typeof SitesRouteWithChildren
+  '/oauth/consent': typeof OauthConsentRoute
   '/settings/api-keys': typeof SettingsApiKeysRoute
   '/sites/new': typeof SitesNewRoute
 }
@@ -89,6 +98,7 @@ export interface FileRouteTypes {
     | '/login'
     | '/register'
     | '/sites'
+    | '/oauth/consent'
     | '/settings/api-keys'
     | '/sites/new'
   fileRoutesByTo: FileRoutesByTo
@@ -98,6 +108,7 @@ export interface FileRouteTypes {
     | '/login'
     | '/register'
     | '/sites'
+    | '/oauth/consent'
     | '/settings/api-keys'
     | '/sites/new'
   id:
@@ -107,6 +118,7 @@ export interface FileRouteTypes {
     | '/login'
     | '/register'
     | '/sites'
+    | '/oauth/consent'
     | '/settings/api-keys'
     | '/sites/new'
   fileRoutesById: FileRoutesById
@@ -117,6 +129,7 @@ export interface RootRouteChildren {
   LoginRoute: typeof LoginRoute
   RegisterRoute: typeof RegisterRoute
   SitesRoute: typeof SitesRouteWithChildren
+  OauthConsentRoute: typeof OauthConsentRoute
   SettingsApiKeysRoute: typeof SettingsApiKeysRoute
 }
 
@@ -157,6 +170,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SitesRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/oauth/consent': {
+      id: '/oauth/consent'
+      path: '/oauth/consent'
+      fullPath: '/oauth/consent'
+      preLoaderRoute: typeof OauthConsentRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/settings/api-keys': {
       id: '/settings/api-keys'
       path: '/settings/api-keys'
@@ -190,6 +210,7 @@ const rootRouteChildren: RootRouteChildren = {
   LoginRoute: LoginRoute,
   RegisterRoute: RegisterRoute,
   SitesRoute: SitesRouteWithChildren,
+  OauthConsentRoute: OauthConsentRoute,
   SettingsApiKeysRoute: SettingsApiKeysRoute,
 }
 export const routeTree = rootRouteImport

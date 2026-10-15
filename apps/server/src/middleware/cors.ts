@@ -23,9 +23,28 @@ function validPreflight(
 /** Event collection is public and credential-free. All other API origins are exact matches. */
 export function corsPolicy(appUrl: string) {
   const allowedOrigin = new URL(appUrl).origin;
+  const mcpOrigins = [allowedOrigin, ...(process.env.MCP_ALLOWED_ORIGINS || '').split(',').filter(Boolean).map(raw => {
+    const value = raw.trim(), url = new URL(value);
+    if (url.origin !== value || !['https:', 'http:'].includes(url.protocol) || url.protocol === 'http:' && !['localhost','127.0.0.1','[::1]'].includes(url.hostname)) throw new Error('MCP_ALLOWED_ORIGINS must contain exact HTTPS origins (loopback HTTP allowed)');
+    return value;
+  })];
   return new Elysia({ name: "evumi-cors", aot: false })
     .onRequest(({ request, set }) => {
       const path = new URL(request.url).pathname;
+      const mcp = path === '/api/mcp' || path === '/api/mcp/';
+      const discovery = path.startsWith('/.well-known/oauth-') || path.startsWith('/api/auth/.well-known/');
+      const tokenEndpoint = ['/api/auth/oauth2/token','/api/auth/oauth2/register','/api/auth/oauth2/revoke'].includes(path);
+      if (mcp || discovery || tokenEndpoint) {
+        const origin = request.headers.get('origin');
+        if (mcp && origin && !mcpOrigins.includes(origin)) return new Response('Forbidden MCP origin',{status:403});
+        if (tokenEndpoint && origin && origin !== allowedOrigin && request.headers.has('cookie')) return new Response('Cross-origin cookies are not accepted',{status:403});
+        const methods = discovery ? ['GET','OPTIONS'] : mcp ? ['GET','POST','DELETE','OPTIONS'] : ['POST','OPTIONS'];
+        const headers = ['content-type','authorization','accept','mcp-protocol-version','mcp-session-id'];
+        if(request.method==='OPTIONS' && !validPreflight(request,methods,headers)) return new Response('Unsupported preflight',{status:403});
+        Object.assign(set.headers,{'access-control-allow-origin':mcp ? (origin || allowedOrigin) : '*','access-control-allow-methods':methods.join(', '),'access-control-allow-headers':headers.join(', '),'access-control-expose-headers':'WWW-Authenticate, MCP-Session-Id, Retry-After','cache-control':'no-store',vary:'Origin'});
+        if(request.method==='OPTIONS') return new Response(null,{status:204});
+        return;
+      }
       if (isEventPath(path)) {
         if (
           request.method === "OPTIONS" &&

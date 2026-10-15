@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { authClient } from "@evumi/auth/client";
@@ -22,6 +22,8 @@ export function AuthPage({
     [visible, setVisible] = useState(false),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false);
+  const [oauthSearch,setOauthSearch] = useState("");
+  useEffect(()=>{if(window.location.search.includes("client_id="))setOauthSearch(window.location.search);},[]);
   const navigate = useNavigate(),
     client = useQueryClient(),
     register = mode === "register";
@@ -46,6 +48,10 @@ export function AuthPage({
               : result.error.message || "操作失败，请重试。",
         );
       } else {
+        if (result.data && 'redirect' in result.data && result.data.redirect && 'url' in result.data && typeof result.data.url === 'string') {
+          window.location.assign(result.data.url);
+          return;
+        }
         await client.invalidateQueries({ queryKey: ["me"] });
         if (onSuccess) onSuccess();
         else await navigate({ to: "/sites" });
@@ -57,7 +63,7 @@ export function AuthPage({
     }
   }
   return (
-    <div className="auth-surface min-h-dvh px-5 pb-12 pt-14 sm:pt-[12vh]">
+    <div className="auth-surface px-5 pb-12 pt-14 sm:pt-[12vh]">
       <main className="mx-auto w-full max-w-[360px]">
         <Link
           to="/sites"
@@ -175,14 +181,14 @@ export function AuthPage({
           {register ? (
             <>
               已有账户？{" "}
-              <Link to="/login" className="text-primary hover:underline">
+              <Link to={"/login" + oauthSearch} className="text-primary hover:underline">
                 登录
               </Link>
             </>
           ) : config.data?.allowSignup ? (
             <>
               初次使用？{" "}
-              <Link to="/register" className="text-primary hover:underline">
+              <Link to={"/register" + oauthSearch} className="text-primary hover:underline">
                 创建账户
               </Link>
             </>

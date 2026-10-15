@@ -2,6 +2,9 @@ import { GoogleConnection } from '../details/seo-page';
 import { Ga4Import } from './ga4-import';
 import { ImportSettings } from './import-settings';
 import { TrackingInstallation } from './tracking-installation';
+import { SiteDetails } from './site-details';
+import { McpSettings } from './mcp-settings';
+import { AiIntegration } from './ai-integration';
 import { useEffect, useState, useRef, type ReactNode } from "react";
 import { Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -44,6 +47,7 @@ import {
   ChevronDown,
   ExternalLink,
   Download,
+  BookOpen,
 } from "lucide-react";
 import {
   trackerFeatures,
@@ -69,6 +73,9 @@ const sections = [
   { id: "integrations", label: "集成", icon: Plug },
   { id: "imports", label: "历史导入", icon: Download },
   { id: "installation", label: "安装脚本", icon: Code2 },
+  { id: "ai", label: "AI 接入", icon: BookOpen },
+  { id: "mcp", label: "MCP", icon: Plug },
+  { id: "countries", label: "国家", icon: Shield, child: true },
   { id: "ip", label: "IP 地址", icon: Shield, child: true },
   { id: "pages", label: "页面", icon: Shield, child: true },
   { id: "hostnames", label: "主机名", icon: Shield, child: true },
@@ -201,7 +208,7 @@ export function SiteSettings({
         >
           {sections.map((s) => (
             <div key={s.id}>
-              {s.id === "ip" && (
+              {s.id === "countries" && (
                 <div className="mt-2 flex h-10 items-center gap-3 px-3 text-sm text-muted-foreground">
                   <Shield className="size-4" />
                   流量屏蔽
@@ -227,12 +234,7 @@ export function SiteSettings({
             <Skeleton className="h-96" />
           ) : (
             <SettingsContent
-              key={
-                current +
-                JSON.stringify(query.data.preferences) +
-                query.data.site.domain +
-                query.data.site.timezone
-              }
+              key={site.id + current}
               site={site}
               settings={query.data}
               section={current}
@@ -265,6 +267,8 @@ function SettingsContent({
   onSiteChanged: (s: Site) => void;
 }) {
   if (section === "imports") return <ImportSettings site={site} canManage={settings.canManage} source={importSource} onSource={onImport}/>;
+  if (section === "mcp") return <McpSettings siteId={site.id}/>;
+  if (section === "ai") return <AiIntegration siteId={site.id} onSection={onSection}/>;
   if (section === "integrations") return <div className="space-y-6">
     <Section title="Google Analytics 4" description="通过 Google 授权迁移历史访问数据，选择资源与日期后在后台导入。">
       <Ga4Import site={site} canManage={settings.canManage} onStarted={()=>onImport('ga4')}/>
@@ -283,12 +287,7 @@ function SettingsContent({
   if (section === "general")
     return (
       <div className="space-y-6">
-        <GeneralForm
-          site={site}
-          settings={settings}
-          field="domain"
-          onSiteChanged={onSiteChanged}
-        />
+        <SiteDetails site={settings.site} preferences={settings.preferences} canManage={settings.canManage} aliases={settings.aliases} onSiteChanged={onSiteChanged}/>
         <GeneralForm
           site={site}
           settings={settings}
@@ -481,7 +480,7 @@ function InstallationSettings({
         title="安装统计脚本"
         description="复制脚本，或选择你的框架查看接入步骤。"
       >
-        <TrackingInstallation site={site} features={features} origin={origin}/>
+        <TrackingInstallation visitorIdentity={settings.preferences.visitorIdentity} site={site} features={features} origin={origin}/>
       </Section>
       <Section
         title="跟踪选项"
@@ -506,7 +505,7 @@ function InstallationSettings({
               <div>
                 <Label htmlFor={feature.id}>{feature.label}</Label>
                 <p className="mt-1 text-xs leading-5 text-muted-foreground">
-                  {feature.description}
+                  {feature.description}{feature.id === "revenue" && !settings.preferences.clientRevenue && " 当前站点未开启客户端收入，请先在基本设置中开启。"}
                 </p>
               </div>
             </div>
@@ -948,13 +947,17 @@ function ShieldSettings({
   section: string;
 }) {
   const key =
-      section === "ip"
+      section === "countries"
+        ? "blockedCountries"
+        : section === "ip"
         ? "blockedIPs"
         : section === "pages"
           ? "blockedPages"
           : "blockedHostnames",
     title =
-      section === "ip"
+      section === "countries"
+        ? "屏蔽国家"
+        : section === "ip"
         ? "屏蔽 IP 地址"
         : section === "pages"
           ? "屏蔽页面"
@@ -964,7 +967,7 @@ function ShieldSettings({
   return (
     <Section
       title={title}
-      description="匹配规则的新事件不会进入统计。已有历史数据保持不变。"
+      description={section === "countries" ? "根据本地 GeoIP 数据库识别国家。无法定位的访问不会因此被屏蔽；需要配置 GeoIP 数据库。" : "匹配规则的新事件不会进入统计。已有历史数据保持不变。"}
     >
       <form
         className="space-y-5"
@@ -982,7 +985,7 @@ function ShieldSettings({
           id="shield-rules"
           label="每行一条规则"
           hint={
-            section === "ip"
+            section === "countries" ? "两位国家代码，每行一个，例如 CN、US、DE。" : section === "ip"
               ? "支持 IPv4、IPv6 和 CIDR 网段。"
               : "支持 * 通配符；没有通配符时精确匹配。"
           }
@@ -994,7 +997,7 @@ function ShieldSettings({
             value={text}
             onChange={(e) => setText(e.target.value)}
             placeholder={
-              section === "ip"
+              section === "countries" ? "CN\nUS" : section === "ip"
                 ? "192.0.2.1\n198.51.100.0/24"
                 : section === "pages"
                   ? "/admin*\n/preview/*"

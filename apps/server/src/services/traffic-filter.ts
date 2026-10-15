@@ -1,0 +1,75 @@
+import { isbot } from "isbot";
+import { BlockList, isIP } from "node:net";
+import { readFileSync, statSync } from "node:fs";
+import spamDomains from "../data/referrer-spam.json";
+
+const spammers = new Set(spamDomains);
+export function isSpamReferrer(referrer: string): boolean {
+  if (!referrer) return false;
+  try {
+    let host = new URL(referrer).hostname.toLowerCase().replace(/\.$/, "");
+    while (host.includes(".")) {
+      if (spammers.has(host)) return true;
+      host = host.slice(host.indexOf(".") + 1);
+    }
+  } catch {
+    /* Invalid referrers are not evidence of a robot. */
+  }
+  return false;
+}
+
+/** A maintained UA list, not a missing-header heuristic. No raw UA/IP is retained. */
+export function isKnownBot(userAgent: string): boolean {
+  if (
+    !userAgent ||
+    /^(?:node(?:\.js)?|undici)(?:\/v?\d+(?:\.\d+)*)?$/i.test(userAgent)
+  )
+    return false;
+  return isbot(userAgent);
+}
+
+/** Optional operator-owned IP intelligence. Loaded once, never fetched per event. */
+export function createTrafficFilter(blocklistPath?: string) {
+  const blocks = new BlockList();
+  if (blocklistPath) {
+    if (statSync(blocklistPath).size > 8 * 1024 * 1024)
+      throw new Error("BOT_IP_BLOCKLIST_PATH exceeds 8 MiB");
+    const lines = readFileSync(blocklistPath, "utf8").split(/\r?\n/);
+    let count = 0;
+    for (let index = 0; index < lines.length; index++) {
+      const line = lines[index]!.split("#")[0]!.trim();
+      if (!line) continue;
+      if (++count > 100000)
+        throw new Error("BOT_IP_BLOCKLIST_PATH exceeds 100000 entries");
+      const [address, prefix, ...extra] = line.split("/");
+      const family = isIP(address!);
+      if (
+        !family ||
+        extra.length ||
+        (prefix !== undefined &&
+          (!/^\d+$/.test(prefix) || Number(prefix) > (family === 4 ? 32 : 128)))
+      )
+        throw new Error(`Invalid bot IP blocklist entry at line ${index + 1}`);
+      const type = family === 4 ? "ipv4" : "ipv6";
+      if (prefix === undefined) blocks.addAddress(address!, type);
+      else blocks.addSubnet(address!, Number(prefix), type);
+    }
+  }
+  return ({
+    userAgent,
+    referrer,
+    ip,
+  }: {
+    userAgent: string;
+    referrer: string;
+    ip: string;
+  }): "bot" | "spam_referrer" | "blocked_ip" | null => {
+    if (isKnownBot(userAgent)) return "bot";
+    if (isSpamReferrer(referrer)) return "spam_referrer";
+    const normalized = ip.replace(/^::ffff:/i, "");
+    const family = isIP(normalized);
+    if (family && blocks.check(normalized, family === 4 ? "ipv4" : "ipv6"))
+      return "blocked_ip";
+    return null;
+  };
+}

@@ -69,6 +69,32 @@ CREATE TABLE api_key_limits (key_id TEXT PRIMARY KEY REFERENCES api_keys(id) ON 
 `ALTER TABLE api_keys ADD COLUMN kind TEXT NOT NULL DEFAULT 'stats' CHECK(kind IN ('stats','sites'));
 CREATE INDEX sites_team_cursor ON sites(team_id,id);
 CREATE TABLE site_custom_properties (site_id TEXT NOT NULL REFERENCES sites(id) ON DELETE CASCADE,property TEXT NOT NULL,PRIMARY KEY(site_id,property));`,
+`ALTER TABLE sites ADD COLUMN name TEXT NOT NULL DEFAULT '';
+INSERT INTO site_preferences(site_id,preferences,updated_at) SELECT id,'{}',strftime('%s','now')*1000 FROM sites WHERE id NOT IN (SELECT site_id FROM site_preferences);
+UPDATE site_preferences SET preferences=json_set(preferences,'$.clientRevenue',json('true'),'$.crossDomain',json('true'));`,
+`CREATE TABLE "oauthClient" (id TEXT PRIMARY KEY, "clientId" TEXT NOT NULL UNIQUE, "clientSecret" TEXT, "clientDiscoveryId" TEXT, "disabled" INTEGER, "skipConsent" INTEGER, "enableEndSession" INTEGER, "subjectType" TEXT, "scopes" TEXT, "clientCredentialsScopes" TEXT, "userId" TEXT REFERENCES "user"("id") ON DELETE CASCADE, "createdAt" INTEGER, "updatedAt" INTEGER, "name" TEXT, "uri" TEXT, "icon" TEXT, "contacts" TEXT, "tos" TEXT, "policy" TEXT, "softwareId" TEXT, "softwareVersion" TEXT, "softwareStatement" TEXT, "redirectUris" TEXT NOT NULL, "postLogoutRedirectUris" TEXT, "backchannelLogoutUri" TEXT, "backchannelLogoutSessionRequired" INTEGER, "tokenEndpointAuthMethod" TEXT, "applicationType" TEXT, "jwks" TEXT, "jwksUri" TEXT, "grantTypes" TEXT, "responseTypes" TEXT, "requirePKCE" INTEGER, "dpopBoundAccessTokens" INTEGER, "referenceId" TEXT, "metadata" TEXT);
+CREATE INDEX "oauthClient_userId" ON "oauthClient"("userId");
+CREATE TABLE "oauthResource" (id TEXT PRIMARY KEY, "identifier" TEXT NOT NULL UNIQUE, "name" TEXT NOT NULL, "accessTokenTtl" INTEGER, "refreshTokenTtl" INTEGER, "signingAlgorithm" TEXT, "signingKeyId" TEXT, "allowedScopes" TEXT, "customClaims" TEXT, "dpopBoundAccessTokensRequired" INTEGER, "disabled" INTEGER, "createdAt" INTEGER, "updatedAt" INTEGER, "policyVersion" INTEGER, "metadata" TEXT);
+CREATE TABLE "oauthClientResource" (id TEXT PRIMARY KEY, "clientId" TEXT NOT NULL REFERENCES "oauthClient"("clientId") ON DELETE CASCADE, "resourceId" TEXT NOT NULL REFERENCES "oauthResource"("identifier") ON DELETE CASCADE, "metadata" TEXT, "createdAt" INTEGER);
+CREATE INDEX "oauthClientResource_clientId" ON "oauthClientResource"("clientId");
+CREATE INDEX "oauthClientResource_resourceId" ON "oauthClientResource"("resourceId");
+CREATE UNIQUE INDEX "oauthClientResource_composite_0" ON "oauthClientResource"("clientId","resourceId");
+CREATE TABLE "oauthRefreshToken" (id TEXT PRIMARY KEY, "token" TEXT NOT NULL UNIQUE, "clientId" TEXT NOT NULL REFERENCES "oauthClient"("clientId") ON DELETE CASCADE, "sessionId" TEXT REFERENCES "session"("id") ON DELETE SET NULL, "userId" TEXT NOT NULL REFERENCES "user"("id") ON DELETE CASCADE, "referenceId" TEXT, "authorizationCodeId" TEXT, "resources" TEXT, "requestedUserInfoClaims" TEXT, "expiresAt" INTEGER NOT NULL, "createdAt" INTEGER NOT NULL, "revoked" INTEGER, "rotatedAt" INTEGER, "rotationReplayResponse" TEXT, "rotationReplayExpiresAt" INTEGER, "authTime" INTEGER, "confirmation" TEXT, "scopes" TEXT NOT NULL);
+CREATE INDEX "oauthRefreshToken_clientId" ON "oauthRefreshToken"("clientId");
+CREATE INDEX "oauthRefreshToken_sessionId" ON "oauthRefreshToken"("sessionId");
+CREATE INDEX "oauthRefreshToken_userId" ON "oauthRefreshToken"("userId");
+CREATE INDEX "oauthRefreshToken_authorizationCodeId" ON "oauthRefreshToken"("authorizationCodeId");
+CREATE TABLE "oauthAccessToken" (id TEXT PRIMARY KEY, "token" TEXT NOT NULL UNIQUE, "clientId" TEXT NOT NULL REFERENCES "oauthClient"("clientId") ON DELETE CASCADE, "sessionId" TEXT REFERENCES "session"("id") ON DELETE SET NULL, "userId" TEXT REFERENCES "user"("id") ON DELETE CASCADE, "referenceId" TEXT, "authorizationCodeId" TEXT, "resources" TEXT, "requestedUserInfoClaims" TEXT, "refreshId" TEXT REFERENCES "oauthRefreshToken"("id") ON DELETE CASCADE, "expiresAt" INTEGER NOT NULL, "createdAt" INTEGER NOT NULL, "revoked" INTEGER, "confirmation" TEXT, "scopes" TEXT NOT NULL);
+CREATE INDEX "oauthAccessToken_clientId" ON "oauthAccessToken"("clientId");
+CREATE INDEX "oauthAccessToken_sessionId" ON "oauthAccessToken"("sessionId");
+CREATE INDEX "oauthAccessToken_userId" ON "oauthAccessToken"("userId");
+CREATE INDEX "oauthAccessToken_authorizationCodeId" ON "oauthAccessToken"("authorizationCodeId");
+CREATE INDEX "oauthAccessToken_refreshId" ON "oauthAccessToken"("refreshId");
+CREATE TABLE "oauthConsent" (id TEXT PRIMARY KEY, "clientId" TEXT NOT NULL REFERENCES "oauthClient"("clientId") ON DELETE CASCADE, "userId" TEXT REFERENCES "user"("id") ON DELETE CASCADE, "referenceId" TEXT, "resources" TEXT, "requestedUserInfoClaims" TEXT, "scopes" TEXT NOT NULL, "createdAt" INTEGER NOT NULL, "updatedAt" INTEGER NOT NULL);
+CREATE INDEX "oauthConsent_clientId" ON "oauthConsent"("clientId");
+CREATE INDEX "oauthConsent_userId" ON "oauthConsent"("userId");
+CREATE TABLE "oauthClientAssertion" (id TEXT PRIMARY KEY, "expiresAt" INTEGER NOT NULL);
+CREATE TABLE mcp_grants (user_id TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE,client_id TEXT NOT NULL REFERENCES oauthClient(clientId) ON DELETE CASCADE,site_ids TEXT NOT NULL,authorized_at INTEGER NOT NULL,revoked_at INTEGER,PRIMARY KEY(user_id,client_id));`,
 ];
 
 export class ControlDatabase {
@@ -183,7 +209,7 @@ export class ControlDatabase {
 			throw new HttpError(409, "Tracking domain is already registered");
 		this.sqlite.transaction(() => {
 			this.sqlite
-				.query("INSERT INTO sites VALUES (?, ?, ?, ?, ?)")
+				.query("INSERT INTO sites(id,team_id,domain,timezone,created_at) VALUES (?, ?, ?, ?, ?)")
 				.run(site.id, teamId, domain, timezone, site.createdAt);
 			this.sqlite
 				.query("INSERT INTO site_domains VALUES (?, ?)")
@@ -194,14 +220,14 @@ export class ControlDatabase {
 	resolveDomain(domain: string): Site | null {
 		return this.sqlite
 			.query<Site, [string]>(
-				"SELECT s.id, s.team_id teamId, s.domain, s.timezone, s.created_at createdAt FROM sites s JOIN site_domains d ON d.site_id=s.id WHERE d.domain=?",
+				"SELECT s.id, s.name, s.team_id teamId, s.domain, s.timezone, s.created_at createdAt FROM sites s JOIN site_domains d ON d.site_id=s.id WHERE d.domain=?",
 			)
 			.get(domain);
 	}
 	site(userId: string, siteId: string, write = false): Site {
 		const site = this.sqlite
 			.query<Site, [string]>(
-				"SELECT id, team_id teamId, domain, timezone, created_at createdAt FROM sites WHERE id=?",
+				"SELECT id, name, team_id teamId, domain, timezone, created_at createdAt FROM sites WHERE id=?",
 			)
 			.get(siteId);
 		if (!site) throw new HttpError(404, "Site not found");
@@ -223,7 +249,7 @@ export class ControlDatabase {
 		this.teamRole(userId, teamId);
 		return this.sqlite
 			.query<Site & { effectiveRole: string }, [string, string]>(
-				`SELECT s.id,s.team_id teamId,s.domain,s.timezone,s.created_at createdAt,EXISTS(SELECT 1 FROM demo_datasets dd WHERE dd.site_id=s.id) isDemo,CASE WHEN m.role='guest' THEN g.role ELSE m.role END effectiveRole FROM sites s JOIN memberships m ON m.team_id=s.team_id LEFT JOIN site_grants g ON g.site_id=s.id AND g.user_id=m.user_id WHERE m.user_id=? AND s.team_id=? AND (m.role != 'guest' OR g.role IS NOT NULL) ORDER BY s.created_at`,
+				`SELECT s.id,s.name,s.team_id teamId,s.domain,s.timezone,s.created_at createdAt,EXISTS(SELECT 1 FROM demo_datasets dd WHERE dd.site_id=s.id) isDemo,CASE WHEN m.role='guest' THEN g.role ELSE m.role END effectiveRole FROM sites s JOIN memberships m ON m.team_id=s.team_id LEFT JOIN site_grants g ON g.site_id=s.id AND g.user_id=m.user_id WHERE m.user_id=? AND s.team_id=? AND (m.role != 'guest' OR g.role IS NOT NULL) ORDER BY s.created_at`,
 			)
 			.all(userId, teamId)
 			.map(({ effectiveRole, ...s }) => ({
@@ -308,16 +334,15 @@ export class ControlDatabase {
 		);
 	}
 	salts(now: number): [string, string] {
-		return [0, 1].map((offset) => {
-			const day = new Date(now - offset * 86400000).toISOString().slice(0, 10);
-			this.sqlite
-				.query("INSERT OR IGNORE INTO daily_salts VALUES (?, ?)")
-				.run(day, randomBytes(32).toString("hex"));
-			return this.sqlite
-				.query<{ salt: string }, [string]>(
-					"SELECT salt FROM daily_salts WHERE day=?",
-				)
-				.get(day)!.salt;
-		}) as [string, string];
+    const days = [0, 1].map(offset => new Date(now - offset * 86400000).toISOString().slice(0, 10));
+    // Only current and previous UTC day are needed for the 30-minute session bridge.
+    this.sqlite.query('DELETE FROM daily_salts WHERE day < ?').run(days[1]!);
+    return days.map(day => {
+      const found = this.sqlite.query<{salt:string},[string]>('SELECT salt FROM daily_salts WHERE day=?').get(day);
+      if (found) return found.salt;
+      const salt = randomBytes(32).toString('hex');
+      this.sqlite.query('INSERT INTO daily_salts VALUES (?,?)').run(day,salt);
+      return salt;
+    }) as [string,string];
 	}
 }

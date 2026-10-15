@@ -1,49 +1,65 @@
-# Evumi GitHub 发布
+# Evumi 版本与发布
 
-GitHub 组织与产品均为 **Evumi**；目标仓库 `evumi/evumi`，仓库及 SDK 包初始均为私有。此文记录发布流程，不代表已经创建仓库或完成发布。外部状态以 GitHub 的仓库、Actions、Release 和 Package 页面分别核实。
+Evumi 使用私有仓库 `evumi/evumi`，Docker 镜像位于 `ghcr.io/evumi/evumi`，SDK 为 GitHub Packages 中的 `@evumi/tracker`。仓库、镜像与 SDK 保持私有。代码提交、版本发布和实际部署分别验证；CI 文件存在不代表发布成功。
 
-## 代码与 CI
+## 普通提交
 
-代码在 `main`，Bun 锁定 1.3.14。`Validate Evumi` 对推送和 PR 执行冻结依赖安装、类型检查、普通单元检查、生产构建与 SDK 包验证。测试套件中的 Redis、HTTP、PG/ClickHouse 专项需要独立环境，不能把普通 CI 的跳过项记为通过。
+`Unit tests` 在分支推送和 PR 时运行冻结依赖安装与 `bun run test`，不进行类型检查、构建、打包或发布。需独立环境的 Redis / HTTP / PG / ClickHouse 专项可能跳过，不能把跳过项算作通过。
 
-上传仅包含源码、文档和锁文件；不包含 `.env`、本地数据库、Redis/DuckDB 数据卷、依赖目录、生成文件、截图或登录凭据。其他 workspace 均为 private，仅 `@evumi/tracker` 可发布。
+## 版本标签
 
-## SDK
+应用根 `package.json` 和 `packages/tracker/package.json` 使用同一个版本号。发布前更新两处版本、锁文件以及根 [CHANGELOG.md](../CHANGELOG.md) 中对应的 `## [版本] - YYYY-MM-DD` 条目。页面 footer 自动读取根版本号，链接到对应 GitHub Release，不需要手工更新 UI。
 
-`@evumi/tracker` 的 `publishConfig` 指定 GitHub Packages 和 restricted。发布使用仓库工作流的 `GITHUB_TOKEN`，不往仓库保存 PAT，不发布到 npmjs.org。
+将改动合入 `main` 后推送 `v` 开头的版本标签，例如：
 
 ```sh
-bun install --frozen-lockfile
-bun run check
-bun run test
-bun run sdk:pack
-bun run sdk:verify
-# 核对上述结果与包版本，推送对应标签触发发布。
-git tag tracker-v0.1.0
-git push origin tracker-v0.1.0
+git tag -a v0.1.0 -m 'Evumi v0.1.0'
+git push origin v0.1.0
 ```
 
-`Release tracker` 校验标签与包版本，创建私有仓库的 prerelease、上传 `.tgz` 与 SHA-256，然后发布 GitHub Packages 的 `next` 标签。Release 和 registry 是两个独立结果，必须分别检查；某一步失败不能声称已发布。现有 Release/包版本不会被工作流静默覆盖，重试前核对已经完成的步骤。
+`Release Evumi` 仅由 `v*` 标签触发，依次：
 
-安装项目的 `.npmrc`：
+1. 校验标签属于 main、应用 / tracker 版本相同、变更日志存在。
+2. 运行类型检查、单测、生产构建、SDK 包内容 / 子入口 / SSR / SHA 验证。
+3. 创建草稿 Release；构建 Linux amd64、arm64 镜像并推送版本 tag。
+4. 发布 GitHub Packages restricted tracker 包，并比对 registry 的 SHA-512 integrity。
+5. 检查两种 package 的私有可见性；上传 tracker `.tgz`、SHA-256、`release-manifest.json` 和固定镜像 digest 的 `compose.release.yml`。
+6. 发布 Release 后更新 Docker channel。普通版本使用 `latest`，带 `-rc` 等预发布后缀的版本使用 `next` 并标记 prerelease。
+
+Release 日志以 CHANGELOG 条目为正文，附加真实镜像 digest 和 tracker checksum。发布镜像包含 app 和 analytics 两种启动方式。Release 使用仓库的 GITHUB_TOKEN，不需要提交 PAT。
+
+已完整发布的版本禁止再次执行发布，应递增版本号。失败的草稿可以重跑；若 SDK 已存在则只接受相同归档 integrity，不覆盖不同字节。若重跑归档不一致，保留已有版本并用新版本发布。不要删除或强推已发布 tag。镜像 digest、registry 包和 Release 是独立结果，失败时检查实际已发布的部分。
+
+## 部署镜像
+
+首次拉取私有 GHCR 镜像前，通过有 `read:packages` 权限的 GitHub 账户登录，token 从安全存储读入标准输入，不写进项目或 shell 历史。下载 Release 的 `compose.release.yml`，与该版本仓库的 `compose.yml` 组合：
+
+```sh
+docker compose -f compose.yml -f compose.release.yml --profile local-redis pull
+docker compose -f compose.yml -f compose.release.yml --profile local-redis up -d --no-build
+```
+
+已有外部 Redis 时省略 `--profile local-redis` 并设置 REDIS_URL。override 固定已发布镜像 digest，避免 tag 变化。沿用现有 Compose project、卷、密钥和 APP_URL；备份 SQLite、DuckDB 与 Redis 后再升级，避免创建新空卷代替旧数据。
+
+## 安装 tracker
+
+项目 `.npmrc` 只设置 registry，凭据保存在本机安全配置中：
 
 ```ini
 @evumi:registry=https://npm.pkg.github.com
 ```
 
-先用具有 `read:packages` 且能访问该包的账号登录，凭据存放在自己的本机配置；不要写进项目或提交到 Git。
+用有包访问权限和 `read:packages` 的账号登录后安装具体版本：
 
 ```sh
 npm login --scope=@evumi --auth-type=legacy --registry=https://npm.pkg.github.com
-npm install @evumi/tracker@next
+npm install @evumi/tracker@0.1.0
 ```
 
-框架通过子入口导入，例如 `@evumi/tracker/react` 和 `@evumi/tracker/electron`。也可从私有 Release 下载 `.tgz` 后本地安装；私有 Release 需要 GitHub 访问权限，不是免认证的公开下载。当前自托管实例仍提供 `/sdk/evumi-tracker-0.1.0.tgz`。
+所有框架使用同一个包的子入口。也可下载私有 Release 中的 tarball，或使用自己部署的 `/sdk/evumi-tracker-<version>.tgz`，无需给浏览器 SDK 提供 registry 凭据。站点设置的 AI 接入 Skill 自动使用当前实例的 tarball 地址。
 
-## 旧开发版升级
+## 兼容旧开发实例
 
-新安装使用 Evumi 的 Compose 项目与卷名。已有 Mizu 开发实例必须沿用原 Compose project、原卷/挂载目录、Redis、认证、内部通信与令牌加密密钥和应用地址，不可直接创建一组空卷替换。SDK 接口与新 API key 使用 Evumi 名称；旧 API key 仍按原哈希、权限和撤销规则验证。旧 SDK 组件导出保留弃用别名。
+Mizu 开发实例必须保留原 Compose project、原卷、队列账本、Cookie 前缀及认证/加密密钥。旧 API key 保持原权限；品牌重命名不会清空数据或静默扩大权限。
 
-以下标识作为兼容层保留：BullMQ 队列名和已提交账本字段、CE 导出包格式版本、身份 cookie 前缀、Sites 分页签名域、SDK 页面单例键。主题优先读取新键，旧键只作为回退。它们不属于产品显示名称，改名不清空数据和会话。
-
-官方依据：[GitHub npm registry](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-npm-registry)。GitHub Packages 的公开包同样要求认证；今后公开仓库或 SDK 需明确变更可见性，不由此工作流自动开放。
+参考：[GitHub 发布 Docker 镜像](https://docs.github.com/en/actions/tutorials/publish-packages/publish-docker-images)、[GHCR](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry)、[GitHub npm registry](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-npm-registry)。外部发布结果记录在 [进度记录](progress.md)。

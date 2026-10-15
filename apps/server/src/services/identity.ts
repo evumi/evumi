@@ -1,6 +1,18 @@
 import { createHmac } from "node:crypto";
 import { isIP } from "node:net";
 import { normalizeDomain, type EventInput } from "@evumi/shared";
+/** Canonical socket/proxy representation, including IPv4-mapped IPv6. */
+export function canonicalAddress(value: string) {
+  if (isIP(value) === 4) return value;
+  if (isIP(value) !== 6) return 'unknown';
+  const host = new URL(`http://[${value}]/`).hostname.slice(1, -1);
+  const mapped = host.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i);
+  if (mapped) {
+    const high = parseInt(mapped[1]!, 16), low = parseInt(mapped[2]!, 16);
+    return [high >> 8, high & 255, low >> 8, low & 255].join('.');
+  }
+  return host;
+}
 export function peerAddress(
   request: Request,
   peer: string | undefined,
@@ -12,9 +24,9 @@ export function peerAddress(
       ?.split(",")
       .at(-1)
       ?.trim();
-    if (ip && isIP(ip)) return ip;
+    if (ip && isIP(ip)) return canonicalAddress(ip);
   }
-  return peer || "unknown";
+  return canonicalAddress(peer || "");
 }
 export function visitorId(
   salt: string,
@@ -27,8 +39,20 @@ export function visitorId(
     .digest("hex")
     .slice(0, 32);
 }
+export function browserVisitorId(secret: string, siteId: string, hostPartition: string, id: string) {
+  return createHmac('sha256', secret).update(JSON.stringify(['evumi.browser.v1', siteId, hostPartition, id])).digest('hex').slice(0, 32);
+}
+/** Preserve useful referral paths without retaining credentials, query values or fragments. */
+export function safeReferrer(value: string, hostname: string) {
+  try {
+    const url = new URL(value);
+    if (!['http:', 'https:', 'android-app:'].includes(url.protocol) || !url.hostname || normalizeDomain(url.hostname) === hostname || url.hostname === 'localhost') return '';
+    url.username = ''; url.password = ''; url.search = ''; url.hash = '';
+    return url.href;
+  } catch { return ''; }
+}
 export function dimensions(input: EventInput, ua: string) {
-  let source = input.utmSource;
+  let source = input.utmSource || input.referralSource || '';
   if (!source && input.referrer) {
     try {
       const host = normalizeDomain(new URL(input.referrer).hostname);

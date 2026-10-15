@@ -68,7 +68,7 @@ export function AppFrame({
 	const navigate = useNavigate();
 	const team = me.teams.find((t) => t.id === teamId) || me.teams[0];
 	return (
-		<div className="min-h-dvh">
+		<div className="min-w-0">
 			<header className="mx-auto flex h-16 sm:h-20 max-w-6xl items-center justify-between gap-2 px-4 sm:px-8">
 				<Link
 					to="/sites"

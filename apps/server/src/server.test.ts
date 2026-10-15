@@ -106,6 +106,74 @@ async function fixture() {
   };
 }
 
+test('site details enforce host policy before queueing, separate identities and gate client revenue', async () => {
+  const f = await fixture();
+  try {
+    const path=`/api/sites/${f.site.id}/settings`;
+    const event = (host: string, origin: string | undefined = 'https://'+host) => f.request('/api/event', {
+      method:'POST',headers:{'content-type':'application/json',...(origin?{origin}:{})},
+      body:JSON.stringify({n:'Purchase',d:f.site.domain,u:'https://'+host+'/checkout',revenue:{amount:'29.00',currency:'USD'}}),
+    });
+    expect((await event('modules.test')).status).toBe(202);
+    expect(f.receipts.at(-1)!.revenue).toBeNull();
+    const first = f.receipts.at(-1)!.visitorId;
+    await event('shop.modules.test');
+    expect(f.receipts.at(-1)!.visitorId).not.toBe(first);
+    const saved = await f.call(path+'/details',{...f.json({name:'Commerce',allowAllDomains:false,allowedDomains:['https://modules.test','*.modules.test'],crossDomain:true,clientRevenue:true}),method:'PUT'});
+    expect(saved.status).toBe(200);
+    expect((await saved.json()).site.name).toBe('Commerce');
+    const prefs=await(await f.call(path)).json();
+    expect(prefs.preferences.allowedDomains).toEqual(['modules.test','*.modules.test']);
+    await event('shop.modules.test');
+    expect(f.receipts.at(-1)!.visitorId).toBe(first);
+    expect(f.receipts.at(-1)!.revenue).toEqual({amount:'29.00',currency:'USD'});
+    for(const [host,origin] of [['evilmodules.test','https://evilmodules.test'],['modules.test','https://evil.test'],['modules.test.evil.test','https://modules.test.evil.test']]) {
+      const before=f.receipts.length,response=await event(host!,origin);
+      expect(response.headers.get('x-plausible-dropped')).toBe('1');expect(f.receipts.length).toBe(before);
+    }
+    const before=f.receipts.length;
+    await event('modules.test','null'); // Electron uses its configured synthetic HTTPS host.
+    expect(f.receipts.length).toBe(before+1);
+    const invalid=await f.call(path+'/details',{...f.json({name:'Not saved',allowedDomains:['https://example.test/private']}),method:'PUT'});
+    expect(invalid.status).toBe(400);expect((await(await f.call(path)).json()).site.name).toBe('Commerce');
+    for(const bad of [[],['*.test/path'],['a.test@evil.test'],['https://'],['evil.test:80']]) expect((await f.call(path+'/preferences',{...f.json({allowAllDomains:false,allowedDomains:bad}),method:'PUT'})).status).toBe(400);
+    expect((await f.request(path+'/details',{...f.json({name:'Attacker'}),method:'PUT'})).status).toBe(401);
+  } finally {await f.close();}
+});
+
+test("integration skill is site scoped, follows saved configuration, and downloads the same credential-free artifact", async () => {
+  const f = await fixture();
+  try {
+    const path = `/api/sites/${f.site.id}/settings/integration-skill`;
+    for (const suffix of ["", "/download"]) expect((await f.request(path + suffix)).status).toBe(401);
+    const signup = await f.request("/api/auth/sign-up/email", f.json({ name: "Other", email: "other@example.test", password: crypto.randomUUID() }));
+    expect(signup.status).toBe(200);
+    const otherCookie = signup.headers.getSetCookie().map(v => v.split(";")[0]).join("; ");
+    for (const suffix of ["", "/download"]) expect((await f.request(path + suffix, { headers: { cookie: otherCookie } })).status).toBe(404);
+    const initial = await (await f.call(path)).json();
+    const context = (markdown: string) => JSON.parse(markdown.match(/```json\n([\s\S]+?)\n```/)![1]!);
+    expect(context(initial.markdown).trackerOptions.identity).toBe("cookieless");
+    const prefs = await f.call(`/api/sites/${f.site.id}/settings/preferences`, { ...f.json({ visitorIdentity: "browser", trackerFeatures: ["outbound-links"], allowAllDomains: false, allowedDomains: [f.site.domain], blockedIPs: ["203.0.113.77"], collectionEnabled: false }), method: "PUT" });
+    expect(prefs.status).toBe(200);
+    const response = await f.call(path, { headers: { host: "untrusted.test", "x-forwarded-host": "untrusted.test" } });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
+    const skill = await response.json(), config = context(skill.markdown);
+    expect(config).toMatchObject({ siteId: f.site.id, domain: f.site.domain, timezone: "UTC", collectionEnabled: false, allowAllDomains: false, allowedDomains: [f.site.domain], mcpEndpoint: "http://localhost:8787/api/mcp", trackerOptions: { identity: "browser", apiHost: "http://localhost:8787", outboundLinks: true, fileDownloads: false } });
+    expect(config.legacyScriptUrl).toBe("http://localhost:8787/js/script.outbound-links.js");
+    expect(Object.keys(config).sort()).toEqual(["siteId", "domain", "timezone", "sdkVersion", "sdkInstallUrl", "eventEndpoint", "mcpEndpoint", "legacyScriptUrl", "trackerOptions", "collectionEnabled", "allowAllDomains", "allowedDomains", "crossDomain", "clientRevenue"].sort());
+    expect(skill.markdown).not.toContain("203.0.113.77");
+    expect(skill.markdown).not.toContain("owner@example.test");
+    expect(skill.markdown).not.toContain("EVUMI_CONTEXT_");
+    const download = await f.call(path + "/download");
+    expect(download.status).toBe(200);
+    expect(download.headers.get("content-type")).toContain("text/markdown");
+    expect(download.headers.get("content-disposition")).toBe('attachment; filename="SKILL.md"');
+    expect(download.headers.get("cache-control")).toBe("private, no-store");
+    expect(await download.text()).toBe(skill.markdown);
+  } finally { await f.close(); }
+});
+
 test("nested module session guards protect private routes without leaking into collection, auth, or Bearer APIs", async () => {
   const f = await fixture();
   try {
@@ -371,4 +439,43 @@ test("CORS separates public events and Electron null origins from credentialed m
   } finally {
     await f.close();
   }
+});
+
+
+test("collector filters bots and spam before queueing while legitimate repeated events survive", async () => {
+  const f=await fixture();
+  try {
+    const human='Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36';
+    const post=(ua:string,referrer='',extra={})=>f.request('/api/event',{method:'POST',headers:{'content-type':'text/plain','user-agent':ua,origin:'https://modules.test'},body:JSON.stringify({n:'pageview',d:'modules.test',u:'https://modules.test/',r:referrer,...extra})});
+    for (const ua of ['GPTBot/1.0','Slackbot-LinkExpanding 1.0',human.replace('Chrome/','HeadlessChrome/')]) {
+      const r=await post(ua,'',{p:{isBot:false,skipBotCheck:true}});expect(r.status).toBe(202);expect(r.headers.get('x-plausible-dropped')).toBe('1');
+    }
+    expect((await post(human,'https://sub.semalt.com/')).headers.get('x-plausible-dropped')).toBe('1');
+    expect(f.receipts).toHaveLength(0);
+    for(let n=0;n<2;n++)expect((await post(human,'https://chatgpt.com/')).headers.get('x-plausible-dropped')).toBeNull();
+    expect(f.receipts).toHaveLength(2);expect(f.receipts[0]!.id).not.toBe(f.receipts[1]!.id);
+    for(const receipt of f.receipts){expect(JSON.stringify(receipt)).not.toContain(human);expect(receipt).not.toHaveProperty('ip');}
+  }finally{await f.close();}
+});
+
+
+test('browser identity is opt-in on the site, scoped, hashed and absent from queue payloads', async()=>{
+  const f=await fixture();try{
+    const ids=[crypto.randomUUID(),crypto.randomUUID()];
+    const send=(id?:string,path='/')=>f.request('/api/event',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({n:'pageview',d:f.site.domain,u:'https://'+f.site.domain+path,...(id?{evumi_id:id}:{})})});
+    await send(ids[0]);await send(ids[1]);
+    expect(f.receipts[0]!.visitorId).toBe(f.receipts[1]!.visitorId);
+    expect((await f.call(`/api/sites/${f.site.id}/settings/preferences`,{...f.json({visitorIdentity:'browser'}),method:'PUT'})).status).toBe(200);
+    await send(ids[0],'/first-tab');await send(ids[0],'/second-tab');await send(ids[1],'/different-browser');await send();
+    expect(f.receipts[2]!.visitorId).toBe(f.receipts[3]!.visitorId);
+    expect(f.receipts[2]!.visitorId).not.toBe(f.receipts[4]!.visitorId);
+    expect(f.receipts[2]!.visitorId).not.toBe(f.receipts[5]!.visitorId);
+    expect(f.receipts[5]!.visitorId).toBe(f.receipts[0]!.visitorId);
+    expect(f.receipts[2]!.previousVisitorId).toBe(f.receipts[2]!.visitorId);
+    for(const id of ids)expect(JSON.stringify(f.receipts)).not.toContain(id);
+    for(const r of f.receipts)expect(r).not.toHaveProperty('browserId');
+    expect((await send('email@example.com')).status).toBe(400);
+    f.queue.enqueue=async()=>{throw new (await import('@evumi/shared')).HttpError(503,'queue down');};
+    const unavailable=await send(ids[0]);expect(unavailable.status).toBe(503);expect(unavailable.headers.get('access-control-allow-origin')).toBe('*');
+  }finally{await f.close();}
 });

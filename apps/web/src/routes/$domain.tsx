@@ -1,7 +1,7 @@
-import { HistoryNote,mergeHistory } from "../features/reports/history-note";
-import { DetailPage,detailTitles } from '../features/details/detail-page';
-import { RealtimePage } from '../features/details/realtime-page';
-import { SeoPage } from '../features/details/seo-page';
+import { HistoryNote, mergeHistory } from "../features/reports/history-note";
+import { DetailPage, detailTitles } from "../features/details/detail-page";
+import { RealtimePage } from "../features/details/realtime-page";
+import { SeoPage } from "../features/details/seo-page";
 import {
   SiteSettings,
   settingSections,
@@ -67,7 +67,13 @@ import {
   RefreshCw,
   Settings2,
 } from "lucide-react";
-import type { Site, Overview, Breakdown, SiteSummary, HistoryCoverage } from "@evumi/shared";
+import type {
+  Site,
+  Overview,
+  Breakdown,
+  SiteSummary,
+  HistoryCoverage,
+} from "@evumi/shared";
 import type { Me } from "../lib/session";
 import { api } from "../lib/api";
 import {
@@ -82,7 +88,10 @@ import {
   type Scope,
   reportTabClass,
 } from "../features/reports/report-panel";
-import { PropertyReport, usePropertyKeys } from "../features/reports/property-report";
+import {
+  PropertyReport,
+  usePropertyKeys,
+} from "../features/reports/property-report";
 import { FilterButton, FilterChips } from "../features/reports/filters";
 import {
   periods,
@@ -98,7 +107,14 @@ export const Route = createFileRoute("/$domain")({
   validateSearch: (
     s: Record<string, unknown>,
   ): DateSelection & {
-    view: "settings" | "overview" | "pages" | "events" | "sessions" | "realtime" | "seo";
+    view:
+      | "settings"
+      | "overview"
+      | "pages"
+      | "events"
+      | "sessions"
+      | "realtime"
+      | "seo";
     days: number;
     filters?: string;
     panel?: string;
@@ -108,8 +124,26 @@ export const Route = createFileRoute("/$domain")({
     google?: string;
     includeImported?: boolean;
   } => ({
-    view: ["settings","pages","events","sessions","realtime","seo"].includes(String(s.view)) ? s.view as "settings"|"pages"|"events"|"sessions"|"realtime"|"seo" : "overview",
-    importSource: s.importSource === "ce" || s.importSource === "ga4" ? s.importSource : "csv",
+    view: [
+      "settings",
+      "pages",
+      "events",
+      "sessions",
+      "realtime",
+      "seo",
+    ].includes(String(s.view))
+      ? (s.view as
+          | "settings"
+          | "pages"
+          | "events"
+          | "sessions"
+          | "realtime"
+          | "seo")
+      : "overview",
+    importSource:
+      s.importSource === "ce" || s.importSource === "ga4"
+        ? s.importSource
+        : "csv",
     settingsTab: settingSections.includes(String(s.settingsTab))
       ? String(s.settingsTab)
       : "general",
@@ -118,8 +152,12 @@ export const Route = createFileRoute("/$domain")({
     )
       ? String(s.panel)
       : undefined,
-    property: typeof s.property === "string" ? s.property.slice(0, 200) : undefined,
-    includeImported: s.includeImported === false || s.includeImported === "false" ? false : undefined,
+    property:
+      typeof s.property === "string" ? s.property.slice(0, 200) : undefined,
+    includeImported:
+      s.includeImported === false || s.includeImported === "false"
+        ? false
+        : undefined,
     google: s.google === "denied" ? "denied" : undefined,
     days: Number(s.days) || 28,
     period: periods.some((p) => p.id === s.period)
@@ -188,7 +226,12 @@ function SitePage({ me }: { me: Me }) {
           site={site}
           section={search.settingsTab}
           importSource={search.importSource}
-          onImport={(importSource)=>{void navigate({search:{...search,settingsTab:"imports",importSource},resetScroll:false});}}
+          onImport={(importSource) => {
+            void navigate({
+              search: { ...search, settingsTab: "imports", importSource },
+              resetScroll: false,
+            });
+          }}
           onSection={(settingsTab) => {
             void navigate({
               search: { ...search, settingsTab },
@@ -196,6 +239,7 @@ function SitePage({ me }: { me: Me }) {
             });
           }}
           onSiteChanged={(updated) => {
+            if (updated.domain === site.domain) return;
             void navigate({
               to: "/$domain",
               params: { domain: updated.domain },
@@ -216,9 +260,7 @@ function SitePage({ me }: { me: Me }) {
                     className="-ml-2 h-9 min-w-0 gap-2 px-2 text-sm font-semibold sm:-ml-3 sm:max-w-64 sm:px-3 sm:text-base"
                   >
                     <Globe className="size-4 text-muted-foreground" />
-                    <span className="truncate">
-                      {site.domain}
-                    </span>
+                    <span className="truncate">{site.domain}</span>
                     <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
                   </Button>
                 </DropdownMenuTrigger>
@@ -255,32 +297,40 @@ function SitePage({ me }: { me: Me }) {
               ) : null}
             </div>
             <div className="flex shrink-0 items-center justify-end gap-1">
-              {search.view !== 'seo' && <FilterButton
-                includeImported={search.includeImported !== false}
-                filters={filters}
-                onChange={setFilters}
-                site={site}
-                selection={{
-                  period: search.period,
-                  from: search.from,
-                  to: search.to,
-                  comparison: search.comparison,
-                  compareFrom: search.compareFrom,
-                  compareTo: search.compareTo,
-                }}
-              />}
-              {search.view !== 'realtime' && <DatePicker
-                value={search}
-                timezone={search.view === 'seo' ? 'America/Los_Angeles' : site.timezone}
-                allowComparison={search.view === 'overview'}
-                calendarOnly={search.view === 'seo'}
-                onChange={(value) => {
-                  void navigate({
-                    search: { ...search, ...value },
-                    resetScroll: false,
-                  });
-                }}
-              />}
+              {search.view !== "seo" && (
+                <FilterButton
+                  includeImported={search.includeImported !== false}
+                  filters={filters}
+                  onChange={setFilters}
+                  site={site}
+                  selection={{
+                    period: search.period,
+                    from: search.from,
+                    to: search.to,
+                    comparison: search.comparison,
+                    compareFrom: search.compareFrom,
+                    compareTo: search.compareTo,
+                  }}
+                />
+              )}
+              {search.view !== "realtime" && (
+                <DatePicker
+                  value={search}
+                  timezone={
+                    search.view === "seo"
+                      ? "America/Los_Angeles"
+                      : site.timezone
+                  }
+                  allowComparison={search.view === "overview"}
+                  calendarOnly={search.view === "seo"}
+                  onChange={(value) => {
+                    void navigate({
+                      search: { ...search, ...value },
+                      resetScroll: false,
+                    });
+                  }}
+                />
+              )}
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Button
@@ -293,10 +343,45 @@ function SitePage({ me }: { me: Me }) {
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
-                  <DropdownMenuItem onSelect={()=>void navigate({search:{...search,view:'overview'}})}>统计概览</DropdownMenuItem>
-                  {Object.entries(detailTitles).map(([view,title])=><DropdownMenuItem key={view} onSelect={()=>void navigate({search:{...search,view:view as keyof typeof detailTitles}})}>{title}</DropdownMenuItem>)}
-                  <DropdownMenuSeparator/>
-                  {search.view === "overview" && <DropdownMenuCheckboxItem checked={search.includeImported !== false} onCheckedChange={(checked)=>void navigate({search:{...search,includeImported:checked?undefined:false},resetScroll:false})}>包含导入历史</DropdownMenuCheckboxItem>}
+                  <DropdownMenuItem
+                    onSelect={() =>
+                      void navigate({ search: { ...search, view: "overview" } })
+                    }
+                  >
+                    统计概览
+                  </DropdownMenuItem>
+                  {Object.entries(detailTitles).map(([view, title]) => (
+                    <DropdownMenuItem
+                      key={view}
+                      onSelect={() =>
+                        void navigate({
+                          search: {
+                            ...search,
+                            view: view as keyof typeof detailTitles,
+                          },
+                        })
+                      }
+                    >
+                      {title}
+                    </DropdownMenuItem>
+                  ))}
+                  <DropdownMenuSeparator />
+                  {search.view === "overview" && (
+                    <DropdownMenuCheckboxItem
+                      checked={search.includeImported !== false}
+                      onCheckedChange={(checked) =>
+                        void navigate({
+                          search: {
+                            ...search,
+                            includeImported: checked ? undefined : false,
+                          },
+                          resetScroll: false,
+                        })
+                      }
+                    >
+                      包含导入历史
+                    </DropdownMenuCheckboxItem>
+                  )}
                   <DropdownMenuItem
                     onSelect={() => {
                       void navigate({
@@ -317,46 +402,79 @@ function SitePage({ me }: { me: Me }) {
               </DropdownMenu>
             </div>
           </div>
-          {search.view !== 'seo' && <FilterChips
-            includeImported={search.includeImported !== false}
-            filters={filters}
-            onChange={setFilters}
-            site={site}
-            selection={{
-              period: search.period,
-              from: search.from,
-              to: search.to,
-              comparison: search.comparison,
-              compareFrom: search.compareFrom,
-              compareTo: search.compareTo,
-            }}
-          />}
-          {search.view === 'seo' ? <SeoPage site={site} selection={search} authorizationDenied={search.google === "denied"}/> : search.view === 'realtime' ? <RealtimePage site={site} filters={filters} onFilter={(dimension,value)=>setFilters([...filters.filter(f=>f.dimension!==dimension),{dimension,operator:'is',values:[value]}])}/> : ['pages','events','sessions'].includes(search.view) ? <DetailPage key={site.id+search.view+JSON.stringify([search.period,search.from,search.to,filters])} site={site} kind={search.view as 'pages'|'events'|'sessions'} selection={search} filters={filters}/> : <Analytics
-            key={site.id}
-            site={site}
-            includeImported={search.includeImported !== false}
-            selection={{
-              period: search.period,
-              from: search.from,
-              to: search.to,
-              comparison: search.comparison,
-              compareFrom: search.compareFrom,
-              compareTo: search.compareTo,
-            }}
-            filters={filters}
-            onFilter={(dimension, value, missing) =>
-              setFilters([
-                ...filters
-                  .filter((f) => f.dimension !== dimension)
-                  .slice(0, 11),
-                {
-                  dimension,
-                  operator: missing ? "is_not_set" : "is",
-                  values: missing ? [] : [value],
-                },
-              ])
-            }
-          />}
+          {search.view !== "seo" && (
+            <FilterChips
+              includeImported={search.includeImported !== false}
+              filters={filters}
+              onChange={setFilters}
+              site={site}
+              selection={{
+                period: search.period,
+                from: search.from,
+                to: search.to,
+                comparison: search.comparison,
+                compareFrom: search.compareFrom,
+                compareTo: search.compareTo,
+              }}
+            />
+          )}
+          {search.view === "seo" ? (
+            <SeoPage
+              site={site}
+              selection={search}
+              authorizationDenied={search.google === "denied"}
+            />
+          ) : search.view === "realtime" ? (
+            <RealtimePage
+              site={site}
+              filters={filters}
+              onFilter={(dimension, value) =>
+                setFilters([
+                  ...filters.filter((f) => f.dimension !== dimension),
+                  { dimension, operator: "is", values: [value] },
+                ])
+              }
+            />
+          ) : ["pages", "events", "sessions"].includes(search.view) ? (
+            <DetailPage
+              key={
+                site.id +
+                search.view +
+                JSON.stringify([search.period, search.from, search.to, filters])
+              }
+              site={site}
+              kind={search.view as "pages" | "events" | "sessions"}
+              selection={search}
+              filters={filters}
+            />
+          ) : (
+            <Analytics
+              key={site.id}
+              site={site}
+              includeImported={search.includeImported !== false}
+              selection={{
+                period: search.period,
+                from: search.from,
+                to: search.to,
+                comparison: search.comparison,
+                compareFrom: search.compareFrom,
+                compareTo: search.compareTo,
+              }}
+              filters={filters}
+              onFilter={(dimension, value, missing) =>
+                setFilters([
+                  ...filters
+                    .filter((f) => f.dimension !== dimension)
+                    .slice(0, 11),
+                  {
+                    dimension,
+                    operator: missing ? "is_not_set" : "is",
+                    values: missing ? [] : [value],
+                  },
+                ])
+              }
+            />
+          )}
         </>
       )}
     </AppFrame>
@@ -437,7 +555,7 @@ function Analytics({
       const previous = compare
         ? await api<Overview>(`/api/sites/${site.id}/report`, {
             report: "overview",
-        includeImported,
+            includeImported,
             ...compare,
             filters,
           })
@@ -491,22 +609,43 @@ function Analytics({
     {
       id: "visitors",
       label: "独立访客",
-      value: data.visitors === null ? "—" : new Intl.NumberFormat("zh-CN", {notation: "compact", maximumFractionDigits: 1}).format(data.visitors),
+      value:
+        data.visitors === null
+          ? "—"
+          : new Intl.NumberFormat("zh-CN", {
+              notation: "compact",
+              maximumFractionDigits: 1,
+            }).format(data.visitors),
     },
     {
       id: "visits",
       label: "访问次数",
-      value: data.visits === null ? "—" : new Intl.NumberFormat("zh-CN", {notation: "compact", maximumFractionDigits: 1}).format(data.visits),
+      value:
+        data.visits === null
+          ? "—"
+          : new Intl.NumberFormat("zh-CN", {
+              notation: "compact",
+              maximumFractionDigits: 1,
+            }).format(data.visits),
     },
     {
       id: "pageviews",
       label: "页面浏览量",
-      value: data.pageviews === null ? "—" : new Intl.NumberFormat("zh-CN", {notation: "compact", maximumFractionDigits: 1}).format(data.pageviews),
+      value:
+        data.pageviews === null
+          ? "—"
+          : new Intl.NumberFormat("zh-CN", {
+              notation: "compact",
+              maximumFractionDigits: 1,
+            }).format(data.pageviews),
     },
     {
       id: "viewsPerVisit",
       label: "每次访问页数",
-      value: data.visits && data.pageviews !== null ? (data.pageviews / data.visits).toFixed(2) : "—",
+      value:
+        data.visits && data.pageviews !== null
+          ? (data.pageviews / data.visits).toFixed(2)
+          : "—",
     },
     {
       id: "bounceRate",
@@ -552,7 +691,8 @@ function Analytics({
                     }
                     previous={
                       m.id === "viewsPerVisit"
-                        ? data.previous.visits && data.previous.pageviews !== null
+                        ? data.previous.visits &&
+                          data.previous.pageviews !== null
                           ? data.previous.pageviews / data.previous.visits
                           : null
                         : (data.previous[m.id as keyof Overview] as
@@ -576,7 +716,15 @@ function Analytics({
           interval={data.range.interval}
           comparing={!!data.previous}
         />
-        <div className="px-4 pb-2"><HistoryNote history={data.history} label="概览数据来源"/>{data.previous && <HistoryNote history={data.previous.history} label="对比周期数据来源"/>}</div>
+        <div className="px-4 pb-2">
+          <HistoryNote history={data.history} label="概览数据来源" />
+          {data.previous && (
+            <HistoryNote
+              history={data.previous.history}
+              label="对比周期数据来源"
+            />
+          )}
+        </div>
         {data.compare && (
           <p className="px-5 pb-4 text-xs text-muted-foreground">
             对比{" "}
@@ -635,7 +783,15 @@ function Analytics({
           ]}
         />
       </div>
-      <Conversions scope={scope} eventHistory={data.breakdownHistory?.eventNames} hasHistory={!!(data.history?.included.length || data.history?.excluded.length)} rows={data.eventNames} onFilter={onFilter} />
+      <Conversions
+        scope={scope}
+        eventHistory={data.breakdownHistory?.eventNames}
+        hasHistory={
+          !!(data.history?.included.length || data.history?.excluded.length)
+        }
+        rows={data.eventNames}
+        onFilter={onFilter}
+      />
 
       {!data.watermark && (
         <div className="flex flex-wrap items-center justify-between gap-3 px-1 text-sm text-muted-foreground">
@@ -688,7 +844,9 @@ function Conversions({
     navigate = Route.useNavigate();
   const [expanded, setExpanded] = useState(false);
   const properties = usePropertyKeys(scope);
-  const property = properties.data?.includes(search.property || "") ? search.property : properties.data?.[0];
+  const property = properties.data?.includes(search.property || "")
+    ? search.property
+    : properties.data?.[0];
   return (
     <Card className="gap-0 py-0">
       <CardContent className="px-4 py-4 sm:px-5">
@@ -705,17 +863,41 @@ function Conversions({
               </TabsTrigger>
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
-                  <TabsTrigger value="properties" className={reportTabClass} aria-label="选择属性">
+                  <TabsTrigger
+                    value="properties"
+                    className={reportTabClass}
+                    aria-label="选择属性"
+                  >
                     属性 <ChevronDown className="ml-1 size-3" />
                   </TabsTrigger>
                 </DropdownMenuTrigger>
-                <DropdownMenuContent align="start" className="max-h-72 overflow-y-auto">
-                  {properties.data?.map((key) => <DropdownMenuItem key={key} onSelect={() => {
-                    void navigate({ search: { ...search, panel: "properties", property: key }, resetScroll: false });
-                  }}>
-                    <span className="flex-1">{key}</span>{property === key && <Check className="size-4" />}
-                  </DropdownMenuItem>)}
-                  {!properties.data?.length && <DropdownMenuItem disabled>{properties.isPending ? "正在加载属性…" : "暂无属性"}</DropdownMenuItem>}
+                <DropdownMenuContent
+                  align="start"
+                  className="max-h-72 overflow-y-auto"
+                >
+                  {properties.data?.map((key) => (
+                    <DropdownMenuItem
+                      key={key}
+                      onSelect={() => {
+                        void navigate({
+                          search: {
+                            ...search,
+                            panel: "properties",
+                            property: key,
+                          },
+                          resetScroll: false,
+                        });
+                      }}
+                    >
+                      <span className="flex-1">{key}</span>
+                      {property === key && <Check className="size-4" />}
+                    </DropdownMenuItem>
+                  ))}
+                  {!properties.data?.length && (
+                    <DropdownMenuItem disabled>
+                      {properties.isPending ? "正在加载属性…" : "暂无属性"}
+                    </DropdownMenuItem>
+                  )}
                 </DropdownMenuContent>
               </DropdownMenu>
               <TabsTrigger value="funnels" className={reportTabClass}>
@@ -748,12 +930,16 @@ function Conversions({
                 <Settings2 className="size-4" />
               </Button>
             )}
-            {(["goals", "properties"].includes(search.panel || "goals")) && (
+            {["goals", "properties"].includes(search.panel || "goals") && (
               <Button
                 variant="ghost"
                 size="icon"
                 className="-mt-1 size-8 text-muted-foreground"
-                aria-label={search.panel === "properties" ? "展开属性报表" : "展开目标报表"}
+                aria-label={
+                  search.panel === "properties"
+                    ? "展开属性报表"
+                    : "展开目标报表"
+                }
                 onClick={() => setExpanded(true)}
               >
                 <Maximize className="size-4" />
@@ -780,14 +966,22 @@ function Conversions({
                 },
               ]}
             />
-            <HistoryNote history={eventHistory} label="自定义事件数据来源"/>
+            <HistoryNote history={eventHistory} label="自定义事件数据来源" />
           </TabsContent>
           <TabsContent value="funnels">
-            {hasHistory && <p className="mb-3 text-xs leading-5 text-muted-foreground">漏斗仅统计采集的原始事件。导入的每日汇总不包含事件顺序，因此未计入。</p>}
+            {hasHistory && (
+              <p className="mb-3 text-xs leading-5 text-muted-foreground">
+                漏斗仅统计采集的原始事件。导入的每日汇总不包含事件顺序，因此未计入。
+              </p>
+            )}
             <Funnels scope={scope} />
           </TabsContent>
           <TabsContent value="explore">
-            {hasHistory && <p className="mb-3 text-xs leading-5 text-muted-foreground">路径探索仅统计采集的原始事件。导入的每日汇总无法还原访问路径。</p>}
+            {hasHistory && (
+              <p className="mb-3 text-xs leading-5 text-muted-foreground">
+                路径探索仅统计采集的原始事件。导入的每日汇总无法还原访问路径。
+              </p>
+            )}
             <Explore scope={scope} />
           </TabsContent>
           <TabsContent value="properties">
@@ -800,19 +994,33 @@ function Conversions({
         <Dialog open={expanded} onOpenChange={setExpanded}>
           <DialogContent className="flex max-h-[90dvh] flex-col overflow-auto sm:max-w-4xl">
             <DialogHeader>
-              <DialogTitle>{search.panel === "properties" ? property : "转化目标"}</DialogTitle>
+              <DialogTitle>
+                {search.panel === "properties" ? property : "转化目标"}
+              </DialogTitle>
               <DialogDescription>
                 {scope.site.domain} · 当前日期与筛选条件
               </DialogDescription>
             </DialogHeader>
-            {search.panel === "properties" && property ? <ExpandedReport key={property} scope={scope} dimension={`prop:${property}`} onFilter={(d, v, m) => { setExpanded(false); onFilter(d, v, m); }} /> : <Goals
-              scope={scope}
-              expanded
-              onFilter={(d, v) => {
-                setExpanded(false);
-                onFilter(d, v);
-              }}
-            />}
+            {search.panel === "properties" && property ? (
+              <ExpandedReport
+                key={property}
+                scope={scope}
+                dimension={`prop:${property}`}
+                onFilter={(d, v, m) => {
+                  setExpanded(false);
+                  onFilter(d, v, m);
+                }}
+              />
+            ) : (
+              <Goals
+                scope={scope}
+                expanded
+                onFilter={(d, v) => {
+                  setExpanded(false);
+                  onFilter(d, v);
+                }}
+              />
+            )}
           </DialogContent>
         </Dialog>
       </CardContent>
@@ -851,63 +1059,67 @@ function Goals({
   });
   if (query.error) return <ErrorState error={query.error} />;
   if (query.isPending) return <Skeleton className="h-48" />;
-  const ranked = [...query.data].sort((a, b) => (b.visitors ?? -1) - (a.visitors ?? -1)),
+  const ranked = [...query.data].sort(
+      (a, b) => (b.visitors ?? -1) - (a.visitors ?? -1),
+    ),
     max = Math.max(1, ...ranked.map((g) => g.visitors ?? 0));
   return (
     <>
-    <DataTable
-      ranking
-      enableSorting={expanded}
-      data={expanded ? ranked : ranked.slice(0, 9)}
-      label="转化目标"
-      empty="还没有目标，请在站点设置中添加。"
-      columns={[
-        {
-          accessorKey: "name",
-          header: "目标",
-          cell: ({ row }) => (
-            <Button
-              variant="ghost"
-              className="report-bar h-8 min-h-8 w-full justify-start px-2 font-normal hover:underline"
-              style={
-                {
-                  "--share": `${(100 * (row.original.visitors ?? 0)) / max}%`,
-                } as CSSProperties
-              }
-              onClick={() =>
-                onFilter(
-                  "goal",
-                  row.original.id,
-                )
-              }
-            >
-              <span className="truncate">{row.original.name}</span>
-            </Button>
-          ),
-        },
-        {
-          accessorKey: "visitors",
-          header: "独立转化",
-          size: 88,
-          cell: ({ getValue }) => formatNumber(getValue()),
-        },
-        {
-          accessorKey: "events",
-          header: "总次数",
-          size: 88,
-          cell: ({ getValue }) => formatNumber(getValue()),
-        },
-        {
-          accessorKey: "rate",
-          header: "转化率",
-          size: 88,
-          cell: ({ getValue }) =>
-            getValue() === null ? "—" : Number(getValue()).toFixed(1) + "%",
-        },
-      ]}
-    />
-    {query.data.some(g=>g.scrollThreshold!==undefined)&&<p className="mt-3 text-xs text-muted-foreground">滚动目标按访客去重，多次滚动不累加为总次数。</p>}
-    <HistoryNote history={mergeHistory(query.data.map(g=>g.history))} label="目标数据来源"/>
+      <DataTable
+        ranking
+        enableSorting={expanded}
+        data={expanded ? ranked : ranked.slice(0, 9)}
+        label="转化目标"
+        empty="还没有目标，请在站点设置中添加。"
+        columns={[
+          {
+            accessorKey: "name",
+            header: "目标",
+            cell: ({ row }) => (
+              <Button
+                variant="ghost"
+                className="report-bar h-8 min-h-8 w-full justify-start px-2 font-normal hover:underline"
+                style={
+                  {
+                    "--share": `${(100 * (row.original.visitors ?? 0)) / max}%`,
+                  } as CSSProperties
+                }
+                onClick={() => onFilter("goal", row.original.id)}
+              >
+                <span className="truncate">{row.original.name}</span>
+              </Button>
+            ),
+          },
+          {
+            accessorKey: "visitors",
+            header: "独立转化",
+            size: 88,
+            cell: ({ getValue }) => formatNumber(getValue()),
+          },
+          {
+            accessorKey: "events",
+            header: "总次数",
+            size: 88,
+            cell: ({ getValue }) => formatNumber(getValue()),
+          },
+          {
+            accessorKey: "rate",
+            header: "转化率",
+            size: 88,
+            cell: ({ getValue }) =>
+              getValue() === null ? "—" : Number(getValue()).toFixed(1) + "%",
+          },
+        ]}
+      />
+      {query.data.some((g) => g.scrollThreshold !== undefined) && (
+        <p className="mt-3 text-xs text-muted-foreground">
+          滚动目标按访客去重，多次滚动不累加为总次数。
+        </p>
+      )}
+      <HistoryNote
+        history={mergeHistory(query.data.map((g) => g.history))}
+        label="目标数据来源"
+      />
     </>
   );
 }

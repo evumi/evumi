@@ -47,7 +47,7 @@ export function onProjectCreated() {
 }
 ```
 
-React / TanStack / Vue 桌面应用将这个 `analytics` 传入对应框架适配器即可，不再同时安装 Hash 监听。手动导航使用 `analytics.pageview({ url: '/projects/123', navigationId: routerKey })`。无 Router 的不同窗口可传各自的应用路径，例如 `/settings`。每个渲染窗口独立初始化，统计仍按服务器的匿名会话规则归并，不新增永久设备 ID。
+React / TanStack / Vue 桌面应用将这个 `analytics` 传入对应框架适配器即可，不再同时安装 Hash 监听。手动导航使用 `analytics.pageview({ url: '/projects/123', navigationId: routerKey })`。无 Router 的不同窗口可传各自的应用路径，例如 `/settings`。每个渲染窗口独立初始化，统计仍按服务器的匿名会话规则归并，默认不新增永久设备 ID。
 
 | 渲染 URL | 上报 URL（配置上述模板） |
 | --- | --- |
@@ -80,7 +80,7 @@ await analytics.track('Purchase', { revenue: { amount: 29, currency: 'USD' } })
 
 `/users/123`、`/users/456` 会归到 `/users/:id`，但两次实际导航仍产生两次 pageview；静态规则 `/users/new` 优先于动态规则。未命中显式规则的路径原样上报，不通过数字或 UUID 猜测路由。支持 `:id`、Next `[id]`/`[...slug]`/`[[...slug]]`、TanStack `$id`/`$`/`{-$id}`、Vue `:pathMatch(.*)*`；报表统一使用 `:name`。不支持的复杂路由正则会报错，应提供简单模板。
 
-默认只保留 UTM、`ref` 和 `source` 参数，不发送 hash；其他参数需要 `includeSearchParams: ['sort']` 显式允许。浏览器默认不统计 localhost，开发验证需要 `captureOnLocalhost: true`。沿用 Plausible `localStorage.plausible_ignore` 排除行为，不创建用户 ID 或 Cookie。
+默认只保留 UTM、`ref` 和 `source` 参数，不发送 hash；其他参数需要 `includeSearchParams: ['sort']` 显式允许。浏览器默认不统计 localhost，开发验证需要 `captureOnLocalhost: true`。沿用 Plausible `localStorage.plausible_ignore` 排除行为，默认不创建持久访客 ID 或 Cookie。
 
 `pageview` 和 `track` 返回 `{ status: 'sent' | 'skipped' | 'error' }`。`sent` 表示接收端返回成功 HTTP 状态，不代表统计已入库。可通过 `onError` 接错误；框架适配器不会把网络失败抛到页面。SSR 调用为 `skipped`，不访问浏览器对象。
 
@@ -163,3 +163,9 @@ app.mount('#app')
 - [Next.js usePathname](https://nextjs.org/docs/app/api-reference/functions/use-pathname)
 - [TanStack RouteMatch](https://tanstack.com/router/latest/docs/framework/react/api/router/RouteMatchType)
 - [Vue Router afterEach](https://router.vuejs.org/guide/advanced/navigation-guards.html#Global-After-Hooks)
+
+## 可选浏览器匿名 ID
+
+默认保持 Plausible 无 Cookie 模式。需要跨标签页、刷新和日期保持同一匿名访客时，在站点基本设置开启「浏览器匿名 ID」，并在共享 SDK 配置中添加 `identity: 'browser'`。所有框架和 Electron 入口共用该实现。
+
+SDK 通过 IndexedDB 事务按当前 origin 与站点创建 UUID，避免多个标签页同时首次打开各自产生 ID。服务端按站点再次哈希，原始 ID 不进入队列和 DuckDB。存储不可用时回退默认模式；清理站点数据、切浏览器配置或设备会产生新 ID。同一浏览器配置多人共用无法识别人，未实现跨域 linker 或账号 identify。原版 Plausible JS 保持无 Cookie 模式。客户端收入需在站点设置允许后才接收。

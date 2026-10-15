@@ -31,17 +31,29 @@ export const trackerFeatures = [
   },
 ] as const;
 export type SitePreferences = {
+  allowedDomains: string[];
+  allowAllDomains: boolean;
+  crossDomain: boolean;
+  clientRevenue: boolean;
+  visitorIdentity: "cookieless" | "browser";
   trackerFeatures: string[];
   hiddenProperties: string[];
   blockedIPs: string[];
+  blockedCountries: string[];
   blockedPages: string[];
   blockedHostnames: string[];
   collectionEnabled: boolean;
 };
 export const defaultPreferences = (): SitePreferences => ({
+  allowedDomains: [],
+  allowAllDomains: true,
+  crossDomain: false,
+  clientRevenue: false,
+  visitorIdentity: "cookieless",
   trackerFeatures: [],
   hiddenProperties: [],
   blockedIPs: [],
+  blockedCountries: [],
   blockedPages: [],
   blockedHostnames: [],
   collectionEnabled: true,

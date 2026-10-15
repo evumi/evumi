@@ -321,3 +321,33 @@ test('detail pages paginate, sort and isolate site scope; timelines exclude othe
  await expect(db.details(q,{kind:'pages',sort:'name;DROP TABLE events'})).rejects.toThrow('Invalid detail sort');
  const live=await db.details(q,{kind:'realtime'});expect(live.rows).toHaveLength(3);expect(live.rows.at(-1)).toMatchObject({city:'Mountain View',latitude:37.4,longitude:-122.1});
 });
+
+
+test('tabs share one visitor/session, midnight bridges sessions and real reloads survive receipt retry',async()=>{
+ const {db}=await store(); const midnight=Date.UTC(2026,9,15);
+ const first=event({receivedAt:midnight-1000,visitorId:'day-one',previousVisitorId:'old',pathname:'/tab-one'});
+ const second=event({receivedAt:midnight+1000,visitorId:'day-two',previousVisitorId:'day-one',pathname:'/tab-two',source:'late-referral'});
+ const reload=event({receivedAt:midnight+2000,visitorId:'day-two',previousVisitorId:'day-one',pathname:'/tab-two'});
+ const batch={id:'tabs',teamId:q.teamId,events:[first,second,reload]};
+ expect((await db.ingest(batch)).written).toBe(3);expect((await db.ingest(batch)).duplicate).toBe(true);
+ expect((await db.ingest({...batch,id:'retry-receipts'})).written).toBe(0);
+ const range={...q,start:midnight-5000,end:midnight+4000000};
+ expect(await db.overview(range)).toMatchObject({visitors:2,visits:1,pageviews:3,bounceRate:0});
+ const sources=await db.breakdown(range,'source');expect(sources.rows).toHaveLength(1);expect(sources.rows[0]!.name).toBe('');
+ await db.ingest({id:'timeout',teamId:q.teamId,events:[event({receivedAt:midnight+1802001,visitorId:'day-two',previousVisitorId:'day-one'})]});
+ expect(await db.overview(range)).toMatchObject({visitors:2,visits:2,pageviews:4});
+});
+
+test('session first-touch campaign attribution survives navigation, restart and later conversions',async()=>{
+ const {db,dir}=await store();
+ await db.ingest({id:'campaign-entry',teamId:q.teamId,events:[event({source:'Newsletter',referrer:'https://news.test/',utmSource:'newsletter',utmMedium:'email',utmCampaign:'launch',country:'US',browser:'Firefox'})]});
+ await db.close();stores.splice(stores.indexOf(db),1);
+ const recovered=await AnalyticsStore.open(dir);stores.push(recovered);
+ await recovered.ingest({id:'campaign-conversion',teamId:q.teamId,events:[event({sequence:'2',receivedAt:t+1000,pathname:'/checkout',name:'Purchase',source:'Late referral',utmSource:'late',utmCampaign:'wrong',country:'DE',browser:'Chrome'})]});
+ const conversion={...q,filters:[{dimension:'event' as const,operator:'is' as const,values:['Purchase']}]};
+ for(const [dimension,name] of [['source','Newsletter'],['utm_source','newsletter'],['utm_medium','email'],['utm_campaign','launch'],['country','US'],['browser','Firefox']] as const){
+   const rows=(await recovered.breakdown(conversion,dimension)).rows;expect(rows).toHaveLength(1);expect(rows[0]!.name).toBe(name);
+ }
+ await recovered.ingest({id:'next-session',teamId:q.teamId,events:[event({receivedAt:t+1801001,source:'New campaign',utmCampaign:'second'})]});
+ expect((await recovered.breakdown(q,'utm_campaign')).rows.map(r=>r.name).sort()).toEqual(['launch','second']);
+});
