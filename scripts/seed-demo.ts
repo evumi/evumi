@@ -2,7 +2,7 @@
 import { createHash } from "node:crypto";
 import { ControlDatabase } from "@evumi/db";
 import { IngestQueue } from "@evumi/queue";
-import type { Receipt, IngestBatch, FunnelDefinition } from "@evumi/shared";
+import type { Receipt, FunnelDefinition } from "@evumi/shared";
 
 if (
   !process.argv.includes("--local-demo") ||
@@ -292,25 +292,13 @@ try {
         break;
       await Bun.sleep(1000);
     }
-    const batches: IngestBatch[] = [];
-    for (
-      let offset = at;
-      offset < Math.min(events.length, at + 64 * 16);
-      offset += 64
-    )
-      batches.push({
-        id: id("batch:" + offset),
-        teamId: site.teamId,
-        events: events.slice(offset, offset + 64),
-      });
-    await queue.queue.addBulk(
-      batches.map((data) => ({
-        name: "events",
-        data,
-        opts: { jobId: data.id },
-      })),
-    );
-    sent += batches.reduce((n, b) => n + b.events.length, 0);
+    // Use the same durable per-team ordering as live collection. Direct BullMQ
+    // addBulk omits the order ledger and is deliberately rejected by the worker.
+    for (let offset = at; offset < Math.min(events.length, at + 64 * 16); offset += 64) {
+      const batch = events.slice(offset, offset + 64);
+      await queue.enqueue(batch);
+      sent += batch.length;
+    }
     if (sent % 10240 === 0 || sent === events.length)
       console.log(
         JSON.stringify({ dataset, queued: sent, total: events.length }),
