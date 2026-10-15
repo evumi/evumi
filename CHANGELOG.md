@@ -10,6 +10,8 @@ release manifest. See [publishing](docs/publishing.md) for the tag workflow.
 
 ### Changed
 
+- Install production-only Docker dependencies and explicitly declare Elysia runtime peers; omit SDK framework development dependencies from the deployed image.
+
 - Give each team its own durable ingestion queue, with bounded worker rotation,
   independent failure recovery and stable optional site-based queue partitions.
 - Replace per-event SQL calls with batch receipt lookup, session merging and

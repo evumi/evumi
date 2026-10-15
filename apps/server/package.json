@@ -18,7 +18,10 @@
     "elysia": "1.4.30",
     "isbot": "5.2.2",
     "mmdb-lib": "3.0.3",
-    "zod": "4.6.7"
+    "zod": "4.6.7",
+    "@sinclair/typebox": "0.34.52",
+    "file-type": "22.1.1",
+    "openapi-types": "12.1.3"
   },
   "devDependencies": {}
 }

@@ -11,7 +11,10 @@
     "@evumi/analytics": "workspace:*",
     "@evumi/queue": "workspace:*",
     "@evumi/shared": "workspace:*",
-    "@evumi/imports": "workspace:*"
+    "@evumi/imports": "workspace:*",
+    "@sinclair/typebox": "0.34.52",
+    "file-type": "22.1.1",
+    "openapi-types": "12.1.3"
   },
   "devDependencies": {}
 }

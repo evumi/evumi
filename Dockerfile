@@ -1,4 +1,4 @@
-FROM oven/bun:1.3.14-slim AS build
+FROM oven/bun:1.3.14-slim AS manifests
 WORKDIR /app
 COPY package.json bun.lock ./
 COPY apps/analytics/package.json apps/analytics/package.json
@@ -15,14 +15,25 @@ COPY packages/shared/package.json packages/shared/package.json
 COPY packages/tracker/package.json packages/tracker/package.json
 COPY packages/tracker-assets/package.json packages/tracker-assets/package.json
 COPY packages/ui/package.json packages/ui/package.json
+
+FROM manifests AS build
 RUN --mount=type=cache,target=/root/.bun/install/cache bun install --frozen-lockfile
 COPY . .
 RUN bun run build
 
+# Build tools and framework-adapter development dependencies (including Next.js)
+# are not needed by the collector, analytics service or compiled dashboard.
+# Required runtime peers are explicit dependencies in the consuming workspaces.
+FROM manifests AS runtime
+RUN --mount=type=cache,target=/root/.bun/install/cache bun install --production --frozen-lockfile --omit peer --filter '!@evumi/tracker'
+COPY . .
+COPY --from=build /app/apps/web/dist apps/web/dist
+COPY --from=build /app/packages/tracker-assets/public packages/tracker-assets/public
+
 FROM oven/bun:1.3.14-slim
 WORKDIR /app
 ENV NODE_ENV=production BIND_HOST=0.0.0.0
-COPY --from=build --chown=bun:bun /app /app
+COPY --from=runtime --chown=bun:bun /app /app
 RUN mkdir -p /data/control /data/analytics /data/imports && chown -R bun:bun /data
 USER bun
 EXPOSE 8787
