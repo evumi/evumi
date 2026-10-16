@@ -1,3 +1,4 @@
+import { reportQueryOptions } from "../../lib/report-query";
 import { useState, type CSSProperties } from "react";
 import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@evumi/ui/components/button";
@@ -25,22 +26,14 @@ export function Explore({ scope }: { scope: Scope }) {
 	const count = Math.min(8, Math.max(3, path.length + 1));
 	const queries = useQueries({
 		queries: Array.from({ length: count }, (_, i) => ({
-			queryKey: [
-				"explore",
-				scope.site.id,
-				scope.start,
-				scope.end,
-				scope.filters,
-				scope.includeImported,
-				direction,
-				path.slice(0, i),
-			],
+			...reportQueryOptions<ExploreResult>(client, scope, "explore", [direction, path.slice(0, i)]),
 			enabled: i <= path.length,
 			queryFn: () =>
 				api<ExploreResult>(`/api/sites/${scope.site.id}/report`, {
 					report: "explore",
 					...scope,
 					site: undefined,
+                refreshWindow: undefined,
 					journey: { direction, path: path.slice(0, i) },
 				}),
 		})),

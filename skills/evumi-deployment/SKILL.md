@@ -37,7 +37,8 @@ delete data, expose private reports or create paid services from this skill.
    analytics cannot be migrated by merely changing the storage environment.
 4. Keep one analytics writer for each storage namespace. App replicas do not
    own DuckDB. Do not scale analytics replicas against the same files/R2 prefix.
-5. Configure Resend with a verified sending domain if email login/registration is
+5. For upgrades, prefer the health-checked app slot switch described in server setup. Keep analytics running unless its code actually changes; never promise uninterrupted queries through an unbounded single-writer migration.
+6. Configure Resend with a verified sending domain if email login/registration is
    wanted. Start with `ALLOW_SIGNUP=false` unless registration was requested.
    Google integration requires its own OAuth application and site authorization;
    Resend configuration does not configure Google.

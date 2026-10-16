@@ -79,13 +79,21 @@ SQLite consistently, preserve Redis persistence, and quiesce analytics writes fo
 a consistent local DuckDB backup. A random copy of a live database file is not a
 verified backup. Retain the matching previous image and configuration privately.
 
-Pull/build the new exact image, then recreate only Evumi services with their
-existing mounts. Never use `docker compose down -v`. Compare actual image labels,
-runtime config, health, an authenticated report, and persistence after restart.
-If validation fails, restore the previous image/config; assess migration
-compatibility before restoring data, since blindly restoring an old database can
-discard newly accepted events. Do not clean old volumes/images until rollback is
-no longer needed.
+For app-only upgrades on an existing Linux host-network Compose/Nginx deployment,
+use [the rolling runner](../../../docs/rolling-deploy.md). Prepare the reviewed
+image first, start and health-check the alternate app, gracefully reload Nginx,
+then drain the previous app. Keep the DuckDB owner and Redis running. Persist and
+include `compose.rollout.json` for subsequent operations; it contains secrets.
+
+For analytics changes, keep one writer and use the explicit analytics handover.
+Reports may wait for at most 20 seconds; slower backups/migrations require a
+planned query interruption, while intake can continue buffering. Breaking SQLite
+or queue migrations cannot overlap app versions without a compatibility plan.
+For other deployment topologies adapt the proxy/slot configuration deliberately;
+the runner rejects bridge networking rather than applying host-only assumptions.
+Never use `docker compose down -v`. Verify exact images, auth, assets, queue and
+persistence after upgrade. Retain prior images/configuration and consistent
+backups. Restoring old data blindly can discard newly accepted events.
 
 References: [Compose file merging](https://docs.docker.com/compose/how-tos/multiple-compose-files/merge/),
 [Resend domains](https://resend.com/docs/dashboard/domains/introduction).

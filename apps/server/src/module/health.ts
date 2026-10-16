@@ -1,11 +1,12 @@
 import { Elysia } from "elysia";
 import type { ServerServices } from "../services";
+import { version } from "../../../../package.json";
 
 export function healthModule(services: ServerServices) {
   const { queue, analytics } = services;
   return new Elysia({ name: "evumi-health", prefix: "/health", aot: false })
 
-    .get("/live", () => ({ status: "ok", service: "evumi", version: "0.1.0" }))
+    .get("/live", () => ({ status: "ok", service: "evumi", version }))
     .get("/ready", async ({ set }) => {
       try {
         await queue.health();

@@ -1,3 +1,4 @@
+import { reportQueryOptions } from "../../lib/report-query";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@evumi/ui/components/button";
@@ -86,22 +87,14 @@ export function Funnels({
 	});
 	const funnel = list.data?.find((f) => f.id === selected) || list.data?.[0];
 	const report = useQuery({
-		queryKey: [
-			"funnel-result",
-			scope.site.id,
-			scope.start,
-			scope.end,
-			scope.filters,
-			scope.includeImported,
-			funnel?.id,
-			funnel?.version,
-		],
+		...reportQueryOptions<FunnelResult>(client, scope, "funnel-result", [funnel?.id, funnel?.version]),
 		enabled: !!funnel,
 		queryFn: () =>
 			api<FunnelResult>(`/api/sites/${scope.site.id}/report`, {
 				report: "funnel",
 				...scope,
 				site: undefined,
+                refreshWindow: undefined,
 				definition: funnel!.definition,
 			}),
 	});
@@ -306,6 +299,7 @@ export function FunnelEditor({
 			api<FunnelResult>(`/api/sites/${scope.site.id}/report`, {
 				...scope,
 				site: undefined,
+                refreshWindow: undefined,
 				report: "funnel",
 				definition: validFunnel(draft),
 			}),

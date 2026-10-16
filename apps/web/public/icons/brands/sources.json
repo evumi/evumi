@@ -132,5 +132,9 @@
     "file": "browser-tiktok.svg",
     "source": "https://raw.githubusercontent.com/simple-icons/simple-icons/15.0.0/icons/tiktok.svg",
     "license": "CC0-1.0"
+  },
+  "browser-qq-browser": {
+    "file": "browser-qq-browser.ico",
+    "source": "https://browser.qq.com/favicon.ico"
   }
 }

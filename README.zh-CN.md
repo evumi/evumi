@@ -43,6 +43,8 @@ bun run dev:web
 
 ## Docker Compose
 
+使用宿主机 Nginx 时，应用升级可采用[蓝绿部署脚本](docs/rolling-deploy.md)，先验证新应用再切换流量；应用单独升级时不重启 Redis 和分析服务。
+
 让 AI 协助部署到自己的服务器，可使用
 [skills/evumi-deployment/SKILL.md](skills/evumi-deployment/SKILL.md)。覆盖 Docker、
 外部 Redis/SQLite、私有 R2、Resend、HTTPS、验收和升级回滚。将整个

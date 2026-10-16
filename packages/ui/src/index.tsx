@@ -1,5 +1,5 @@
 import {tooltip} from '@tanstack/charts/tooltip';
-import { useMemo, useState, type ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 import { defineChart, areaY, lineY, dot } from "@tanstack/charts";
 import { scaleLinear } from "@tanstack/charts/scales/linear";
 import { scalePoint } from "@tanstack/charts/scales/point";
@@ -13,13 +13,8 @@ import {
 	TableHead,
 	TableCell,
 } from "./components/table";
-import {
-	Dialog,
-	DialogContent,
-	DialogTitle,
-	DialogDescription,
-	DialogHeader,
-} from "./components/dialog";
+import { Download } from "lucide-react";
+import { trendCsv, trendDate } from "./trend-csv";
 export { Button };
 export const formatNumber = (n: number | null | undefined) =>
   n == null ? "—" :
@@ -102,7 +97,14 @@ export function TrendChart({
 	comparing?: boolean;
   metricLabel?: string;
 }) {
-	const [details, setDetails] = useState(false);
+  const download = () => {
+    const url = URL.createObjectURL(new Blob([trendCsv(data, metric, metricLabel || metricLabels[metric], timezone, comparing)], { type: "text/csv;charset=utf-8" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `evumi-${metric}-${trendDate(data[0]?.date || "report", timezone).slice(0, 10)}.csv`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
 	const definition = useMemo(
 		() =>
 			defineChart({
@@ -192,56 +194,32 @@ export function TrendChart({
 					},
 				},
 			}),
-		[data, metric, timezone, interval, comparing],
+		[data, metric, metricLabel, timezone, interval, comparing],
 	);
 	return (
 		<div className="chart-frame min-w-0 px-2 pb-2 sm:px-5">
+      <div className="mb-1 flex justify-end">
+        <Button variant="ghost" size="icon-32" className="size-11 text-muted-foreground sm:size-8"
+          aria-label="下载趋势数据 CSV" title="下载趋势数据 CSV" disabled={!data.length} onClick={download}>
+          <Download className="size-4" />
+        </Button>
+      </div>
 			<Chart
 				definition={definition}
 				initialWidth={1000}
 				height={280}
 				ariaLabel={`${metricLabel || metricLabels[metric]}趋势`}
 			/>
-			<div className="flex justify-end">
-				<Button
-					variant="ghost"
-					size="sm"
-					className="text-muted-foreground"
-					onClick={() => setDetails(true)}
-				>
-					查看数据
-				</Button>
-			</div>
-			<Dialog open={details} onOpenChange={setDetails}>
-				<DialogContent>
-					<DialogHeader>
-						<DialogTitle>趋势数据</DialogTitle>
-						<DialogDescription>
-							当前日期范围，按站点时区统计。
-						</DialogDescription>
-					</DialogHeader>
-					<div className="max-h-80 overflow-auto">
-						<Table>
-							<TableHeader>
-								<TableRow>
-									<TableHead>日期</TableHead>
-									<TableHead>{metricLabel || metricLabels[metric]}</TableHead>
-									{comparing && <TableHead>对比周期</TableHead>}
-								</TableRow>
-							</TableHeader>
-							<TableBody>
-								{data.map((d) => (
-									<TableRow key={d.date}>
-										<TableCell>{d.date}</TableCell>
-										<TableCell>{d[metric] ?? "—"}</TableCell>
-										{comparing && <TableCell>{d.comparison ?? "—"}</TableCell>}
-									</TableRow>
-								))}
-							</TableBody>
-						</Table>
-					</div>
-				</DialogContent>
-			</Dialog>
+      <div className="sr-only">
+        <Table>
+          <caption>{metricLabel || metricLabels[metric]}趋势，时区 {timezone}</caption>
+          <TableHeader><TableRow><TableHead>日期</TableHead><TableHead>{metricLabel || metricLabels[metric]}</TableHead>{comparing && <TableHead>对比周期</TableHead>}</TableRow></TableHeader>
+          <TableBody>{data.map(point => <TableRow key={point.date}>
+            <TableCell>{trendDate(point.date, timezone)}</TableCell><TableCell>{point[metric] ?? "—"}</TableCell>
+            {comparing && <TableCell>{point.comparison ?? "—"}</TableCell>}
+          </TableRow>)}</TableBody>
+        </Table>
+      </div>
 		</div>
 	);
 }

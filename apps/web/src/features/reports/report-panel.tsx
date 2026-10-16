@@ -11,7 +11,7 @@ import {
 } from "@evumi/ui/components/dropdown-menu";
 import { ChevronDown } from "lucide-react";
 import { useState, type CSSProperties, type ReactNode } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent } from "@evumi/ui/components/card";
 import { Button } from "@evumi/ui/components/button";
 import {
@@ -46,14 +46,8 @@ import type {
   DimensionReport,
 } from "@evumi/shared";
 import { api } from "../../lib/api";
-export type Scope = {
-  site: Site;
-  start: number;
-  end: number;
-  filters: ReportFilter[];
-  includeImported?: boolean;
-  interval?: "minute" | "hour" | "day" | "month";
-};
+import { reportQueryOptions, type ReportScope } from "../../lib/report-query";
+export type Scope = ReportScope;
 export const reportTabClass =
   "flex-none rounded-none border-b-2 border-transparent px-0 pt-1 pb-4 text-xs [--ui-tabs-trigger-bg-active:transparent] [--ui-tabs-trigger-shadow-active:none] data-[state=active]:border-foreground";
 const labels: Record<string, string> = {
@@ -228,26 +222,18 @@ export function ReportPanel({
     missing?: boolean,
   ) => void;
 }) {
+  const client = useQueryClient();
   const expandTrigger = useRef<HTMLButtonElement>(null);
   const [tab, setTab] = useReportTab(scope.site.id, tabs[0]!.id, tabs.map(t => t.id), initial || tabs[0]!.id);
   const [expanded, setExpanded] = useState(false);
   const dimension = (tab === "map" ? "country" : tab) as ReportDimension;
   const query = useQuery({
-    queryKey: [
-      "report",
-      scope.site.teamId,
-      scope.site.id,
-      scope.start,
-      scope.end,
-      scope.filters,
-      scope.includeImported,
-      scope.interval,
-      dimension,
-    ],
+    ...reportQueryOptions<DimensionReport>(client, scope, "report", [dimension, tab === "map" ? 250 : 9]),
     queryFn: () =>
       api<DimensionReport>(`/api/sites/${scope.site.id}/report`, {
         ...scope,
         site: undefined,
+        refreshWindow: undefined,
         report: "breakdown",
         dimension,
         limit: tab === "map" ? 250 : 9,
@@ -371,27 +357,18 @@ export function ExpandedReport({
   dimension: ReportDimension;
   onFilter: (d: ReportDimension, v: string, m?: boolean) => void;
 }) {
+  const client = useQueryClient();
   const [search, setSearch] = useState(""),
     [offset, setOffset] = useState(0),
     deferred = useDeferredValue(search),
     limit = 100;
   const query = useQuery({
-    queryKey: [
-      "report-expanded",
-      scope.site.id,
-      scope.start,
-      scope.end,
-      scope.filters,
-      scope.includeImported,
-      scope.interval,
-      dimension,
-      deferred,
-      offset,
-    ],
+    ...reportQueryOptions<DimensionReport>(client, scope, "report-expanded", [dimension, deferred, offset]),
     queryFn: () =>
       api<DimensionReport>(`/api/sites/${scope.site.id}/report`, {
         ...scope,
         site: undefined,
+        refreshWindow: undefined,
         report: "breakdown",
         dimension,
         search: deferred,

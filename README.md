@@ -111,6 +111,8 @@ After `bun run build`, `bun run dev` serves both the compiled web app and API at
 
 ## Docker Compose
 
+For application upgrades on host Nginx, use the [rolling deployment runner](docs/rolling-deploy.md) to health-check a second app before switching traffic.
+
 For AI-assisted deployment to your own server, use
 [skills/evumi-deployment/SKILL.md](skills/evumi-deployment/SKILL.md). It covers
 Docker, existing Redis/SQLite, private R2 storage, Resend, HTTPS, verification and

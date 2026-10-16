@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.1.11] - 2026-10-16
+
+- Keep report cards visible during focus and polling refreshes; isolate snapshots across sites, dates and filters. Replace the trend data dialog with a CSV download at the top right.
+- Add a health-checked, two-slot application deployment runner for host Nginx, with connection draining, retained hashed assets, consistent SQLite backup and automatic routing rollback. Keep the single analytics writer running for application-only upgrades.
+- Retry read-only analytics queries after connection loss within the existing 20-second deadline and a bounded wait queue; never retry mutations automatically.
+- Show the current report in navigation, align icons and labels, and add the official QQ Browser icon.
+- Hide the chart focus outline on pointer clicks while retaining keyboard focus and hover tooltips.
+- Return the actual release version from the liveness endpoint.
+
 ## [0.1.10] - 2026-10-16
 
 ### Fixed

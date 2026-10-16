@@ -1,0 +1,38 @@
+import { expect, test } from 'bun:test';
+import { createAnalyticsClient } from './analytics';
+import type { ServerConfig } from '../types';
+const cfg={analyticsUrl:'http://analytics.test',internalSecret:'test-only'} as ServerConfig;
+function harness(respond: (path: string, attempt: number) => Response) {
+  let time=0, calls=0; const bodies:unknown[]=[];
+  const api=createAnalyticsClient(cfg, {now:()=>time,sleep:async ms=>{time+=ms;},fetch:(async (url, options)=>{
+    bodies.push(options?.body); return respond(new URL(String(url)).pathname, ++calls);
+  })});
+  return {api, calls:()=>calls, time:()=>time, bodies};
+}
+const disconnected=()=>{throw Object.assign(new Error('connection lost'),{code:'ECONNREFUSED'});};
+test('read-only report survives writer handover with identical query',async()=>{
+  const h=harness((_p,n)=>n<4?disconnected():Response.json({visitors:42}));
+  expect(await h.api('/overview',{siteId:'a',start:100})).toEqual({visitors:42});
+  expect(h.calls()).toBe(4); expect(new Set(h.bodies).size).toBe(1);
+});
+test('mutation is never replayed after an ambiguous connection failure',async()=>{
+  const h=harness(disconnected); await expect(h.api('/imports/publish',{id:'a'})).rejects.toMatchObject({status:503}); expect(h.calls()).toBe(1);
+});
+test('handover retries stop at the original deadline',async()=>{
+  const h=harness(disconnected); await expect(h.api('/summary',{})).rejects.toMatchObject({status:503}); expect(h.time()).toBe(20000);
+});
+test('HTTP query errors and timeouts are not retried',async()=>{
+  const h=harness(()=>Response.json({error:'invalid filter'},{status:400}));
+  await expect(h.api('/overview',{})).rejects.toMatchObject({status:400});expect(h.calls()).toBe(1);
+  const t=harness(()=>{throw new DOMException('timed out','TimeoutError');});
+  await expect(t.api('/overview',{})).rejects.toMatchObject({status:503});expect(t.calls()).toBe(1);
+});
+test('waiting retries are bounded and slots release after recovery',async()=>{
+ let recover=false;const sleepers:Array<()=>void>=[];
+ const api=createAnalyticsClient(cfg,{now:Date.now,sleep:()=>new Promise<void>(r=>sleepers.push(r)),fetch:(async()=>recover?Response.json({ok:true}):disconnected())});
+ const pending=Array.from({length:64},()=>api('/overview',{}));
+ await new Promise(r=>setTimeout(r,0));
+ await expect(api('/overview',{})).rejects.toMatchObject({status:503});
+ recover=true;sleepers.forEach(r=>r());await Promise.all(pending);
+ expect(await api('/overview',{})).toEqual({ok:true});
+});

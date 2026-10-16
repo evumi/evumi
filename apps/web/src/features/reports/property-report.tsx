@@ -1,13 +1,15 @@
+import { reportQueryOptions } from "../../lib/report-query";
 import { HistoryNote } from "./history-note";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Skeleton } from "@evumi/ui/components/skeleton";
 import { EmptyState, ErrorState } from "@evumi/ui";
 import type { DimensionReport, ReportDimension } from "@evumi/shared";
 import { api } from "../../lib/api";
 import { ReportRows, type Scope } from "./report-panel";
 export function usePropertyKeys(scope: Scope) {
+  const client = useQueryClient();
   return useQuery({
-    queryKey: ["properties", scope.site.teamId, scope.site.id, scope.start, scope.end, scope.filters, scope.includeImported, scope.interval],
+    ...reportQueryOptions<string[]>(client, scope, "properties"),
     queryFn: () => api<string[]>(`/api/sites/${scope.site.id}/report`, {
       includeImported: scope.includeImported, interval: scope.interval, report: "properties", start: scope.start, end: scope.end, filters: scope.filters,
     }),
@@ -33,18 +35,10 @@ function PropertyValues({
 	name: string;
 	onFilter: (d: ReportDimension, value: string, missing?: boolean) => void;
 }) {
+	const client = useQueryClient();
 	const dimension = `prop:${name}` as const;
 	const query = useQuery({
-		queryKey: [
-			"property-values",
-			scope.site.teamId,
-			scope.site.id,
-			scope.start,
-			scope.end,
-			scope.filters,
-            scope.includeImported, scope.interval,
-			name,
-		],
+		...reportQueryOptions<DimensionReport>(client, scope, "property-values", [name]),
 		queryFn: () =>
 			api<DimensionReport>(`/api/sites/${scope.site.id}/report`, {
                 includeImported: scope.includeImported, interval: scope.interval,

@@ -23,7 +23,7 @@ import { EvumiBrand } from "./evumi-brand";
 
 export function AuthGate({ children, anonymous }: { children: (me: Me) => ReactNode; anonymous?: ReactNode }) {
 	const session = authClient.useSession();
-	if (session.isPending) return <AuthLoading />;
+	if (session.isPending && !session.data) return <AuthLoading />;
 	if (session.error) return <AuthError error={session.error} retry={() => void session.refetch()} />;
 	if (!session.data) return anonymous ?? <AuthPage onSuccess={() => void session.refetch()} />;
 	return <WorkspaceGate key={session.data.user.id} user={session.data.user}>{children}</WorkspaceGate>;
@@ -33,7 +33,7 @@ function WorkspaceGate({ user, children }: { user: Me["user"]; children: (me: Me
 	const organizations = authClient.useListOrganizations();
 	const error = workspace.error || organizations.error;
 	if (error) return <AuthError error={error} retry={() => { void workspace.refetch(); void organizations.refetch(); }} />;
-	if (!workspace.data || organizations.isPending || !organizations.data) return <AuthLoading />;
+	if (!workspace.data || !organizations.data) return <AuthLoading />;
 	const roles = new Map(workspace.data.teams.map((team) => [team.id, team.role]));
 	const teams = organizations.data.flatMap((organization) => {
 		const role = roles.get(organization.id);

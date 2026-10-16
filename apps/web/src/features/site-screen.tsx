@@ -1,3 +1,4 @@
+import { reportQueryOptions, reportRefreshWindow } from "../lib/report-query";
 import { BotPage } from "../features/details/bot-page";
 import { HistoryNote, mergeHistory } from "../features/reports/history-note";
 import { DetailPage, detailTitles } from "../features/details/detail-page";
@@ -9,7 +10,7 @@ import { Explore } from "../features/reports/explore";
 import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { compactSiteSearch, type SiteSearch } from "../lib/site-search";
 import { importLocation, type SiteView } from "../lib/site-routes";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState, type CSSProperties } from "react";
 import { Button } from "@evumi/ui/components/button";
 import { Card, CardContent } from "@evumi/ui/components/card";
@@ -29,6 +30,7 @@ import {
   DropdownMenuTrigger,
   DropdownMenuSeparator,
   DropdownMenuCheckboxItem,
+  DropdownMenuLabel,
 } from "@evumi/ui/components/dropdown-menu";
 import {
   Dialog,
@@ -61,7 +63,14 @@ import {
   Code2,
   Copy,
   Globe,
-  MoreVertical,
+  BarChart3,
+  Layers,
+  ListFilter,
+  Users,
+  Radio,
+  Search,
+  Bot,
+  History,
   Maximize,
   Plus,
   RefreshCw,
@@ -117,7 +126,7 @@ export function SiteScreen({ view = "overview", section = "general", source = "c
       ? <EmptyState title="站点不存在或没有访问权限" action={<Button asChild><Link to="/sites">返回站点列表</Link></Button>}>私有站点仅向获得权限的成员开放。请使用有权限的账户登录。</EmptyState>
       : <ErrorState error={new Error(error.message || "暂时无法加载站点")} retry={() => { void session.refetch(); void access.refetch(); }} />}
   </AppFrame>;
-  if (session.isPending || !access.data) return <AppFrame><Skeleton className="h-96" /></AppFrame>;
+  if (!access.data) return <AppFrame><Skeleton className="h-96" /></AppFrame>;
   if (session.data) return <AuthGate>{(me) => <SitePage me={me} site={access.data} view={view} section={section} source={source} />}</AuthGate>;
   return <SitePage me={null} site={access.data} view={view} section={section} source={source} />;
 }
@@ -235,7 +244,7 @@ function SitePage({ me, site, view, section, source }: { me: Me | null; site: Si
                 </span>
               ) : null}
             </div>
-            <div className="flex shrink-0 items-center justify-end gap-1">
+            <div className="flex shrink-0 flex-wrap items-center justify-end gap-1">
               {!["seo", "bots"].includes(view) && (
                 <FilterButton
                   includeImported={search.includeImported !== false}
@@ -269,61 +278,40 @@ function SitePage({ me, site, view, section, source }: { me: Me | null; site: Si
               )}
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="size-9"
-                    aria-label="更多"
-                  >
-                    <MoreVertical className="size-4" />
+                  <Button variant="ghost" size="36" className="gap-2 px-2.5" aria-label={`切换报表，当前：${view === 'overview' ? '统计概览' : view === 'bots' ? '机器人流量' : detailTitles[view as keyof typeof detailTitles] || '统计概览'}`}>
+                    <span>{view === 'overview' ? '统计概览' : view === 'bots' ? '机器人流量' : detailTitles[view as keyof typeof detailTitles] || '统计概览'}</span>
+                    <ChevronDown className="size-4 text-muted-foreground" />
                   </Button>
                 </DropdownMenuTrigger>
-                <DropdownMenuContent align="end">
-                  <DropdownMenuItem
-                    onSelect={() =>
-                      void navigate({ to: "/$domain", params: { domain: site.domain }, search })
-                    }
-                  >
-                    统计概览
-                  </DropdownMenuItem>
-                  {Object.entries({...detailTitles,bots:"机器人流量"}).map(([view, title]) => (
-                    <DropdownMenuItem
-                      key={view}
-                      onSelect={() =>
-                        void navigate({
-                          to: "/$domain/$view", params: { domain: site.domain, view }, search: compactSiteSearch(search, view as SiteView),
-                        })
-                      }
-                    >
-                      {title}
+                <DropdownMenuContent align="end" className="w-56 p-1.5">
+                  <DropdownMenuLabel className="px-2.5 py-1.5 text-xs font-normal normal-case tracking-normal">分析报表</DropdownMenuLabel>
+                  {[
+                    {key:'overview', title:'统计概览', icon:BarChart3},
+                    {key:'pages', title:'页面', icon:Layers},
+                    {key:'events', title:'事件', icon:ListFilter},
+                    {key:'sessions', title:'会话', icon:Users},
+                    {key:'realtime', title:'实时', icon:Radio},
+                    {key:'seo', title:'SEO', icon:Search},
+                    {key:'bots', title:'机器人流量', icon:Bot},
+                  ].map(({key,title,icon:Icon}) => (
+                    <DropdownMenuItem key={key} asChild className="grid min-h-11 grid-cols-[16px_minmax(0,1fr)_16px] items-center gap-2 rounded-sm px-2.5 py-1.5 font-normal sm:min-h-9 data-[current=true]:bg-muted data-[current=true]:font-medium" data-current={view===key}>
+                      <Link to={key==='overview'?"/$domain":"/$domain/$view"} params={{domain:site.domain,view:key}} search={compactSiteSearch(search,key as SiteView)} aria-current={view===key?'page':undefined}>
+                        <Icon className="size-4"/><span className="leading-5">{title}</span>{view===key?<Check className="size-4 text-primary"/>:<span/>}
+                      </Link>
                     </DropdownMenuItem>
                   ))}
                   <DropdownMenuSeparator />
                   {view === "overview" && (
-                    <DropdownMenuCheckboxItem
-                      checked={search.includeImported !== false}
-                      onCheckedChange={(checked) =>
-                        void updateSearch({ ...search, includeImported: checked ? undefined : false })
-                      }
-                    >
-                      包含导入历史
+                    <DropdownMenuCheckboxItem className="grid min-h-11 grid-cols-[16px_minmax(0,1fr)_16px] items-center gap-2 rounded-sm px-2.5 py-1.5 sm:min-h-9 [&>span:first-child]:hidden" checked={search.includeImported !== false}
+                      onCheckedChange={(checked) => void updateSearch({ ...search, includeImported: checked ? undefined : false })}>
+                      <History className="size-4 text-muted-foreground"/><span className="leading-5">包含导入历史</span>{search.includeImported!==false?<Check className="size-4 text-primary"/>:<span/>}
                     </DropdownMenuCheckboxItem>
                   )}
-                  {site.canEdit && <DropdownMenuItem
-                    onSelect={() => {
-                      void navigate({
-                        to: "/$domain/settings/$section", params: { domain: site.domain, section: "general" }, search: {},
-                      });
-                    }}
-                  >
-                    <Settings2 />
-                    站点设置
+                  {site.canEdit && <DropdownMenuItem asChild className="grid min-h-11 grid-cols-[16px_minmax(0,1fr)_16px] items-center gap-2 rounded-sm px-2.5 py-1.5 font-normal sm:min-h-9">
+                    <Link to="/$domain/settings/$section" params={{domain:site.domain,section:'general'}} search={{}}><Settings2 className="size-4"/><span className="leading-5">站点设置</span><span/></Link>
                   </DropdownMenuItem>}
-                  <DropdownMenuItem asChild>
-                    <Link to="/sites">
-                      <ArrowLeft />
-                      返回站点列表
-                    </Link>
+                  <DropdownMenuItem asChild className="grid min-h-11 grid-cols-[16px_minmax(0,1fr)_16px] items-center gap-2 rounded-sm px-2.5 py-1.5 font-normal sm:min-h-9">
+                    <Link to="/sites"><ArrowLeft className="size-4"/><span className="leading-5">返回站点列表</span><span/></Link>
                   </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
@@ -468,7 +456,8 @@ function Analytics({
       filters,
     ],
     queryFn: async () => {
-      const range = reportRange(selection, Date.now(), site.timezone);
+      const now = Date.now();
+      const range = reportRange(selection, now, site.timezone);
       let data = await api<Overview>(`/api/sites/${site.id}/report`, {
         report: "overview",
         includeImported,
@@ -495,7 +484,7 @@ function Analytics({
           report: "overview", includeImported, ...range, filters,
         });
       }
-      return { ...data, range, previous, compare };
+      return { ...data, range, previous, compare, refreshWindow: reportRefreshWindow(selection, now, site.timezone) };
     },
     refetchInterval: selection.period === "realtime" ? 5000 : 30000,
   });
@@ -534,6 +523,7 @@ function Analytics({
         : undefined;
   const scope: Scope = {
     site,
+    refreshWindow: data.refreshWindow,
     start: data.range.start,
     end: data.range.end,
     includeImported,
@@ -966,17 +956,9 @@ function Goals({
   onFilter: (dimension: ReportDimension, value: string) => void;
   expanded?: boolean;
 }) {
+  const client = useQueryClient();
   const query = useQuery({
-    queryKey: [
-      "goals",
-      scope.site.teamId,
-      scope.site.id,
-      scope.start,
-      scope.end,
-      scope.filters,
-      scope.includeImported,
-      scope.interval,
-    ],
+    ...reportQueryOptions<GoalReport[]>(client, scope, "goals"),
     queryFn: () =>
       api<GoalReport[]>(`/api/sites/${scope.site.id}/report`, {
         report: "goals",
