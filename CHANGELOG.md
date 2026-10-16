@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.9 — 2026-10-16
+
+- Identify anonymous iOS and Android webviews as Mobile App while preserving explicit app browser names.
+- Expose whether GeoIP is configured in intake readiness, and document deployment verification and low-disk mmap operation.
+- Add an internal, audited, idempotent repair operation for missing dimensions matched against a second collection source. Existing events, visitor identities, and funnels are preserved.
+- Prevent caching of live visitor summaries.
+
+
 Versioned entries below are used verbatim in GitHub Releases. The application and
 tracker share a release version; Docker and npm artifacts are recorded in each
 release manifest. See [publishing](docs/publishing.md) for the tag workflow.

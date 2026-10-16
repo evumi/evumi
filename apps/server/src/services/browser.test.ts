@@ -24,10 +24,18 @@ test.each([
 ])("classifies %s before its embedded engine", (ua, browser, browserVersion) => {
   expect(browserDimensions(ua)).toEqual({ browser, browserVersion });
 });
-test("app browser classification preserves OS/device and does not guess Brave or unlabelled web views", () => {
+test("app browser classification preserves OS/device and does not guess Brave or Safari", () => {
   const event = parseEvent({ n: "pageview", d: "site.test", u: "https://site.test/" });
   expect(dimensions(event, android + "MicroMessenger/8.0.49")).toMatchObject({ browser: "WeChat", os: "Android", device: "Mobile" });
   expect(dimensions(event, ios + "MicroMessenger/8.0.50")).toMatchObject({ browser: "WeChat", os: "iOS", device: "Mobile" });
   expect(browserDimensions(android).browser).toBe("Chrome");
-  expect(browserDimensions(ios).browser).toBe("");
+  expect(browserDimensions(ios).browser).toBe("Mobile App");
+});
+
+test("anonymous mobile webviews are distinct from Chrome and unknown clients", () => {
+  const webview = android.replace("Pixel 8)", "Pixel 8; wv)");
+  expect(browserDimensions(webview)).toEqual({ browser: "Mobile App", browserVersion: "" });
+  expect(browserDimensions(webview + "MicroMessenger/8.0.49").browser).toBe("WeChat");
+  expect(browserDimensions(android).browser).toBe("Chrome");
+  expect(browserDimensions("unknown-client").browser).toBe("");
 });

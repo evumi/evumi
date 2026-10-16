@@ -15,5 +15,5 @@ export function reportsModule({ auth, db, analytics }: ServerServices) {
     .get("/overview", ({ readerId, params, query }) =>
       reports.overview(readerId, params.id, query, true),
     )
-    .get("/summary", ({ readerId, params }) => reports.summary(readerId, params.id, true));
+    .get("/summary", ({ readerId, params, set }) => { set.headers["cache-control"] = "private, no-store"; return reports.summary(readerId, params.id, true); });
 }

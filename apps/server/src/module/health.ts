@@ -9,7 +9,7 @@ export function healthModule(services: ServerServices) {
     .get("/ready", async ({ set }) => {
       try {
         await queue.health();
-        return { status: "ready" };
+        return { status: "ready", geolocation: process.env.IP_GEOLOCATION_DB ? "configured" : "disabled" };
       } catch {
         set.status = 503;
         return { status: "not-ready" };

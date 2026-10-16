@@ -28,8 +28,18 @@ export function browserDimensions(userAgent: string) {
   const ua = userAgent.slice(0, 8192);
   for (const [browser, pattern] of browsers) {
     const match = ua.match(pattern);
-    if (match) return { browser, browserVersion: match[1]!.slice(0, 64) };
+    if (match) {
+      // Identified app browsers above still win; anonymous Android WebView
+      // embeds Chrome tokens but is not the standalone Chrome browser.
+      if (browser === "Chrome" && /\bAndroid\b/i.test(ua) && /;\s*wv\)/i.test(ua))
+        return { browser: "Mobile App", browserVersion: "" };
+      return { browser, browserVersion: match[1]!.slice(0, 64) };
+    }
   }
-  // iOS embedded web views without an app identifier cannot be labelled Safari.
+  // UAInspector/Plausible group unnamed WebKit webviews as Mobile App.
+  // Do not guess this from an arbitrary unknown UA or a real Safari token.
+  if (/\b(?:iPhone|iPad|iPod)\b/i.test(ua) && /AppleWebKit\//i.test(ua)
+      && /\bMobile\//i.test(ua) && !/\bSafari\//i.test(ua))
+    return { browser: "Mobile App", browserVersion: "" };
   return { browser: "", browserVersion: "" };
 }
