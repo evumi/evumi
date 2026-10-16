@@ -65,12 +65,41 @@ Email code login uses `RESEND_API_KEY` and `EMAIL_FROM`, e.g.
 required DNS records, verify it with Resend, and then enable `ALLOW_SIGNUP=true`
 if requested. Do not reuse the example domain or somebody else's sender.
 
-Google imports/SEO require `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, the separate
-token encryption key, and an OAuth redirect URI matching
+Google imports/SEO use the team's Client ID and Client Secret from **Team settings
+→ Integrations**; `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` are optional server
+fallbacks. The server still requires a separate `TOKEN_ENCRYPTION_KEY`, and an OAuth redirect URI matching
 `https://YOUR_DOMAIN/api/integrations/google/callback`. Enable the relevant GA4
 Admin/Data and Search Console APIs and complete the application's existing Google
 authorization flow. MCP uses Evumi's Better Auth OAuth flow; do not invent a
 shared permanent MCP token as a shortcut.
+
+Generate the encryption key with `openssl rand -base64 32` and write it directly
+to the protected environment file. It must decode to **32 bytes**; a 64-character
+hex string decodes to 48 bytes when treated as Base64 and disables credential
+saving. Verify inside the **active app** without printing the key:
+
+```sh
+bun -e 'console.log({valid:Buffer.from(process.env.TOKEN_ENCRYPTION_KEY || "", "base64").length === 32})'
+```
+
+The private `compose.rollout.json` may override `deploy.env`; update both app
+slots before a rolling cutover and verify the new runtime. Keep this key stable
+and back it up with SQLite. Do not replace it when encrypted credentials already
+exist without a migration that decrypts with the old key and re-encrypts with the
+new one. Verify the team integration form allows saving; provider authorization
+is a separate step requiring the team's actual Google credentials.
+
+## Continuously refreshed public demo
+
+When recurring synthetic data is requested, use the checkout's
+`scripts/demo-refresh/` and `docs/demo-data.md`. The task explicitly selects the
+existing public `demo.evumi.test` fixture by ID and demo marker, starts at today's
+site-timezone midnight, and catches up completed minutes using durable receipts.
+It must never target a business site or relabel generated traffic as real visits.
+The host-network runner uses a short-lived container capped at 96 MiB/0.10 CPU,
+follows the active app slot, and skips busy queues or deployments. Verify a real
+scheduled invocation, final report persistence, and the visible demo badge.
+Retain the checkpoint across upgrades; don't reseed the day on every tick.
 
 ## GeoIP and geographic reporting
 

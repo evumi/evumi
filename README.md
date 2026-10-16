@@ -123,6 +123,10 @@ at analytics.example.com, with my existing Redis, private R2 bucket and Resend
 sending domain. Preserve existing services.”** Supply the target server and
 credentials through your normal private access mechanism, not the skill file.
 
+For a public demonstration, [continuous demo data](docs/demo-data.md) describes
+the small scheduled generator, resource limits and retry-safe queue submission.
+It only populates the explicitly marked `demo.evumi.test` fixture.
+
 Set `APP_URL` and two independent random secrets in `.env` first. When using Compose Redis, remove the example `REDIS_URL` to use the service default. Container-to-container connections must use the service hostname, not `localhost`.
 
 ```sh

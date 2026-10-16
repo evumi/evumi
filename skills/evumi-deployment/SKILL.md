@@ -30,7 +30,9 @@ delete data, expose private reports or create paid services from this skill.
    Read [server setup](references/server.md) for Compose, HTTPS, email and upgrades.
 2. Generate independent `BETTER_AUTH_SECRET` and `INTERNAL_API_SECRET`; use a
    separate 32-byte base64 `TOKEN_ENCRYPTION_KEY` when Google integrations are
-   enabled. Store secrets in a protected environment file or secret manager,
+   enabled. Verify its decoded length in the active app; hex is not Base64.
+   Follow the credential-key checks in [server setup](references/server.md).
+   Store secrets in a protected environment file or secret manager,
    never in the repository, generated skill, logs or final response.
 3. Set the final HTTPS `APP_URL`. Decide local DuckDB or experimental R2 **before**
    first ingestion. For R2 read [object storage](references/r2.md). Existing local
@@ -46,6 +48,9 @@ delete data, expose private reports or create paid services from this skill.
    **GeoIP and geographic reporting** section in [server setup](references/server.md)
    for the app mount, environment, proxy trust and real-event verification. Do not
    mark geographic collection ready merely because event intake returns 202.
+8. If the user requests an automatically populated demo, follow **Continuously
+   refreshed public demo** in [server setup](references/server.md). Keep synthetic
+   journeys confined to the explicit demo fixture and verify scheduled persistence.
 
 ## Deploy and prove behavior
 
