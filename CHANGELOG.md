@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.1.15] - 2026-10-16
+
+- Fix dual-registry tracker releases by explicitly selecting both the default and scoped npm registry for metadata, publish and tag operations.
+- Default repository installs to public npm while retaining the private GitHub Packages mirror.
+
 ## [0.1.14] - 2026-10-16
 
 - Publish the tracker to public npm and retain the private GitHub Packages mirror with identical archive verification. Update installation guides and integration/deployment skills for npm and self-hosted collector origins.

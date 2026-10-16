@@ -11,6 +11,9 @@ if (targetName !== "github" && targetName !== "npm")
   throw new Error("Set TRACKER_REGISTRY to github or npm");
 // Registry and access belong to each destination, not to the shared tarball.
 const { registry, access } = targets[targetName];
+// A scoped project .npmrc overrides --registry, including after setup-node.
+// Pin both settings so metadata, publication and tags use the same destination.
+const registryArgs = ["--registry=" + registry, "--@evumi:registry=" + registry];
 const archive = `packages/tracker-assets/public/evumi-tracker-${tracker.version}.tgz`;
 const integrity =
   "sha512-" +
@@ -28,7 +31,7 @@ async function current() {
       `${tracker.name}@${tracker.version}`,
       "dist.integrity",
       "--json",
-      "--registry=" + registry,
+      ...registryArgs,
     ],
     { stdout: "pipe", stderr: "pipe" },
   );
@@ -54,7 +57,7 @@ if (!existing) {
       "npm",
       "publish",
       archive,
-      "--registry=" + registry,
+      ...registryArgs,
       "--access=" + access,
       "--tag=" + channel,
       "--ignore-scripts",
@@ -67,7 +70,7 @@ if ((await current()) !== integrity)
   throw new Error("Registry integrity does not match release tarball");
 const tag = Bun.spawn([
   "npm", "dist-tag", "add", `${tracker.name}@${tracker.version}`, channel!,
-  "--registry=" + registry,
+  ...registryArgs,
 ], { stdout: "inherit", stderr: "inherit" });
 if (await tag.exited) throw new Error("Tracker channel update failed");
 console.log(`Verified ${tracker.name}@${tracker.version} archive integrity on ${registry}`);

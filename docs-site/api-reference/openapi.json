@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Evumi Stats & Sites API",
-    "version": "0.1.14",
+    "version": "0.1.15",
     "description": "Team-scoped Bearer API for server-side scripts. MCP uses separate OAuth authorization. This reference documents implemented endpoints and does not promise complete Plausible compatibility."
   },
   "servers": [
