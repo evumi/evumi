@@ -72,6 +72,62 @@ Admin/Data and Search Console APIs and complete the application's existing Googl
 authorization flow. MCP uses Evumi's Better Auth OAuth flow; do not invent a
 shared permanent MCP token as a shortcut.
 
+## GeoIP and geographic reporting
+
+GeoIP runs in the **app collector**, before queue insertion. Mounting an MMDB only
+in analytics or setting `TRUST_PROXY` alone does not enable location. A country
+database supplies country/territory only; use a city-capable MMDB, such as DB-IP
+City Lite, when regions, cities and approximate map points are wanted. Verify the
+chosen provider's license and attribution; use its official distribution and
+record the edition/date and downloaded checksum. Never commit the database.
+
+For the repository Compose file, configure both paths in the protected env file:
+
+```dotenv
+GEOIP_DATA_DIR=/opt/evumi/data/geoip
+IP_GEOLOCATION_DB=/data/geoip/city.mmdb
+```
+
+`GEOIP_DATA_DIR` is a host directory containing `city.mmdb`;
+`IP_GEOLOCATION_DB` is the app's container filename. For an existing custom Compose
+file, explicitly verify the app environment and mount rather than assuming that
+an env file is automatically forwarded. Leave `TRUST_PROXY=false` unless the
+protected reverse-proxy chain overwrites X-Forwarded-For with the actual client
+IP. Behind Cloudflare, verify its authenticated gateway and Nginx real-IP handling
+end to end; a CDN location header alone is not Evumi's local GeoIP configuration.
+
+Use the image's current `geoLookup` implementation to test a known public IP
+locally without logging visitors' addresses. Then check `/health/ready` for
+`geolocation: "configured"` and confirm a real test-site visit in country/region/
+city reports after the queue drains. `configured` checks configuration presence;
+it is not an end-to-end lookup proof. Missing configuration leaves location empty
+while intake continues. An unreadable or invalid configured MMDB fails startup.
+
+Bun privately maps the MMDB rather than loading it all into the JavaScript heap;
+resident mapped pages still count towards the container memory budget. The
+current Bun runtime needs a writable descriptor: a read-only mount creates a
+private temporary working copy, so reserve another database-sized amount of disk
+per overlapping app slot. On a tight disk, a dedicated app-writable mount avoids
+that copy; it must not grant access to unrelated host files. Download updates to a
+new file, verify them, atomically replace the source, and recreate the app through
+the supported rollout. Never truncate or overwrite a file while it is mapped.
+Retention of the previous database and config makes a failed update reversible.
+
+Interpret reports as network-derived, **session first-touch** geography, not GPS
+or residence. Country codes stay stable for filters; localized labels are for
+display. City points are approximate centers rounded to 0.1 degrees. Keep unknown
+counts in the table/denominator without inventing map points; missing geography
+alone does not identify bots. Overview current visitors uses 5 minutes; Realtime
+uses 30 minutes. Preserve DB-IP attribution and Natural Earth map credits.
+
+Raw IP is not retained in ordinary receipts/DuckDB/application logs. Installing
+or updating an MMDB does not enrich old rows or existing session attribution.
+Historical recovery requires separately retained, authorized evidence; preview
+unique event/session matches, retain original values and apply an audited repair
+without changing identities or counts. Do not guess from a hashed visitor ID.
+Read `docs/geolocation.md` in the Evumi checkout for implementation details and
+the integration skill's geographic MCP examples for read-only report diagnosis.
+
 ## Upgrade and rollback
 
 Record the running image digest and sanitized deployment configuration. Back up

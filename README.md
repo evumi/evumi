@@ -115,7 +115,7 @@ For application upgrades on host Nginx, use the [rolling deployment runner](docs
 
 For AI-assisted deployment to your own server, use
 [skills/evumi-deployment/SKILL.md](skills/evumi-deployment/SKILL.md). It covers
-Docker, existing Redis/SQLite, private R2 storage, Resend, HTTPS, verification and
+Docker, existing Redis/SQLite, private R2 storage, Resend, GeoIP setup, HTTPS, verification and
 upgrades. Copy the entire `skills/evumi-deployment` directory to
 `.agents/skills/evumi-deployment` (or `.claude/skills/evumi-deployment`) in your
 working project. Then ask: **“Use $evumi-deployment to deploy Evumi to my server
@@ -142,7 +142,7 @@ Run **one analytics replica** for each storage directory. Backups must consisten
 
 ## Tracking
 
-For an AI coding assistant, open **Site settings → AI integration**, download `SKILL.md`, and save it as `.agents/skills/evumi-integration/SKILL.md` in your project (or `.claude/skills/evumi-integration/SKILL.md` for Claude Code). The file includes current site settings, framework examples, verification steps, and MCP OAuth/query guidance without credentials. The [reusable source skill](skills/evumi-integration/SKILL.md) is also in this repository. Downloading the skill does not authorize an MCP client; complete browser OAuth separately.
+For an AI coding assistant, open **Site settings → AI integration**, download `SKILL.md`, and save it as `.agents/skills/evumi-integration/SKILL.md` in your project (or `.claude/skills/evumi-integration/SKILL.md` for Claude Code). The file includes current site settings, framework examples, verification steps, and MCP OAuth/query guidance without credentials. It also explains geographic attribution, country/region/city display, unknown locations, realtime windows, and geographic MCP queries. The [reusable source skill](skills/evumi-integration/SKILL.md) is also in this repository. Downloading the skill does not authorize an MCP client; complete browser OAuth separately.
 
 ```html
 <script defer data-domain="example.com" src="https://analytics.example.com/js/script.js"></script>

@@ -14,7 +14,7 @@
 
 ## AI 接入
 
-在 **站点设置 → AI 接入** 复制或下载 `SKILL.md`，放到项目的 `.agents/skills/evumi-integration/SKILL.md`（Claude Code 可使用 `.claude/skills/evumi-integration/SKILL.md`）。文件自动包含当前站点配置、SDK 框架示例、采集验证步骤，以及通过 OAuth 连接 MCP 查询统计的说明，不包含凭证。[通用 Skill 源文件](skills/evumi-integration/SKILL.md) 也保存在仓库。MCP 授权需另行在浏览器中完成。
+在 **站点设置 → AI 接入** 复制或下载 `SKILL.md`，放到项目的 `.agents/skills/evumi-integration/SKILL.md`（Claude Code 可使用 `.claude/skills/evumi-integration/SKILL.md`）。文件自动包含当前站点配置、SDK 框架示例、采集验证步骤，以及通过 OAuth 连接 MCP 查询统计的说明，不包含凭证。也包含地理归因、国家／地区／城市展示、未知位置、实时窗口，以及地理维度 MCP 查询示例。[通用 Skill 源文件](skills/evumi-integration/SKILL.md) 也保存在仓库。MCP 授权需另行在浏览器中完成。
 
 ## 服务端结构
 
@@ -47,7 +47,7 @@ bun run dev:web
 
 让 AI 协助部署到自己的服务器，可使用
 [skills/evumi-deployment/SKILL.md](skills/evumi-deployment/SKILL.md)。覆盖 Docker、
-外部 Redis/SQLite、私有 R2、Resend、HTTPS、验收和升级回滚。将整个
+外部 Redis/SQLite、私有 R2、Resend、GeoIP 配置、HTTPS、验收和升级回滚。将整个
 `skills/evumi-deployment` 目录复制到工作项目的 `.agents/skills/evumi-deployment`
 （Claude Code 使用 `.claude/skills/evumi-deployment`），然后说：
 **“使用 $evumi-deployment，把 Evumi 部署到我的服务器，域名 analytics.example.com，

@@ -1,5 +1,13 @@
 # GeoIP 接入
 
+AI 部署请使用[部署 Skill 的 GeoIP 步骤](../skills/evumi-deployment/references/server.md#geoip-and-geographic-reporting)；接入项目、解释位置与通过 MCP 查询国家／地区／城市，请使用[接入 Skill 的地理口径](../skills/evumi-integration/SKILL.md#geographic-reporting-collect-display-and-query)。站点设置下载的 `SKILL.md` 包含相同说明和本站配置，无须另外复制参考文件。开发地理界面时遵循[地理展示规范](../.agents/skills/evumi-design-system/references/geography.md)。
+
+## 展示与统计口径
+
+国家、地区、城市按会话首次位置归因。国家使用两位代码筛选，界面显示本地化名称；城市只表示 IP 对应的近似位置。默认列表单位是独立访客，排行底条相对最大行缩放，不是总访客占比。未知位置保留在列表与总数中，不能据此判为机器人；没有坐标不画城市点。概览当前访客覆盖最近 5 分钟，实时页覆盖最近 30 分钟，不能直接比较两个数字。
+
+## 数据源与运行方式
+
 参考 [Plausible CE v3.2.1 runtime](https://github.com/plausible/analytics/blob/v3.2.1/config/runtime.exs) 和 [ingestion/geolocation.ex](https://github.com/plausible/analytics/blob/v3.2.1/lib/plausible/ingestion/geolocation.ex)：CE 默认 DB-IP Country，支持 IP_GEOLOCATION_DB 自定义 MMDB，以及 MaxMind GeoLite2-City。Evumi 使用相同的本地数据库方式；DB-IP City Lite 无须 MaxMind 账户，适合先启用城市数据。
 
 本地演示已下载 DB-IP City Lite 2026-10（126,998,165 字节，压缩包 SHA256 c839d407f85a1e0bddba354cef16b2c398182d1c34ed8d985555dce134b36b14）。库在 data/geoip/city.mmdb，被 Git/Docker build context 忽略，通过只读 volume 挂载。配置 GEOIP_DATA_DIR 为宿主目录，IP_GEOLOCATION_DB=/data/geoip/city.mmdb。部署无需联网查询 IP；未配置时保留未知，配置错误会阻止启动，避免默默丢失定位。

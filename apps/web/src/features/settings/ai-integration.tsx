@@ -82,8 +82,8 @@ export function AiIntegration({
               </Button>
             </div>
             <p className="text-xs leading-5 text-muted-foreground">
-              包含当前域名、SDK {skill.sdkVersion}、采集设置和 MCP
-              地址，不包含密钥。修改站点配置后请重新下载。
+              包含当前域名、SDK {skill.sdkVersion}、采集设置、地理统计口径和 MCP
+              查询示例，不包含密钥。修改站点配置后请重新下载。
             </p>
             <ol className="space-y-5 text-sm leading-6">
               <li>
@@ -128,7 +128,7 @@ export function AiIntegration({
                 <p className="mt-1 text-muted-foreground">
                   在 AI
                   客户端添加下方地址，通过浏览器登录并授权本站。之后可以问「本站最近
-                  7 天访问量如何，哪些来源和页面带来了转化？」
+                  7 天访问量如何，哪些来源和页面带来了转化？」或「今天访客来自哪些国家和城市，未知位置占多少？」
                 </p>
                 <div className="mt-2 flex min-w-0 items-center gap-2 rounded-md bg-muted p-3">
                   <code className="min-w-0 flex-1 break-all text-xs leading-5">

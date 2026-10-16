@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.1.13] - 2026-10-16
+
+- Include geographic attribution, country/region/city interpretation, unknown-location handling and MCP query examples in the site-specific AI integration skill.
+- Add GeoIP database, trusted proxy and end-to-end validation steps to the deployment skill, and geographic display rules to the UI skill. Link these instructions from both README languages and site settings.
+
 ## [0.1.12] - 2026-10-16
 
 - Use Compose `up --no-start --no-deps` to prepare the inactive app slot. This supports the deployed Compose CLI and avoids touching analytics/Redis dependencies before health checks. Includes the dashboard, download and rolling deployment improvements from 0.1.11.

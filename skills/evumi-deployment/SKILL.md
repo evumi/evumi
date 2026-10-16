@@ -1,6 +1,6 @@
 ---
 name: evumi-deployment
-description: Deploy or upgrade Evumi analytics on a user's own server with Docker Compose, existing or bundled Redis, SQLite volumes, optional private Cloudflare R2 storage, Resend email and HTTPS. Verify a real event through queue and storage, and preserve existing services and data during upgrades.
+description: Deploy or upgrade Evumi analytics on a user's own server with Docker Compose, Redis, SQLite volumes, optional private R2 storage, Resend, HTTPS and GeoIP. Verify real event persistence and geographic attribution while preserving existing services and data.
 ---
 
 # Deploy Evumi
@@ -42,6 +42,10 @@ delete data, expose private reports or create paid services from this skill.
    wanted. Start with `ALLOW_SIGNUP=false` unless registration was requested.
    Google integration requires its own OAuth application and site authorization;
    Resend configuration does not configure Google.
+7. Decide whether country-only or city-level geography is required. Follow the
+   **GeoIP and geographic reporting** section in [server setup](references/server.md)
+   for the app mount, environment, proxy trust and real-event verification. Do not
+   mark geographic collection ready merely because event intake returns 202.
 
 ## Deploy and prove behavior
 
@@ -65,6 +69,11 @@ Start the intended services. Verify separately:
   business site or label seeded events as organic traffic.
 - Private sites reject anonymous report/settings access; public sites permit
   reports but not settings or mutations. Owners retain site administration.
+- When geography is requested, verify `/health/ready` reports `geolocation: "configured"`,
+  a local MMDB lookup works, and a real browser visit appears in
+  the country report. Verify city detail only with a city-capable database. Keep
+  unknowns visible and explain first-touch attribution, approximate city centers
+  and historical coverage; do not ask the tracker to collect GPS or raw IP.
 - For requested email testing, confirm actual delivery as well as provider
   acceptance. Report absent DNS/provider credentials as a separate gap.
 - Restart the deployed services and check saved configuration and the validation

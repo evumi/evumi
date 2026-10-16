@@ -9,7 +9,7 @@ description: 实现 Evumi 网站统计界面时使用。以 Plausible 的真实�
 
 2026-10-14 用户明确要求按照 Plausible 重新设计，并先修改 skill。**Plausible 是页面组织和视觉样式的首要基准。meme 提供组件实现与工程架构，不再以其管理后台外观覆盖 Plausible。** 本规范替代此前“meme 视觉 + 240px 侧栏”的建议。
 
-使用时先阅读 [视觉与组件](references/visual-and-components.md)、[表格](references/tables.md) 和 [验证](references/verification.md)；图表与漏斗另外阅读 [图表与漏斗](references/charts-and-funnels.md)。
+使用时先阅读 [视觉与组件](references/visual-and-components.md)、[表格](references/tables.md) 和 [验证](references/verification.md)；图表与漏斗另外阅读 [图表与漏斗](references/charts-and-funnels.md)，地图与地域报表阅读 [地理口径与展示](references/geography.md)。
 
 ## 功能基线
 
