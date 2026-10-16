@@ -469,7 +469,7 @@ function Analytics({
     ],
     queryFn: async () => {
       const range = reportRange(selection, Date.now(), site.timezone);
-      const data = await api<Overview>(`/api/sites/${site.id}/report`, {
+      let data = await api<Overview>(`/api/sites/${site.id}/report`, {
         report: "overview",
         includeImported,
         ...range,
@@ -477,6 +477,7 @@ function Analytics({
       });
       if (selection.period === "all")
         range.start = data.firstEvent ?? range.end - 86400000;
+      if (data.seriesInterval) range.interval = data.seriesInterval;
       const compare = comparisonRange(selection, range, site.timezone);
       if (compare) compare.interval = range.interval;
       const previous = compare
@@ -487,6 +488,13 @@ function Analytics({
             filters,
           })
         : undefined;
+      if (previous?.seriesInterval && previous.seriesInterval !== range.interval) {
+        range.interval = previous.seriesInterval;
+        compare!.interval = previous.seriesInterval;
+        data = await api<Overview>(`/api/sites/${site.id}/report`, {
+          report: "overview", includeImported, ...range, filters,
+        });
+      }
       return { ...data, range, previous, compare };
     },
     refetchInterval: selection.period === "realtime" ? 5000 : 30000,
@@ -644,6 +652,9 @@ function Analytics({
           comparing={!!data.previous}
         />
         <div className="px-4 pb-2">
+          {(data.seriesInterval || data.previous?.seriesInterval) && (
+            <p className="mt-3 px-2 text-xs text-muted-foreground">包含历史日汇总，趋势按天显示；未生成小时数据。</p>
+          )}
           <HistoryNote history={data.history} label="概览数据来源" />
           {data.previous && (
             <HistoryNote

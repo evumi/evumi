@@ -142,6 +142,12 @@ export class HistoryReports {
     })();
   }
   async overview():Promise<Overview> {
+    // Daily exports have no hourly distribution. Keep their totals and report the
+    // actual chart resolution, instead of silently excluding the entire day.
+    if(this.q.interval==='hour'||this.q.interval==='minute') {
+      const daily=new HistoryReports(this.connection,this.db,{...this.q,interval:'day'});
+      if((await daily.plan()).files.length) return {...await daily.overview(),seriesInterval:'day'};
+    }
     const q=this.q,{plan,total}=await this.totals(),seriesSQL=await this.combined(plan,'date');
     const series=(await this.rows(seriesSQL.sql+' ORDER BY group_key',seriesSQL.values)).map(r=>{
       const n=this.result(r,plan.history);
@@ -153,6 +159,10 @@ export class HistoryReports {
     return {visitors:total.visitors,visits:total.visits,pageviews:total.pageviews,events:total.events,bounceRate:total.bounce_visits===null||total.bounces===null?null:total.bounce_visits?100*total.bounces/total.bounce_visits:0,visitDuration:total.visits&&total.duration!==null?total.duration/total.visits:null,series,history:plan.history,firstEvent:firsts.length?Math.min(...firsts):null,watermark:safe(timing.last_at),rawOnly:!plan.files.length,pages:pages.rows,sources:sources.rows,eventNames:eventNames.rows,breakdownHistory:{pages:pages.history!,sources:sources.history!,eventNames:eventNames.history!}};
   }
   async breakdown(dimension:ReportDimension,limit:number,search='',offset=0):Promise<DimensionReport> {
+    if(this.q.interval==='hour'||this.q.interval==='minute') {
+      const daily=new HistoryReports(this.connection,this.db,{...this.q,interval:'day'});
+      if((await daily.plan(dimension)).files.length) return daily.breakdown(dimension,limit,search,offset);
+    }
     const plan=await this.plan(dimension),{plan:denominator,total}=await this.totals(),query=await this.combined(plan,dimension);
     const rows=await this.rows(`SELECT * FROM (${query.sql}) combined ${search?'WHERE contains(lower(group_key),lower(?))':''} ORDER BY CAST(visitors AS HUGEINT) DESC NULLS LAST,group_key NULLS LAST LIMIT ? OFFSET ?`,[...query.values,...(search?[search]:[]),limit+1,offset]);
     const sameCoverage=coverageKey(plan.history.included)===coverageKey(denominator.history.included);
@@ -192,6 +202,10 @@ export class HistoryReports {
     return ['url','path'].filter(name=>plan.files.some(f=>f.columns.includes(name==='url'?'link_url':'path')));
   }
   async goals(definitions:GoalDefinition[]):Promise<GoalReport[]> {
+    if(this.q.interval==='hour'||this.q.interval==='minute') {
+      const daily=new HistoryReports(this.connection,this.db,{...this.q,interval:'day'});
+      if((await daily.plan()).files.length) return daily.goals(definitions);
+    }
     const denominator=await this.plan(),totalSQL=await this.combined(denominator,'all'),total=this.result((await this.rows(totalSQL.sql,totalSQL.values))[0],denominator.history);
     const {from,values}=reportScope(this.q,this.db,true,true);
     const raw=await this.rows(`WITH rules AS (SELECT value->>'id' id,value->>'event' event_name,value->>'path' path,value->>'pattern' pattern,(value->>'threshold')::INTEGER threshold,value->'props' props FROM json_each(?))

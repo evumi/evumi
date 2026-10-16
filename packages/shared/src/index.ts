@@ -106,6 +106,8 @@ export type SiteSummary = {
 	hours: { hour: string; visitors: number }[];
 };
 export type Overview = {
+  /** Set when imported daily totals require a coarser chart than requested. */
+  seriesInterval?: 'day';
   breakdownHistory?: {pages:HistoryCoverage;sources:HistoryCoverage;eventNames:HistoryCoverage};
 	history?: HistoryCoverage;
 	visitors: number | null;

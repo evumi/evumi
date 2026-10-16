@@ -40,6 +40,14 @@ test('GA4 precedence removes aggregate overlap but preserves raw journeys, site 
   await s.publishImport(q.teamId, q.siteId, 'ga4', policy);
   expect((await s.previewImport(q.teamId, q.siteId, 'ga4')).nativePolicy).toBe('preserve-sequences');
   expect(await s.overview(q)).toMatchObject({ visitors: 10, visits: 12, pageviews: 20 });
+  // Yesterday defaults to hours in the UI; the imported day must not disappear.
+  const hourly = await s.overview({ ...q, interval: 'hour' });
+  expect(hourly).toMatchObject({ visitors: 10, pageviews: 20, seriesInterval: 'day' });
+  expect(hourly.series).toHaveLength(1);
+  expect(hourly.series[0]).toMatchObject({ date: '2024-01-01', visitors: 10 });
+  expect((await s.breakdown({ ...q, interval: 'hour' }, 'page', 9)).rows[0]).toMatchObject({ name: '/b', visitors: 10 });
+  expect((await s.goals({ ...q, interval: 'hour' }, [goal]))[0]).toMatchObject({ visitors: 4, rate: 40 });
+  expect(await s.overview({ ...q, interval: 'hour', includeImported: false })).toMatchObject({ visitors: 1, pageviews: 1 });
   expect((await s.overview({ ...q, includeImported: false })).pageviews).toBe(1);
   expect((await s.overview({ ...q, end: q.end + 86400000 })).pageviews).toBe(21);
   expect((await s.overview({ ...q, siteId: 'other' })).pageviews).toBe(1);

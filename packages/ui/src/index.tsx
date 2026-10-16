@@ -1,6 +1,6 @@
 import {tooltip} from '@tanstack/charts/tooltip';
 import { useMemo, useState, type ReactNode } from "react";
-import { defineChart, areaY, lineY } from "@tanstack/charts";
+import { defineChart, areaY, lineY, dot } from "@tanstack/charts";
 import { scaleLinear } from "@tanstack/charts/scales/linear";
 import { scalePoint } from "@tanstack/charts/scales/point";
 import { Chart } from "@tanstack/charts/react";
@@ -108,6 +108,10 @@ export function TrendChart({
 			defineChart({
         tooltip:{use:tooltip,className:'evumi-chart-tooltip',format:point=>{const d=point.datum as TrendPoint;return `${/^\d+$/.test(d.date)?new Date(Number(d.date)).toLocaleString('zh-CN',{timeZone:timezone}):d.date} · ${metricLabel || metricLabels[metric]}: ${d[metric]===null?'—':d[metric]}${comparing?' · 对比: '+(d.comparison??'—'):''}`;}},
 				marks: [
+          ...(data.length === 1 ? [
+            dot(data, { x: "date", y: (d: TrendPoint) => d[metric] ?? NaN, r: 4, fill: "var(--views-1)" }),
+            ...(comparing ? [dot(data, { x: "date", y: (d: TrendPoint) => d.comparison ?? NaN, r: 4, fill: "var(--muted-foreground)" })] : []),
+          ] : []),
 					areaY(data, {
 						x: "date",
 						y: (d: TrendPoint) => d[metric] ?? NaN,
@@ -164,7 +168,7 @@ export function TrendChart({
 							0,
 							Math.max(
 								metric === "bounceRate" ? 100 : 2,
-								...data.map((d) => Math.max(d[metric] ?? 0, d.comparison ?? 0)),
+								...data.map((d) => Math.max(d[metric] ?? 0, d.comparison ?? 0) * (data.length === 1 ? 1.05 : 1)),
 							),
 						]),
 						grid: { stroke: "var(--border)", strokeWidth: 1, strokeOpacity: 1 },

@@ -1,6 +1,13 @@
 # Changelog
 
-## 0.1.9 — 2026-10-16
+## [0.1.10] - 2026-10-16
+
+### Fixed
+
+- Show imported daily totals and breakdowns when a dashboard defaults to hourly charts. Use an explicitly labeled daily chart and align comparison resolution without inventing hourly data. Partial-day and unsupported-filter exclusions remain explicit.
+- Include the geolocation, Mobile App classification, and audited dimension repair fixes from 0.1.9. That tag failed release validation before publishing artifacts because its changelog heading was malformed; this release supersedes it.
+
+## [0.1.9] - 2026-10-16
 
 - Identify anonymous iOS and Android webviews as Mobile App while preserving explicit app browser names.
 - Expose whether GeoIP is configured in intake readiness, and document deployment verification and low-disk mmap operation.

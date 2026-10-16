@@ -48,7 +48,8 @@ test('partial calendar days and intraday charts never prorate daily aggregates, 
  const dst={...q,timezone:'America/New_York',start:Date.parse('2024-03-10T05:00:00Z'),end:Date.parse('2024-03-12T04:00:00Z')};
  expect((await s.overview(dst)).visitors).toBe(25);
  const partial=await s.overview({...dst,start:dst.start+1});expect(partial.visitors).toBe(15);expect(partial.history?.included[0]?.start).toBe(Date.parse('2024-03-11T04:00:00Z'));expect(partial.history?.excluded[0]?.reason).toBe('partial_day');
- const hour=await s.overview({...dst,interval:'hour'});expect(hour.visitors).toBe(0);expect(hour.history?.excluded[0]?.reason).toBe('intraday');
+ const hour=await s.overview({...dst,interval:'hour'});expect(hour.visitors).toBe(25);expect(hour.seriesInterval).toBe('day');expect(hour.series.map(p=>p.date)).toEqual(['2024-03-10','2024-03-11']);
+ const partialHour=await s.overview({...dst,end:dst.start+3600000,interval:'hour'});expect(partialHour.visitors).toBe(0);expect(partialHour.seriesInterval).toBeUndefined();
  const mismatch=await s.overview({...dst,timezone:'UTC'});expect(mismatch.visitors).toBe(0);expect(mismatch.history?.excluded[0]?.reason).toBe('timezone_mismatch');
 });
 test('missing optional metrics and unsafe integer counts remain unavailable, including empty source days',async()=>{
