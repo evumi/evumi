@@ -73,7 +73,7 @@ function DropdownMenuItem({
 			data-inset={inset}
 			data-variant={variant}
 			className={cn(
-				"data-[variant=destructive]:*:[svg]:!text-destructive-foreground relative flex cursor-default select-none items-center gap-2 border-transparent px-2.5 py-2 font-medium text-sm outline-hidden transition-all duration-200 [border-width:var(--ui-menu-item-border-width)] focus:[border-color:var(--ui-menu-item-border-active)] focus:[background:var(--ui-menu-item-bg-hover)] focus:[color:var(--ui-menu-item-foreground-active)] data-[disabled]:pointer-events-none data-[inset]:pl-8 data-[variant=destructive]:text-destructive-foreground data-[disabled]:opacity-50 data-[variant=destructive]:focus:bg-destructive/12 data-[variant=destructive]:focus:text-destructive-foreground dark:data-[variant=destructive]:focus:bg-destructive/35 [&_svg:not([class*='size-'])]:size-4 [&_svg:not([class*='text-'])]:text-muted-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0",
+				"data-[variant=destructive]:*:[svg]:!text-destructive-foreground relative flex min-h-9 cursor-default select-none items-center gap-2 rounded-sm border-transparent px-2.5 py-1.5 font-normal text-sm outline-hidden transition-all duration-200 [border-width:var(--ui-menu-item-border-width)] focus:[border-color:var(--ui-menu-item-border-active)] focus:[background:var(--ui-menu-item-bg-hover)] focus:[color:var(--ui-menu-item-foreground-active)] data-[disabled]:pointer-events-none data-[inset]:pl-8 data-[variant=destructive]:text-destructive-foreground data-[disabled]:opacity-50 data-[variant=destructive]:focus:bg-destructive/12 data-[variant=destructive]:focus:text-destructive-foreground dark:data-[variant=destructive]:focus:bg-destructive/35 [&_svg:not([class*='size-'])]:size-4 [&_svg:not([class*='text-'])]:text-muted-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0",
 				className,
 			)}
 			{...props}
@@ -154,7 +154,7 @@ function DropdownMenuLabel({
 			data-slot="dropdown-menu-label"
 			data-inset={inset}
 			className={cn(
-				"px-2.5 py-1.5 font-bold text-[10px] text-muted-foreground [font-family:var(--ui-menu-label-font-family)] [text-transform:var(--ui-menu-label-text-transform)] tracking-[var(--ui-menu-label-letter-spacing)] data-[inset]:pl-8",
+				"px-2.5 py-1.5 font-normal text-xs text-muted-foreground [font-family:var(--ui-menu-label-font-family)] [text-transform:var(--ui-menu-label-text-transform)] tracking-[var(--ui-menu-label-letter-spacing)] data-[inset]:pl-8",
 				className,
 			)}
 			{...props}
@@ -221,7 +221,7 @@ function DropdownMenuSubTrigger({
 			data-slot="dropdown-menu-sub-trigger"
 			data-inset={inset}
 			className={cn(
-				"flex cursor-default select-none items-center border-transparent px-2.5 py-2 text-sm outline-hidden transition-all duration-200 [border-width:var(--ui-menu-item-border-width)] focus:[border-color:var(--ui-menu-item-border-active)] focus:[background:var(--ui-menu-item-bg-hover)] focus:[color:var(--ui-menu-item-foreground-active)] data-[state=open]:[border-color:var(--ui-menu-item-border-active)] data-[state=open]:[background:var(--ui-menu-item-bg-active)] data-[inset]:pl-8 data-[state=open]:[color:var(--ui-menu-item-foreground-active)]",
+				"flex min-h-9 cursor-default select-none items-center gap-2 rounded-sm border-transparent px-2.5 py-1.5 text-sm outline-hidden transition-all duration-200 [border-width:var(--ui-menu-item-border-width)] focus:[border-color:var(--ui-menu-item-border-active)] focus:[background:var(--ui-menu-item-bg-hover)] focus:[color:var(--ui-menu-item-foreground-active)] data-[state=open]:[border-color:var(--ui-menu-item-border-active)] data-[state=open]:[background:var(--ui-menu-item-bg-active)] data-[inset]:pl-8 data-[state=open]:[color:var(--ui-menu-item-foreground-active)]",
 				className,
 			)}
 			{...props}

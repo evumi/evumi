@@ -1,12 +1,14 @@
 import {
   createHash,
   randomBytes,
-  createCipheriv,
-  createDecipheriv,
 } from "node:crypto";
 import type { ControlDatabase } from "@evumi/db";
 import { HttpError, object, string, type Site } from "@evumi/shared";
+import { seal, unseal } from "./sealed-credentials";
+import { TeamGoogleSettings, clientBinding, type GoogleClient } from "./google-settings";
+export { seal, unseal } from "./sealed-credentials";
 type Tokens = {
+  client_id?: string;
   access_token: string;
   refresh_token: string;
   expires_at: number;
@@ -32,28 +34,6 @@ export class GoogleApiError extends HttpError {
   }
 }
 type Fetcher = (input: string, init?: RequestInit) => Promise<Response>;
-export function seal(value: unknown, key: Buffer, siteId: string) {
-  const iv = randomBytes(12),
-    cipher = createCipheriv("aes-256-gcm", key, iv);
-  cipher.setAAD(Buffer.from(siteId));
-  const data = Buffer.concat([
-    cipher.update(JSON.stringify(value), "utf8"),
-    cipher.final(),
-  ]);
-  return Buffer.concat([iv, cipher.getAuthTag(), data]).toString("base64");
-}
-export function unseal(value: string, key: Buffer, siteId: string): Tokens {
-  const bytes = Buffer.from(value, "base64"),
-    decipher = createDecipheriv("aes-256-gcm", key, bytes.subarray(0, 12));
-  decipher.setAAD(Buffer.from(siteId));
-  decipher.setAuthTag(bytes.subarray(12, 28));
-  return JSON.parse(
-    Buffer.concat([
-      decipher.update(bytes.subarray(28)),
-      decipher.final(),
-    ]).toString(),
-  );
-}
 export class GoogleIntegration {
   private refreshes = new Map<string, Promise<Tokens>>();
   private cache = new Map<string, { expires: number; value: unknown }>();
@@ -64,16 +44,21 @@ export class GoogleIntegration {
     private db: ControlDatabase,
     private appUrl: string,
     private fetcher: Fetcher = fetch,
-  ) {}
+  ) { this.settings = new TeamGoogleSettings(db, this.key, {clientId:this.clientId,clientSecret:this.clientSecret}, appUrl); }
+  readonly settings: TeamGoogleSettings;
+  private client(teamId: string) {
+    this.settings.requireKey();
+    const client=this.settings.get(teamId);
+    if (!client.clientId || !client.clientSecret) throw new HttpError(503, "请团队管理员在团队设置中配置 Google Client ID 和 Secret。");
+    return client;
+  }
+  private siteTeam(siteId: string) {
+    const row=this.db.sqlite.query<{team_id:string},[string]>("SELECT team_id FROM sites WHERE id=?").get(siteId);
+    if(!row)throw new HttpError(404,"Site not found");
+    return row.team_id;
+  }
   get configured() {
     return !!(this.clientId && this.clientSecret && this.key.length === 32);
-  }
-  private assertConfigured() {
-    if (!this.configured)
-      throw new HttpError(
-        503,
-        "管理员尚未配置 Google 授权。请配置 GOOGLE_CLIENT_ID、GOOGLE_CLIENT_SECRET 和 TOKEN_ENCRYPTION_KEY。",
-      );
   }
   private admin(userId: string, siteId: string) {
     const site = this.db.site(userId, siteId);
@@ -101,6 +86,14 @@ export class GoogleIntegration {
   private callback() {
     return new URL("/api/integrations/google/callback", this.appUrl).href;
   }
+  private needsReconnect(siteId:string, c:Connection|null, purpose:GooglePurpose='search-console') {
+    if(!c)return false;
+    try {
+      const tokens=unseal<Tokens>(c.credentials,this.key,siteId+(purpose==='ga4'?':ga4':''));
+      const grantClientId=tokens.client_id||this.clientId;
+      return !grantClientId||grantClientId!==this.settings.get(this.siteTeam(siteId)).clientId;
+    } catch { return true; }
+  }
   status(
     userId: string,
     siteId: string,
@@ -108,10 +101,12 @@ export class GoogleIntegration {
   ) {
     const site = this.db.site(userId, siteId),
       c = this.connection(siteId, purpose);
+    const needsReconnect=this.needsReconnect(siteId,c,purpose);
     return {
-      configured: this.configured,
-      connected: !!c,
-      property: c?.property || null,
+      configured: this.settings.configured(site.teamId),
+      connected: !!c && !needsReconnect,
+      needsReconnect,
+      property: needsReconnect ? null : c?.property || null,
       connectedAt: c?.connected_at,
       canManage: ["owner", "admin"].includes(
         this.db.teamRole(userId, site.teamId),
@@ -123,8 +118,7 @@ export class GoogleIntegration {
     siteId: string,
     purpose: GooglePurpose = "search-console",
   ) {
-    this.admin(userId, siteId);
-    this.assertConfigured();
+    const site = this.admin(userId, siteId), client = this.client(site.teamId);
     const state = randomBytes(32).toString("base64url"),
       verifier = randomBytes(32).toString("base64url");
     this.db.sqlite
@@ -134,7 +128,7 @@ export class GoogleIntegration {
       .run(Date.now(), userId, purpose);
     this.db.sqlite
       .query(
-        "INSERT INTO google_oauth_states(state_hash,user_id,site_id,verifier,expires_at,purpose) VALUES (?,?,?,?,?,?)",
+        "INSERT INTO google_oauth_states(state_hash,user_id,site_id,verifier,expires_at,purpose,client_binding) VALUES (?,?,?,?,?,?,?)",
       )
       .run(
         createHash("sha256").update(state).digest("hex"),
@@ -143,10 +137,11 @@ export class GoogleIntegration {
         verifier,
         Date.now() + 600000,
         purpose,
+        clientBinding(client),
       );
     const url = new URL("https://accounts.google.com/o/oauth2/v2/auth");
     url.search = new URLSearchParams({
-      client_id: this.clientId,
+      client_id: client.clientId,
       redirect_uri: this.callback(),
       response_type: "code",
       scope: scopes[purpose],
@@ -160,13 +155,12 @@ export class GoogleIntegration {
     return { url: url.href };
   }
   async callbackResult(userId: string, query: Record<string, unknown>) {
-    this.assertConfigured();
     const state = string(query.state, "OAuth state", 200);
     const row = this.db.sqlite
       .query<
-        { site_id: string; verifier: string; purpose: GooglePurpose },
+        { site_id: string; verifier: string; purpose: GooglePurpose; client_binding: string | null },
         [string, string, number]
-      >("DELETE FROM google_oauth_states WHERE state_hash=? AND user_id=? AND expires_at>? RETURNING site_id,verifier,purpose")
+      >("DELETE FROM google_oauth_states WHERE state_hash=? AND user_id=? AND expires_at>? RETURNING site_id,verifier,purpose,client_binding")
       .get(
         createHash("sha256").update(state).digest("hex"),
         userId,
@@ -180,12 +174,15 @@ export class GoogleIntegration {
       redirect.searchParams.set("google", "denied");
       return redirect.href;
     }
+    const client = this.client(site.teamId);
+    if (row.client_binding !== clientBinding(client)) throw new HttpError(409, "Google 配置已更改，请重新发起授权。");
     const code = string(query.code, "OAuth code", 3000),
       response = await this.tokenRequest({
         code,
         code_verifier: row.verifier,
         grant_type: "authorization_code",
-      });
+      }, client);
+    if (clientBinding(this.client(site.teamId)) !== clientBinding(client)) throw new HttpError(409, "Google 配置已更改，请重新发起授权。");
     if (!response.refresh_token || !response.access_token)
       throw new HttpError(400, "Google 未返回离线授权，请重新授权并允许访问。");
     if (
@@ -200,6 +197,7 @@ export class GoogleIntegration {
           : "请允许读取 Search Console。",
       );
     const tokens: Tokens = {
+      client_id: client.clientId,
       access_token: String(response.access_token),
       refresh_token: String(response.refresh_token),
       expires_at: Date.now() + Number(response.expires_in || 3600) * 1000,
@@ -226,7 +224,7 @@ export class GoogleIntegration {
     this.cache.clear();
     return redirect.href;
   }
-  private async tokenRequest(fields: Record<string, string>) {
+  private async tokenRequest(fields: Record<string, string>, client: GoogleClient) {
     let r: Response;
     try {
       r = await this.fetcher("https://oauth2.googleapis.com/token", {
@@ -234,8 +232,8 @@ export class GoogleIntegration {
         headers: { "content-type": "application/x-www-form-urlencoded" },
         body: new URLSearchParams({
           ...fields,
-          client_id: this.clientId,
-          client_secret: this.clientSecret,
+          client_id: client.clientId,
+          client_secret: client.clientSecret,
           redirect_uri: this.callback(),
         }),
         signal: AbortSignal.timeout(15000),
@@ -257,16 +255,18 @@ export class GoogleIntegration {
     purpose: GooglePurpose = "search-console",
     force = false,
   ): Promise<Tokens> {
-    this.assertConfigured();
+    const teamId = this.siteTeam(siteId), client = this.client(teamId);
     const c = this.connection(siteId, purpose);
     if (!c) throw new HttpError(409, "请先连接 Google。");
     let tokens: Tokens;
     const aad = siteId + (purpose === "ga4" ? ":ga4" : "");
     try {
-      tokens = unseal(c.credentials, this.key, aad);
+      tokens = unseal<Tokens>(c.credentials, this.key, aad);
     } catch {
       throw new HttpError(503, "无法读取授权，请管理员检查加密密钥。");
     }
+    const grantClientId = tokens.client_id || this.clientId;
+    if (grantClientId && grantClientId !== client.clientId) throw new HttpError(409, "团队已更换 Google 应用，请为此站点重新授权。");
     if (!force && tokens.expires_at > Date.now() + 60000) return tokens;
     const refreshKey = purpose + ":" + siteId;
     let running = this.refreshes.get(refreshKey);
@@ -275,11 +275,13 @@ export class GoogleIntegration {
       const r = await this.tokenRequest({
         refresh_token: tokens.refresh_token,
         grant_type: "refresh_token",
-      });
+      }, client);
+      if (clientBinding(this.client(teamId)) !== clientBinding(client)) throw new HttpError(409, "Google 配置已更改，请重试。");
       if (typeof r.access_token !== "string")
         throw new HttpError(502, "Google 返回了无效的授权响应。");
       const updated = {
         ...tokens,
+        client_id: client.clientId,
         access_token: r.access_token,
         refresh_token:
           typeof r.refresh_token === "string"
@@ -484,7 +486,8 @@ export class GoogleIntegration {
   }
   reportStatus(userId: string | null, siteId: string) {
     const site = this.db.reportSite(userId, siteId), c = this.connection(siteId);
-    return { connected: !!c, property: c?.property || null, canManage: !!site.canManage };
+    const needsReconnect=this.needsReconnect(siteId,c);
+    return { connected: !!c && !needsReconnect, property: needsReconnect ? null : c?.property || null, needsReconnect, canManage: !!site.canManage };
   }
   async report(userId: string | null, siteId: string, input: unknown, allowPublic = false) {
     const site = allowPublic ? this.db.reportSite(userId, siteId) : this.db.site(userId!, siteId);
@@ -520,6 +523,7 @@ export class GoogleIntegration {
     const key = JSON.stringify([
         siteId,
         c.connected_at,
+        clientBinding(this.client(site.teamId)),
         c.property,
         startDate,
         endDate,

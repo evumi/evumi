@@ -15,11 +15,22 @@ import { Route as LoginRouteImport } from './routes/login'
 import { Route as RegisterRouteImport } from './routes/register'
 import { Route as SitesRouteImport } from './routes/sites'
 import { Route as DomainViewRouteImport } from './routes/$domain_.$view'
+import { Route as DocsIndexRouteImport } from './routes/docs.index'
+import { Route as DocsSplatRouteImport } from './routes/docs.$'
+import { Route as InvitationsInvitationIdRouteImport } from './routes/invitations.$invitationId'
 import { Route as OauthConsentRouteImport } from './routes/oauth.consent'
+import { Route as SettingsAdminRouteImport } from './routes/settings.admin'
 import { Route as SettingsApiKeysRouteImport } from './routes/settings.api-keys'
+import { Route as SettingsProfileRouteImport } from './routes/settings.profile'
+import { Route as SettingsSecurityRouteImport } from './routes/settings.security'
 import { Route as SitesNewRouteImport } from './routes/sites.new'
 import { Route as DomainSettingsSectionRouteImport } from './routes/$domain_.settings.$section'
+import { Route as SettingsAdminIndexRouteImport } from './routes/settings.admin.index'
+import { Route as SettingsAdminSectionRouteImport } from './routes/settings.admin.$section'
+import { Route as TeamsTeamIdSettingsRouteImport } from './routes/teams.$teamId.settings'
 import { Route as DomainSettingsImportsSourceRouteImport } from './routes/$domain_.settings.imports.$source'
+import { Route as TeamsTeamIdSettingsIndexRouteImport } from './routes/teams.$teamId.settings.index'
+import { Route as TeamsTeamIdSettingsSectionRouteImport } from './routes/teams.$teamId.settings.$section'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -51,14 +62,44 @@ const DomainViewRoute = DomainViewRouteImport.update({
   path: '/$domain/$view',
   getParentRoute: () => rootRouteImport,
 } as any)
+const DocsIndexRoute = DocsIndexRouteImport.update({
+  id: '/docs/',
+  path: '/docs/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DocsSplatRoute = DocsSplatRouteImport.update({
+  id: '/docs/$',
+  path: '/docs/$',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const InvitationsInvitationIdRoute = InvitationsInvitationIdRouteImport.update({
+  id: '/invitations/$invitationId',
+  path: '/invitations/$invitationId',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const OauthConsentRoute = OauthConsentRouteImport.update({
   id: '/oauth/consent',
   path: '/oauth/consent',
   getParentRoute: () => rootRouteImport,
 } as any)
+const SettingsAdminRoute = SettingsAdminRouteImport.update({
+  id: '/settings/admin',
+  path: '/settings/admin',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const SettingsApiKeysRoute = SettingsApiKeysRouteImport.update({
   id: '/settings/api-keys',
   path: '/settings/api-keys',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SettingsProfileRoute = SettingsProfileRouteImport.update({
+  id: '/settings/profile',
+  path: '/settings/profile',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SettingsSecurityRoute = SettingsSecurityRouteImport.update({
+  id: '/settings/security',
+  path: '/settings/security',
   getParentRoute: () => rootRouteImport,
 } as any)
 const SitesNewRoute = SitesNewRouteImport.update({
@@ -71,11 +112,38 @@ const DomainSettingsSectionRoute = DomainSettingsSectionRouteImport.update({
   path: '/$domain/settings/$section',
   getParentRoute: () => rootRouteImport,
 } as any)
+const SettingsAdminIndexRoute = SettingsAdminIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => SettingsAdminRoute,
+} as any)
+const SettingsAdminSectionRoute = SettingsAdminSectionRouteImport.update({
+  id: '/$section',
+  path: '/$section',
+  getParentRoute: () => SettingsAdminRoute,
+} as any)
+const TeamsTeamIdSettingsRoute = TeamsTeamIdSettingsRouteImport.update({
+  id: '/teams/$teamId/settings',
+  path: '/teams/$teamId/settings',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const DomainSettingsImportsSourceRoute =
   DomainSettingsImportsSourceRouteImport.update({
     id: '/$domain_/settings/imports/$source',
     path: '/$domain/settings/imports/$source',
     getParentRoute: () => rootRouteImport,
+  } as any)
+const TeamsTeamIdSettingsIndexRoute =
+  TeamsTeamIdSettingsIndexRouteImport.update({
+    id: '/',
+    path: '/',
+    getParentRoute: () => TeamsTeamIdSettingsRoute,
+  } as any)
+const TeamsTeamIdSettingsSectionRoute =
+  TeamsTeamIdSettingsSectionRouteImport.update({
+    id: '/$section',
+    path: '/$section',
+    getParentRoute: () => TeamsTeamIdSettingsRoute,
   } as any)
 
 export interface FileRoutesByFullPath {
@@ -85,11 +153,22 @@ export interface FileRoutesByFullPath {
   '/register': typeof RegisterRoute
   '/sites': typeof SitesRouteWithChildren
   '/$domain/$view': typeof DomainViewRoute
+  '/docs/$': typeof DocsSplatRoute
+  '/invitations/$invitationId': typeof InvitationsInvitationIdRoute
   '/oauth/consent': typeof OauthConsentRoute
+  '/settings/admin': typeof SettingsAdminRouteWithChildren
   '/settings/api-keys': typeof SettingsApiKeysRoute
+  '/settings/profile': typeof SettingsProfileRoute
+  '/settings/security': typeof SettingsSecurityRoute
   '/sites/new': typeof SitesNewRoute
+  '/docs/': typeof DocsIndexRoute
   '/$domain/settings/$section': typeof DomainSettingsSectionRoute
+  '/settings/admin/$section': typeof SettingsAdminSectionRoute
+  '/teams/$teamId/settings': typeof TeamsTeamIdSettingsRouteWithChildren
+  '/settings/admin/': typeof SettingsAdminIndexRoute
   '/$domain/settings/imports/$source': typeof DomainSettingsImportsSourceRoute
+  '/teams/$teamId/settings/$section': typeof TeamsTeamIdSettingsSectionRoute
+  '/teams/$teamId/settings/': typeof TeamsTeamIdSettingsIndexRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -98,11 +177,20 @@ export interface FileRoutesByTo {
   '/register': typeof RegisterRoute
   '/sites': typeof SitesRouteWithChildren
   '/$domain/$view': typeof DomainViewRoute
+  '/docs/$': typeof DocsSplatRoute
+  '/invitations/$invitationId': typeof InvitationsInvitationIdRoute
   '/oauth/consent': typeof OauthConsentRoute
   '/settings/api-keys': typeof SettingsApiKeysRoute
+  '/settings/profile': typeof SettingsProfileRoute
+  '/settings/security': typeof SettingsSecurityRoute
   '/sites/new': typeof SitesNewRoute
+  '/docs': typeof DocsIndexRoute
   '/$domain/settings/$section': typeof DomainSettingsSectionRoute
+  '/settings/admin/$section': typeof SettingsAdminSectionRoute
+  '/settings/admin': typeof SettingsAdminIndexRoute
   '/$domain/settings/imports/$source': typeof DomainSettingsImportsSourceRoute
+  '/teams/$teamId/settings/$section': typeof TeamsTeamIdSettingsSectionRoute
+  '/teams/$teamId/settings': typeof TeamsTeamIdSettingsIndexRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -112,11 +200,22 @@ export interface FileRoutesById {
   '/register': typeof RegisterRoute
   '/sites': typeof SitesRouteWithChildren
   '/$domain_/$view': typeof DomainViewRoute
+  '/docs/$': typeof DocsSplatRoute
+  '/invitations/$invitationId': typeof InvitationsInvitationIdRoute
   '/oauth/consent': typeof OauthConsentRoute
+  '/settings/admin': typeof SettingsAdminRouteWithChildren
   '/settings/api-keys': typeof SettingsApiKeysRoute
+  '/settings/profile': typeof SettingsProfileRoute
+  '/settings/security': typeof SettingsSecurityRoute
   '/sites/new': typeof SitesNewRoute
+  '/docs/': typeof DocsIndexRoute
   '/$domain_/settings/$section': typeof DomainSettingsSectionRoute
+  '/settings/admin/$section': typeof SettingsAdminSectionRoute
+  '/teams/$teamId/settings': typeof TeamsTeamIdSettingsRouteWithChildren
+  '/settings/admin/': typeof SettingsAdminIndexRoute
   '/$domain_/settings/imports/$source': typeof DomainSettingsImportsSourceRoute
+  '/teams/$teamId/settings/$section': typeof TeamsTeamIdSettingsSectionRoute
+  '/teams/$teamId/settings/': typeof TeamsTeamIdSettingsIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -127,11 +226,22 @@ export interface FileRouteTypes {
     | '/register'
     | '/sites'
     | '/$domain/$view'
+    | '/docs/$'
+    | '/invitations/$invitationId'
     | '/oauth/consent'
+    | '/settings/admin'
     | '/settings/api-keys'
+    | '/settings/profile'
+    | '/settings/security'
     | '/sites/new'
+    | '/docs/'
     | '/$domain/settings/$section'
+    | '/settings/admin/$section'
+    | '/teams/$teamId/settings'
+    | '/settings/admin/'
     | '/$domain/settings/imports/$source'
+    | '/teams/$teamId/settings/$section'
+    | '/teams/$teamId/settings/'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
@@ -140,11 +250,20 @@ export interface FileRouteTypes {
     | '/register'
     | '/sites'
     | '/$domain/$view'
+    | '/docs/$'
+    | '/invitations/$invitationId'
     | '/oauth/consent'
     | '/settings/api-keys'
+    | '/settings/profile'
+    | '/settings/security'
     | '/sites/new'
+    | '/docs'
     | '/$domain/settings/$section'
+    | '/settings/admin/$section'
+    | '/settings/admin'
     | '/$domain/settings/imports/$source'
+    | '/teams/$teamId/settings/$section'
+    | '/teams/$teamId/settings'
   id:
     | '__root__'
     | '/'
@@ -153,11 +272,22 @@ export interface FileRouteTypes {
     | '/register'
     | '/sites'
     | '/$domain_/$view'
+    | '/docs/$'
+    | '/invitations/$invitationId'
     | '/oauth/consent'
+    | '/settings/admin'
     | '/settings/api-keys'
+    | '/settings/profile'
+    | '/settings/security'
     | '/sites/new'
+    | '/docs/'
     | '/$domain_/settings/$section'
+    | '/settings/admin/$section'
+    | '/teams/$teamId/settings'
+    | '/settings/admin/'
     | '/$domain_/settings/imports/$source'
+    | '/teams/$teamId/settings/$section'
+    | '/teams/$teamId/settings/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -167,9 +297,16 @@ export interface RootRouteChildren {
   RegisterRoute: typeof RegisterRoute
   SitesRoute: typeof SitesRouteWithChildren
   DomainViewRoute: typeof DomainViewRoute
+  DocsSplatRoute: typeof DocsSplatRoute
+  InvitationsInvitationIdRoute: typeof InvitationsInvitationIdRoute
   OauthConsentRoute: typeof OauthConsentRoute
+  SettingsAdminRoute: typeof SettingsAdminRouteWithChildren
   SettingsApiKeysRoute: typeof SettingsApiKeysRoute
+  SettingsProfileRoute: typeof SettingsProfileRoute
+  SettingsSecurityRoute: typeof SettingsSecurityRoute
+  DocsIndexRoute: typeof DocsIndexRoute
   DomainSettingsSectionRoute: typeof DomainSettingsSectionRoute
+  TeamsTeamIdSettingsRoute: typeof TeamsTeamIdSettingsRouteWithChildren
   DomainSettingsImportsSourceRoute: typeof DomainSettingsImportsSourceRoute
 }
 
@@ -217,6 +354,27 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof DomainViewRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/docs/': {
+      id: '/docs/'
+      path: '/docs'
+      fullPath: '/docs/'
+      preLoaderRoute: typeof DocsIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/docs/$': {
+      id: '/docs/$'
+      path: '/docs/$'
+      fullPath: '/docs/$'
+      preLoaderRoute: typeof DocsSplatRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/invitations/$invitationId': {
+      id: '/invitations/$invitationId'
+      path: '/invitations/$invitationId'
+      fullPath: '/invitations/$invitationId'
+      preLoaderRoute: typeof InvitationsInvitationIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/oauth/consent': {
       id: '/oauth/consent'
       path: '/oauth/consent'
@@ -224,11 +382,32 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof OauthConsentRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/settings/admin': {
+      id: '/settings/admin'
+      path: '/settings/admin'
+      fullPath: '/settings/admin'
+      preLoaderRoute: typeof SettingsAdminRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/settings/api-keys': {
       id: '/settings/api-keys'
       path: '/settings/api-keys'
       fullPath: '/settings/api-keys'
       preLoaderRoute: typeof SettingsApiKeysRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/settings/profile': {
+      id: '/settings/profile'
+      path: '/settings/profile'
+      fullPath: '/settings/profile'
+      preLoaderRoute: typeof SettingsProfileRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/settings/security': {
+      id: '/settings/security'
+      path: '/settings/security'
+      fullPath: '/settings/security'
+      preLoaderRoute: typeof SettingsSecurityRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/sites/new': {
@@ -245,12 +424,47 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof DomainSettingsSectionRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/settings/admin/': {
+      id: '/settings/admin/'
+      path: '/'
+      fullPath: '/settings/admin/'
+      preLoaderRoute: typeof SettingsAdminIndexRouteImport
+      parentRoute: typeof SettingsAdminRoute
+    }
+    '/settings/admin/$section': {
+      id: '/settings/admin/$section'
+      path: '/$section'
+      fullPath: '/settings/admin/$section'
+      preLoaderRoute: typeof SettingsAdminSectionRouteImport
+      parentRoute: typeof SettingsAdminRoute
+    }
+    '/teams/$teamId/settings': {
+      id: '/teams/$teamId/settings'
+      path: '/teams/$teamId/settings'
+      fullPath: '/teams/$teamId/settings'
+      preLoaderRoute: typeof TeamsTeamIdSettingsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/$domain_/settings/imports/$source': {
       id: '/$domain_/settings/imports/$source'
       path: '/$domain/settings/imports/$source'
       fullPath: '/$domain/settings/imports/$source'
       preLoaderRoute: typeof DomainSettingsImportsSourceRouteImport
       parentRoute: typeof rootRouteImport
+    }
+    '/teams/$teamId/settings/': {
+      id: '/teams/$teamId/settings/'
+      path: '/'
+      fullPath: '/teams/$teamId/settings/'
+      preLoaderRoute: typeof TeamsTeamIdSettingsIndexRouteImport
+      parentRoute: typeof TeamsTeamIdSettingsRoute
+    }
+    '/teams/$teamId/settings/$section': {
+      id: '/teams/$teamId/settings/$section'
+      path: '/$section'
+      fullPath: '/teams/$teamId/settings/$section'
+      preLoaderRoute: typeof TeamsTeamIdSettingsSectionRouteImport
+      parentRoute: typeof TeamsTeamIdSettingsRoute
     }
   }
 }
@@ -265,6 +479,33 @@ const SitesRouteChildren: SitesRouteChildren = {
 
 const SitesRouteWithChildren = SitesRoute._addFileChildren(SitesRouteChildren)
 
+interface SettingsAdminRouteChildren {
+  SettingsAdminSectionRoute: typeof SettingsAdminSectionRoute
+  SettingsAdminIndexRoute: typeof SettingsAdminIndexRoute
+}
+
+const SettingsAdminRouteChildren: SettingsAdminRouteChildren = {
+  SettingsAdminSectionRoute: SettingsAdminSectionRoute,
+  SettingsAdminIndexRoute: SettingsAdminIndexRoute,
+}
+
+const SettingsAdminRouteWithChildren = SettingsAdminRoute._addFileChildren(
+  SettingsAdminRouteChildren,
+)
+
+interface TeamsTeamIdSettingsRouteChildren {
+  TeamsTeamIdSettingsSectionRoute: typeof TeamsTeamIdSettingsSectionRoute
+  TeamsTeamIdSettingsIndexRoute: typeof TeamsTeamIdSettingsIndexRoute
+}
+
+const TeamsTeamIdSettingsRouteChildren: TeamsTeamIdSettingsRouteChildren = {
+  TeamsTeamIdSettingsSectionRoute: TeamsTeamIdSettingsSectionRoute,
+  TeamsTeamIdSettingsIndexRoute: TeamsTeamIdSettingsIndexRoute,
+}
+
+const TeamsTeamIdSettingsRouteWithChildren =
+  TeamsTeamIdSettingsRoute._addFileChildren(TeamsTeamIdSettingsRouteChildren)
+
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   DomainRoute: DomainRoute,
@@ -272,9 +513,16 @@ const rootRouteChildren: RootRouteChildren = {
   RegisterRoute: RegisterRoute,
   SitesRoute: SitesRouteWithChildren,
   DomainViewRoute: DomainViewRoute,
+  DocsSplatRoute: DocsSplatRoute,
+  InvitationsInvitationIdRoute: InvitationsInvitationIdRoute,
   OauthConsentRoute: OauthConsentRoute,
+  SettingsAdminRoute: SettingsAdminRouteWithChildren,
   SettingsApiKeysRoute: SettingsApiKeysRoute,
+  SettingsProfileRoute: SettingsProfileRoute,
+  SettingsSecurityRoute: SettingsSecurityRoute,
+  DocsIndexRoute: DocsIndexRoute,
   DomainSettingsSectionRoute: DomainSettingsSectionRoute,
+  TeamsTeamIdSettingsRoute: TeamsTeamIdSettingsRouteWithChildren,
   DomainSettingsImportsSourceRoute: DomainSettingsImportsSourceRoute,
 }
 export const routeTree = rootRouteImport

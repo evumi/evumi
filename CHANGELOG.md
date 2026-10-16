@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.1.14] - 2026-10-16
+
+- Publish the tracker to public npm and retain the private GitHub Packages mirror with identical archive verification. Update installation guides and integration/deployment skills for npm and self-hosted collector origins.
+
+- Bundle English Markdown guides and API reference at `/docs` on the application domain.
+- Unify account settings with Profile, Security and API keys navigation; add saved Oreo personal avatars.
+
+- Add Chinese and English console languages with Paraglide, request-isolated server rendering, a persistent language preference, and localized dates, numbers and action feedback. Keep shared report URLs unchanged.
+- Unify account, team, site and report menus with aligned icons, exact current-page states and accessible controls. Split team settings into General, Members and Integrations routes, with a mobile tab bar and a standard member table.
+- Add team name/logo editing, role and invitation management, personal profile/password settings, and a separately authorized instance administrator view for users, teams and sites.
+- Support encrypted team-level Google OAuth clients reused by site Search Console and GA4 grants, with client-change detection and reconnect requirements.
+- Add common domestic and international app-browser, vendor-browser and operating-system recognition for new events, including explicit HarmonyOS markers and Electron versions. Expand local browser and referrer brand icons.
+- Show quantities from 5,000 as 5k/5.2k while retaining exact accessible values, API responses and exports. Add external page links to path rankings without covering proportional bars.
+- Add success/error toasts for copy and settings actions. Provide English Mintlify Markdown/OpenAPI documentation, detailed API key guidance and credential-free query examples.
+
+
 ## [0.1.13] - 2026-10-16
 
 - Include geographic attribution, country/region/city interpretation, unknown-location handling and MCP query examples in the site-specific AI integration skill.

@@ -1,3 +1,4 @@
+import { isInstanceAdmin } from "@evumi/db";
 import { parseJsonBody } from "../middleware/json-body";
 import { Elysia } from "elysia";
 import type { ServerServices } from "../services";
@@ -13,14 +14,15 @@ export function accountModule(services: ServerServices) {
       const who = user;
       const teams = db.teams(who.id);
       return {
-        user: { id: who.id, name: who.name, email: who.email },
+        user: { id: who.id, name: who.name, email: who.email, image: who.image },
         teams,
+        isAdmin: isInstanceAdmin(db,who.id),
         sites: teams.flatMap((t) => db.sites(who.id, t.id)),
       };
     })
     .get("/workspace", ({ user }) => {
       const teams = db.teams(user.id);
-      return { teams, sites: teams.flatMap((team) => db.sites(user.id, team.id)) };
+      return { teams, isAdmin:isInstanceAdmin(db,user.id), sites: teams.flatMap((team) => db.sites(user.id, team.id)) };
     })
     .post("/teams", async ({ request, body }) => {
       const input = object(body);

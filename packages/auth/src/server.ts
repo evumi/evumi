@@ -1,8 +1,9 @@
+import { parseUserAvatar } from "@evumi/shared";
 import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { schema, type ControlDatabase } from "@evumi/db";
 import { mcp } from "@better-auth/mcp";
-import { createAuthEndpoint } from "better-auth/api";
+import { APIError, createAuthEndpoint } from "better-auth/api";
 import { getOAuthProviderApi } from "@better-auth/oauth-provider";
 import { z } from "zod";
 import { organizationPlugin } from "./organization";
@@ -49,11 +50,20 @@ export function createAuth(
       enabled: true,
       disableSignUp: !opts.allowSignup || !!sendOtp,
       minPasswordLength: 12,
+      revokeSessionsOnPasswordReset: true,
     },
     trustedOrigins: [opts.appUrl],
     hooks: { before: organizationReadGuard(db) },
     databaseHooks: {
       user: {
+        update: { before: async (user) => {
+          if (user.image !== undefined && user.image !== null && !parseUserAvatar(user.image)) throw new APIError("BAD_REQUEST", { message: "Choose an Oreo avatar" });
+          if (user.name !== undefined) {
+            const name = user.name.trim();
+            if (!name || name.length > 100) throw new APIError("BAD_REQUEST", { message: "名称须为 1–100 个字符" });
+            return { data: { ...user, name } };
+          }
+        } },
         create: {
           after: async (user) => {
             if (!db.teams(user.id).length)

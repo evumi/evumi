@@ -1,3 +1,4 @@
+import * as m from "@evumi/i18n/messages";
 const day = 86_400_000;
 export function calendarDate(at: number, timezone: string) {
 	const parts = new Intl.DateTimeFormat("en", {
@@ -28,19 +29,19 @@ export function calendarStart(end: number, days: number, timezone: string) {
 }
 
 export const periods = [
-	{ id: "today", label: "今天", key: "D" },
-	{ id: "yesterday", label: "昨天", key: "E" },
-	{ id: "realtime", label: "实时", key: "R" },
-	{ id: "24h", label: "过去 24 小时", key: "H", divider: true },
-	{ id: "7d", label: "最近 7 天", key: "W" },
-	{ id: "28d", label: "最近 28 天", key: "F" },
-	{ id: "91d", label: "最近 91 天", key: "N" },
-	{ id: "month", label: "本月至今", key: "M", divider: true },
-	{ id: "lastmonth", label: "上个月", key: "P" },
-	{ id: "year", label: "今年至今", key: "Y", divider: true },
-	{ id: "12mo", label: "最近 12 个月", key: "L" },
-	{ id: "all", label: "全部时间", key: "A", divider: true },
-	{ id: "custom", label: "自定义日期", key: "C" },
+	{ id: "today", get label() { return m.today_d5f5a7(); }, key: "D" },
+	{ id: "yesterday", get label() { return m.yesterday_0c1848(); }, key: "E" },
+	{ id: "realtime", get label() { return m.realtime_c69ec2(); }, key: "R" },
+	{ id: "24h", get label() { return m.last_24_hours_f1bb48(); }, key: "H", divider: true },
+	{ id: "7d", get label() { return m.last_7_days_2b39b9(); }, key: "W" },
+	{ id: "28d", get label() { return m.last_28_days_a0dce5(); }, key: "F" },
+	{ id: "91d", get label() { return m.last_91_days_f809c6(); }, key: "N" },
+	{ id: "month", get label() { return m.month_to_date_2bad2a(); }, key: "M", divider: true },
+	{ id: "lastmonth", get label() { return m.last_month_f9e727(); }, key: "P" },
+	{ id: "year", get label() { return m.year_to_date_d3598c(); }, key: "Y", divider: true },
+	{ id: "12mo", get label() { return m.last_12_months_d1925a(); }, key: "L" },
+	{ id: "all", get label() { return m.all_time_b28e21(); }, key: "A", divider: true },
+	{ id: "custom", get label() { return m.custom_dates_a953fd(); }, key: "C" },
 ] as const;
 export type Period = (typeof periods)[number]["id"];
 export type DateSelection = {
@@ -149,10 +150,10 @@ export function reportRange(
 				!validDate(selection.to) ||
 				selection.from > selection.to
 			)
-				throw new Error("请选择有效日期范围");
+				throw new Error(m.choose_a_valid_date_range_44c9eb());
 			start = startOf(selection.from);
 			end = Math.min(now, startOf(shiftDate(selection.to, 1)));
-			if (end <= start) throw new Error("日期范围不能在未来");
+			if (end <= start) throw new Error(m.the_date_range_cannot_be_7c1940());
 			interval = end - start > 366 * day ? "month" : "day";
 			break;
 	}

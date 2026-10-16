@@ -154,7 +154,7 @@ The original Plausible tracker is pinned to v3.2.1 in `packages/tracker-assets/v
 
 A persistent FIFO ledger orders delayed retries and stalled-job recovery. Temporary storage outages retry with backoff while intake keeps buffering. An unrecoverable batch pauses its consumer; later batches remain queued in order. Capacity exhaustion or a damaged ledger rejects intake explicitly. See [ingestion recovery](docs/ingest-recovery.md) before upgrading an older development queue.
 
-The site installation guide includes HTML, JavaScript, React, Next.js App/Pages Router, TanStack Router/Start, Vue, Electron, and HTTP examples. Frameworks share `@evumi/tracker`, including explicit route templates such as `:id`. The self-hosted download is `/sdk/evumi-tracker-0.1.0.tgz`. See the [SDK guide](packages/tracker/README.md).
+The site installation guide includes HTML, JavaScript, React, Next.js App/Pages Router, TanStack Router/Start, Vue, Electron, and HTTP examples. Frameworks share `@evumi/tracker`, including explicit route templates such as `:id`. Install from public npm with `npm install @evumi/tracker`. Set `apiHost` to your own Evumi origin and `domain` to the tracked site; all adapters support self-hosting. The instance-hosted `/sdk/evumi-tracker-<version>.tgz` and private GitHub Packages mirror remain available. See the [SDK guide](packages/tracker/README.md).
 
 ## APIs and imports
 
@@ -190,3 +190,21 @@ bun run sdk:verify
 ```
 
 Integration tests require an explicitly configured isolated fixture. Configured memory limits are not performance results. Production cutover still requires sustained load testing, Plausible metric reconciliation, real Google import validation, and failure/restore testing.
+
+## Documentation and account settings
+
+The [Markdown documentation](docs-site/README.md) is included at `/docs` on every Evumi deployment. Edit the MDX guide files and deploy the application to update it. API reference pages and `/api/openapi.json` use the same specification; run `bun run docs:sync` after API changes. The same source supports an optional separate Mintlify preview with `npm --prefix docs-site ci` and `bun run docs:dev`.
+
+Team owners/admins can update name/logo, manage members, create email-bound invitation links, and configure a team's Google OAuth client in **Team settings**. Site SEO/GA4 authorization reuses that client. Secrets are encrypted by `TOKEN_ENCRYPTION_KEY`; changing the client ID requires reconnecting site grants. Instance Google environment variables remain a fallback for unconfigured teams. Personal settings support profile and password changes.
+
+Platform administration is separate from team ownership. Bootstrap grants the first owner this role; for an existing account run `bun scripts/admin.ts grant owner@example.com` on the server (`status` and `revoke` are also available). The administrator page lists users, teams and sites without bypassing private report permissions.
+
+### Console language and UI development
+
+The console supports English and Simplified Chinese. Choose **Account → Language** (or the language button on sign-in/public pages). A first-party `evumi-locale` cookie remembers the choice without changing dashboard URLs. Counts of 5,000 or more use `k` notation; exports and API responses retain exact numbers.
+
+UI translations live in [`packages/i18n/messages`](packages/i18n/messages), compiled by Paraglide JS. Run `bun run i18n:compile` after editing messages; the web build and `bun run check`/`bun run test` also compile them. Server rendering isolates locale per request. Add messages to both catalogs and keep API fields, domains, event names and site timezone semantics unchanged. The API documentation in `docs-site` remains English.
+
+Team settings has separate General, Members and Integrations pages. On mobile these are shown as top navigation tabs; membership roles and all writes remain enforced by Better Auth on the server.
+
+Full English documentation is bundled with Evumi at `/docs`, including guides, API parameters, request examples, and errors. Edit `docs-site/*.mdx` and `docs-site/guides/*.mdx` to update the Markdown source; no separate docs deployment is required. Account settings now share a Profile / Security / API keys navigation, with Oreo avatars saved to your profile.

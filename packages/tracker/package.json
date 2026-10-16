@@ -1,6 +1,6 @@
 {
   "name": "@evumi/tracker",
-  "version": "0.1.13",
+  "version": "0.1.14",
   "description": "Plausible-compatible analytics with shared route templates and framework adapters",
   "type": "module",
   "license": "MIT",
@@ -87,9 +87,5 @@
   "homepage": "https://github.com/evumi/evumi#readme",
   "bugs": {
     "url": "https://github.com/evumi/evumi/issues"
-  },
-  "publishConfig": {
-    "registry": "https://npm.pkg.github.com",
-    "access": "restricted"
   }
 }

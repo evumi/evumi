@@ -1,3 +1,5 @@
+import { getLocale } from "@evumi/i18n";
+import * as m from "@evumi/i18n/messages";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { defineChart, areaX } from "@tanstack/charts";
 import { scaleLinear } from "@tanstack/charts/scales/linear";
@@ -12,7 +14,7 @@ type Result = {
   medianSeconds: number | null;
   p90Seconds: number | null;
 };
-const number = (n: number) => new Intl.NumberFormat("zh-CN").format(n);
+const number = (n: number) => new Intl.NumberFormat(getLocale()).format(n);
 const percent = (n: number | null) => n === null ? "—" : `${n.toFixed(1)}%`;
 
 export function FunnelChart({ result }: { result: Result }) {
@@ -43,11 +45,11 @@ export function FunnelChart({ result }: { result: Result }) {
     margin: 0,
   }), [result.steps]);
   return <>
-    {!!result.coverage?.excludedAmbiguousSessions && <p className="mb-4 text-xs leading-5 text-muted-foreground">已分析 {number(result.coverage.analyzedSessions)} / {number(result.coverage.totalSessions)} 个候选会话；{number(result.coverage.excludedAmbiguousSessions)} 个历史会话包含同秒事件，因顺序不明已排除。</p>}
-    {result.steps[0]?.count === 0 && <p className="mb-4 text-sm text-muted-foreground">可分析的会话中尚无漏斗入口</p>}
+    {!!result.coverage?.excludedAmbiguousSessions && <p className="mb-4 text-xs leading-5 text-muted-foreground">{m.analyzed_4660f2()} {number(result.coverage.analyzedSessions)} / {number(result.coverage.totalSessions)} {m.candidate_sessions_f422f2()}{number(result.coverage.excludedAmbiguousSessions)} {m.historical_sessions_were_excluded_because_5ec529()}</p>}
+    {result.steps[0]?.count === 0 && <p className="mb-4 text-sm text-muted-foreground">{m.no_eligible_sessions_have_entered_fa23db()}</p>}
     <div className="grid min-w-0 grid-cols-[minmax(72px,0.8fr)_minmax(0,1.2fr)] items-start gap-4 sm:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)] sm:gap-8">
       <div className="min-w-0" aria-hidden="true">
-        <Chart definition={definition} height={result.steps.length * rowHeight} initialWidth={480} ariaLabel="转化漏斗，宽度表示占入口比例" />
+        <Chart definition={definition} height={result.steps.length * rowHeight} initialWidth={480} ariaLabel={m.conversion_funnel_width_represents_the_c97b6e()} />
       </div>
       <ol ref={labels} className="min-w-0">
         {result.steps.map((step, i) => <li key={i} className="flex min-w-0 flex-col justify-center" style={{ height: rowHeight }}>
@@ -57,21 +59,21 @@ export function FunnelChart({ result }: { result: Result }) {
             <span className="truncate text-sm font-medium" title={step.name}>{step.name}</span>
           </div>
           <div className="mt-1 flex flex-wrap items-baseline gap-x-3 gap-y-0.5 tabular-nums">
-            <strong className="min-w-0 text-lg font-semibold [overflow-wrap:anywhere]">{number(step.count)}<span className="ml-1 whitespace-nowrap text-xs font-normal text-muted-foreground">{result.counting === "sessions" ? "次会话" : "位日访客"}</span></strong>
+            <strong className="min-w-0 text-lg font-semibold [overflow-wrap:anywhere]">{number(step.count)}<span className="ml-1 whitespace-nowrap text-xs font-normal text-muted-foreground">{result.counting === "sessions" ? m.sessions_399efd() : m.daily_visitors_0bf1cc()}</span></strong>
             <span className="text-sm">{percent(step.rate)}</span>
           </div>
           <p className="mt-1 text-xs text-muted-foreground">
-            {i === 0 ? "漏斗入口" : result.mode === "flexible" ? "占入口比例 · 可跳步" : `${percent(step.continuation)} 继续 · ${step.dropped === null ? "—" : number(step.dropped)} 流失`}
+            {i === 0 ? m.funnel_entry_c47019() : result.mode === "flexible" ? m.share_of_entries_skipped_steps_329f91() : m.value_continued_value_dropped_off_1e48e1({p0: percent(step.continuation), p1: step.dropped === null ? "—" : number(step.dropped)})}
           </p>
           </div>
         </li>)}
       </ol>
     </div>
     <div className="mt-5 flex flex-wrap gap-x-5 gap-y-2 border-t border-border pt-4 text-xs text-muted-foreground">
-      <span>完成耗时中位数 {result.medianSeconds === null ? "—" : `${result.medianSeconds.toFixed(1)} 秒`}</span>
-      <span>P90 {result.p90Seconds === null ? "—" : `${result.p90Seconds.toFixed(1)} 秒`}</span>
-      {result.pendingSessions > 0 && <span>{number(result.pendingSessions)} 个会话仍在更新</span>}
-      {result.mode === "flexible" && <span>中间步骤可跳过，因此宽度可能回升</span>}
+      <span>{m.median_time_to_complete_a821a2()} {result.medianSeconds === null ? "—" : m.value_seconds_67d54f({p0: result.medianSeconds.toFixed(1)})}</span>
+      <span>P90 {result.p90Seconds === null ? "—" : m.value_seconds_67d54f({p0: result.p90Seconds.toFixed(1)})}</span>
+      {result.pendingSessions > 0 && <span>{number(result.pendingSessions)} {m.sessions_are_still_updating_ba86e6()}</span>}
+      {result.mode === "flexible" && <span>{m.intermediate_steps_can_be_skipped_c1f8c1()}</span>}
     </div>
   </>;
 }

@@ -79,11 +79,27 @@ jobs:
             org.opencontainers.image.revision=${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
-      - name: Publish and verify tracker package
+      - name: Publish and verify GitHub tracker package
         env:
           NODE_AUTH_TOKEN: ${{ github.token }}
+          TRACKER_REGISTRY: github
           RELEASE_CHANNEL: ${{ steps.release.outputs.channel }}
         run: bun scripts/publish-tracker.ts
+      - name: Configure public npm registry
+        uses: actions/setup-node@v7.1.0
+        with:
+          node-version: '24'
+          registry-url: https://registry.npmjs.org
+          scope: '@evumi'
+          package-manager-cache: false
+      - name: Publish and verify public npm tracker package
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          TRACKER_REGISTRY: npm
+          RELEASE_CHANNEL: ${{ steps.release.outputs.channel }}
+        run: |
+          test -n "$NODE_AUTH_TOKEN" || { echo 'Configure the NPM_TOKEN Actions secret before releasing.'; exit 1; }
+          bun scripts/publish-tracker.ts
       - name: Verify private package visibility
         env:
           GH_TOKEN: ${{ github.token }}

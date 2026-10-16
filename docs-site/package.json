@@ -1,0 +1,11 @@
+{
+  "name": "evumi-docs",
+  "private": true,
+  "version": "0.1.0",
+  "scripts": {
+    "dev": "mint dev --port 3014",
+    "validate": "mint validate",
+    "check:openapi": "mint openapi-check api-reference/openapi.json"
+  },
+  "dependencies": { "mint": "4.2.1045" }
+}

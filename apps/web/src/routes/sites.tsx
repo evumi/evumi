@@ -1,3 +1,4 @@
+import * as m from "@evumi/i18n/messages";
 import {
 	createFileRoute,
 	Link,
@@ -47,11 +48,11 @@ function SitesRoute() {
 }
 function PublicSites() {
 	const sites = useQuery({ queryKey: ["public-sites"], queryFn: () => api<Site[]>("/api/public/sites"), retry: false });
-	return <AppFrame><h1 className="border-b border-border pb-5 text-2xl font-semibold">公开站点</h1>
-		<p className="mt-3 text-sm text-muted-foreground">无需登录即可查看统计。登录后管理你有权限的站点。</p>
+	return <AppFrame><h1 className="border-b border-border pb-5 text-2xl font-semibold">{m.public_sites_6755b8()}</h1>
+		<p className="mt-3 text-sm text-muted-foreground">{m.view_public_analytics_without_signing_ea9348()}</p>
 		{sites.error ? <ErrorState error={sites.error} retry={() => void sites.refetch()} /> : sites.isPending ? <Skeleton className="mt-6 h-48" /> : sites.data.length ?
 			<div className="mt-6 grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">{sites.data.map(site => <SiteCard key={site.id} site={site} />)}</div> :
-			<EmptyState title="暂无公开站点">私有站点需要登录并获得访问权限。</EmptyState>}
+			<EmptyState title={m.no_public_sites_fa0c70()}>{m.private_sites_require_sign_in_8e7158()}</EmptyState>}
 	</AppFrame>;
 }
 function Sites({ me }: { me: Me }) {
@@ -81,15 +82,15 @@ function Sites({ me }: { me: Me }) {
 		>
 			<div className="flex items-center justify-between border-b border-border pb-5">
 				<h1 className="text-2xl font-semibold tracking-tight">
-					{team?.name || "我的站点"}
+					{team?.name || m.my_sites_f910a2()}
 				</h1>
 			</div>
 			<div className="flex items-center justify-between gap-4 pt-5">
 				<div className="relative w-full max-w-72">
 					<Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
 					<Input
-						aria-label="搜索站点"
-						placeholder="搜索站点…"
+						aria-label={m.search_sites_86f38d()}
+						placeholder={m.search_sites_66c866()}
 						className="pl-9"
 						value={search}
 						onChange={(e) => {
@@ -102,8 +103,7 @@ function Sites({ me }: { me: Me }) {
 					<Button asChild>
 						<Link to="/sites/new" search={{ team: teamId }}>
 							<Plus />
-							添加网站
-						</Link>
+							{m.add_website_618167()}</Link>
 					</Button>
 				)}
 			</div>
@@ -123,7 +123,7 @@ function Sites({ me }: { me: Me }) {
 								variant="outline"
 								size="icon"
 								disabled={page === 0}
-								aria-label="上一页"
+								aria-label={m.previous_c9b9ae()}
 								onClick={() => setPage((p) => p - 1)}
 							>
 								<ChevronLeft />
@@ -132,7 +132,7 @@ function Sites({ me }: { me: Me }) {
 								variant="outline"
 								size="icon"
 								disabled={(page + 1) * 12 >= sites.length}
-								aria-label="下一页"
+								aria-label={m.next_8a8542()}
 								onClick={() => setPage((p) => p + 1)}
 							>
 								<ChevronRight />
@@ -144,31 +144,29 @@ function Sites({ me }: { me: Me }) {
 				<EmptyState
 					title={
 						search
-							? "没有找到站点"
+							? m.no_sites_found_0cb646()
 							: canAdd
-								? "添加你的第一个网站"
-								: "还没有可访问的站点"
+								? m.add_your_first_website_394442()
+								: m.no_accessible_sites_yet_043c2a()
 					}
 					action={
 						search ? (
 							<Button variant="outline" onClick={() => setSearch("")}>
-								清除搜索
-							</Button>
+								{m.clear_search_ee32f2()}</Button>
 						) : canAdd ? (
 							<Button asChild>
 								<Link to="/sites/new" search={{ team: teamId }}>
 									<Plus />
-									添加网站
-								</Link>
+									{m.add_website_618167()}</Link>
 							</Button>
 						) : undefined
 					}
 				>
 					{search
-						? "换一个域名关键词试试。"
+						? m.try_a_different_domain_keyword_e69a2d()
 						: canAdd
-							? "获取简洁、尊重隐私的统计数据，了解你的网站访客。"
-							: "请联系团队管理员分配站点访问权限。"}
+							? m.understand_your_visitors_with_simple_170c66()
+							: m.ask_a_team_administrator_to_a781ed()}
 				</EmptyState>
 			)}
 		</AppFrame>
@@ -214,8 +212,7 @@ function SiteCard({ site }: { site: Site }) {
 									<strong className="mr-1 text-lg font-semibold tabular-nums text-foreground">
 										{formatNumber(query.data!.visitors)}
 									</strong>
-									位访客 · 过去 24 小时
-								</p>
+									{m.visitors_last_24_hours_7c36f4()}</p>
 								{change !== null && (
 									<span
 										className={`text-xs tabular-nums ${change >= 0 ? "text-success" : "text-destructive"}`}
@@ -235,7 +232,7 @@ function SiteCard({ site }: { site: Site }) {
 						variant="ghost"
 						size="icon"
 						className="absolute top-4 right-3 size-8"
-						aria-label={`${site.domain} 操作`}
+						aria-label={m.value_actions_b88768({p0: site.domain})}
 					>
 						<MoreHorizontal />
 					</Button>
@@ -248,8 +245,7 @@ function SiteCard({ site }: { site: Site }) {
 							search={{}}
 						>
 							<ArrowUpRight />
-							查看统计
-						</Link>
+							{m.view_analytics_362098()}</Link>
 					</DropdownMenuItem>
 					{site.canEdit && <DropdownMenuItem asChild>
 						<Link
@@ -258,8 +254,7 @@ function SiteCard({ site }: { site: Site }) {
 							search={{}}
 						>
 							<Settings2 />
-							站点设置
-						</Link>
+							{m.site_settings_f0cac3()}</Link>
 					</DropdownMenuItem>}
 				</DropdownMenuContent>
 			</DropdownMenu>

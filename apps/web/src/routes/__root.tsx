@@ -1,3 +1,9 @@
+import {NuqsAdapter} from "nuqs/adapters/tanstack-router";
+import {DataTableProvider} from "@evumi/data-table";
+import * as m from "@evumi/i18n/messages";
+import { getLocale } from "@evumi/i18n";
+import { useEffect } from "react";
+import { Toaster, toast } from "@evumi/ui/components/sonner";
 import {
 	createRootRouteWithContext,
 	HeadContent,
@@ -15,7 +21,7 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
 			meta: [
 				{ charSet: "utf-8" },
 				{ name: "viewport", content: "width=device-width, initial-scale=1" },
-				{ title: "Evumi · 网站分析" },
+				{ title: m.evumi_web_analytics_d569e4() },
 				{ name: "robots", content: "noindex,nofollow" },
 				{ name: "application-name", content: "Evumi" },
 				{ name: "apple-mobile-web-app-title", content: "Evumi" },
@@ -31,9 +37,10 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
 	},
 );
 function Root() {
+    useEffect(()=>{try{const message=sessionStorage.getItem("evumi-action-success");if(message){sessionStorage.removeItem("evumi-action-success");toast.success(message);}}catch{}},[]);
 	const { queryClient } = Route.useRouteContext();
 	return (
-		<html lang="zh-CN" suppressHydrationWarning>
+		<html lang={getLocale()} suppressHydrationWarning>
 			<head>
 				<HeadContent />
 				<script
@@ -44,10 +51,10 @@ function Root() {
 				/>
 			</head>
 			<body className="flex min-h-dvh flex-col">
-				<QueryClientProvider client={queryClient}>
+				<QueryClientProvider client={queryClient}><NuqsAdapter><DataTableProvider locale={getLocale()==='en'?'en':'zh'}>
 					<div className="flex-1"><Outlet /></div>
-                    <SelfTracking /><VersionFooter />
-				</QueryClientProvider>
+                    <SelfTracking /><VersionFooter /><Toaster />
+				</DataTableProvider></NuqsAdapter></QueryClientProvider>
 				<Scripts />
 			</body>
 		</html>

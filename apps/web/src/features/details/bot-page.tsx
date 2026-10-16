@@ -1,3 +1,5 @@
+import { getLocale } from "@evumi/i18n";
+import * as m from "@evumi/i18n/messages";
 import { useDeferredValue, useState, useMemo } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Bot, ChevronLeft, ChevronRight, Search } from "lucide-react";
@@ -11,10 +13,10 @@ import { api } from "../../lib/api";
 import { reportRange, type DateSelection } from "../../lib/report-range";
 
 const categories = {
-  crawler: "搜索 / AI 爬虫",
-  preview: "链接预览",
-  automation: "自动化工具",
-  blocked_network: "已知机器人网络",
+  get crawler() { return m.search_ai_crawler_9f5092(); },
+  get preview() { return m.link_preview_42e80d(); },
+  get automation() { return m.automation_cafa42(); },
+  get blocked_network() { return m.known_bot_network_3e7cc5(); },
 };
 export function BotPage({
   site,
@@ -46,20 +48,17 @@ export function BotPage({
       <div>
         <h1 className="flex items-center gap-2 text-xl font-semibold">
           <Bot className="size-5" />
-          机器人流量
-        </h1>
+          {m.bot_traffic_a5e738()} </h1>
         <p className="mt-1 text-sm leading-6 text-muted-foreground">
-          最近 30
-          天识别到的爬虫、链接预览与自动化访问，单独记录，不计入访客和转化。
-        </p>
+          {m.crawlers_link_previews_and_automated_81444c()} </p>
       </div>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="relative w-full sm:w-72">
           <Search className="absolute left-3 top-3 size-4 text-muted-foreground" />
           <Input
-            aria-label="搜索机器人或路径"
+            aria-label={m.search_bots_or_paths_c17e60()}
             className="pl-9"
-            placeholder="搜索机器人、路径或事件…"
+            placeholder={m.search_bots_paths_or_events_b69165()}
             value={search}
             onChange={(e) => {
               setSearch(e.target.value);
@@ -69,12 +68,11 @@ export function BotPage({
         </div>
         {query.data && (
           <p className="text-sm text-muted-foreground">
-            已记录{" "}
+            {m.recorded_5ebeeb()}{" "}
             <span className="font-medium tabular-nums text-foreground">
               {formatNumber(query.data.events)}
             </span>{" "}
-            次访问
-          </p>
+            {m.requests_60c38e()} </p>
         )}
       </div>
       {query.error ? (
@@ -87,17 +85,17 @@ export function BotPage({
           aria-busy={query.isFetching}
         >
           <DataTable
-            label="机器人流量"
+            label={m.bot_traffic_a5e738()}
             data={query.data.rows}
             enableSorting={false}
             minWidth={660}
             empty={
-              search ? "没有匹配的机器人记录" : "当前时间范围内没有机器人记录"
+              search ? m.no_matching_bot_records_424bda() : m.no_bot_records_for_this_0f0143()
             }
             columns={[
               {
                 accessorKey: "bot",
-                header: "机器人",
+                header: m.bot_a4d144(),
                 meta: { width: 220 },
                 cell: ({ row }) => (
                   <div>
@@ -110,7 +108,7 @@ export function BotPage({
               },
               {
                 accessorKey: "pathname",
-                header: "访问路径 / 事件",
+                header: m.path_event_02c34a(),
                 size: 400,
                 meta: { align: "left" },
                 cell: ({ row }) => (
@@ -129,16 +127,16 @@ export function BotPage({
               },
               {
                 accessorKey: "events",
-                header: "次数",
+                header: m.count_05c518(),
                 size: 80,
                 cell: ({ getValue }) => formatNumber(Number(getValue())),
               },
               {
                 accessorKey: "lastSeen",
-                header: "最近访问",
+                header: m.last_seen_de314b(),
                 size: 150,
                 cell: ({ getValue }) =>
-                  new Date(Number(getValue())).toLocaleString("zh-CN", {
+                  new Date(Number(getValue())).toLocaleString(getLocale(), {
                     timeZone: site.timezone,
                     month: "2-digit",
                     day: "2-digit",
@@ -150,13 +148,12 @@ export function BotPage({
           />
           <div className="flex items-center justify-between border-t border-border px-4 py-3 text-xs text-muted-foreground">
             <span>
-              共 {formatNumber(query.data.total)} 项 · 第 {page + 1} 页
-            </span>
+              {m.total_76e547()} {formatNumber(query.data.total)} {m.items_page_6c7d68()} {page + 1} {m.label_d24d3c()} </span>
             <div className="flex gap-2">
               <Button
                 variant="ghost"
                 size="icon-32"
-                aria-label="上一页"
+                aria-label={m.previous_c9b9ae()}
                 disabled={!page || query.isFetching}
                 onClick={() => setPage((p) => p - 1)}
               >
@@ -165,7 +162,7 @@ export function BotPage({
               <Button
                 variant="ghost"
                 size="icon-32"
-                aria-label="下一页"
+                aria-label={m.next_8a8542()}
                 disabled={!query.data.hasMore || query.isFetching}
                 onClick={() => setPage((p) => p + 1)}
               >
@@ -176,8 +173,7 @@ export function BotPage({
         </div>
       )}
       <p className="text-xs leading-5 text-muted-foreground">
-        正常流量优先处理，机器人记录可能延迟；缓冲容量不足时可能省略部分记录。手动屏蔽的流量和垃圾来源不记录。
-      </p>
+        {m.normal_traffic_is_prioritized_bot_64a38f()} </p>
     </section>
   );
 }

@@ -1,3 +1,5 @@
+import * as m from "@evumi/i18n/messages";
+import { copyText } from "../../lib/feedback";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Button } from "@evumi/ui/components/button";
@@ -39,12 +41,12 @@ export function AiIntegration({
   });
   async function copy(text: string, message: string) {
     try {
-      await navigator.clipboard.writeText(text);
+      await copyText(text);
       setFeedback(message);
       setError("");
     } catch {
       setFeedback("");
-      setError("复制失败，请下载文件或展开内容后手动复制。");
+      setError(m.copy_failed_download_the_file_01cc15());
     }
   }
   if (query.error)
@@ -58,39 +60,32 @@ export function AiIntegration({
       <Card className="gap-0 py-0">
         <CardContent className="p-5 sm:p-6">
           <header className="border-b border-border pb-5">
-            <h2 className="text-base font-medium">让 AI 帮你接入 Evumi</h2>
+            <h2 className="text-base font-medium">{m.let_ai_connect_your_project_f6bd15()}</h2>
             <p className="mt-1.5 text-sm leading-6 text-muted-foreground">
-              把接入 Skill 放进项目，AI 就能按本站配置安装
-              SDK、接好路由和事件，并通过 MCP 查询统计。
-            </p>
+              {m.add_the_integration_skill_to_3cc01d()} </p>
           </header>
           <div className="space-y-5 pt-5">
             <div className="flex flex-wrap items-center gap-2">
               <Button
                 iconLeft={<Copy />}
-                onClick={() => void copy(skill.markdown, "已复制完整 SKILL.md")}
+                onClick={() => void copy(skill.markdown, m.full_skill_md_copied_ae97c5())}
               >
-                复制 Skill
-              </Button>
+                {m.copy_skill_e399c7()} </Button>
               <Button asChild variant="outline" iconLeft={<Download />}>
                 <a
                   href={`/api/sites/${siteId}/settings/integration-skill/download`}
                   download="SKILL.md"
                 >
-                  下载 SKILL.md
-                </a>
+                  {m.download_skill_md_ac3b0e()} </a>
               </Button>
             </div>
             <p className="text-xs leading-5 text-muted-foreground">
-              包含当前域名、SDK {skill.sdkVersion}、采集设置、地理统计口径和 MCP
-              查询示例，不包含密钥。修改站点配置后请重新下载。
-            </p>
+              {m.includes_this_domain_sdk_6f1701()} {skill.sdkVersion}{m.collection_settings_geographic_reporting_definitions_1632f4()} </p>
             <ol className="space-y-5 text-sm leading-6">
               <li>
-                <h3 className="font-medium">1. 放进项目</h3>
+                <h3 className="font-medium">{m.ui_1_add_it_to_your_dcfcb8()}</h3>
                 <p className="mt-1 text-muted-foreground">
-                  Codex 等支持 Agent Skills 的工具可从以下路径加载：
-                </p>
+                  {m.tools_supporting_agent_skills_including_e31c4f()} </p>
                 <div className="mt-2 flex min-w-0 items-center gap-2 rounded-md bg-muted p-3">
                   <code className="min-w-0 flex-1 break-all text-xs leading-5">
                     {skill.installPath}
@@ -98,38 +93,28 @@ export function AiIntegration({
                   <Button
                     size="icon-32"
                     variant="ghost"
-                    aria-label="复制 Skill 安装路径"
+                    aria-label={m.copy_skill_installation_path_c9fe1f()}
                     onClick={() =>
-                      void copy(skill.installPath, "已复制安装路径")
+                      void copy(skill.installPath, m.installation_path_copied_056c6f())
                     }
                   >
                     <Copy />
                   </Button>
                 </div>
                 <p className="mt-2 text-xs leading-5 text-muted-foreground">
-                  Claude Code 可放到
-                  .claude/skills/evumi-integration/SKILL.md。也可将文件直接交给
-                  AI 阅读。
-                </p>
+                  {m.for_claude_code_use_claude_11349b()} </p>
               </li>
               <li>
-                <h3 className="font-medium">2. 让 AI 接入项目</h3>
+                <h3 className="font-medium">{m.ui_2_ask_ai_to_integrate_8981d0()}</h3>
                 <p className="mt-1 text-muted-foreground">
-                  「使用 evumi-integration skill，按项目现有框架接入
-                  Evumi，配置动态路由归并，并验证页面浏览和转化事件。」
-                </p>
+                  {m.use_the_evumi_integration_skill_9c51a1()} </p>
                 <p className="mt-2 text-xs leading-5 text-muted-foreground">
-                  支持 Next.js、TanStack、React、Vue、JavaScript 和
-                  Electron；已有 Plausible 脚本也能迁移。
-                </p>
+                  {m.supports_next_js_tanstack_react_8f6989()} </p>
               </li>
               <li>
-                <h3 className="font-medium">3. 连接 MCP 查询数据</h3>
+                <h3 className="font-medium">{m.ui_3_connect_mcp_to_query_697372()}</h3>
                 <p className="mt-1 text-muted-foreground">
-                  在 AI
-                  客户端添加下方地址，通过浏览器登录并授权本站。之后可以问「本站最近
-                  7 天访问量如何，哪些来源和页面带来了转化？」或「今天访客来自哪些国家和城市，未知位置占多少？」
-                </p>
+                  {m.add_the_following_url_to_7e167f()} </p>
                 <div className="mt-2 flex min-w-0 items-center gap-2 rounded-md bg-muted p-3">
                   <code className="min-w-0 flex-1 break-all text-xs leading-5">
                     {skill.mcpEndpoint}
@@ -137,9 +122,9 @@ export function AiIntegration({
                   <Button
                     size="icon-32"
                     variant="ghost"
-                    aria-label="复制 AI 接入 MCP 地址"
+                    aria-label={m.copy_the_ai_integration_mcp_d6ccc1()}
                     onClick={() =>
-                      void copy(skill.mcpEndpoint, "已复制 MCP 地址")
+                      void copy(skill.mcpEndpoint, m.mcp_url_copied_233cf6())
                     }
                   >
                     <Copy />
@@ -151,12 +136,9 @@ export function AiIntegration({
                   iconRight={<ArrowRight />}
                   onClick={() => onSection("mcp")}
                 >
-                  连接与管理 MCP 授权
-                </Button>
+                  {m.connect_and_manage_mcp_authorizations_ad63c2()} </Button>
                 <p className="text-xs leading-5 text-muted-foreground">
-                  需要支持 OAuth 的远程 MCP 客户端。只读授权；下载 Skill
-                  不会自动授权。远程客户端需要可访问的 HTTPS 地址。
-                </p>
+                  {m.requires_a_remote_mcp_client_354b68()} </p>
               </li>
             </ol>
             {feedback && (
@@ -178,13 +160,13 @@ export function AiIntegration({
                 aria-controls="integration-skill-preview"
                 onClick={() => setPreview(!preview)}
               >
-                {preview ? "收起 Skill 内容" : "预览 Skill 内容"}
+                {preview ? m.collapse_skill_848957() : m.preview_skill_361230()}
               </Button>
               {preview && (
                 <pre
                   id="integration-skill-preview"
                   tabIndex={0}
-                  aria-label="SKILL.md 内容"
+                  aria-label={m.skill_md_content_69d045()}
                   className="mt-3 max-h-[480px] overflow-auto rounded-md bg-muted p-4 text-xs leading-6"
                 >
                   <code>{skill.markdown}</code>

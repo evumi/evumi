@@ -1,3 +1,4 @@
+import * as m from "@evumi/i18n/messages";
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
@@ -44,7 +45,7 @@ function Consent() {
       <div className="mb-8 flex justify-center">
         <EvumiBrand large />
       </div>
-      <h1 className="text-center text-2xl font-semibold">授权访问统计数据</h1>
+      <h1 className="text-center text-2xl font-semibold">{m.authorize_analytics_access_15de52()}</h1>
       {context.error ? (
         <div className="mt-6">
           <ErrorState error={context.error} />
@@ -57,19 +58,17 @@ function Consent() {
             <strong className="break-all font-medium">
               {context.data.clientName}
             </strong>{" "}
-            希望读取你选择的站点。
-          </p>
+            {m.wants_to_read_the_sites_d0a515()} </p>
           <div className="space-y-2 rounded-md bg-muted p-4 text-xs leading-5 text-muted-foreground">
             <p>
-              权限：只读统计
-              {context.data.scopes.includes("offline_access")
-                ? "、保持连接（可随时撤销）"
+              {m.permission_read_only_analytics_aab63b()} {context.data.scopes.includes("offline_access")
+                ? m.stay_connected_revocable_at_any_8dd2dd()
                 : ""}
             </p>
-            <p className="break-all">回调地址：{context.data.redirectUri}</p>
+            <p className="break-all">{m.callback_url_a7de12()}{context.data.redirectUri}</p>
           </div>
           <div>
-            <h2 className="mb-3 text-sm font-medium">选择允许读取的站点</h2>
+            <h2 className="mb-3 text-sm font-medium">{m.choose_sites_to_share_d72e24()}</h2>
             <div className="max-h-64 space-y-1 overflow-y-auto rounded-md bg-card p-2">
               {context.data.sites.map((site) => (
                 <Label
@@ -100,15 +99,12 @@ function Consent() {
               ))}
               {!context.data.sites.length && (
                 <p className="p-3 text-sm text-muted-foreground">
-                  账户目前没有可授权的站点。
-                </p>
+                  {m.your_account_has_no_sites_524dbf()} </p>
               )}
             </div>
           </div>
           <p className="text-xs leading-5 text-muted-foreground">
-            应用无法修改配置或读取密码、API 密钥、Google 凭证。你可在站点设置的
-            MCP 页面撤销授权。
-          </p>
+            {m.the_app_cannot_change_configuration_6ed7c1()} </p>
           {submit.error && (
             <p role="alert" className="text-sm text-destructive">
               {submit.error.message}
@@ -121,14 +117,13 @@ function Consent() {
               disabled={submit.isPending}
               onClick={() => submit.mutate(false)}
             >
-              拒绝
-            </Button>
+              {m.deny_136de7()} </Button>
             <Button
               className="flex-1"
               disabled={submit.isPending || !selected.length}
               onClick={() => submit.mutate(true)}
             >
-              {submit.isPending ? "处理中…" : "允许访问"}
+              {submit.isPending ? m.processing_d3d211() : m.allow_access_54536b()}
             </Button>
           </div>
         </div>

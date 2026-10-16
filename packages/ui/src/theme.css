@@ -166,8 +166,8 @@
   --ui-menu-item-font-size: 0.8125rem;
   --ui-menu-item-font-weight: 400;
   --ui-menu-label-font-family: var(--font-sans);
-  --ui-menu-label-letter-spacing: 0.04em;
-  --ui-menu-label-text-transform: uppercase;
+  --ui-menu-label-letter-spacing: 0;
+  --ui-menu-label-text-transform: none;
   --ui-navigation-item-bg: transparent;
   --ui-navigation-item-bg-hover: var(--muted-surface);
   --ui-navigation-item-bg-active: var(--muted-surface);
@@ -271,3 +271,21 @@
   [data-slot="dialog-content"] > [data-slot="dialog-close"] { width: 44px; height: 44px; }
   [data-slot="dialog-title"] { padding-right: 44px; }
 }
+
+[data-sonner-toaster] .evumi-toast {
+  background: var(--card); color: var(--foreground); border: 1px solid var(--border);
+  border-radius: 8px; font-family: inherit; box-shadow: 0 4px 18px #00000012;
+}
+[data-sonner-toaster] .evumi-toast-title { font-size: 13px; line-height: 1.5; font-weight: 500; }
+[data-sonner-toaster] .evumi-toast-description { color: var(--muted-foreground); }
+[data-sonner-toaster] .evumi-toast-close { background: var(--card); color: var(--muted-foreground); border-color: var(--border); }
+[data-sonner-toaster] .evumi-toast-close:hover { background: var(--muted-surface); color: var(--foreground); }
+
+/* One alignment system for report, site, team, and account navigation. */
+.evumi-nav-menu { width: 16rem; max-width: calc(100vw - 2rem); }
+.evumi-menu-row { display: grid; grid-template-columns: 16px minmax(0,1fr) 16px; gap: 8px; align-items: center; min-height: 36px; padding: 6px 10px; border-radius: 4px; font-weight: 400; }
+.evumi-menu-row > svg { width: 16px; height: 16px; }
+.evumi-menu-row > [data-slot="avatar"] { width: 16px; height: 16px; }
+.evumi-menu-row > span:not([data-slot="avatar"]) { min-width: 0; }
+.evumi-menu-row[aria-current="page"], .evumi-menu-row[aria-current="true"], .evumi-menu-row[data-current="true"] { background: var(--muted-surface); font-weight: 500; }
+@media (pointer: coarse) { [data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"], .evumi-menu-row { min-height: 44px; } }

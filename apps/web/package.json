@@ -7,24 +7,30 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "react": "19.2.7",
-    "react-dom": "19.2.7",
+    "@evumi/auth": "workspace:*",
+    "@evumi/data-table": "workspace:*",
+    "@evumi/i18n": "workspace:*",
+    "@evumi/shared": "workspace:*",
+    "@evumi/tracker": "workspace:*",
+    "@evumi/ui": "workspace:*",
+    "@oreo-design/avatar": "0.1.0",
     "@tanstack/react-query": "5.101.0",
     "@tanstack/react-router": "1.170.41",
     "@tanstack/react-start": "1.168.60",
-    "@evumi/auth": "workspace:*",
-    "@evumi/shared": "workspace:*",
-    "@evumi/ui": "workspace:*",
-    "@evumi/data-table": "workspace:*",
     "lucide-react": "0.555.0",
-    "@evumi/tracker": "workspace:*"
+    "nuqs": "2.10.2",
+    "react": "19.2.7",
+    "react-dom": "19.2.7",
+    "react-markdown": "10.1.0",
+    "remark-gfm": "4.0.1"
   },
   "devDependencies": {
-    "vite": "7.3.1",
+    "@inlang/paraglide-js": "2.23.2",
+    "@tailwindcss/vite": "4.3.1",
     "@vitejs/plugin-react": "5.0.4",
     "tailwindcss": "4.3.1",
-    "@tailwindcss/vite": "4.3.1",
-    "tailwindcss-animate": "1.0.7"
+    "tailwindcss-animate": "1.0.7",
+    "vite": "7.3.1"
   },
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 3000",

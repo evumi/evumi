@@ -1,3 +1,7 @@
+import {useDataTableTranslations} from "./provider";
+export {DataTableProvider,useDataTableTranslations} from "./provider";
+export {dataTableTranslations} from "./locales";
+export {DataTablePagination} from "./pagination";
 import {
   flexRender,
   getCoreRowModel,
@@ -28,7 +32,7 @@ export function DataTable<T>({
   data,
   columns,
   label,
-  empty = "还没有数据",
+  empty,
   ranking = false,
   minWidth,
   enableSorting = true,
@@ -41,6 +45,7 @@ export function DataTable<T>({
   minWidth?: number;
   enableSorting?: boolean;
 }) {
+  const t=useDataTableTranslations();
   const [sorting, setSorting] = useState<SortingState>([]);
   const table = useReactTable({
     data,
@@ -135,7 +140,7 @@ export function DataTable<T>({
                 colSpan={columns.length}
                 className="h-36 text-center text-sm text-muted-foreground"
               >
-                {empty}
+                {empty ?? t("noResults")}
               </TableCell>
             </TableRow>
           )}

@@ -1,3 +1,6 @@
+import { getLocale } from "@evumi/i18n";
+import * as m from "@evumi/i18n/messages";
+import { copyText } from "../../lib/feedback";
 import { useState, useRef } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@evumi/ui/components/button";
@@ -35,7 +38,7 @@ export function McpSettings({ siteId }: { siteId: string }) {
         "/api/mcp/connections",
       ),
   });
-  const revoke = useMutation({
+  const revoke = useMutation({meta:{successMessage:m.authorization_revoked_7e1d24()},
     mutationFn: (id: string) =>
       api(
         "/api/mcp/connections/" + encodeURIComponent(id),
@@ -62,14 +65,12 @@ export function McpSettings({ siteId }: { siteId: string }) {
           <header className="border-b border-border pb-5">
             <h2 className="flex items-center gap-2 text-base font-medium">
               <Plug className="size-4" />
-              MCP 连接
-            </h2>
+              {m.mcp_connection_4c7e0d()} </h2>
             <p className="mt-1.5 text-sm leading-6 text-muted-foreground">
-              在支持 MCP 的 AI 客户端中，通过浏览器登录 Evumi 并授权读取统计。
-            </p>
+              {m.in_an_mcp_compatible_ai_dd528c()} </p>
           </header>
           <div className="space-y-2">
-            <p className="text-sm font-medium">服务器地址 · Streamable HTTP</p>
+            <p className="text-sm font-medium">{m.server_url_streamable_http_a9870f()}</p>
             <div className="flex min-w-0 items-center gap-2 rounded-md bg-muted p-3">
               <code className="min-w-0 flex-1 break-all text-xs leading-5">
                 {query.data.endpoint}
@@ -77,14 +78,14 @@ export function McpSettings({ siteId }: { siteId: string }) {
               <Button
                 variant="ghost"
                 size="icon-32"
-                aria-label="复制 MCP 地址"
+                aria-label={m.copy_mcp_url_c9e1e2()}
                 onClick={async () => {
                   try {
-                    await navigator.clipboard.writeText(query.data.endpoint);
+                    await copyText(query.data.endpoint);
                     setCopied(true);
                     setError("");
                   } catch {
-                    setError("复制失败，请手动复制地址。");
+                    setError(m.copy_failed_copy_the_url_5f3bea());
                   }
                 }}
               >
@@ -100,35 +101,26 @@ export function McpSettings({ siteId }: { siteId: string }) {
           <ol className="space-y-3 text-sm leading-6">
             <li>
               <span className="mr-2 text-muted-foreground">1.</span>
-              在客户端添加远程 MCP，粘贴以上服务器地址。
-            </li>
+              {m.add_a_remote_mcp_server_5ab62e()} </li>
             <li>
-              <span className="mr-2 text-muted-foreground">2.</span>选择 OAuth
-              或自动认证，在浏览器中登录。
-            </li>
+              <span className="mr-2 text-muted-foreground">2.</span>{m.choose_oauth_or_automatic_authentication_72e834()} </li>
             <li>
               <span className="mr-2 text-muted-foreground">3.</span>
-              确认应用名称与回调地址，选择允许读取的站点。
-            </li>
+              {m.review_the_app_name_and_ac61c8()} </li>
           </ol>
           <div className="flex items-start gap-2 text-xs leading-5 text-muted-foreground">
             <ShieldCheck className="mt-0.5 size-4 shrink-0" />
             <p>
-              授权仅允许读取概览、来源、页面、目标、漏斗与明细。无需复制 API
-              密钥；无法修改设置或导出账户凭证。远程客户端需要可访问的 HTTPS
-              部署地址。
-            </p>
+              {m.read_only_access_covers_the_de492d()} </p>
           </div>
         </CardContent>
       </Card>
       <Card className="gap-0 py-0">
         <CardContent className="p-5 sm:p-6">
           <h2 ref={heading} tabIndex={-1} className="text-base font-medium">
-            我授权的应用
-          </h2>
+            {m.authorized_apps_2c3998()} </h2>
           <p className="mb-4 mt-1.5 text-sm leading-6 text-muted-foreground">
-            展示你允许读取此站点的应用。撤销会终止该应用对所选全部站点的访问。
-          </p>
+            {m.apps_you_have_authorized_to_4a3c94()} </p>
           {connections.length ? (
             <ul className="divide-y divide-border">
               {connections.map((c) => (
@@ -138,13 +130,13 @@ export function McpSettings({ siteId }: { siteId: string }) {
                 >
                   <div className="min-w-0">
                     <p className="break-all text-sm font-medium">
-                      {c.name || "MCP 应用"}
+                      {c.name || m.mcp_app_0ccac5()}
                     </p>
                     <p className="mt-1 text-xs text-muted-foreground">
                       {c.revokedAt
-                        ? "已撤销"
-                        : `${c.siteIds.length} 个站点 · 只读`}{" "}
-                      · {new Date(c.authorizedAt).toLocaleDateString()}
+                        ? m.revoked_fef96e()
+                        : m.value_sites_read_only_7f981f({p0: c.siteIds.length})}{" "}
+                      · {new Date(c.authorizedAt).toLocaleDateString(getLocale())}
                     </p>
                   </div>
                   {!c.revokedAt && (
@@ -157,16 +149,14 @@ export function McpSettings({ siteId }: { siteId: string }) {
                         setSelected(c);
                       }}
                     >
-                      撤销授权
-                    </Button>
+                      {m.revoke_authorization_fdbab2()} </Button>
                   )}
                 </li>
               ))}
             </ul>
           ) : (
             <p className="py-8 text-center text-sm text-muted-foreground">
-              此站点还没有你授权的 MCP 应用
-            </p>
+              {m.you_have_not_authorized_any_823bc8()} </p>
           )}
         </CardContent>
       </Card>
@@ -186,11 +176,9 @@ export function McpSettings({ siteId }: { siteId: string }) {
         >
           <DialogHeader>
             <DialogTitle>
-              撤销 {selected?.name || "MCP 应用"} 的授权？
-            </DialogTitle>
+              {m.revoke_926a50()} {selected?.name || m.mcp_app_0ccac5()} {m.authorization_1dc874()} </DialogTitle>
             <DialogDescription>
-              已有访问令牌和刷新令牌会立即失效。之后需要重新登录授权。
-            </DialogDescription>
+              {m.existing_access_and_refresh_tokens_264430()} </DialogDescription>
           </DialogHeader>
           {revoke.error && (
             <p role="alert" className="text-sm text-destructive">
@@ -200,16 +188,14 @@ export function McpSettings({ siteId }: { siteId: string }) {
           <DialogFooter>
             <DialogClose asChild>
               <Button variant="outline" disabled={revoke.isPending}>
-                取消
-              </Button>
+                {m.cancel_2cd0f3()} </Button>
             </DialogClose>
             <Button
               variant="destructive"
               disabled={revoke.isPending}
               onClick={() => selected && revoke.mutate(selected.clientId)}
             >
-              撤销授权
-            </Button>
+              {m.revoke_authorization_fdbab2()} </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

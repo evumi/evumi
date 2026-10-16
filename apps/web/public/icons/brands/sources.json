@@ -136,5 +136,242 @@
   "browser-qq-browser": {
     "file": "browser-qq-browser.ico",
     "source": "https://browser.qq.com/favicon.ico"
+  },
+  "linkedin": {
+    "file": "linkedin.ico",
+    "source": "https://demo.openpanel.dev/api/misc/favicon?url=https%3A%2F%2Flinkedin.com",
+    "brandDomain": "linkedin.com",
+    "sha256": "19b079c09197fba68d021fa3ba394ec91703909ffd237efa3eb9a2bca13148ec"
+  },
+  "bitbucket": {
+    "file": "bitbucket.png",
+    "source": "https://demo.openpanel.dev/api/misc/favicon?url=https%3A%2F%2Fbitbucket.com",
+    "brandDomain": "bitbucket.com",
+    "sha256": "3bd10431caddc753b57c3544da44c34ea65e1fae6ab0f309ef03edaa54bf70cc"
+  },
+  "aol": {
+    "file": "aol.png",
+    "source": "https://demo.openpanel.dev/api/misc/favicon?url=https%3A%2F%2Faol.com",
+    "brandDomain": "aol.com",
+    "sha256": "59ce7451daf24f0d32b007094b23dc5a28ea0e0b7635e6fca1d2efcaaae49c7e"
+  },
+  "youtube": {
+    "file": "youtube.png",
+    "source": "https://demo.openpanel.dev/api/misc/favicon?url=https%3A%2F%2Fyoutube.com",
+    "brandDomain": "youtube.com",
+    "sha256": "f8881d5020062ceedeb5df2598ce685d1f22211b7c0df1f9379c5988070cf577"
+  },
+  "tumblr": {
+    "file": "tumblr.png",
+    "source": "https://demo.openpanel.dev/api/misc/favicon?url=https%3A%2F%2Ftumblr.com",
+    "brandDomain": "tumblr.com",
+    "sha256": "1bac14d6187a3759e1db5b5b743c4fb6fa27a48bb861355001f52a444f79c026"
+  },
+  "gitlab": {
+    "file": "gitlab.png",
+    "source": "https://demo.openpanel.dev/api/misc/favicon?url=https%3A%2F%2Fgitlab.com",
+    "brandDomain": "gitlab.com",
+    "sha256": "e3d88a602f5257881c95d0610d4ece77d30be249d420361f9549a785cbf1faed"
+  },
+  "amazon": {
+    "file": "amazon.ico",
+    "source": "https://demo.openpanel.dev/api/misc/favicon?url=https%3A%2F%2Famazon.com",
+    "brandDomain": "amazon.com",
+    "sha256": "5866636f18764cd66366ae6eb682e972b4eae1771512cd76b304b6dd3c0f1d2d"
+  },
+  "perplexity": {
+    "file": "perplexity.png",
+    "source": "https://demo.openpanel.dev/api/misc/favicon?url=https%3A%2F%2Fperplexity.ai",
+    "brandDomain": "perplexity.ai",
+    "sha256": "cc2567d88d6bb5b41af625eb3bab8ba6ad17deb29b32f7f6a120e38be82c1747"
+  },
+  "pinterest": {
+    "file": "pinterest.png",
+    "source": "https://demo.openpanel.dev/api/misc/favicon?url=https%3A%2F%2Fpinterest.com",
+    "brandDomain": "pinterest.com",
+    "sha256": "8aa35610c332a8e2ce6e43230bf6a5ae33f892ea0b2727cfa546470db6ddb277"
+  },
+  "reddit": {
+    "file": "reddit.png",
+    "source": "https://demo.openpanel.dev/api/misc/favicon?url=https%3A%2F%2Freddit.com",
+    "brandDomain": "reddit.com",
+    "sha256": "c7ab394d33161b1b8e06936277063b90c66703c8bea65a461ed2d666439a8daa"
+  },
+  "yahoo": {
+    "file": "yahoo.png",
+    "source": "https://demo.openpanel.dev/api/misc/favicon?url=https%3A%2F%2Fyahoo.com",
+    "brandDomain": "yahoo.com",
+    "sha256": "c9c86abb805d304b3c3c00769b28d0d653dd45bf46c80daad22795a30200c0ec"
+  },
+  "stack-overflow": {
+    "file": "stack-overflow.ico",
+    "source": "https://demo.openpanel.dev/api/misc/favicon?url=https%3A%2F%2Fstackoverflow.com",
+    "brandDomain": "stackoverflow.com",
+    "sha256": "1fb72fef0a0698fda92fafe9dd1e3dce35fb7eb7151dfaf6977fa5a3770b1bb8"
+  },
+  "heroku": {
+    "file": "heroku.png",
+    "source": "https://demo.openpanel.dev/api/misc/favicon?url=https%3A%2F%2Fheroku.com",
+    "brandDomain": "heroku.com",
+    "sha256": "4ae01fb0cefc6235e51de4f16e87e1cda4147d26973ed885db47347f84b38ecc"
+  },
+  "browser-dingtalk": {
+    "file": "browser-dingtalk.png",
+    "source": "https://demo.openpanel.dev/api/misc/favicon?url=https%3A%2F%2Fdingtalk.com",
+    "brandDomain": "dingtalk.com",
+    "sha256": "5e3b96df9d11d52b0b92589de456eaa37164a8fa07efb98040e55e5e7cc2742d"
+  },
+  "browser-wecom": {
+    "file": "browser-wecom.png",
+    "source": "https://demo.openpanel.dev/api/misc/favicon?url=https%3A%2F%2Fwork.weixin.qq.com",
+    "brandDomain": "work.weixin.qq.com",
+    "sha256": "1b78146a843a1c63369a252fdc09ee09575f6025c1c344cafda8be2f6aa7f352"
+  },
+  "browser-baidu": {
+    "file": "browser-baidu.ico",
+    "source": "https://demo.openpanel.dev/api/misc/favicon?url=https%3A%2F%2Fbaidu.com",
+    "brandDomain": "baidu.com",
+    "sha256": "c70088079fe9441a726c66ce0e73ae38315ec80051d3dd542c41b82fa0a1993a"
+  },
+  "browser-xiaohongshu": {
+    "file": "browser-xiaohongshu.ico",
+    "source": "https://demo.openpanel.dev/api/misc/favicon?url=https%3A%2F%2Fxiaohongshu.com",
+    "brandDomain": "xiaohongshu.com",
+    "sha256": "a2dc2a235f74251f72d1692ac246098a98d8cb4f4a474e606617b5208a2c83bf"
+  },
+  "browser-toutiao": {
+    "file": "browser-toutiao.ico",
+    "source": "https://demo.openpanel.dev/api/misc/favicon?url=https%3A%2F%2Ftoutiao.com",
+    "brandDomain": "toutiao.com",
+    "sha256": "dc7b9705741e9fbc9a1a201cdc29d5e4de01329d09403df0a537f3c9599e0f85"
+  },
+  "browser-snapchat": {
+    "file": "browser-snapchat.png",
+    "source": "https://demo.openpanel.dev/api/misc/favicon?url=https%3A%2F%2Fsnapchat.com",
+    "brandDomain": "snapchat.com",
+    "sha256": "19e51cde457098a3f77d6d6164e6820d908a9b6f91004ca62eaae152501f6a35"
+  },
+  "browser-whatsapp": {
+    "file": "browser-whatsapp.png",
+    "source": "https://demo.openpanel.dev/api/misc/favicon?url=https%3A%2F%2Fwhatsapp.com",
+    "brandDomain": "whatsapp.com",
+    "sha256": "7efae7669144a78dcb17e29664f55776821b09c7e0ee1916e0ba570e40b6fd99"
+  },
+  "browser-naver": {
+    "file": "browser-naver.ico",
+    "source": "https://demo.openpanel.dev/api/misc/favicon?url=https%3A%2F%2Fnaver.com",
+    "brandDomain": "naver.com",
+    "sha256": "4059be15d3943507390a124da698cf6f46da07582d846d30eb46e51f1000974c"
+  },
+  "browser-zalo": {
+    "file": "browser-zalo.png",
+    "source": "https://demo.openpanel.dev/api/misc/favicon?url=https%3A%2F%2Fzalo.me",
+    "brandDomain": "zalo.me",
+    "sha256": "04be1f35ea33caafab91b9c7516a6f96d206648559dec5e2e85cbcd162b45bbc"
+  },
+  "browser-pinterest": {
+    "file": "browser-pinterest.png",
+    "source": "https://demo.openpanel.dev/api/misc/favicon?url=https%3A%2F%2Fpinterest.com",
+    "brandDomain": "pinterest.com",
+    "sha256": "8aa35610c332a8e2ce6e43230bf6a5ae33f892ea0b2727cfa546470db6ddb277"
+  },
+  "browser-taobao": {
+    "file": "browser-taobao.ico",
+    "source": "https://demo.openpanel.dev/api/misc/favicon?url=https%3A%2F%2Ftaobao.com",
+    "brandDomain": "taobao.com",
+    "sha256": "705c7072059cbf59389d20029a0edf33c1dd6b54c9063025da871fc9a42cac8e"
+  },
+  "browser-bilibili": {
+    "file": "browser-bilibili.ico",
+    "source": "https://demo.openpanel.dev/api/misc/favicon?url=https%3A%2F%2Fbilibili.com",
+    "brandDomain": "bilibili.com",
+    "sha256": "2681561eb24e7435fea1acf26f3af95e4efc9f7d451587b58bef62f030f337e9"
+  },
+  "quora": {
+    "file": "quora.svg",
+    "source": "https://raw.githubusercontent.com/simple-icons/simple-icons/15.0.0/icons/quora.svg",
+    "license": "CC0-1.0",
+    "sha256": "79472ba57dce666c4f991b65980c711ae10a9e602aa5f25110163221c370dbb3"
+  },
+  "browser-kakaotalk": {
+    "file": "browser-kakaotalk.svg",
+    "source": "https://raw.githubusercontent.com/simple-icons/simple-icons/15.0.0/icons/kakaotalk.svg",
+    "license": "CC0-1.0",
+    "sha256": "8f231aae3c141856938f8bd51acee4657270742106be2cc3788f2a42b6109450"
+  },
+  "browser-miui-browser": {
+    "file": "browser-miui-browser.svg",
+    "source": "https://raw.githubusercontent.com/simple-icons/simple-icons/15.0.0/icons/xiaomi.svg",
+    "license": "CC0-1.0",
+    "sha256": "20fb26a3565ed90895c0f29ad006301a5dd9cede687b3ff4a27a0758ad0f9ede"
+  },
+  "browser-ie": {
+    "file": "browser-ie.svg",
+    "source": "https://raw.githubusercontent.com/alrra/browser-logos/58881b84c4d73adc03c06fa2c275a7abee02d935/src/archive/internet-explorer_9-11/internet-explorer_9-11.svg",
+    "license": "Brand trademark; browser-logos collection",
+    "sha256": "915749e77a53674350c6e6a352fce6d89347e3ee220f34f075c5ebcce0df4ef0"
+  },
+  "browser-uc-browser": {
+    "file": "browser-uc-browser.svg",
+    "source": "https://raw.githubusercontent.com/alrra/browser-logos/58881b84c4d73adc03c06fa2c275a7abee02d935/src/uc/uc.svg",
+    "license": "Brand trademark; browser-logos collection",
+    "sha256": "94061c5a36c69f50196eab6f13cb4c9f2efe0188d836af34a14a7f4738a3b597"
+  },
+  "ask": {
+    "file": "ask.svg",
+    "source": "https://www.ask.com/site-logo.svg",
+    "sha256": "0b3ea9b150cca3644176f60aff78a6f54b41a63a92e05efab7edf99d120fc9a7"
+  },
+  "browser-huawei-browser": {
+    "file": "browser-huawei-browser.svg",
+    "source": "https://raw.githubusercontent.com/simple-icons/simple-icons/15.0.0/icons/huawei.svg",
+    "sha256": "c5b0b049b2022d5b2391e34b7871d2580f97ad67dcae053499da49ff58ac27ac",
+    "license": "CC0-1.0"
+  },
+  "browser-oppo-browser": {
+    "file": "browser-oppo-browser.svg",
+    "source": "https://raw.githubusercontent.com/simple-icons/simple-icons/15.0.0/icons/oppo.svg",
+    "sha256": "3a2cd16e112dc082e872bef22c29e753b9e8fbd21cbf36827f621083d17bd5b5",
+    "license": "CC0-1.0"
+  },
+  "browser-vivo-browser": {
+    "file": "browser-vivo-browser.svg",
+    "source": "https://raw.githubusercontent.com/simple-icons/simple-icons/15.0.0/icons/vivo.svg",
+    "sha256": "0b2cb009e3f6870282c7f25b0216a2b647846d71c7e11d67068fecac5b71b239",
+    "license": "CC0-1.0"
+  },
+  "os-harmonyos": {
+    "file": "os-harmonyos.svg",
+    "source": "https://raw.githubusercontent.com/simple-icons/simple-icons/15.0.0/icons/harmonyos.svg",
+    "sha256": "bb4687ecccc3a4528eb9367ed3d441984093d4be12b9eb16dba85b472402a115",
+    "license": "CC0-1.0"
+  },
+  "yandex": {
+    "file": "yandex.ico",
+    "source": "https://yandex.com/favicon.ico"
+  },
+  "aitoolbox": {
+    "file": "aitoolbox.png",
+    "source": "https://aitoolbox.fyi/favicon.ico"
+  },
+  "claude": {
+    "file": "claude.ico",
+    "source": "https://claude.ai/favicon.ico"
+  },
+  "discord": {
+    "file": "discord.ico",
+    "source": "https://discord.com/assets/favicon.ico"
+  },
+  "telegram": {
+    "file": "telegram.ico",
+    "source": "https://telegram.org/favicon.ico"
+  },
+  "medium": {
+    "file": "medium.ico",
+    "source": "https://medium.com/favicon.ico"
+  },
+  "notion": {
+    "file": "notion.ico",
+    "source": "https://www.notion.so/images/favicon.ico"
   }
 }

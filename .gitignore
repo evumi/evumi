@@ -13,3 +13,11 @@ packages/tracker-assets/public/
 .release/
 
 .benchmark/
+
+docs-site/.mintlify/
+
+packages/i18n/src/paraglide/
+packages/i18n/project.inlang/.gitignore
+packages/i18n/project.inlang/README.md
+packages/i18n/project.inlang/cache/
+packages/i18n/project.inlang/.meta.json

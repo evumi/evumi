@@ -9,6 +9,14 @@ export function googleModule(services: ServerServices) {
     .use(authPlugin(auth))
     .guard({ auth: true })
     .onParse(parseJsonBody)
+    .get("/teams/:teamId/integrations/google", ({user,params,set}) => {
+      set.headers["cache-control"]="no-store";
+      return google.settings.status(user.id,params.teamId);
+    })
+    .put("/teams/:teamId/integrations/google", ({user,params,body,set}) => {
+      set.headers["cache-control"]="no-store";
+      return google.settings.save(user.id,params.teamId,body);
+    })
     .get("/sites/:id/google", async ({ user, params }) =>
       google.status(user.id, params.id),
     )

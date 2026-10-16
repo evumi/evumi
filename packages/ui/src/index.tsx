@@ -1,3 +1,5 @@
+import { getLocale } from "@evumi/i18n";
+import * as m from "@evumi/i18n/messages";
 import {tooltip} from '@tanstack/charts/tooltip';
 import { useMemo, type ReactNode } from "react";
 import { defineChart, areaY, lineY, dot } from "@tanstack/charts";
@@ -16,9 +18,8 @@ import {
 import { Download } from "lucide-react";
 import { trendCsv, trendDate } from "./trend-csv";
 export { Button };
-export const formatNumber = (n: number | null | undefined) =>
-  n == null ? "—" :
-	new Intl.NumberFormat("zh-CN").format(n);
+export { formatNumber, formatExactNumber } from "./lib/number-format";
+import { formatNumber } from "./lib/number-format";
 export function EmptyState({
 	title,
 	children,
@@ -48,11 +49,10 @@ export function ErrorState({
 			role="alert"
 			className="flex flex-col items-start gap-3 py-8 text-sm text-destructive"
 		>
-			<p>{error instanceof Error ? error.message : "加载失败，请重试。"}</p>
+			<p>{error instanceof Error ? error.message : m.could_not_load_please_try_dc9144()}</p>
 			{retry && (
 				<Button variant="outline" onClick={retry}>
-					重新加载
-				</Button>
+					{m.reload_7bdd5c()}</Button>
 			)}
 		</div>
 	);
@@ -75,12 +75,12 @@ export type TrendPoint = {
 	comparison?: number | null;
 };
 const metricLabels: Record<TrendMetric, string> = {
-	visitors: "独立访客",
-	visits: "访问次数",
-	pageviews: "页面浏览量",
-	viewsPerVisit: "每次访问页数",
-	bounceRate: "跳出率",
-	visitDuration: "访问时长",
+	get visitors() { return m.unique_visitors_716b57(); },
+	get visits() { return m.total_visits_0339c6(); },
+	get pageviews() { return m.total_pageviews_def2fd(); },
+	get viewsPerVisit() { return m.views_per_visit_aa3b65(); },
+	get bounceRate() { return m.bounce_rate_2ec91d(); },
+	get visitDuration() { return m.visit_duration_a7d86f(); },
 };
 export function TrendChart({
 	data,
@@ -108,7 +108,7 @@ export function TrendChart({
 	const definition = useMemo(
 		() =>
 			defineChart({
-        tooltip:{use:tooltip,className:'evumi-chart-tooltip',format:point=>{const d=point.datum as TrendPoint;return `${/^\d+$/.test(d.date)?new Date(Number(d.date)).toLocaleString('zh-CN',{timeZone:timezone}):d.date} · ${metricLabel || metricLabels[metric]}: ${d[metric]===null?'—':d[metric]}${comparing?' · 对比: '+(d.comparison??'—'):''}`;}},
+        tooltip:{use:tooltip,className:'evumi-chart-tooltip',format:point=>{const d=point.datum as TrendPoint;return `${/^\d+$/.test(d.date)?new Date(Number(d.date)).toLocaleString(getLocale(),{timeZone:timezone}):d.date} · ${metricLabel || metricLabels[metric]}: ${d[metric]===null?'—':d[metric]}${comparing?m.comparison_561354()+(d.comparison??'—'):''}`;}},
 				marks: [
           ...(data.length === 1 ? [
             dot(data, { x: "date", y: (d: TrendPoint) => d[metric] ?? NaN, r: 4, fill: "var(--views-1)" }),
@@ -154,7 +154,7 @@ export function TrendChart({
 								size: 0,
 								format: (value: string) =>
 									/^\d+$/.test(value)
-										? new Date(Number(value)).toLocaleTimeString("zh-CN", {
+										? new Date(Number(value)).toLocaleTimeString(getLocale(), {
 												timeZone: timezone,
 												hour: "2-digit",
 												minute: "2-digit",
@@ -200,7 +200,7 @@ export function TrendChart({
 		<div className="chart-frame min-w-0 px-2 pb-2 sm:px-5">
       <div className="mb-1 flex justify-end">
         <Button variant="ghost" size="icon-32" className="size-11 text-muted-foreground sm:size-8"
-          aria-label="下载趋势数据 CSV" title="下载趋势数据 CSV" disabled={!data.length} onClick={download}>
+          aria-label={m.download_trend_csv_d1bcd7()} title={m.download_trend_csv_d1bcd7()} disabled={!data.length} onClick={download}>
           <Download className="size-4" />
         </Button>
       </div>
@@ -208,12 +208,12 @@ export function TrendChart({
 				definition={definition}
 				initialWidth={1000}
 				height={280}
-				ariaLabel={`${metricLabel || metricLabels[metric]}趋势`}
+				ariaLabel={m.value_trend_397e41({p0: metricLabel || metricLabels[metric]})}
 			/>
       <div className="sr-only">
         <Table>
-          <caption>{metricLabel || metricLabels[metric]}趋势，时区 {timezone}</caption>
-          <TableHeader><TableRow><TableHead>日期</TableHead><TableHead>{metricLabel || metricLabels[metric]}</TableHead>{comparing && <TableHead>对比周期</TableHead>}</TableRow></TableHeader>
+          <caption>{metricLabel || metricLabels[metric]}{m.trend_timezone_e51cb7()} {timezone}</caption>
+          <TableHeader><TableRow><TableHead>{m.date_70d0c1()}</TableHead><TableHead>{metricLabel || metricLabels[metric]}</TableHead>{comparing && <TableHead>{m.comparison_period_fce625()}</TableHead>}</TableRow></TableHeader>
           <TableBody>{data.map(point => <TableRow key={point.date}>
             <TableCell>{trendDate(point.date, timezone)}</TableCell><TableCell>{point[metric] ?? "—"}</TableCell>
             {comparing && <TableCell>{point.comparison ?? "—"}</TableCell>}
@@ -263,7 +263,7 @@ export function Sparkline({
 			definition={definition}
 			initialWidth={300}
 			height={72}
-			ariaLabel="过去 24 小时访客趋势"
+			ariaLabel={m.visitor_trend_for_the_last_159bfb()}
 		/>
 	);
 }

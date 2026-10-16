@@ -2,7 +2,15 @@ import { readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import tracker from "../packages/tracker/package.json";
 
-const registry = "https://npm.pkg.github.com";
+const targets = {
+  github: { registry: "https://npm.pkg.github.com", access: "restricted" },
+  npm: { registry: "https://registry.npmjs.org", access: "public" },
+} as const;
+const targetName = process.env.TRACKER_REGISTRY;
+if (targetName !== "github" && targetName !== "npm")
+  throw new Error("Set TRACKER_REGISTRY to github or npm");
+// Registry and access belong to each destination, not to the shared tarball.
+const { registry, access } = targets[targetName];
 const archive = `packages/tracker-assets/public/evumi-tracker-${tracker.version}.tgz`;
 const integrity =
   "sha512-" +
@@ -32,7 +40,7 @@ async function current() {
   if (code === 0) return JSON.parse(output) as string;
   if (output.includes("E404") || error.includes("E404")) return null;
   throw new Error(
-    "Cannot inspect GitHub package version; check registry permissions",
+    `Cannot inspect ${targetName} package version; check registry permissions`,
   );
 }
 const existing = await current();
@@ -47,7 +55,7 @@ if (!existing) {
       "publish",
       archive,
       "--registry=" + registry,
-      "--access=restricted",
+      "--access=" + access,
       "--tag=" + channel,
       "--ignore-scripts",
     ],
@@ -57,4 +65,9 @@ if (!existing) {
 }
 if ((await current()) !== integrity)
   throw new Error("Registry integrity does not match release tarball");
-console.log(`Verified ${tracker.name}@${tracker.version} archive integrity`);
+const tag = Bun.spawn([
+  "npm", "dist-tag", "add", `${tracker.name}@${tracker.version}`, channel!,
+  "--registry=" + registry,
+], { stdout: "inherit", stderr: "inherit" });
+if (await tag.exited) throw new Error("Tracker channel update failed");
+console.log(`Verified ${tracker.name}@${tracker.version} archive integrity on ${registry}`);

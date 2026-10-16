@@ -1,3 +1,4 @@
+import * as m from "@evumi/i18n/messages";
 import { Fragment, useEffect, useState,useRef } from "react";
 import { Button } from "@evumi/ui/components/button";
 import { Calendar } from "@evumi/ui/components/calendar";
@@ -112,7 +113,7 @@ export function DatePicker({
 					<Button
 						variant="ghost"
 						className="gap-1.5 px-2 sm:gap-2"
-						ref={trigger} aria-label={`日期范围：${label}`}
+						ref={trigger} aria-label={m.date_range_value_12cc8a({p0: label})}
 					>
 						<CalendarDays className="size-4" />
 						<span>{label}</span>
@@ -140,7 +141,7 @@ export function DatePicker({
 							</DropdownMenuItem>
 						</Fragment>
 					))}
-          {allowComparison&&value.comparison&&<DropdownMenuSub><DropdownMenuSubTrigger>对比设置</DropdownMenuSubTrigger><DropdownMenuSubContent><DropdownMenuItem onSelect={()=>onChange({...value,comparison:'previous_period'})}>上一周期</DropdownMenuItem><DropdownMenuItem onSelect={()=>onChange({...value,comparison:'previous_year'})}>去年同期</DropdownMenuItem><DropdownMenuItem onSelect={()=>open('compare')}>自定义对比日期</DropdownMenuItem></DropdownMenuSubContent></DropdownMenuSub>}
+          {allowComparison&&value.comparison&&<DropdownMenuSub><DropdownMenuSubTrigger>{m.comparison_settings_befda0()}</DropdownMenuSubTrigger><DropdownMenuSubContent><DropdownMenuItem onSelect={()=>onChange({...value,comparison:'previous_period'})}>{m.previous_period_458829()}</DropdownMenuItem><DropdownMenuItem onSelect={()=>onChange({...value,comparison:'previous_year'})}>{m.same_period_last_year_03443c()}</DropdownMenuItem><DropdownMenuItem onSelect={()=>open('compare')}>{m.custom_comparison_dates_dacff9()}</DropdownMenuItem></DropdownMenuSubContent></DropdownMenuSub>}
 					{allowComparison && <><DropdownMenuSeparator />
 					<DropdownMenuItem
 						className="min-h-10"
@@ -153,7 +154,7 @@ export function DatePicker({
 						}
 					>
 						<span className="flex-1">
-							{value.comparison ? "关闭对比" : "对比"}
+							{value.comparison ? m.disable_comparison_77d550() : m.compare_bc4b2d()}
 						</span>
 						<kbd className="w-5 rounded border border-border text-center text-xs">
 							X
@@ -170,10 +171,10 @@ export function DatePicker({
 							className="hidden gap-1 text-muted-foreground sm:inline-flex"
 						>
 							{value.comparison === "previous_period"
-								? "对比上一周期"
+								? m.compare_to_previous_period_7f850c()
 								: value.comparison === "previous_year"
-									? "对比去年同期"
-									: "自定义对比"}
+									? m.compare_to_last_year_db8d35()
+									: m.custom_comparison_fc6695()}
 							<ChevronDown className="size-3" />
 						</Button>
 					</DropdownMenuTrigger>
@@ -183,25 +184,21 @@ export function DatePicker({
 								onChange({ ...value, comparison: "previous_period" })
 							}
 						>
-							上一周期
-						</DropdownMenuItem>
+							{m.previous_period_458829()}</DropdownMenuItem>
 						<DropdownMenuItem
 							onSelect={() =>
 								onChange({ ...value, comparison: "previous_year" })
 							}
 						>
-							去年同期
-						</DropdownMenuItem>
+							{m.same_period_last_year_03443c()}</DropdownMenuItem>
 						<DropdownMenuItem onSelect={() => open("compare")}>
-							自定义对比日期
-						</DropdownMenuItem>
+							{m.custom_comparison_dates_dacff9()}</DropdownMenuItem>
 						<DropdownMenuSeparator />
 						<DropdownMenuItem
 							onSelect={() => onChange({ ...value, comparison: undefined })}
 						>
 							<X />
-							关闭对比
-						</DropdownMenuItem>
+							{m.disable_comparison_77d550()}</DropdownMenuItem>
 					</DropdownMenuContent>
 				</DropdownMenu>
 			)}
@@ -209,15 +206,14 @@ export function DatePicker({
 				<DialogContent onCloseAutoFocus={e=>{e.preventDefault();trigger.current?.focus();}} className="max-h-[90dvh] overflow-y-auto sm:max-w-md">
 					<DialogHeader>
 						<DialogTitle>
-							{dialog === "compare" ? "选择对比日期" : "自定义日期范围"}
+							{dialog === "compare" ? m.choose_comparison_dates_1d02ed() : m.custom_date_range_9093b0()}
 						</DialogTitle>
 						<DialogDescription>
-							按 {timezone} 时区，包含开始和结束当天。
-						</DialogDescription>
+							{m.uses_eea50f()} {timezone} {m.timezone_including_both_start_and_9463ed()}</DialogDescription>
 					</DialogHeader>
 					<div className="grid grid-cols-2 gap-3">
 						<div className="grid gap-2">
-							<Label htmlFor="range-from">开始日期</Label>
+							<Label htmlFor="range-from">{m.start_date_760506()}</Label>
 							<Input
 								id="range-from"
 								value={from}
@@ -226,7 +222,7 @@ export function DatePicker({
 							/>
 						</div>
 						<div className="grid gap-2">
-							<Label htmlFor="range-to">结束日期</Label>
+							<Label htmlFor="range-to">{m.end_date_895cd5()}</Label>
 							<Input
 								id="range-to"
 								value={to}
@@ -262,8 +258,7 @@ export function DatePicker({
 							setDialog(null);
 						}}
 					>
-						应用日期
-					</Button>
+						{m.apply_dates_23ddba()}</Button>
 				</DialogContent>
 			</Dialog>
 		</>

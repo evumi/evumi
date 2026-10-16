@@ -1,0 +1,82 @@
+import { statsMetrics, statsDimensions } from './stats';
+export const apiEndpoints = [
+  ['POST','/api/v2/query','Stats / Sites','Query analytics'],
+  ['GET','/api/v1/stats/realtime/visitors','Stats / Sites','Realtime visitors'],
+  ['GET','/api/v1/stats/aggregate','Stats / Sites','Aggregate metrics'],
+  ['GET','/api/v1/stats/timeseries','Stats / Sites','Time series'],
+  ['GET','/api/v1/stats/breakdown','Stats / Sites','Dimension breakdown'],
+  ['GET','/api/v1/sites','Stats / Sites','List authorized sites'],
+  ['POST','/api/v1/sites','Sites · Team-wide','Create site'],
+  ['GET','/api/v1/sites/teams','Stats / Sites','List key team'],
+  ['GET','/api/v1/sites/{site_id}','Stats / Sites','Get site'],
+  ['PUT','/api/v1/sites/{site_id}','Sites','Update site'],
+  ['GET','/api/v1/sites/goals','Stats / Sites','List goals'],
+  ['PUT','/api/v1/sites/goals','Sites','Create goal idempotently'],
+  ['DELETE','/api/v1/sites/goals/{goal_id}','Sites · Owner','Delete goal'],
+  ['GET','/api/v1/sites/custom-props','Stats / Sites','List properties'],
+  ['PUT','/api/v1/sites/custom-props','Sites','Enable property'],
+  ['DELETE','/api/v1/sites/custom-props/{property}','Sites · Owner','Hide property, retain historical values'],
+  ['GET','/api/v1/sites/guests','Stats / Sites','List accepted site guests'],
+] as const;
+export const apiErrors = [
+  ['400','Invalid parameters or JSON. Check metrics, dimensions, and filters.'],
+  ['401','Missing, expired, or revoked key, or the creator no longer has access.'],
+  ['403','The key type or member role does not permit this operation.'],
+  ['404','Site not found or outside the key scope.'],
+  ['409','Resource conflict or capacity limit reached.'],
+  ['422','Unsupported configuration, such as tracker_script_configuration.'],
+  ['429','Rate limited. Retry after Retry-After seconds.'],
+  ['502 / 503','Analytics service temporarily unavailable. Retry with backoff.'],
+] as const;
+export function statsExamples(site:string) {return [
+  {name:'Today overview',body:{site_id:site,metrics:['visitors','visits','pageviews'],date_range:'day'}},
+  {name:'Countries',body:{site_id:site,metrics:['visitors','pageviews'],date_range:'7d',dimensions:['visit:country'],include:{imports:true,total_rows:true},pagination:{limit:50,offset:0}}},
+  {name:'App, OS and version',body:{site_id:site,metrics:['visitors'],date_range:'day',dimensions:['visit:browser','visit:browser_version','visit:os'],pagination:{limit:100,offset:0}}},
+  {name:'Events and properties',body:{site_id:site,metrics:['events','visitors'],date_range:'day',dimensions:['event:name','event:props:plan'],filters:[['is','event:name',['Signup']]],pagination:{limit:100,offset:0}}},
+  {name:'Hourly trend',body:{site_id:site,metrics:['visitors','pageviews'],date_range:'day',dimensions:['time:hour'],include:{time_labels:true},order_by:[['time:hour','asc']]}},
+];}
+/** Public API reference only: session management and token issuance are deliberately excluded. */
+export function apiSpecification(version:string) {
+  const queryParam=(name:string,required=false,description='')=>({in:'query',name,required,description,schema:{type:'string'}});
+  const paths:Record<string,any>={};
+  for(const [method,path,scope,summary] of apiEndpoints) {
+    const parameters:any[]=[];
+    for(const match of path.matchAll(/\{([^}]+)\}/g))parameters.push({in:'path',name:match[1],required:true,schema:{type:'string'},description:match[1]==='site_id'?'URL-encoded site domain':'URL-encoded resource identifier'});
+    if(path.includes('/stats/'))parameters.push(queryParam('site_id',true,'Site domain'));
+    if(['/api/v1/sites/goals','/api/v1/sites/custom-props','/api/v1/sites/guests'].includes(path)&&method==='GET'||method==='DELETE')parameters.push(queryParam('site_id',true,'Site domain'));
+    if(method==='GET'&&path.startsWith('/api/v1/sites')&&!path.includes('{'))parameters.push({in:'query',name:'limit',schema:{type:'integer',minimum:1,maximum:100,default:100}},queryParam('after',false,'Use meta.after from the response. Do not combine with before.'),queryParam('before',false,'Use meta.before from the response. Do not combine with after.'));
+    if(path.includes('/stats/')&&!path.endsWith('/visitors'))parameters.push(queryParam('period',false,'day/7d/30d/month/6mo/12mo/custom'),queryParam('date',false,'YYYY-MM-DD; for custom use start_date,end_date'),queryParam('metrics',false,'Comma-separated metrics; defaults to visitors'),queryParam('filters',false,'v1 filter syntax, for example visit:country==CN'),queryParam('with_imported',false,'true includes compatible imported history'));
+    if(path.endsWith('/breakdown'))parameters.push(queryParam('property',true,'For example, visit:browser'),queryParam('limit'),queryParam('page'));
+    if(path.endsWith('/timeseries'))parameters.push(queryParam('interval',false,'hour/date/month'));
+    const op:any={operationId:method.toLowerCase()+path.replace(/[^a-zA-Z0-9]+/g,'_'),tags:[path.includes('/stats/')||path.includes('/v2/')?'Statistics':'Sites'],summary,description:`Permission: ${scope}. Up to 600 requests per key per hour.`,security:[{bearerAuth:[]}],parameters,responses:{'200':{description:'Success. v2 array order matches the requested metrics and dimensions.'},'400':{description:'Invalid parameters'},'401':{description:'Invalid API key'},'403':{description:'Insufficient permission'},'404':{description:'Site outside authorized scope'},'429':{description:'Too many requests',headers:{'Retry-After':{schema:{type:'integer'},description:'Seconds to wait before retrying'}}}}};
+    if(path==='/api/v2/query') {
+      op.responses['200'].content={
+        'application/json': {
+          schema: {
+            type:'object', required:['results','query','meta'],
+            properties: {
+              results: {type:'array', items: {
+                type:'object', required:['dimensions','metrics'],
+                properties: {
+                  dimensions:{type:'array',items:{type:['string','number','null']}},
+                  metrics:{type:'array',items:{type:['number','null']}}
+                }
+              }},
+              query:{type:'object',description:'Normalized query, including requested metrics and dimensions'},
+              meta:{type:'object',description:'Coverage, imported-history warnings, pagination and optional time labels'}
+            }
+          },
+          example:{results:[{dimensions:[],metrics:[12,15,28]}],query:{site_id:'example.com',metrics:['visitors','visits','pageviews'],date_range:'day',dimensions:[]},meta:{}}
+        }
+      };
+    }
+    if(method==='POST'||method==='PUT') {
+      let schema:any;
+      if(path==='/api/v2/query')schema={$ref:'#/components/schemas/StatsQuery'};
+      else {const props:any=path.endsWith('/goals')?{site_id:{type:'string'},goal_type:{enum:['event','page']},event_name:{type:'string'},page_path:{type:'string'},display_name:{type:'string'},custom_props:{type:'object',additionalProperties:{type:'string'}}}:path.endsWith('/custom-props')?{site_id:{type:'string'},property:{type:'string'}}:{domain:{type:'string'},timezone:{type:'string',example:'Asia/Shanghai'}};schema={type:'object',properties:props,required:path.endsWith('/goals')?['site_id','goal_type']:path.endsWith('/custom-props')?['site_id','property']:method==='POST'?['domain']:[],additionalProperties:false};}
+      op.requestBody={required:true,content:{'application/json':{schema,...(path==='/api/v2/query'?{examples:Object.fromEntries(statsExamples('example.com').map((v,i)=>[v.name.toLowerCase().replace(/[^a-z0-9]+/g,"_"),{summary:v.name,value:v.body}]))}:{})}}};
+    }
+    (paths[path]||={})[method.toLowerCase()]=op;
+  }
+  return {openapi:'3.1.0',info:{title:'Evumi Stats & Sites API',version,description:'Team-scoped Bearer API for server-side scripts. MCP uses separate OAuth authorization. This reference documents implemented endpoints and does not promise complete Plausible compatibility.'},servers:[{url:'/'}],paths,components:{securitySchemes:{bearerAuth:{type:'http',scheme:'bearer',description:'Authorization: Bearer evumi_…'}},schemas:{StatsQuery:{type:'object',required:['site_id','metrics','date_range'],properties:{site_id:{type:'string',description:'Site domain, not a teamId or site UUID'},metrics:{type:'array',minItems:1,uniqueItems:true,items:{enum:statsMetrics},description:'Revenue metrics currently return null. Time on page is also null when unavailable.'},date_range:{oneOf:[{enum:['day','24h','7d','28d','30d','91d','month','6mo','12mo','year','all']},{type:'array',items:{type:'string'},minItems:2,maxItems:2}],description:'Uses the site timezone. day is today so far; 7d and similar ranges exclude today. Custom date ranges include both endpoints.'},dimensions:{type:'array',maxItems:9,items:{anyOf:[{enum:statsDimensions},{type:'string',pattern:'^event:props:.+'}]}},filters:{type:'array',items:{type:'array'},description:'Leaf: [is|is_not|contains|contains_not|matches|matches_not, dimension, [values]]. and/or take a child-node array; not/has_done/has_not_done take one node. Maximum 100 nodes and 8 levels.'},order_by:{type:'array',items:{type:'array',prefixItems:[{type:'string'},{enum:['asc','desc']}],minItems:2,maxItems:2}},include:{type:'object',properties:{imports:{type:'boolean',default:false},time_labels:{type:'boolean'},total_rows:{type:'boolean'}},additionalProperties:false},pagination:{type:'object',properties:{limit:{type:'integer',minimum:1,maximum:10000,default:10000},offset:{type:'integer',minimum:0,maximum:1000000,default:0}},additionalProperties:false}}}}}};
+}

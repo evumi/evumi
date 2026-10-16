@@ -67,6 +67,7 @@ Start the intended services. Verify separately:
   browser, then confirm the event appears in its report after queue processing.
   HTTP 202 proves acceptance only. Do not inject fake conversions into a real
   business site or label seeded events as organic traffic.
+- In the site installation guide and downloaded integration skill, confirm `npm install @evumi/tracker` (or the versioned package) and `apiHost` matching the final HTTPS `APP_URL`. `domain` must identify the tracked site, not the collector. Public npm installation needs no token; keep the instance `/sdk/evumi-tracker-<version>.tgz` as a fallback. Verify the browser sends to this instance, including when a CDN or gateway fronts it.
 - Private sites reject anonymous report/settings access; public sites permit
   reports but not settings or mutations. Owners retain site administration.
 - When geography is requested, verify `/health/ready` reports `geolocation: "configured"`,

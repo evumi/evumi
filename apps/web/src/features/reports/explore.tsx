@@ -1,3 +1,4 @@
+import * as m from "@evumi/i18n/messages";
 import { reportQueryOptions } from "../../lib/report-query";
 import { useState, type CSSProperties } from "react";
 import { useQueries, useQueryClient } from "@tanstack/react-query";
@@ -41,7 +42,7 @@ export function Explore({ scope }: { scope: Scope }) {
 	return (
 		<>
 			<div className="mb-5 flex flex-wrap items-center justify-between gap-3">
-				<h3 className="text-sm font-medium">探索用户路径</h3>
+				<h3 className="text-sm font-medium">{m.explore_visitor_paths_5c2aa7()}</h3>
 				<div className="flex items-center gap-2">
 					<Select
 						value={direction}
@@ -50,25 +51,24 @@ export function Explore({ scope }: { scope: Scope }) {
 							setPath([]);
 						}}
 					>
-						<SelectTrigger aria-label="路径方向" className="w-36">
+						<SelectTrigger aria-label={m.direction_c28c66()} className="w-36">
 							<SelectValue />
 						</SelectTrigger>
 						<SelectContent>
-							<SelectItem value="forward">从起点向后</SelectItem>
-							<SelectItem value="backward">从终点向前</SelectItem>
+							<SelectItem value="forward">{m.forward_from_start_c843ab()}</SelectItem>
+							<SelectItem value="backward">{m.backward_from_end_81b7a4()}</SelectItem>
 						</SelectContent>
 					</Select>
 					{path.length >= 2 && scope.site.canEdit !== false && (
 						<Button variant="ghost" size="sm" onClick={() => setEditor(true)}>
 							<Plus className="size-3" />
-							保存为漏斗
-						</Button>
+							{m.save_as_funnel_29ef5d()}</Button>
 					)}
 					{path.length > 0 && (
 						<Button
 							variant="ghost"
 							size="icon"
-							aria-label="重置路径"
+							aria-label={m.reset_path_0159b0()}
 							onClick={() => setPath([])}
 						>
 							<X className="size-4" />
@@ -76,7 +76,7 @@ export function Explore({ scope }: { scope: Scope }) {
 					)}
 				</div>
 			</div>
-			{!!queries[0]?.data?.coverage?.excludedAmbiguousSessions && <p className="mb-4 text-xs leading-5 text-muted-foreground">已分析 {formatNumber(queries[0].data.coverage.analyzedSessions)} / {formatNumber(queries[0].data.coverage.totalSessions)} 个候选会话；{formatNumber(queries[0].data.coverage.excludedAmbiguousSessions)} 个历史会话包含同秒事件，因顺序不明已排除。</p>}
+			{!!queries[0]?.data?.coverage?.excludedAmbiguousSessions && <p className="mb-4 text-xs leading-5 text-muted-foreground">{m.analyzed_4660f2()} {formatNumber(queries[0].data.coverage.analyzedSessions)} / {formatNumber(queries[0].data.coverage.totalSessions)} {m.candidate_sessions_f422f2()}{formatNumber(queries[0].data.coverage.excludedAmbiguousSessions)} {m.historical_sessions_were_excluded_because_5ec529()}</p>}
 			<div className="overflow-x-auto pb-3">
 				<div className="flex min-h-80 gap-5">
 					{queries.map((query, i) => (
@@ -84,9 +84,9 @@ export function Explore({ scope }: { scope: Scope }) {
 							<p className="mb-4 text-xs font-medium text-muted-foreground">
 								{i === 0
 									? direction === "forward"
-										? "起点"
-										: "终点"
-									: `${i} 步${direction === "forward" ? "之后" : "之前"}`}
+										? m.start_549170()
+										: m.end_129b7f()
+									: m.value_steps_value_1e78bf({p0: i, p1: direction === "forward" ? m.after_28ff47() : m.before_76e519()})}
 							</p>
 							{i === 0 && (
 								<div className="relative mb-3">
@@ -94,16 +94,15 @@ export function Explore({ scope }: { scope: Scope }) {
 									<Input
 										value={search}
 										onChange={(e) => setSearch(e.target.value)}
-										placeholder="搜索页面或事件"
-										aria-label="搜索路径起点"
+										placeholder={m.search_pages_or_events_1f3688()}
+										aria-label={m.search_starting_path_cf4bf0()}
 										className="pl-8"
 									/>
 								</div>
 							)}
 							{i > path.length ? (
 								<p className="py-16 text-center text-sm text-muted-foreground">
-									选择{i === 1 ? "起点" : "上一步"}继续
-								</p>
+									{m.select_c11330()}{i === 1 ? m.start_549170() : m.previous_step_da336f()}{m.resume_7c9691()}</p>
 							) : query.error ? (
 								<ErrorState error={query.error} />
 							) : query.isPending ? (
@@ -156,19 +155,16 @@ export function Explore({ scope }: { scope: Scope }) {
 									</div>
 									{!query.data.rows.length && (
 										<p className="py-16 text-center text-sm text-muted-foreground">
-											没有后续路径
-										</p>
+											{m.no_following_paths_996368()}</p>
 									)}
 									{query.data.ended > 0 && (
 										<p className="mt-4 text-xs text-muted-foreground">
-											{formatNumber(query.data.ended)} 个会话在此
-											{direction === "forward" ? "结束" : "开始"}
+											{formatNumber(query.data.ended)} {m.sessions_a61812()}{direction === "forward" ? m.ended_here_c7b24e() : m.started_here_d2bb02()}
 										</p>
 									)}
 									{query.data.hasMore && (
 										<p className="mt-3 text-xs text-muted-foreground">
-											展示前 50 条路径，可缩小日期或筛选范围。
-										</p>
+											{m.showing_the_top_50_paths_ed6d3a()}</p>
 									)}
 								</>
 							)}
@@ -177,15 +173,14 @@ export function Explore({ scope }: { scope: Scope }) {
 				</div>
 			</div>
 			<p className="mt-3 text-xs text-muted-foreground">
-				按会话去重 · 查看相邻页面和事件 · 重复路径在同一会话中计一次
-			</p>
+				{m.deduplicated_by_session_adjacent_pages_24d2e7()}</p>
 			{editor && (
 				<FunnelEditor
 					scope={scope}
 					steps={(direction === "backward" ? [...path].reverse() : path).map(
 						(p) => ({
 							...p,
-							name: p.kind === "page" ? `访问 ${p.value}` : p.value,
+							name: p.kind === "page" ? m.visit_value_193eac({p0: p.value}) : p.value,
 							match: "exact",
 						}),
 					)}

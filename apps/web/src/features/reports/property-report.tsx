@@ -1,3 +1,4 @@
+import * as m from "@evumi/i18n/messages";
 import { reportQueryOptions } from "../../lib/report-query";
 import { HistoryNote } from "./history-note";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -23,7 +24,7 @@ export function PropertyReport({ scope, name, onFilter }: {
   const keys = usePropertyKeys(scope);
   if (keys.isPending) return <Skeleton className="h-48" />;
   if (keys.error) return <ErrorState error={keys.error} />;
-  if (!name) return <EmptyState title="还没有自定义属性">事件中携带的属性会出现在这里，可按属性值查看访客和筛选报表。</EmptyState>;
+  if (!name) return <EmptyState title={m.no_custom_properties_yet_99bf6d()}>{m.properties_attached_to_events_appear_94e1b4()}</EmptyState>;
   return <PropertyValues key={name} scope={scope} name={name} onFilter={onFilter} />;
 }
 function PropertyValues({

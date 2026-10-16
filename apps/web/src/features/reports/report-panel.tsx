@@ -1,4 +1,7 @@
+import { getLocale } from "@evumi/i18n";
+import * as m from "@evumi/i18n/messages";
 import { useReportTab } from "../../lib/use-report-tab";
+import { reportPageUrl } from "./page-url";
 import { HistoryNote } from "./history-note";
 import { BrandIcon } from "./brand-icon";
 import { Input } from "@evumi/ui/components/input";
@@ -29,9 +32,10 @@ import {
 } from "@evumi/ui/components/dialog";
 import { Skeleton } from "@evumi/ui/components/skeleton";
 import { WorldMap } from "@evumi/ui/components/world-map";
-import { ErrorState, formatNumber } from "@evumi/ui";
+import { ErrorState, formatNumber, formatExactNumber } from "@evumi/ui";
 import { DataTable } from "@evumi/data-table";
 import {
+  ExternalLink,
   Maximize,
   Download,
   Globe,
@@ -51,60 +55,62 @@ export type Scope = ReportScope;
 export const reportTabClass =
   "flex-none rounded-none border-b-2 border-transparent px-0 pt-1 pb-4 text-xs [--ui-tabs-trigger-bg-active:transparent] [--ui-tabs-trigger-shadow-active:none] data-[state=active]:border-foreground";
 const labels: Record<string, string> = {
-  source: "来源",
-  goal: "目标",
-  channel: "渠道",
-  utm_campaign: "广告系列",
-  utm_source: "UTM 来源",
-  utm_medium: "UTM 媒介",
-  utm_content: "UTM 内容",
-  utm_term: "UTM 关键词",
-  page: "页面",
-  entry_page: "入口页面",
-  exit_page: "出口页面",
-  browser: "浏览器",
-  os: "操作系统",
-  device: "设备",
-  country: "国家",
-  region: "地区",
-  city: "城市",
-  event: "事件",
+  get source() { return m.sources_a488e9(); },
+  get goal() { return m.goals_57060c(); },
+  get channel() { return m.channels_c35ffb(); },
+  get utm_campaign() { return m.campaigns_dc4fb5(); },
+  get utm_source() { return m.utm_source_4ef45a(); },
+  get utm_medium() { return m.utm_medium_2ed975(); },
+  get utm_content() { return m.utm_content_fb9d3d(); },
+  get utm_term() { return m.utm_term_3ad242(); },
+  get page() { return m.pages_452c7b(); },
+  get entry_page() { return m.entry_pages_b2fc1f(); },
+  get exit_page() { return m.exit_pages_68962c(); },
+  get browser() { return m.browsers_e19c3b(); },
+  get os() { return m.operating_systems_360480(); },
+  get device() { return m.devices_e15064(); },
+  get country() { return m.countries_0cc659(); },
+  get region() { return m.regions_0b5daa(); },
+  get city() { return m.cities_ed84a1(); },
+  get event() { return m.events_c56020(); },
 };
 export function dimensionLabel(value: string) {
   return labels[value] || value.replace(/^prop:/, "");
 }
 const names: Record<string, string> = {
-  Direct: "直接访问",
-  Referral: "引荐",
-  "Organic Search": "自然搜索",
-  "Paid Search": "付费搜索",
-  "Organic Social": "自然社交",
-  "Paid Social": "付费社交",
-  Email: "邮件",
-  Display: "展示广告",
-  Desktop: "桌面",
-  Mobile: "手机",
-  Tablet: "平板",
+  get Direct() { return m.direct_762cd9(); },
+  get Referral() { return m.referral_39637f(); },
+  get "Organic Search"() { return m.organic_search_c35e3b(); },
+  get "Paid Search"() { return m.paid_search_d58ff5(); },
+  get "Organic Social"() { return m.organic_social_2d46f4(); },
+  get "Paid Social"() { return m.paid_social_2504cf(); },
+  get Email() { return m.email_3d708e(); },
+  get Display() { return m.display_ads_a53623(); },
+  get Desktop() { return m.desktop_f48d33(); },
+  get Mobile() { return m.mobile_2e0733(); },
+  get Tablet() { return m.tablet_2e48db(); },
 };
 function displayName(name: string, dimension: string) {
   if (!name || name === "(direct)")
     return dimension === "source"
-      ? "直接访问 / 无来源"
+      ? m.direct_none_16a099()
       : dimension.startsWith("prop:")
-        ? "空字符串"
-        : "未知";
-  if (name === "(not set)") return "未设置";
+        ? m.empty_string_2f3347()
+        : m.unknown_4d8c1c();
+  if (name === "(not set)") return m.not_set_2f5f1d();
   if (dimension === "country" && /^[A-Z]{2}$/.test(name))
     return (
-      new Intl.DisplayNames(["zh-CN"], { type: "region" }).of(name) || name
+      new Intl.DisplayNames([getLocale()], { type: "region" }).of(name) || name
     );
   return names[name] || name;
 }
 export function ReportRows({
   data,
   dimension,
+  domain,
   onFilter,
 }: {
+  domain?: string;
   data: DimensionReport;
   dimension: ReportDimension;
   onFilter: (
@@ -124,48 +130,41 @@ export function ReportRows({
         {
           accessorKey: "name",
           header: dimensionLabel(dimension),
-          cell: ({ row }) => (
-            <Button
-              variant="ghost"
-              title={
-                row.original.missing
-                  ? "未设置"
-                  : displayName(row.original.name, dimension)
-              }
-              className="report-bar relative w-full justify-start gap-2 px-2 font-normal hover:underline"
-              style={
-                {
-                  "--share": `${(100 * (row.original.visitors ?? 0)) / max}%`,
-                } as CSSProperties
-              }
-              onClick={() =>
-                onFilter(dimension, row.original.name, row.original.missing)
-              }
-            >
-              {dimension === "source" || dimension === "browser" || dimension === "os" || dimension === "device" ? (
-                <BrandIcon kind={dimension} name={row.original.name} />
-              ) : dimension === "country" && /^[A-Z]{2}$/.test(row.original.name) ? (
-                <span aria-hidden="true" className="inline-flex w-[18px] shrink-0 items-center justify-center">{String.fromCodePoint(...[...row.original.name].map(c => 127397 + c.charCodeAt(0)))}</span>
-              ) : null}
-              <span className="truncate">
-                {row.original.missing
-                  ? "未设置"
-                  : displayName(row.original.name, dimension)}
-              </span>
-            </Button>
-          ),
+          cell: ({ row }) => {
+            const label = row.original.missing ? m.not_set_2f5f1d() : displayName(row.original.name, dimension);
+            const href = ["page", "entry_page", "exit_page"].includes(dimension) && !row.original.missing
+              ? reportPageUrl(domain, row.original.name) : undefined;
+            return <div className="report-bar group flex w-full items-center" style={{ "--share": `${(100 * (row.original.visitors ?? 0)) / max}%` } as CSSProperties}>
+              <Button variant="ghost" title={label}
+                className="report-filter h-full min-w-0 flex-1 justify-start gap-2 rounded-sm px-0 font-normal hover:underline"
+                onClick={() => onFilter(dimension, row.original.name, row.original.missing)}>
+                {dimension === "source" || dimension === "browser" || dimension === "os" || dimension === "device" ? (
+                  <BrandIcon kind={dimension} name={row.original.name} />
+                ) : dimension === "country" && /^[A-Z]{2}$/.test(row.original.name) ? (
+                  <span aria-hidden="true" className="inline-flex w-[18px] shrink-0 items-center justify-center">{String.fromCodePoint(...[...row.original.name].map(c => 127397 + c.charCodeAt(0)))}</span>
+                ) : null}
+                <span className="truncate">{label}</span>
+              </Button>
+              {href && <a href={href} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer"
+                aria-label={m.open_value_in_a_new_4da423({p0: label})} title={m.open_in_a_new_tab_79c5e0()}
+                className="report-page-link ml-1 inline-flex h-full w-8 shrink-0 items-center justify-center rounded-sm text-muted-foreground opacity-0 hover:text-primary focus-visible:text-primary focus-visible:outline-2 focus-visible:outline-primary group-hover:opacity-100 group-focus-within:opacity-100">
+                <ExternalLink className="size-3.5" aria-hidden="true" />
+              </a>}
+            </div>;
+          },
         },
         {
           accessorKey: "visitors",
-          header: "访客",
+          header: m.visitors_8b358d(),
           size: dimension.includes("page") ? 130 : 96,
           cell: ({ getValue, row }) => (
             <span
               className="group inline-flex items-center justify-end gap-2"
+              aria-label={formatExactNumber(row.original.visitors)}
               title={
                 data.totalVisitors && row.original.visitors !== null
-                  ? `${((row.original.visitors / data.totalVisitors) * 100).toFixed(1)}%`
-                  : undefined
+                  ? `${formatExactNumber(row.original.visitors)} · ${((row.original.visitors / data.totalVisitors) * 100).toFixed(1)}%`
+                  : formatExactNumber(row.original.visitors)
               }
             >
               {formatNumber(getValue())}
@@ -258,7 +257,7 @@ export function ReportPanel({
       onCountry={(code) => onFilter("country", code)}
     />
   ) : (
-    <ReportRows data={query.data} dimension={dimension} onFilter={onFilter} />
+    <ReportRows data={query.data} dimension={dimension} domain={scope.site.domain} onFilter={onFilter} />
   );
   return (
     <Card className="min-h-[420px] gap-0 py-0">
@@ -284,8 +283,7 @@ export function ReportPanel({
                       value={tab.startsWith("utm_") ? tab : "utm_campaign"}
                       className={reportTabClass}
                     >
-                      广告系列
-                      <ChevronDown className="ml-1 size-3" />
+                      {m.campaigns_dc4fb5()} <ChevronDown className="ml-1 size-3" />
                     </TabsTrigger>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent>
@@ -308,7 +306,7 @@ export function ReportPanel({
               variant="ghost"
               size="icon"
               className="-mt-1 size-8 shrink-0 text-muted-foreground"
-              aria-label={`展开${dimensionLabel(dimension)}报表`}
+              aria-label={m.expand_value_report_352725({p0: dimensionLabel(dimension)})}
               ref={expandTrigger}
               onClick={() => setExpanded(true)}
             >
@@ -332,8 +330,7 @@ export function ReportPanel({
           <DialogHeader className="shrink-0">
             <DialogTitle>{dimensionLabel(dimension)}</DialogTitle>
             <DialogDescription>
-              {scope.site.domain} · 当前日期与筛选条件
-            </DialogDescription>
+              {scope.site.domain} {m.current_dates_and_filters_1d07ab()} </DialogDescription>
           </DialogHeader>
           <ExpandedReport
             scope={scope}
@@ -381,8 +378,8 @@ export function ExpandedReport({
       <div className="flex shrink-0 flex-wrap items-center gap-3">
         <Input
           className="min-w-0 flex-1"
-          aria-label="搜索报表"
-          placeholder={`搜索${dimensionLabel(dimension)}`}
+          aria-label={m.search_report_08e726()}
+          placeholder={m.search_value_ae41bc({p0: dimensionLabel(dimension)})}
           value={search}
           onChange={(e) => {
             setSearch(e.target.value);
@@ -396,8 +393,7 @@ export function ExpandedReport({
           onClick={() => query.data && exportRows(query.data)}
         >
           <Download className="size-4" />
-          导出本页
-        </Button>
+          {m.export_this_page_454631()} </Button>
       </div>
       <div className="min-h-40 overflow-y-auto">
         {query.error ? (
@@ -406,6 +402,7 @@ export function ExpandedReport({
           <Skeleton className="h-64" />
         ) : (
           <ReportRows
+            domain={scope.site.domain}
             data={query.data}
             dimension={dimension}
             onFilter={onFilter}
@@ -417,7 +414,7 @@ export function ExpandedReport({
         <span className="text-xs text-muted-foreground">
           {query.data?.rows.length
             ? `${offset + 1}–${offset + query.data.rows.length}`
-            : "无匹配数据"}
+            : m.no_matching_data_d23d0e()}
         </span>
         <div className="flex gap-2">
           <Button
@@ -426,16 +423,14 @@ export function ExpandedReport({
             disabled={!offset || query.isPending}
             onClick={() => setOffset((v) => Math.max(0, v - limit))}
           >
-            上一页
-          </Button>
+            {m.previous_c9b9ae()} </Button>
           <Button
             variant="ghost"
             size="sm"
             disabled={!query.data?.hasMore || query.isPending}
             onClick={() => setOffset((v) => v + limit)}
           >
-            下一页
-          </Button>
+            {m.next_8a8542()} </Button>
         </div>
       </div>
     </>

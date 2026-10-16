@@ -1,3 +1,4 @@
+import * as m from "@evumi/i18n/messages";
 "use client";
 
 import { cn } from "@evumi/ui/lib/utils";
@@ -77,7 +78,7 @@ function DialogContent({
 					)}
 				>
 					<XIcon className="text-foreground" strokeWidth={2.25} />
-					<span className="sr-only">关闭</span>
+					<span className="sr-only">{m.close_3fd47e()}</span>
 				</DialogPrimitive.Close>
 			</DialogPrimitive.Content>
 		</DialogPortal>

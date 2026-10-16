@@ -1,3 +1,4 @@
+import * as m from "@evumi/i18n/messages";
 import { useState, useRef, useEffect } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@evumi/ui/components/button";
@@ -35,7 +36,7 @@ export function SiteDetails({
   const [domain, setDomain] = useState(site.domain);
   const [prefs, setPrefs] = useState(preferences);
   const [draft, setDraft] = useState("");
-  const save = useMutation({
+  const save = useMutation({meta:{successMessage:m.saved_1bd91a()},
     mutationFn: () =>
       api<{ site: Site; preferences: SitePreferences }>(
         `/api/sites/${site.id}/settings/details`,
@@ -83,10 +84,9 @@ export function SiteDetails({
     <Card className="gap-0 py-0">
       <CardContent className="p-5 sm:p-6">
         <header className="mb-6 border-b border-border pb-5">
-          <h2 className="text-base font-medium">站点详情</h2>
+          <h2 className="text-base font-medium">{m.site_details_9d8944()}</h2>
           <p className="mt-1.5 text-sm leading-6 text-muted-foreground">
-            管理站点名称、采集域名与跨域统计。
-          </p>
+            {m.manage_the_site_name_collection_44ff98()} </p>
         </header>
         <form
           className="space-y-6"
@@ -97,7 +97,7 @@ export function SiteDetails({
         >
           <div className="grid gap-5 sm:grid-cols-2">
             <div className="space-y-2">
-              <Label htmlFor="site-name">名称</Label>
+              <Label htmlFor="site-name">{m.name_d44e9b()}</Label>
               <Input
                 id="site-name"
                 value={name}
@@ -108,7 +108,7 @@ export function SiteDetails({
               />
             </div>
             <div className="space-y-2">
-              <Label htmlFor="site-domain">统计域名</Label>
+              <Label htmlFor="site-domain">{m.tracking_domain_f3920b()}</Label>
               <Input
                 id="site-domain"
                 value={domain}
@@ -117,18 +117,17 @@ export function SiteDetails({
                 onChange={(e) => setDomain(e.target.value)}
               />
               <p className="text-xs leading-5 text-muted-foreground">
-                用于脚本的 data-domain。更改后保留原域名作为别名。
-              </p>
+                {m.used_as_the_script_s_12783a()} </p>
             </div>
           </div>
           {aliases.length > 0 && (
             <p className="break-words text-xs text-muted-foreground">
-              原域名别名：{aliases.map((a) => a.domain).join("、")}
+              {m.previous_domain_aliases_6dbcfb()}{aliases.map((a) => a.domain).join("、")}
             </p>
           )}
           <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <Label htmlFor="allowed-domain">允许采集的域名</Label>
+              <Label htmlFor="allowed-domain">{m.allowed_domains_933a51()}</Label>
               <Label className="flex min-h-9 cursor-pointer items-center gap-2 text-sm font-normal">
                 <Checkbox
                   checked={prefs.allowAllDomains}
@@ -143,13 +142,11 @@ export function SiteDetails({
                     })
                   }
                 />
-                允许所有域名
-              </Label>
+                {m.allow_all_domains_d20730()} </Label>
             </div>
             {prefs.allowAllDomains ? (
               <p className="rounded-md bg-muted px-3 py-2.5 text-sm text-muted-foreground">
-                接受使用此站点标识的所有域名。关闭后可以指定域名列表。
-              </p>
+                {m.accept_all_domains_using_this_660332()} </p>
             ) : (
               <>
                 <div className="flex min-w-0 flex-wrap gap-2">
@@ -163,7 +160,7 @@ export function SiteDetails({
                         type="button"
                         variant="ghost"
                         size="icon-32"
-                        aria-label={`移除 ${item}`}
+                        aria-label={m.remove_value_912bb1({p0: item})}
                         disabled={!canManage}
                         onClick={() =>
                           setPrefs({
@@ -184,7 +181,7 @@ export function SiteDetails({
                     id="allowed-domain"
                     value={draft}
                     disabled={!canManage}
-                    placeholder="example.com 或 *.example.com"
+                    placeholder={m.example_com_or_example_com_4034e7()}
                     onChange={(e) => setDraft(e.target.value)}
                     onKeyDown={(e) => {
                       if (e.key === "Enter") {
@@ -197,7 +194,7 @@ export function SiteDetails({
                     type="button"
                     variant="outline"
                     size="icon"
-                    aria-label="添加域名"
+                    aria-label={m.add_domain_49ae6e()}
                     disabled={!canManage || !draft.trim()}
                     onClick={addDomain}
                   >
@@ -205,14 +202,12 @@ export function SiteDetails({
                   </Button>
                 </div>
                 <p className="text-xs leading-5 text-muted-foreground">
-                  同时检查页面域名与浏览器来源。*.example.com 仅包含子域名；www
-                  与主域名视为同一站点。Electron 使用配置的统计域名。
-                </p>
+                  {m.checks_both_page_hostname_and_fb0059()} </p>
               </>
             )}
           </div>
           <div className="max-w-lg space-y-2">
-            <Label htmlFor="visitor-identity">访客识别方式</Label>
+            <Label htmlFor="visitor-identity">{m.visitor_identity_017000()}</Label>
             <Select
               value={prefs.visitorIdentity}
               disabled={!canManage}
@@ -228,17 +223,15 @@ export function SiteDetails({
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="cookieless">
-                  无 Cookie · Plausible 兼容
-                </SelectItem>
+                  {m.cookieless_plausible_compatible_c9584a()} </SelectItem>
                 <SelectItem value="browser">
-                  第一方浏览器匿名 ID · Evumi SDK
-                </SelectItem>
+                  {m.first_party_anonymous_browser_id_69b033()} </SelectItem>
               </SelectContent>
             </Select>
             <p className="text-xs leading-5 text-muted-foreground">
               {prefs.visitorIdentity === "browser"
-                ? 'SDK 需设置 identity: "browser"。同一浏览器的多个标签页共用第一方 ID；清除站点数据后重新生成。原版 Plausible JS 和禁用存储的浏览器仍使用无 Cookie 方式。'
-                : "按站点、IP、浏览器信息和每日随机盐识别。同网络、同浏览器信息的不同人可能合并；跨天重新计算访客。"}
+                ? m.set_identity_browser_in_the_d2aa56()
+                : m.uses_the_site_ip_browser_108002()}
             </p>
           </div>
           <div className="divide-y divide-border">
@@ -246,18 +239,18 @@ export function SiteDetails({
               [
                 [
                   "collectionEnabled",
-                  "启用数据采集",
-                  "关闭后暂停接收新事件，已存储的报表不受影响。",
+                  m.enable_collection_125795(),
+                  m.disable_to_stop_accepting_new_2138e7(),
                 ],
                 [
                   "crossDomain",
-                  "跨域统计",
-                  "在同一站点内共用身份分区，关闭时按页面域名区分。浏览器匿名 ID 仍受第一方存储限制，不能自动跨不同网站共享。",
+                  m.cross_domain_tracking_6c745c(),
+                  m.shares_an_identity_partition_within_dd0d5d(),
                 ],
                 [
                   "clientRevenue",
-                  "允许客户端上报收入",
-                  "接收浏览器与 SDK 事件中的金额和货币。客户端金额可被修改，不可作为支付凭证；关闭后仍保留事件。",
+                  m.allow_client_side_revenue_f480bb(),
+                  m.accept_amounts_and_currencies_from_ed6d3b(),
                 ],
               ] as const
             ).map(([key, label, hint]) => (
@@ -294,7 +287,7 @@ export function SiteDetails({
               disabled={!canManage || save.isPending}
               aria-busy={save.isPending}
             >
-              {save.isPending ? "保存中…" : "保存设置"}
+              {save.isPending ? m.saving_ff509c() : m.save_settings_c85502()}
             </Button>
             {save.isSuccess && (
               <span
@@ -302,8 +295,7 @@ export function SiteDetails({
                 className="flex items-center gap-1 text-sm text-success"
               >
                 <Check className="size-4" />
-                已保存
-              </span>
+                {m.saved_1bd91a()} </span>
             )}
           </div>
         </form>

@@ -1,0 +1,13 @@
+---
+title: "Evumi documentation"
+description: "Collect website and application events, query analytics, and run Evumi on your server."
+---
+
+Evumi separates its control plane, durable event queues, and team analytics databases. The browser tracker sends events to your Evumi instance; your backend and AI clients can query the resulting reports.
+
+- [Make your first API request](/guides/quickstart): Create a scoped API key and query today's visitors.
+- [Browse the API](/guides/queries): The reference is generated from the same specification served by Evumi.
+- [Connect an AI client](/guides/mcp): Use browser OAuth and choose which sites a client may read.
+- [Deploy Evumi](/guides/deployment): Docker, Redis, local DuckDB, private R2 backups, and Resend.
+
+The documented API is a supported subset of the Plausible Stats and Sites APIs. Unsupported endpoints do not silently perform an action. Revenue metrics currently return `null`.

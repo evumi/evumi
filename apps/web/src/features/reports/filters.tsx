@@ -1,3 +1,4 @@
+import * as m from "@evumi/i18n/messages";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Button } from "@evumi/ui/components/button";
@@ -45,19 +46,19 @@ type FilterProps = {
     includeImported?: boolean;
 };
 const operators: Record<ReportFilter["operator"], string> = {
-	is: "等于",
-	is_not: "不等于",
-	contains: "包含",
-	does_not_contain: "不包含",
-	is_set: "已设置",
-	is_not_set: "未设置",
+	get is() { return m.equals_4bc69a(); },
+	get is_not() { return m.does_not_equal_9678e3(); },
+	get contains() { return m.contains_107319(); },
+	get does_not_contain() { return m.does_not_contain_5f60ff(); },
+	get is_set() { return m.is_set_e025f1(); },
+	get is_not_set() { return m.not_set_2f5f1d(); },
 };
 const groups: { label: string; items: ReportDimension[] }[] = [
-	{ label: "页面", items: ["page", "entry_page", "exit_page"] },
-	{ label: "主机名", items: ["hostname"] },
-	{ label: "来源", items: ["source", "channel"] },
+	{ get label() { return m.pages_452c7b(); }, items: ["page", "entry_page", "exit_page"] },
+	{ get label() { return m.hostnames_0224c3(); }, items: ["hostname"] },
+	{ get label() { return m.sources_a488e9(); }, items: ["source", "channel"] },
 	{
-		label: "UTM 标签",
+		get label() { return m.utm_tags_118628(); },
 		items: [
 			"utm_source",
 			"utm_medium",
@@ -66,11 +67,11 @@ const groups: { label: string; items: ReportDimension[] }[] = [
 			"utm_term",
 		],
 	},
-	{ label: "位置", items: ["country", "region", "city"] },
-	{ label: "设备", items: ["device"] },
-	{ label: "浏览器", items: ["browser"] },
-	{ label: "操作系统", items: ["os"] },
-	{ label: "自定义事件", items: ["event"] },
+	{ get label() { return m.location_1fb4d5(); }, items: ["country", "region", "city"] },
+	{ get label() { return m.devices_e15064(); }, items: ["device"] },
+	{ get label() { return m.browsers_e19c3b(); }, items: ["browser"] },
+	{ get label() { return m.operating_systems_360480(); }, items: ["os"] },
+	{ get label() { return m.custom_event_430dfe(); }, items: ["event"] },
 ];
 export function FilterButton(props: FilterProps) {
 	const [menu, setMenu] = useState(false),
@@ -103,10 +104,10 @@ export function FilterButton(props: FilterProps) {
 					<Button
 						variant="ghost"
 						className="gap-1.5 px-2"
-						aria-label="添加筛选" disabled={props.filters.length>=12}
+						data-add-filter aria-label={m.add_filter_bd80c6()} disabled={props.filters.length>=12}
 					>
 						<ListFilter className="size-4" />
-						<span className="hidden sm:inline">筛选</span>
+						<span className="hidden sm:inline">{m.filter_b5f154()}</span>
 					</Button>
 				</DropdownMenuTrigger>
 				<DropdownMenuContent
@@ -135,7 +136,7 @@ export function FilterButton(props: FilterProps) {
 						),
 					)}
 					<DropdownMenuSub>
-						<DropdownMenuSubTrigger>目标</DropdownMenuSubTrigger>
+						<DropdownMenuSubTrigger>{m.goals_57060c()}</DropdownMenuSubTrigger>
 						<DropdownMenuSubContent>
 							{goals.data?.map((g) => (
 								<DropdownMenuItem
@@ -155,16 +156,16 @@ export function FilterButton(props: FilterProps) {
 							{!goals.data?.length && (
 								<DropdownMenuItem disabled>
 									{goals.isPending
-										? "正在加载…"
+										? m.loading_21bd73()
 										: goals.error
-											? "加载失败"
-											: "还没有目标"}
+											? m.could_not_load_d1d044()
+											: m.no_goals_yet_eb9e69()}
 								</DropdownMenuItem>
 							)}
 						</DropdownMenuSubContent>
 					</DropdownMenuSub>
 					<DropdownMenuSub>
-						<DropdownMenuSubTrigger>属性</DropdownMenuSubTrigger>
+						<DropdownMenuSubTrigger>{m.properties_86de52()}</DropdownMenuSubTrigger>
 						<DropdownMenuSubContent className="max-h-72 overflow-auto">
 							{properties.data?.map((key) => (
 								<DropdownMenuItem
@@ -177,10 +178,10 @@ export function FilterButton(props: FilterProps) {
 							{!properties.data?.length && (
 								<DropdownMenuItem disabled>
 									{properties.isPending
-										? "正在加载…"
+										? m.loading_21bd73()
 										: properties.error
-											? "加载失败"
-											: "尚未收到属性"}
+											? m.could_not_load_d1d044()
+											: m.no_properties_received_819c37()}
 								</DropdownMenuItem>
 							)}
 						</DropdownMenuSubContent>
@@ -207,7 +208,7 @@ function FilterEditor(props: FilterProps & {initial:ReportFilter;onClose:()=>voi
 function GoalFilterEditor({initial,onClose,onSave,site}:FilterProps & {initial:ReportFilter;onClose:()=>void;onSave:(filter:ReportFilter)=>void}) {
   const [selected,setSelected]=useState(initial.values),[search,setSearch]=useState('');
   const query=useQuery({queryKey:['filter-goals',site.id],queryFn:()=>api<GoalDefinition[]>(`/api/sites/${site.id}/goals`)});
-  return <Dialog open onOpenChange={open=>!open&&onClose()}><DialogContent className="max-h-[85dvh] overflow-y-auto" onCloseAutoFocus={e=>{e.preventDefault();document.querySelector<HTMLButtonElement>('button[aria-label="添加筛选"]')?.focus();}}><DialogHeader><DialogTitle>筛选目标</DialogTitle><DialogDescription>匹配任一目标的完整规则，包含属性和滚动条件。</DialogDescription></DialogHeader><Input aria-label="搜索目标" placeholder="搜索目标…" value={search} onChange={e=>setSearch(e.target.value)}/><div className="max-h-64 overflow-y-auto">{query.error?<ErrorState error={query.error}/>:query.isPending?<p className="py-4 text-sm text-muted-foreground">正在加载…</p>:query.data.filter(g=>g.name.toLowerCase().includes(search.toLowerCase())).map(g=><Button key={g.id} variant="ghost" className="min-h-11 w-full justify-start" aria-pressed={selected.includes(g.id)} onClick={()=>setSelected(prev=>prev.includes(g.id)?prev.filter(v=>v!==g.id):prev.length<20?[...prev,g.id]:prev)}><span className="size-4 shrink-0">{selected.includes(g.id)&&<Check className="size-4"/>}</span><span className="truncate">{g.name}</span></Button>)}</div><Button disabled={query.isPending||!!query.error||!selected.length||selected.some(id=>!query.data?.some(g=>g.id===id))} onClick={()=>onSave({dimension:'goal',operator:'is',values:selected})}>应用筛选</Button>{query.data&&selected.some(id=>!query.data?.some(g=>g.id===id))&&<p className="text-sm text-destructive">所选目标已删除，请移除此筛选后重新选择。</p>}</DialogContent></Dialog>;
+  return <Dialog open onOpenChange={open=>!open&&onClose()}><DialogContent className="max-h-[85dvh] overflow-y-auto" onCloseAutoFocus={e=>{e.preventDefault();document.querySelector<HTMLButtonElement>('[data-add-filter]')?.focus();}}><DialogHeader><DialogTitle>{m.filter_goals_e80e81()}</DialogTitle><DialogDescription>{m.matches_the_complete_rule_of_8de424()}</DialogDescription></DialogHeader><Input aria-label={m.search_goals_0bc327()} placeholder={m.search_goals_cf6543()} value={search} onChange={e=>setSearch(e.target.value)}/><div className="max-h-64 overflow-y-auto">{query.error?<ErrorState error={query.error}/>:query.isPending?<p className="py-4 text-sm text-muted-foreground">{m.loading_21bd73()}</p>:query.data.filter(g=>g.name.toLowerCase().includes(search.toLowerCase())).map(g=><Button key={g.id} variant="ghost" className="min-h-11 w-full justify-start" aria-pressed={selected.includes(g.id)} onClick={()=>setSelected(prev=>prev.includes(g.id)?prev.filter(v=>v!==g.id):prev.length<20?[...prev,g.id]:prev)}><span className="size-4 shrink-0">{selected.includes(g.id)&&<Check className="size-4"/>}</span><span className="truncate">{g.name}</span></Button>)}</div><Button disabled={query.isPending||!!query.error||!selected.length||selected.some(id=>!query.data?.some(g=>g.id===id))} onClick={()=>onSave({dimension:'goal',operator:'is',values:selected})}>{m.apply_filter_dd0a97()}</Button>{query.data&&selected.some(id=>!query.data?.some(g=>g.id===id))&&<p className="text-sm text-destructive">{m.the_selected_goal_was_deleted_6d8c5e()}</p>}</DialogContent></Dialog>;
 }
 function DimensionFilterEditor({
 	initial,
@@ -256,18 +257,17 @@ function DimensionFilterEditor({
 		label = dimensionLabel(initial.dimension);
 	return (
 		<Dialog open onOpenChange={(open) => !open && onClose()}>
-			<DialogContent onCloseAutoFocus={e=>{e.preventDefault();document.querySelector<HTMLButtonElement>('button[aria-label="添加筛选"]')?.focus();}} className="max-h-[85dvh] overflow-y-auto">
+			<DialogContent onCloseAutoFocus={e=>{e.preventDefault();document.querySelector<HTMLButtonElement>('[data-add-filter]')?.focus();}} className="max-h-[85dvh] overflow-y-auto">
 				<DialogHeader>
-					<DialogTitle>筛选{label}</DialogTitle>
+					<DialogTitle>{m.filter_b5f154()}{label}</DialogTitle>
 					<DialogDescription>
-						同一条件内任一值匹配即可，不同条件同时生效。
-					</DialogDescription>
+						{m.any_value_within_one_condition_af6b1a()}</DialogDescription>
 				</DialogHeader>
 				<Select
 					value={operator}
 					onValueChange={(v) => setOperator(v as ReportFilter["operator"])}
 				>
-					<SelectTrigger aria-label="筛选运算符">
+					<SelectTrigger aria-label={m.filter_operator_f83e4b()}>
 						<SelectValue />
 					</SelectTrigger>
 					<SelectContent>
@@ -289,7 +289,7 @@ function DimensionFilterEditor({
 									className="max-w-full"
 									onClick={() => toggle(v)}
 								>
-									<span className="truncate">{v || "空值"}</span>
+									<span className="truncate">{v || m.empty_value_3d872b()}</span>
 									<X className="size-3" />
 								</Button>
 							))}
@@ -297,12 +297,12 @@ function DimensionFilterEditor({
 						<div className="relative">
 							<Search className="absolute top-3 left-3 size-4 text-muted-foreground" />
 							<Input
-								aria-label={`搜索${label}`}
+								aria-label={m.search_value_ae41bc({p0: label})}
 								className="pl-9"
 								value={search}
 								maxLength={2000}
 								onChange={(e) => setSearch(e.target.value)}
-								placeholder={`搜索或输入${label}`}
+								placeholder={m.search_or_enter_value_5a5eab({p0: label})}
 								onKeyDown={(e) => {
 									if (e.key === "Enter" && search) {
 										e.preventDefault();
@@ -322,8 +322,7 @@ function DimensionFilterEditor({
 								/>
 							) : query.isPending ? (
 								<p className="py-5 text-center text-sm text-muted-foreground">
-									正在加载…
-								</p>
+									{m.loading_21bd73()}</p>
 							) : (
 								query.data.rows
 									.filter((r) => !r.missing)
@@ -343,8 +342,8 @@ function DimensionFilterEditor({
 											<span className="min-w-0 flex-1 truncate text-left">
 												{r.name ||
 													(initial.dimension === "source"
-														? "直接访问 / 无来源"
-														: "空值")}
+														? m.direct_none_16a099()
+														: m.empty_value_3d872b())}
 											</span>
 											<span className="text-xs text-muted-foreground">
 												{r.visitors}
@@ -362,13 +361,12 @@ function DimensionFilterEditor({
 									}}
 								>
 									<Plus className="size-4" />
-									<span className="truncate">使用“{search}”</span>
+									<span className="truncate">{m.use_be79dc()}{search}”</span>
 								</Button>
 							)}
 							{!search && query.data && !query.data.rows.length && (
 								<p className="py-5 text-center text-sm text-muted-foreground">
-									没有匹配值，可直接输入。
-								</p>
+									{m.no_matching_values_you_can_a1c831()}</p>
 							)}
 						</div>
 					</>
@@ -383,8 +381,7 @@ function DimensionFilterEditor({
 						})
 					}
 				>
-					应用筛选
-				</Button>
+					{m.apply_filter_dd0a97()}</Button>
 			</DialogContent>
 		</Dialog>
 	);
@@ -405,18 +402,18 @@ export function FilterChips(props: FilterProps) {
 							size="sm"
 							className="min-w-0 rounded-none px-2 text-xs"
 							onClick={() => setEditing(i)}
-							aria-label={`编辑筛选：${dimensionLabel(f.dimension)}`}
+							aria-label={m.edit_filter_value_0069b7({p0: dimensionLabel(f.dimension)})}
 						>
 							<span className="truncate">
 								{dimensionLabel(f.dimension)} {operators[f.operator]}{" "}
-								{f.values.map((v) => f.dimension==='goal'?(goals.data?.find(g=>g.id===v)?.name||'目标'):v || "空值").join(" 或 ")}
+								{f.values.map((v) => f.dimension==='goal'?(goals.data?.find(g=>g.id===v)?.name||m.goals_57060c()):v || m.empty_value_3d872b()).join(m.or_60ab74())}
 							</span>
 						</Button>
 						<Button
 							variant="ghost"
 							size="icon"
 							className="size-8 shrink-0 rounded-none"
-							aria-label={`移除筛选：${dimensionLabel(f.dimension)}`}
+							aria-label={m.remove_filter_value_4871b9({p0: dimensionLabel(f.dimension)})}
 							onClick={() =>
 								props.onChange(props.filters.filter((_, n) => n !== i))
 							}
@@ -431,8 +428,7 @@ export function FilterChips(props: FilterProps) {
 					className="text-xs text-muted-foreground"
 					onClick={() => props.onChange([])}
 				>
-					清除筛选
-				</Button>
+					{m.clear_filters_657d9c()}</Button>
 			</div>
 			{editing !== null && props.filters[editing] && (
 				<FilterEditor

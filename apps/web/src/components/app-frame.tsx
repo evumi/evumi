@@ -1,11 +1,12 @@
+import { AccountMenu } from "./account-menu";
+import { LanguageSwitcher } from "./language-menu";
+import * as m from "@evumi/i18n/messages";
 import { AuthPage } from "../features/auth/auth-page";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
-import { useState, type ReactNode, type FormEvent } from "react";
+import { type ReactNode } from "react";
 import { authClient } from "@evumi/auth/client";
 import { Button } from "@evumi/ui/components/button";
-import { Input } from "@evumi/ui/components/input";
-import { Label } from "@evumi/ui/components/label";
 import { Avatar, AvatarFallback } from "@evumi/ui/components/avatar";
 import {
 	DropdownMenu,
@@ -17,7 +18,8 @@ import {
 } from "@evumi/ui/components/dropdown-menu";
 import { Skeleton } from "@evumi/ui/components/skeleton";
 import { ErrorState } from "@evumi/ui";
-import { ChevronDown, LogOut, Moon, Check, Globe, KeyRound } from "lucide-react";
+import { ChevronDown, LogOut, Moon, Check, Globe, KeyRound, Settings2, Users, UserRound, ShieldCheck } from "lucide-react";
+import { TeamAvatar } from "./team-avatar";
 import { useWorkspace, type Me } from "../lib/session";
 import { EvumiBrand } from "./evumi-brand";
 
@@ -37,9 +39,9 @@ function WorkspaceGate({ user, children }: { user: Me["user"]; children: (me: Me
 	const roles = new Map(workspace.data.teams.map((team) => [team.id, team.role]));
 	const teams = organizations.data.flatMap((organization) => {
 		const role = roles.get(organization.id);
-		return role ? [{ id: organization.id, name: organization.name, role }] : [];
+		return role ? [{ id: organization.id, name: organization.name, logo: organization.logo, role }] : [];
 	});
-	return children({ user, teams, sites: workspace.data.sites });
+	return children({ user, teams, isAdmin:workspace.data.isAdmin, sites: workspace.data.sites });
 }
 function AuthLoading() {
 	return <div className="mx-auto max-w-6xl px-5 py-8">
@@ -47,7 +49,7 @@ function AuthLoading() {
 	</div>;
 }
 function AuthError({ error, retry }: { error: { message?: string }; retry: () => void }) {
-	return <div className="mx-auto max-w-6xl p-8"><ErrorState error={new Error(error.message || "暂时无法加载账户，请重试。 ")} retry={retry} /></div>;
+	return <div className="mx-auto max-w-6xl p-8"><ErrorState error={new Error(error.message || m.could_not_load_your_account_0af80a())} retry={retry} /></div>;
 }
 export function AppFrame({
 	me,
@@ -64,8 +66,8 @@ export function AppFrame({
 	const navigate = useNavigate();
 	if (!me) return <div className="min-w-0">
 		<header className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-2 px-4 sm:h-20 sm:px-8">
-			<Link to="/sites" aria-label="Evumi 首页"><EvumiBrand subtitle /></Link>
-			<Button asChild variant="outline"><Link to="/login">登录</Link></Button>
+			<Link to="/sites" aria-label={m.evumi_home_9ce187()}><EvumiBrand subtitle /></Link>
+			<div className="flex items-center gap-1"><LanguageSwitcher/><Button asChild variant="outline"><Link to="/login">{m.sign_in_1e2df9()}</Link></Button></div>
 		</header>
 		<main id="main" className="mx-auto max-w-6xl px-4 pb-16 pt-4 sm:px-8 sm:pt-7">{children}</main>
 	</div>;
@@ -76,90 +78,51 @@ export function AppFrame({
 				<Link
 					to="/sites"
 					className="shrink-0 text-xl sm:text-2xl font-semibold tracking-tight"
-					aria-label="Evumi 站点首页"
+					aria-label={m.evumi_sites_a98b2b()}
 				>
 					<EvumiBrand subtitle />
 				</Link>
-				<div className="flex items-center gap-2 sm:gap-5">
+				<div className="flex min-w-0 items-center gap-1 sm:gap-5">
 					<DropdownMenu>
 						<DropdownMenuTrigger asChild>
-							<Button variant="ghost" className="max-w-24 sm:max-w-44 gap-2">
-								<span className="truncate">{team?.name || "我的团队"}</span>
+							<Button variant="ghost" className="min-w-0 max-w-36 shrink gap-1 px-2 sm:max-w-52 sm:gap-2 sm:px-4" aria-label={m.choose_team_value_d9cce4({p0: team?.name || m.my_team_ae2453()})}>
+								{team && <TeamAvatar name={team.name} logo={team.logo} />}
+								<span className="truncate">{team?.name || m.my_team_ae2453()}</span>
 								<ChevronDown className="size-3.5" />
 							</Button>
 						</DropdownMenuTrigger>
-						<DropdownMenuContent align="end" className="w-56">
-							<DropdownMenuLabel>团队</DropdownMenuLabel>
+						<DropdownMenuContent align="end" className="evumi-nav-menu">
+							<DropdownMenuLabel className="px-2.5 py-1.5 text-xs font-normal normal-case tracking-normal">{m.switch_team_e7dceb()}</DropdownMenuLabel>
 							{me.teams.map((t) => (
 								<DropdownMenuItem
 									key={t.id}
+									className="evumi-menu-row" data-current={t.id===team?.id}
+									aria-current={t.id === team?.id ? "true" : undefined}
 									onSelect={() => {
 										if (onTeamChange) onTeamChange(t.id);
 										else
 											void navigate({ to: "/sites", search: { team: t.id } });
 									}}
 								>
-									<span className="flex-1">{t.name}</span>
-									{t.id === team?.id && <Check className="size-4" />}
+									<TeamAvatar name={t.name} logo={t.logo} />
+									<span className="min-w-0 flex-1 truncate">{t.name}</span>
+									{t.id === team?.id ? <Check className="size-4 text-primary" /> : <span/>}
 								</DropdownMenuItem>
 							))}
 							<DropdownMenuSeparator />
-							<DropdownMenuItem asChild>
+							{team && ["owner", "admin"].includes(team.role) && <>
+								<DropdownMenuItem asChild className="evumi-menu-row"><Link to="/teams/$teamId/settings" params={{teamId:team.id}} activeOptions={{exact:true}}><Settings2 className="size-4"/><span>{m.team_settings_d44e0d()}</span></Link></DropdownMenuItem>
+								<DropdownMenuItem asChild className="evumi-menu-row"><Link to="/teams/$teamId/settings/$section" params={{teamId:team.id,section:"members"}} activeOptions={{exact:true}}><Users className="size-4"/><span>{m.team_members_2e6bfe()}</span></Link></DropdownMenuItem>
+								<DropdownMenuSeparator />
+							</>}
+							<DropdownMenuItem asChild className="evumi-menu-row">
 								<Link to="/sites">
-									<Globe />
-									全部站点
-								</Link>
+									<Globe className="size-4" />
+									<span>{m.all_sites_70662a()}</span><span/></Link>
 							</DropdownMenuItem>
 						</DropdownMenuContent>
 					</DropdownMenu>
-					<DropdownMenu>
-						<DropdownMenuTrigger asChild>
-							<Button
-								variant="ghost"
-								size="icon"
-								className="size-9 rounded-full"
-								aria-label="账户菜单"
-							>
-								<Avatar className="size-8">
-									<AvatarFallback className="bg-muted text-xs">
-										{me.user.name.slice(0, 1)}
-									</AvatarFallback>
-								</Avatar>
-							</Button>
-						</DropdownMenuTrigger>
-						<DropdownMenuContent align="end" className="w-60">
-							<DropdownMenuLabel>
-								<div className="font-medium normal-case tracking-normal">
-									{me.user.name}
-								</div>
-								<div className="mt-1 truncate text-xs font-normal normal-case tracking-normal text-muted-foreground">
-									{me.user.email}
-								</div>
-							</DropdownMenuLabel>
-							<DropdownMenuSeparator />
-							<DropdownMenuItem asChild><Link to="/settings/api-keys" search={{team:team?.id}}><KeyRound/>API 密钥</Link></DropdownMenuItem>
-							<DropdownMenuItem
-								onSelect={() => {
-									const dark =
-										document.documentElement.classList.toggle("dark");
-									localStorage.setItem("evumi-theme", dark ? "dark" : "light");
-								}}
-							>
-								<Moon />
-								切换明暗主题
-							</DropdownMenuItem>
-							<DropdownMenuItem
-								onSelect={async () => {
-									await authClient.signOut();
-									client.clear();
-									window.location.assign("/sites");
-								}}
-							>
-								<LogOut />
-								退出登录
-							</DropdownMenuItem>
-						</DropdownMenuContent>
-					</DropdownMenu>
+                    <AccountMenu me={me} teamId={team?.id}/>
 				</div>
 			</header>
 			<main

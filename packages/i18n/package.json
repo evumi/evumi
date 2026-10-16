@@ -1,0 +1,11 @@
+{
+  "name": "@evumi/i18n",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./messages": "./src/paraglide/messages.js",
+    "./server": "./src/paraglide/server.js"
+  }
+}

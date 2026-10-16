@@ -1,3 +1,4 @@
+import * as m from "@evumi/i18n/messages";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
@@ -34,7 +35,7 @@ function NewSite({ me }: { me: Me }) {
 		),
 		[domain, setDomain] = useState(""),
 		[timezone, setTimezone] = useState("Asia/Shanghai");
-	const save = useMutation({
+	const save = useMutation({meta:{successMessage:m.site_created_528b7d()},
 		mutationFn: () => api<Site>("/api/sites", { teamId, domain, timezone }),
 		onSuccess: async (site) => {
 			await client.invalidateQueries({ queryKey: ["workspace"] });
@@ -56,13 +57,11 @@ function NewSite({ me }: { me: Me }) {
 				>
 					<Link to="/sites">
 						<ArrowLeft />
-						返回站点列表
-					</Link>
+						{m.back_to_sites_bb182f()}</Link>
 				</Button>
-				<h1 className="text-2xl font-semibold tracking-tight">添加网站</h1>
+				<h1 className="text-2xl font-semibold tracking-tight">{m.add_website_618167()}</h1>
 				<p className="mt-2 text-sm text-muted-foreground">
-					设置网站域名和报表时区，然后安装统计脚本。
-				</p>
+					{m.set_your_domain_and_report_7a5cea()}</p>
 				<Card className="mt-7">
 					<CardContent>
 						<form
@@ -73,7 +72,7 @@ function NewSite({ me }: { me: Me }) {
 							}}
 						>
 							<div className="grid gap-2">
-								<Label htmlFor="new-domain">网站域名</Label>
+								<Label htmlFor="new-domain">{m.website_domain_db993e()}</Label>
 								<Input
 									id="new-domain"
 									placeholder="example.com"
@@ -83,14 +82,13 @@ function NewSite({ me }: { me: Me }) {
 									onChange={(e) => setDomain(e.target.value)}
 								/>
 								<p className="text-xs text-muted-foreground">
-									无需填写 https://，例如 example.com。
-								</p>
+									{m.enter_a_domain_such_as_89b581()}</p>
 							</div>
 							<div className="grid gap-2">
-								<Label htmlFor="new-team">所属团队</Label>
+								<Label htmlFor="new-team">{m.team_f8e93c()}</Label>
 								<Select value={teamId} onValueChange={setTeamId}>
 									<SelectTrigger id="new-team">
-										<SelectValue placeholder="选择团队" />
+										<SelectValue placeholder={m.select_team_e0a7a7()} />
 									</SelectTrigger>
 									<SelectContent>
 										{teams.map((t) => (
@@ -102,7 +100,7 @@ function NewSite({ me }: { me: Me }) {
 								</Select>
 							</div>
 							<div className="grid gap-2">
-								<Label htmlFor="new-timezone">报表时区</Label>
+								<Label htmlFor="new-timezone">{m.report_timezone_f23415()}</Label>
 								<Select value={timezone} onValueChange={setTimezone}>
 									<SelectTrigger id="new-timezone">
 										<SelectValue />
@@ -126,15 +124,14 @@ function NewSite({ me }: { me: Me }) {
 									</SelectContent>
 								</Select>
 								<p className="text-xs text-muted-foreground">
-									按此时区划分每天的访问数据。
-								</p>
+									{m.daily_traffic_is_grouped_using_1f6e63()}</p>
 							</div>
 							{save.error && <ErrorState error={save.error} />}
 							<Button
 								disabled={!teamId || save.isPending}
 								className="mt-1 w-full"
 							>
-								{save.isPending ? "保存中…" : "添加网站并继续"}
+								{save.isPending ? m.saving_ff509c() : m.add_website_and_continue_b0d7e4()}
 								<ArrowRight />
 							</Button>
 						</form>

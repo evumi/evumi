@@ -23,6 +23,8 @@ export function integrationSkill(
     domain: site.domain,
     timezone: site.timezone,
     sdkVersion: trackerPackage.version,
+    sdkPackage: `${trackerPackage.name}@${trackerPackage.version}`,
+    sdkRegistry: "https://registry.npmjs.org",
     sdkInstallUrl: `${origin}/sdk/evumi-tracker-${trackerPackage.version}.tgz`,
     eventEndpoint: `${origin}/api/event`,
     mcpEndpoint: `${origin}/api/mcp`,

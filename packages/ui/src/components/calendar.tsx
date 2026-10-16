@@ -1,6 +1,8 @@
+import { getLocale } from "@evumi/i18n";
+import * as m from "@evumi/i18n/messages";
 "use client";
 
-import { zhCN } from 'react-day-picker/locale';
+import { zhCN, enUS } from 'react-day-picker/locale';
 
 import { Button, buttonVariants } from "@evumi/ui/components/button";
 import { cn } from "@evumi/ui/lib/utils";
@@ -32,11 +34,11 @@ function Calendar({
 
 	return (
 		<DayPicker
-      locale={zhCN}
+      locale={getLocale()==='en'?enUS:zhCN}
       labels={{
-        labelPrevious: () => "上个月",
-        labelNext: () => "下个月",
-        labelDayButton: (date, modifiers) => `${date.toLocaleDateString("zh-CN", {year:"numeric", month:"long", day:"numeric", weekday:"long"})}${modifiers.today ? "，今天" : ""}${modifiers.selected ? "，已选择" : ""}`,
+        labelPrevious: () => m.last_month_f9e727(),
+        labelNext: () => m.next_month_3e0b63(),
+        labelDayButton: (date, modifiers) => `${date.toLocaleDateString(getLocale(), {year:"numeric", month:"long", day:"numeric", weekday:"long"})}${modifiers.today ? m.today_7595ca() : ""}${modifiers.selected ? m.selected_657a8c() : ""}`,
       }}
 			showOutsideDays={showOutsideDays}
 			className={cn(
@@ -48,7 +50,7 @@ function Calendar({
 			captionLayout={captionLayout}
 			formatters={{
 				formatMonthDropdown: (date) =>
-					date.toLocaleString("default", { month: "short" }),
+					date.toLocaleString(getLocale(), { month: "short" }),
 				...formatters,
 			}}
 			classNames={{
@@ -207,7 +209,7 @@ function CalendarDayButton({
 			ref={ref}
 			variant="ghost"
 			size="icon"
-			data-day={day.date.toLocaleDateString()}
+			data-day={day.date.toLocaleDateString(getLocale())}
 			data-selected-single={
 				modifiers.selected &&
 				!modifiers.range_start &&

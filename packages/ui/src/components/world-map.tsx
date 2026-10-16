@@ -1,3 +1,4 @@
+import * as m from "@evumi/i18n/messages";
 import { useMemo, useState } from "react";
 import { defineChart } from "@tanstack/charts";
 import { geoShape } from "@tanstack/charts/geo";
@@ -45,7 +46,7 @@ export function WorldMap({
 				definition={definition}
 				initialWidth={500}
 				height={310}
-				ariaLabel="访客国家分布地图"
+				ariaLabel={m.visitor_countries_map_860407()}
 				onFocusChange={(point) => setHover(point?.datum || null)}
 				onSelect={(point) => {
 					const code = point?.datum.properties.code;
@@ -56,13 +57,11 @@ export function WorldMap({
 				<div className="absolute left-3 top-2 rounded bg-popover px-2 py-1 text-xs text-popover-foreground">
 					{hover.properties.name} ·{" "}
 					{rows.find((r) => r.name === hover.properties.code)?.visitors ?? "—"}{" "}
-					位访客
-				</div>
+					{m.visitors_b3cb4d()}</div>
 			)}
 			{!known.length && (
 				<p className="mt-3 text-center text-xs text-muted-foreground">
-					尚未收到可定位的国家数据
-				</p>
+					{m.no_geolocated_country_data_received_7076cf()}</p>
 			)}
 			<p className="mt-2 text-right text-[10px] text-muted-foreground">
 				Natural Earth · <a href="https://db-ip.com" target="_blank" rel="noreferrer">IP Geolocation by DB-IP</a>

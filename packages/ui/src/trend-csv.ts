@@ -1,3 +1,4 @@
+import * as m from "@evumi/i18n/messages";
 import type { TrendMetric, TrendPoint } from "./index";
 
 export function trendDate(value: string, timezone: string) {
@@ -11,8 +12,8 @@ export function trendDate(value: string, timezone: string) {
 }
 
 export function trendCsv(data: TrendPoint[], metric: TrendMetric, label: string, timezone: string, comparing: boolean) {
-  const unit = metric === "bounceRate" ? " (%)" : metric === "visitDuration" ? " (秒)" : "";
-  const rows: unknown[][] = [["日期", "时区", label + unit, ...(comparing ? ["对比周期" + unit] : [])],
+  const unit = metric === "bounceRate" ? " (%)" : metric === "visitDuration" ? m.seconds_f16c53() : "";
+  const rows: unknown[][] = [[m.date_70d0c1(), m.timezone_b5d72c(), label + unit, ...(comparing ? [m.comparison_period_fce625() + unit] : [])],
     ...data.map(point => [trendDate(point.date, timezone), timezone, point[metric], ...(comparing ? [point.comparison] : [])])];
   const cell = (value: unknown) => {
     let text = value == null ? "" : String(value);

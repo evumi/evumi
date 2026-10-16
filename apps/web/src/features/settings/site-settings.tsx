@@ -1,3 +1,4 @@
+import * as m from "@evumi/i18n/messages";
 import { settingSections } from "../../lib/site-routes";
 import { GoogleConnection } from '../details/seo-page';
 import { Ga4Import } from './ga4-import';
@@ -68,21 +69,21 @@ type Settings = {
   demo: { eventCount: number; dataset: string } | null;
 };
 const sections = [
-  { id: "general", label: "基本设置", icon: Rocket },
-  { id: "visibility", label: "可见性", icon: Eye },
-  { id: "people", label: "成员", icon: Users },
-  { id: "goals", label: "目标", icon: CircleCheck },
-  { id: "properties", label: "自定义属性", icon: FileText },
-  { id: "integrations", label: "集成", icon: Plug },
-  { id: "imports", label: "历史导入", icon: Download },
-  { id: "installation", label: "安装脚本", icon: Code2 },
-  { id: "ai", label: "AI 接入", icon: BookOpen },
+  { id: "general", get label() { return m.general_f3f905(); }, icon: Rocket },
+  { id: "visibility", get label() { return m.visibility_7e228d(); }, icon: Eye },
+  { id: "people", get label() { return m.members_6e6d6d(); }, icon: Users },
+  { id: "goals", get label() { return m.goals_57060c(); }, icon: CircleCheck },
+  { id: "properties", get label() { return m.custom_properties_9d31ff(); }, icon: FileText },
+  { id: "integrations", get label() { return m.integrations_4115d6(); }, icon: Plug },
+  { id: "imports", get label() { return m.historical_imports_c8c968(); }, icon: Download },
+  { id: "installation", get label() { return m.installation_6dcf6f(); }, icon: Code2 },
+  { id: "ai", get label() { return m.ai_integration_44feff(); }, icon: BookOpen },
   { id: "mcp", label: "MCP", icon: Plug },
-  { id: "countries", label: "国家", icon: Shield, child: true },
-  { id: "ip", label: "IP 地址", icon: Shield, child: true },
-  { id: "pages", label: "页面", icon: Shield, child: true },
-  { id: "hostnames", label: "主机名", icon: Shield, child: true },
-  { id: "danger", label: "危险操作", icon: TriangleAlert },
+  { id: "countries", get label() { return m.countries_0cc659(); }, icon: Shield, child: true },
+  { id: "ip", get label() { return m.ip_addresses_572c01(); }, icon: Shield, child: true },
+  { id: "pages", get label() { return m.pages_452c7b(); }, icon: Shield, child: true },
+  { id: "hostnames", get label() { return m.hostnames_0224c3(); }, icon: Shield, child: true },
+  { id: "danger", get label() { return m.danger_zone_cd8412(); }, icon: TriangleAlert },
 ];
 
 function Section({
@@ -128,8 +129,7 @@ function Feedback({
           className="flex items-center gap-1.5 text-sm text-success"
         >
           <Check className="size-4" />
-          已保存
-        </p>
+          {m.saved_1bd91a()} </p>
       )}
     </>
   );
@@ -184,21 +184,19 @@ export function SiteSettings({
         className="mb-2 inline-flex items-center gap-2 text-sm font-medium text-primary hover:underline"
       >
         <ArrowLeft className="size-4" />
-        返回统计
-      </Link>
+        {m.back_to_analytics_1e7f03()} </Link>
       <h1 className="break-words border-b border-border pb-6 text-2xl font-semibold tracking-tight sm:text-[28px]">
-        {site.domain} 的设置
-      </h1>
+        {site.domain} {m.settings_b81608()} </h1>
       <div className="mt-7 grid min-w-0 grid-cols-1 items-start gap-6 md:grid-cols-[220px_minmax(0,1fr)]">
         <div className="md:hidden">
           <Select value={current} onValueChange={onSection}>
-            <SelectTrigger aria-label="站点设置分类" className="h-11">
+            <SelectTrigger aria-label={m.site_settings_sections_95c027()} className="h-11">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
               {sections.map((s) => (
                 <SelectItem key={s.id} value={s.id}>
-                  {s.child ? "屏蔽 · " : ""}
+                  {s.child ? m.block_fa375f() : ""}
                   {s.label}
                 </SelectItem>
               ))}
@@ -206,7 +204,7 @@ export function SiteSettings({
           </Select>
         </div>
         <nav
-          aria-label="站点设置"
+          aria-label={m.site_settings_f0cac3()}
           className="hidden min-w-0 space-y-1 md:block"
         >
           {sections.map((s) => (
@@ -214,8 +212,7 @@ export function SiteSettings({
               {s.id === "countries" && (
                 <div className="mt-2 flex h-10 items-center gap-3 px-3 text-sm text-muted-foreground">
                   <Shield className="size-4" />
-                  流量屏蔽
-                  <ChevronDown className="ml-auto size-3" />
+                  {m.traffic_exclusions_3d89b8()} <ChevronDown className="ml-auto size-3" />
                 </div>
               )}
               <Button
@@ -274,18 +271,18 @@ function SettingsContent({
   if (section === "mcp") return <McpSettings siteId={site.id}/>;
   if (section === "ai") return <AiIntegration siteId={site.id} onSection={onSection}/>;
   if (section === "integrations") return <div className="space-y-6">
-    <Section title="Google Analytics 4" description="通过 Google 授权迁移历史访问数据，选择资源与日期后在后台导入。">
+    <Section title="Google Analytics 4" description={m.authorize_google_select_a_property_0b0429()}>
       <Ga4Import site={site} canManage={settings.canManage} onStarted={()=>onImport('ga4')}/>
-      <Button variant="link" className="mt-3 px-0" onClick={()=>onImport('ga4')}>查看 GA4 导入记录</Button>
+      <Button variant="link" className="mt-3 px-0" onClick={()=>onImport('ga4')}>{m.view_ga4_imports_d3494b()}</Button>
     </Section>
-    <Section title="Plausible" description="把现有 Plausible 数据迁移到此站点，校验日期与数据量后再发布。">
+    <Section title="Plausible" description={m.migrate_existing_plausible_data_to_2aca28()}>
       <div className="divide-y divide-border">
-        <div className="flex flex-col items-start gap-3 pb-5 sm:flex-row sm:items-center sm:justify-between sm:gap-6"><div className="min-w-0"><h3 className="text-sm font-medium">CSV 历史数据</h3><p className="mt-1 text-sm leading-6 text-muted-foreground">上传 ZIP、CSV 或 CSV.gz，保留历史访问、来源、页面与目标汇总。</p></div><Button variant="outline" className="shrink-0" iconLeft={<Download/>} onClick={()=>onImport('csv')}>导入 CSV</Button></div>
-        <div className="flex flex-col items-start gap-3 pt-5 sm:flex-row sm:items-center sm:justify-between sm:gap-6"><div className="min-w-0"><h3 className="text-sm font-medium">CE 原始数据</h3><p className="mt-1 text-sm leading-6 text-muted-foreground">上传迁移目录，保留事件、会话和历史汇总；校验后可选择迁移配置。</p></div><Button variant="outline" className="shrink-0" iconLeft={<Download/>} onClick={()=>onImport('ce')}>迁移 CE 数据</Button></div>
+        <div className="flex flex-col items-start gap-3 pb-5 sm:flex-row sm:items-center sm:justify-between sm:gap-6"><div className="min-w-0"><h3 className="text-sm font-medium">{m.csv_history_d7d2f6()}</h3><p className="mt-1 text-sm leading-6 text-muted-foreground">{m.upload_zip_csv_or_csv_3242a7()}</p></div><Button variant="outline" className="shrink-0" iconLeft={<Download/>} onClick={()=>onImport('csv')}>{m.import_csv_e56378()}</Button></div>
+        <div className="flex flex-col items-start gap-3 pt-5 sm:flex-row sm:items-center sm:justify-between sm:gap-6"><div className="min-w-0"><h3 className="text-sm font-medium">{m.ce_raw_data_ffc67d()}</h3><p className="mt-1 text-sm leading-6 text-muted-foreground">{m.upload_a_migration_folder_to_2d84c4()}</p></div><Button variant="outline" className="shrink-0" iconLeft={<Download/>} onClick={()=>onImport('ce')}>{m.migrate_ce_data_16f23e()}</Button></div>
       </div>
     </Section>
-    <Section title="Google Search Console" description="连接搜索数据，在 SEO 报表中查看曝光、点击与关键词排名。此连接与 GA4 导入分别管理。">
-      <GoogleConnection site={site}/><Button asChild variant="link" className="mt-3 px-0"><Link to="/$domain/$view" params={{domain:site.domain,view:"seo"}} search={{}}>打开 SEO 报表</Link></Button>
+    <Section title="Google Search Console" description={m.connect_search_data_to_view_b7063b()}>
+      <GoogleConnection site={site}/><Button asChild variant="link" className="mt-3 px-0"><Link to="/$domain/$view" params={{domain:site.domain,view:"seo"}} search={{}}>{m.open_seo_report_e62d3a()}</Link></Button>
     </Section>
   </div>;
   if (section === "general")
@@ -299,16 +296,15 @@ function SettingsContent({
           onSiteChanged={onSiteChanged}
         />
         <Section
-          title="网站安装"
-          description="选择要统计的互动，获取脚本并查看数据接收状态。"
+          title={m.website_installation_748a69()}
+          description={m.choose_interactions_to_track_get_2d27df()}
         >
-          <Button onClick={() => onSection("installation")}>检查安装</Button>
+          <Button onClick={() => onSection("installation")}>{m.check_installation_8c53c1()}</Button>
         </Section>
         {settings.demo && (
           <p className="text-xs text-muted-foreground">
-            演示站 · 已提交 {formatNumber(settings.demo.eventCount)}{" "}
-            条合成事件，仅用于体验报表。
-          </p>
+            {m.demo_site_submitted_ba9716()} {formatNumber(settings.demo.eventCount)}{" "}
+            {m.synthetic_events_for_exploring_reports_6eb1c1()} </p>
         )}
       </div>
     );
@@ -329,7 +325,7 @@ function SettingsContent({
 }
 function usePreferenceSave(siteId: string) {
   const client = useQueryClient();
-  return useMutation({
+  return useMutation({meta:{successMessage:m.settings_saved_bd03c0()},
     mutationFn: (value: Partial<SitePreferences>) =>
       api<SitePreferences>(
         `/api/sites/${siteId}/settings/preferences`,
@@ -356,7 +352,7 @@ function GeneralForm({
 }) {
   const [value, setValue] = useState(site[field]),
     client = useQueryClient();
-  const save = useMutation({
+  const save = useMutation({meta:{successMessage:m.saved_1bd91a()},
     mutationFn: () =>
       api<Site>(
         `/api/sites/${site.id}/settings/general`,
@@ -371,11 +367,11 @@ function GeneralForm({
   });
   return (
     <Section
-      title={field === "domain" ? "网站域名" : "网站时区"}
+      title={field === "domain" ? m.website_domain_db993e() : m.website_timezone_2ce832()}
       description={
         field === "domain"
-          ? "网站迁移到了新域名？更新后可以继续查看已有数据。"
-          : "设置报表的日期边界，所有趋势与日期筛选均按此时区展示。"
+          ? m.moved_to_a_new_domain_ed0922()
+          : m.sets_report_date_boundaries_all_cd3e0a()
       }
     >
       <form
@@ -388,7 +384,7 @@ function GeneralForm({
         <div className="max-w-sm">
           <Field
             id={"site-" + field}
-            label={field === "domain" ? "域名" : "报表时区"}
+            label={field === "domain" ? m.domain_222952() : m.report_timezone_f23415()}
           >
             {field === "domain" ? (
               <Input
@@ -410,8 +406,7 @@ function GeneralForm({
         </div>
         {field === "domain" && settings.aliases.length > 0 && (
           <p className="text-xs text-muted-foreground">
-            仍接收旧域名的事件：
-            {settings.aliases.map((a) => a.domain).join("、")}
+            {m.still_accepting_events_for_the_25f45e()} {settings.aliases.map((a) => a.domain).join("、")}
           </p>
         )}
         <Feedback error={save.error} success={save.isSuccess} />
@@ -422,10 +417,10 @@ function GeneralForm({
           }
         >
           {save.isPending
-            ? "保存中…"
+            ? m.saving_ff509c()
             : field === "domain"
-              ? "更改域名"
-              : "保存时区"}
+              ? m.change_domain_0a0ec1()
+              : m.save_timezone_63f22e()}
         </Button>
       </form>
     </Section>
@@ -456,7 +451,7 @@ export function TimezoneSelect({
   ];
   return (
     <Select value={value} onValueChange={onChange} disabled={disabled}>
-      <SelectTrigger id="site-timezone" aria-label="报表时区" className="h-11">
+      <SelectTrigger id="site-timezone" aria-label={m.report_timezone_f23415()} className="h-11">
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
@@ -485,14 +480,14 @@ function InstallationSettings({
   return (
     <div className="space-y-6">
       <Section
-        title="安装统计脚本"
-        description="复制脚本，或选择你的框架查看接入步骤。"
+        title={m.install_the_analytics_script_330f1f()}
+        description={m.copy_the_script_or_select_58d5dd()}
       >
         <TrackingInstallation visitorIdentity={settings.preferences.visitorIdentity} site={site} features={features} origin={origin}/>
       </Section>
       <Section
-        title="跟踪选项"
-        description="HTML 脚本按所选能力生成，保存后替换网站中的脚本。框架 SDK 请使用向导中的初始化配置。"
+        title={m.tracking_options_bb1795()}
+        description={m.the_html_script_reflects_selected_f032eb()}
       >
         <div className="space-y-5">
           {trackerFeatures.map((feature) => (
@@ -513,7 +508,7 @@ function InstallationSettings({
               <div>
                 <Label htmlFor={feature.id}>{feature.label}</Label>
                 <p className="mt-1 text-xs leading-5 text-muted-foreground">
-                  {feature.description}{feature.id === "revenue" && !settings.preferences.clientRevenue && " 当前站点未开启客户端收入，请先在基本设置中开启。"}
+                  {feature.description}{feature.id === "revenue" && !settings.preferences.clientRevenue && m.client_side_revenue_is_disabled_1d1225()}
                 </p>
               </div>
             </div>
@@ -523,8 +518,7 @@ function InstallationSettings({
             disabled={!settings.canManage || save.isPending}
             onClick={() => save.mutate({ trackerFeatures: features })}
           >
-            保存选项
-          </Button>
+            {m.save_options_347b4d()} </Button>
         </div>
       </Section>
     </div>
@@ -547,10 +541,10 @@ function GoalsSettings({ site }: { site: Site }) {
     void client.invalidateQueries({ queryKey: ["goal-templates", site.id] });
     void client.invalidateQueries({predicate: q=>q.queryKey.includes(site.id)});
   };
-  const save = useMutation({
+  const save = useMutation({meta:{successMessage:m.saved_1bd91a()},
       mutationFn: () => {
         const entries=draft?.propertyEntries||[];
-        if(new Set(entries.map(([k])=>k)).size!==entries.length) throw new Error('属性名称不能重复');
+        if(new Set(entries.map(([k])=>k)).size!==entries.length) throw new Error(m.property_names_must_be_unique_9232a6());
         return api(`/api/sites/${site.id}/goals${draft?.id ? "/" + draft.id : ""}`, {...draft,customProps:Object.fromEntries(entries)}, draft?.id ? "PUT" : "POST");
       },
       onSuccess: () => {
@@ -558,7 +552,7 @@ function GoalsSettings({ site }: { site: Site }) {
         refresh();
       },
     }),
-    del = useMutation({
+    del = useMutation({meta:{successMessage:m.deleted_077a6d()},
       mutationFn: () =>
         api(`/api/sites/${site.id}/goals/${remove!.id}`, undefined, "DELETE"),
       onSuccess: () => {
@@ -568,8 +562,8 @@ function GoalsSettings({ site }: { site: Site }) {
     });
   return (
     <Section
-      title="转化目标"
-      description="关注页面访问、自定义事件或滚动深度，查看访客转化。"
+      title={m.conversion_goals_9caa16()}
+      description={m.track_page_visits_custom_events_5168c9()}
     >
       <div className="mb-5 flex justify-end">
         <Button
@@ -582,8 +576,7 @@ function GoalsSettings({ site }: { site: Site }) {
           }}
         >
           <Plus />
-          添加目标
-        </Button>
+          {m.add_goal_e15714()} </Button>
       </div>
       {query.error ? (
         <ErrorState error={query.error} />
@@ -605,7 +598,7 @@ function GoalsSettings({ site }: { site: Site }) {
                   <Button
                     variant="ghost"
                     size="icon"
-                    aria-label={`编辑 ${goal.name}`}
+                    aria-label={m.edit_value_8865ac({p0: goal.name})}
                     onClick={(e) => {
                       opener.current=e.currentTarget;
                       save.reset();
@@ -617,7 +610,7 @@ function GoalsSettings({ site }: { site: Site }) {
                   <Button
                     variant="ghost"
                     size="icon"
-                    aria-label={`删除 ${goal.name}`}
+                    aria-label={m.delete_value_242ad2({p0: goal.name})}
                     onClick={(e) => {opener.current=e.currentTarget;del.reset();setRemove(goal);}}
                   >
                     <Trash2 className="size-4 text-muted-foreground" />
@@ -629,16 +622,14 @@ function GoalsSettings({ site }: { site: Site }) {
         </div>
       ) : (
         <p className="py-8 text-center text-sm text-muted-foreground">
-          添加第一个目标，开始观察转化。
-        </p>
+          {m.add_your_first_goal_to_18ad3e()} </p>
       )}
       <Dialog open={!!draft} onOpenChange={(open) => !open && setDraft(null)}>
         <DialogContent className="max-h-[85dvh] overflow-y-auto" onCloseAutoFocus={restoreFocus}>
           <DialogHeader>
-            <DialogTitle>{draft?.id ? "编辑目标" : "添加目标"}</DialogTitle>
+            <DialogTitle>{draft?.id ? m.edit_goal_127636() : m.add_goal_e15714()}</DialogTitle>
             <DialogDescription>
-              已有事件可立即用于计算；配置不会创建新的访问数据。
-            </DialogDescription>
+              {m.existing_events_can_be_queried_8f5d61()} </DialogDescription>
           </DialogHeader>
           {draft && (
             <form
@@ -648,7 +639,7 @@ function GoalsSettings({ site }: { site: Site }) {
                 save.mutate();
               }}
             >
-              <Field id="goal-name" label="目标名称">
+              <Field id="goal-name" label={m.goal_name_cb9877()}>
                 <Input
                   id="goal-name"
                   value={draft.name || ""}
@@ -656,7 +647,7 @@ function GoalsSettings({ site }: { site: Site }) {
                   required
                 />
               </Field>
-              <Field id="goal-kind" label="类型">
+              <Field id="goal-kind" label={m.type_ba4001()}>
                 <Select
                   value={draft.scrollThreshold!==undefined?'scroll':draft.kind}
                   onValueChange={(kind) => setDraft({ ...draft, kind:kind==='event'?'event':'page', scrollThreshold:kind==='scroll'?50:undefined,propertyEntries:kind==='event'?draft.propertyEntries:[],customProps:undefined })}
@@ -665,15 +656,15 @@ function GoalsSettings({ site }: { site: Site }) {
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="event">自定义事件</SelectItem>
-                    <SelectItem value="page">页面访问</SelectItem>
-                    <SelectItem value="scroll">滚动深度</SelectItem>
+                    <SelectItem value="event">{m.custom_event_430dfe()}</SelectItem>
+                    <SelectItem value="page">{m.page_visit_874ff1()}</SelectItem>
+                    <SelectItem value="scroll">{m.scroll_depth_503fce()}</SelectItem>
                   </SelectContent>
                 </Select>
               </Field>
               <Field
                 id="goal-value"
-                label={draft.kind === "page" ? "页面路径" : "事件名称"}
+                label={draft.kind === "page" ? m.page_path_c481e0() : m.event_name_cb48b5()}
               >
                 <Input
                   id="goal-value"
@@ -685,15 +676,15 @@ function GoalsSettings({ site }: { site: Site }) {
                   required
                 />
               </Field>
-              {draft.kind==='page' && <p className="text-xs leading-5 text-muted-foreground">使用 * 或 ** 匹配任意路径，例如 /blog/* 包括子页面。</p>}
-              {draft.scrollThreshold!==undefined && <Field id="goal-scroll" label="最小滚动深度（%）"><Input id="goal-scroll" type="number" min={0} max={100} step={1} required value={Number.isFinite(draft.scrollThreshold)?draft.scrollThreshold:''} onChange={e=>setDraft({...draft,scrollThreshold:e.target.value===''?NaN:Number(e.target.value)})}/></Field>}
+              {draft.kind==='page' && <p className="text-xs leading-5 text-muted-foreground">{m.use_or_to_match_paths_fc4573()}</p>}
+              {draft.scrollThreshold!==undefined && <Field id="goal-scroll" label={m.minimum_scroll_depth_e9adef()}><Input id="goal-scroll" type="number" min={0} max={100} step={1} required value={Number.isFinite(draft.scrollThreshold)?draft.scrollThreshold:''} onChange={e=>setDraft({...draft,scrollThreshold:e.target.value===''?NaN:Number(e.target.value)})}/></Field>}
               {draft.kind==='event' && <div className="space-y-3">
-                <div className="flex items-center justify-between gap-2"><span className="text-sm font-medium">属性条件</span><Button type="button" variant="ghost" size="sm" disabled={(draft.propertyEntries?.length||0)>=3} onClick={()=>setDraft({...draft,propertyEntries:[...(draft.propertyEntries||[]),['','']]})}><Plus className="size-3.5"/>添加条件</Button></div>
-                {!!draft.propertyEntries?.length && <p className="text-xs text-muted-foreground">同时满足全部条件才计为转化，最多 3 个。</p>}
-                {draft.propertyEntries?.map(([key,value],i)=><div key={i} className="grid grid-cols-[minmax(0,1fr)_44px] items-end gap-2"><div className="grid min-w-0 gap-2 sm:grid-cols-2"><Field id={`goal-prop-key-${i}`} label="属性名"><Input id={`goal-prop-key-${i}`} required maxLength={200} value={key} placeholder="plan" onChange={e=>setDraft({...draft,propertyEntries:draft.propertyEntries!.map((p,n)=>n===i?[e.target.value,p[1]]:p)})}/></Field><Field id={`goal-prop-value-${i}`} label="等于"><Input id={`goal-prop-value-${i}`} required maxLength={2000} value={value} placeholder="pro" onChange={e=>setDraft({...draft,propertyEntries:draft.propertyEntries!.map((p,n)=>n===i?[p[0],e.target.value]:p)})}/></Field></div><Button type="button" variant="ghost" size="icon" className="size-11" aria-label={`删除属性条件 ${i+1}`} onClick={()=>setDraft({...draft,propertyEntries:draft.propertyEntries!.filter((_,n)=>n!==i)})}><Trash2 className="size-4"/></Button></div>)}
+                <div className="flex items-center justify-between gap-2"><span className="text-sm font-medium">{m.property_conditions_b838b3()}</span><Button type="button" variant="ghost" size="sm" disabled={(draft.propertyEntries?.length||0)>=3} onClick={()=>setDraft({...draft,propertyEntries:[...(draft.propertyEntries||[]),['','']]})}><Plus className="size-3.5"/>{m.add_condition_236878()}</Button></div>
+                {!!draft.propertyEntries?.length && <p className="text-xs text-muted-foreground">{m.all_conditions_must_match_up_94c9b5()}</p>}
+                {draft.propertyEntries?.map(([key,value],i)=><div key={i} className="grid grid-cols-[minmax(0,1fr)_44px] items-end gap-2"><div className="grid min-w-0 gap-2 sm:grid-cols-2"><Field id={`goal-prop-key-${i}`} label={m.property_name_a6f92a()}><Input id={`goal-prop-key-${i}`} required maxLength={200} value={key} placeholder="plan" onChange={e=>setDraft({...draft,propertyEntries:draft.propertyEntries!.map((p,n)=>n===i?[e.target.value,p[1]]:p)})}/></Field><Field id={`goal-prop-value-${i}`} label={m.equals_4bc69a()}><Input id={`goal-prop-value-${i}`} required maxLength={2000} value={value} placeholder="pro" onChange={e=>setDraft({...draft,propertyEntries:draft.propertyEntries!.map((p,n)=>n===i?[p[0],e.target.value]:p)})}/></Field></div><Button type="button" variant="ghost" size="icon" className="size-11" aria-label={m.remove_property_condition_value_f66666({p0: i+1})} onClick={()=>setDraft({...draft,propertyEntries:draft.propertyEntries!.filter((_,n)=>n!==i)})}><Trash2 className="size-4"/></Button></div>)}
               </div>}
               <Feedback error={save.error} />
-              <Button disabled={save.isPending}>保存目标</Button>
+              <Button disabled={save.isPending}>{m.save_goal_6fc469()}</Button>
             </form>
           )}
         </DialogContent>
@@ -701,23 +692,20 @@ function GoalsSettings({ site }: { site: Site }) {
       <Dialog open={!!remove} onOpenChange={(open) => !open && setRemove(null)}>
         <DialogContent onCloseAutoFocus={restoreFocus}>
           <DialogHeader>
-            <DialogTitle>删除目标「{remove?.name}」？</DialogTitle>
+            <DialogTitle>{m.delete_goal_50af58()}{remove?.name}」？</DialogTitle>
             <DialogDescription>
-              只删除目标配置，原始事件和已保存的漏斗规则会保留。
-            </DialogDescription>
+              {m.only_the_goal_configuration_is_8ead94()} </DialogDescription>
           </DialogHeader>
           <Feedback error={del.error} />
           <div className="flex justify-end gap-2">
             <Button variant="outline" onClick={() => setRemove(null)}>
-              取消
-            </Button>
+              {m.cancel_2cd0f3()} </Button>
             <Button
               variant="destructive"
               disabled={del.isPending}
               onClick={() => del.mutate()}
             >
-              删除目标
-            </Button>
+              {m.delete_goal_b528ac()} </Button>
           </div>
         </DialogContent>
       </Dialog>
@@ -739,8 +727,8 @@ function PropertySettings({
   });
   return (
     <Section
-      title="自定义属性"
-      description="选择要在统计面板中展示的事件属性。隐藏属性不会删除已收集的数据。"
+      title={m.custom_properties_9d31ff()}
+      description={m.choose_event_properties_to_show_358ac3()}
     >
       <div className="space-y-5">
         {query.error ? (
@@ -769,8 +757,7 @@ function PropertySettings({
           ))
         ) : (
           <p className="py-5 text-sm text-muted-foreground">
-            尚未收到属性。发送事件时通过 props 附加属性。
-          </p>
+            {m.no_properties_received_yet_attach_f3843c()} </p>
         )}
         <Feedback error={save.error} />
         <Button
@@ -779,8 +766,7 @@ function PropertySettings({
           }
           onClick={() => save.mutate({ hiddenProperties: hidden })}
         >
-          保存属性
-        </Button>
+          {m.save_properties_c911d9()} </Button>
       </div>
     </Section>
   );
@@ -801,7 +787,7 @@ function PeopleSettings({
     queryKey: ["site-people", site.id],
     queryFn: () => api<SiteMember[]>(`/api/sites/${site.id}/settings/people`),
   });
-  const save = useMutation({
+  const save = useMutation({meta:{successMessage:m.saved_1bd91a()},
       mutationFn: () =>
         api(`/api/sites/${site.id}/settings/people`, { email, role }),
       onSuccess: () => {
@@ -809,7 +795,7 @@ function PeopleSettings({
         void client.invalidateQueries({ queryKey: ["site-people", site.id] });
       },
     }),
-    del = useMutation({
+    del = useMutation({meta:{successMessage:m.deleted_077a6d()},
       mutationFn: () =>
         api(
           `/api/sites/${site.id}/settings/people/${remove!.id}`,
@@ -822,15 +808,15 @@ function PeopleSettings({
       },
     });
   const labels: Record<string, string> = {
-    owner: "所有者",
-    admin: "管理员",
-    editor: "编辑者",
-    viewer: "查看者",
+    owner: m.owner_43a7f4(),
+    admin: m.administrator_e19796(),
+    editor: m.editor_e129fa(),
+    viewer: m.viewer_392a69(),
   };
   return (
     <Section
-      title="成员与访问权限"
-      description="团队成员继承团队权限，也可以将已注册用户加入此站点。"
+      title={m.members_and_access_09a1b1()}
+      description={m.team_members_inherit_team_permissions_ad6dae()}
     >
       <div className="mb-4 flex justify-end">
         <Button
@@ -842,8 +828,7 @@ function PeopleSettings({
           }}
         >
           <Plus />
-          添加站点成员
-        </Button>
+          {m.add_site_member_b990c8()} </Button>
       </div>
       {query.error ? (
         <ErrorState error={query.error} />
@@ -865,14 +850,14 @@ function PeopleSettings({
               <div className="text-right text-xs">
                 <p>{labels[member.role]}</p>
                 <p className="mt-1 text-muted-foreground">
-                  {member.scope === "team" ? "团队权限" : "仅此站点"}
+                  {member.scope === "team" ? m.team_access_343daf() : m.this_site_only_a403aa()}
                 </p>
               </div>
               {canManage && member.scope === "site" && (
                 <Button
                   size="icon"
                   variant="ghost"
-                  aria-label={`移除 ${member.name}`}
+                  aria-label={m.remove_value_912bb1({p0: member.name})}
                   onClick={() => setRemove(member)}
                 >
                   <Trash2 className="size-4" />
@@ -885,10 +870,9 @@ function PeopleSettings({
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>添加站点成员</DialogTitle>
+            <DialogTitle>{m.add_site_member_b990c8()}</DialogTitle>
             <DialogDescription>
-              输入已在此实例注册的邮箱。此操作只授予当前站点的访问权限。
-            </DialogDescription>
+              {m.enter_an_email_registered_on_80e24c()} </DialogDescription>
           </DialogHeader>
           <form
             className="space-y-5"
@@ -897,7 +881,7 @@ function PeopleSettings({
               save.mutate();
             }}
           >
-            <Field label="邮箱" id="member-email">
+            <Field label={m.email_730752()} id="member-email">
               <Input
                 id="member-email"
                 type="email"
@@ -906,31 +890,29 @@ function PeopleSettings({
                 required
               />
             </Field>
-            <Field label="角色" id="member-role">
+            <Field label={m.role_c47b54()} id="member-role">
               <Select value={role} onValueChange={setRole}>
                 <SelectTrigger id="member-role">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="viewer">查看者 · 只读报表</SelectItem>
+                  <SelectItem value="viewer">{m.viewer_read_only_reports_e4d42d()}</SelectItem>
                   <SelectItem value="editor">
-                    编辑者 · 管理目标与漏斗
-                  </SelectItem>
+                    {m.editor_manage_goals_and_funnels_bc19f2()} </SelectItem>
                 </SelectContent>
               </Select>
             </Field>
             <Feedback error={save.error} />
-            <Button disabled={save.isPending}>添加成员</Button>
+            <Button disabled={save.isPending}>{m.add_member_ad9737()}</Button>
           </form>
         </DialogContent>
       </Dialog>
       <Dialog open={!!remove} onOpenChange={(o) => !o && setRemove(null)}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>移除此站点的访问权限？</DialogTitle>
+            <DialogTitle>{m.remove_access_to_this_site_71116f()}</DialogTitle>
             <DialogDescription>
-              {remove?.email} 将无法继续查看该站点。
-            </DialogDescription>
+              {remove?.email} {m.will_no_longer_be_able_b02cf5()} </DialogDescription>
           </DialogHeader>
           <Feedback error={del.error} />
           <Button
@@ -938,8 +920,7 @@ function PeopleSettings({
             onClick={() => del.mutate()}
             disabled={del.isPending}
           >
-            移除成员
-          </Button>
+            {m.remove_member_d7e57c()} </Button>
         </DialogContent>
       </Dialog>
     </Section>
@@ -950,22 +931,22 @@ function HostnameAllowSettings({site, settings}: {site: Site; settings: Settings
   const [enabled, setEnabled] = useState(rules !== null);
   const [text, setText] = useState((rules ?? []).join("\n"));
   const save = usePreferenceSave(site.id);
-  return <Section title="允许采集的主机名" description="只统计符合允许列表的网页。与基本设置中的允许域名及下方屏蔽规则同时生效。">
+  return <Section title={m.allowed_hostnames_1e3e23()} description={m.only_collect_pages_matching_the_973f39()}>
     <form className="space-y-5" onSubmit={event => {
       event.preventDefault();
       save.mutate({allowedHostnames: enabled ? text.split("\n").map(value => value.trim()).filter(Boolean) : null});
     }}>
       <div className="flex items-center gap-3">
         <Checkbox id="hostname-allow-enabled" checked={enabled} disabled={!settings.canManage || save.isPending} onCheckedChange={value => {setEnabled(value === true); save.reset();}}/>
-        <Label className="flex min-h-11 items-center" htmlFor="hostname-allow-enabled">启用主机名允许列表</Label>
+        <Label className="flex min-h-11 items-center" htmlFor="hostname-allow-enabled">{m.enable_hostname_allowlist_d5ea68()}</Label>
       </div>
-      {enabled && <Field id="hostname-allow-rules" label="每行一个主机名或匹配规则" hint="与 Plausible CE 一致，* 和 ** 可匹配任意字符；网页主机名会先去掉 www. 前缀。">
+      {enabled && <Field id="hostname-allow-rules" label={m.one_hostname_or_pattern_per_6ae60f()} hint={m.as_in_plausible_ce_and_a18d50()}>
         <Textarea id="hostname-allow-rules" className="min-h-40 max-w-lg font-mono text-sm" disabled={!settings.canManage || save.isPending} value={text} onChange={event => {setText(event.target.value); save.reset();}} placeholder={"example.com\n*.example.com"}/>
       </Field>}
-      {enabled && !text.trim() && <p role="status" className="text-sm text-destructive">允许列表为空。保存后，所有主机名的新事件都会被拒绝。</p>}
+      {enabled && !text.trim() && <p role="status" className="text-sm text-destructive">{m.the_allowlist_is_empty_saving_54b418()}</p>}
       <Feedback error={save.error}/>
-      {save.isSuccess && <p role="status" className="text-sm text-muted-foreground">主机名允许列表已保存。</p>}
-      <Button disabled={!settings.canManage || save.isPending} aria-busy={save.isPending}>{save.isPending ? "正在保存…" : "保存允许列表"}</Button>
+      {save.isSuccess && <p role="status" className="text-sm text-muted-foreground">{m.hostname_allowlist_saved_ef3be6()}</p>}
+      <Button disabled={!settings.canManage || save.isPending} aria-busy={save.isPending}>{save.isPending ? m.saving_6bdb44() : m.save_allowlist_c55342()}</Button>
     </form>
   </Section>;
 }
@@ -988,18 +969,18 @@ function ShieldSettings({
           : "blockedHostnames",
     title =
       section === "countries"
-        ? "屏蔽国家"
+        ? m.block_countries_32f62c()
         : section === "ip"
-        ? "屏蔽 IP 地址"
+        ? m.block_ip_addresses_622b57()
         : section === "pages"
-          ? "屏蔽页面"
-          : "屏蔽主机名";
+          ? m.block_pages_2c994e()
+          : m.block_hostnames_82a931();
   const [text, setText] = useState(settings.preferences[key].join("\n")),
     save = usePreferenceSave(site.id);
   return (
     <Section
       title={title}
-      description={section === "countries" ? "根据本地 GeoIP 数据库识别国家。无法定位的访问不会因此被屏蔽；需要配置 GeoIP 数据库。" : "匹配规则的新事件不会进入统计。已有历史数据保持不变。"}
+      description={section === "countries" ? m.country_detection_uses_the_local_fc6fff() : m.new_events_matching_these_rules_ddc097()}
     >
       <form
         className="space-y-5"
@@ -1015,11 +996,11 @@ function ShieldSettings({
       >
         <Field
           id="shield-rules"
-          label="每行一条规则"
+          label={m.one_rule_per_line_6a8287()}
           hint={
-            section === "countries" ? "两位国家代码，每行一个，例如 CN、US、DE。" : section === "ip"
-              ? "支持 IPv4、IPv6 和 CIDR 网段。"
-              : "支持 * 通配符；没有通配符时精确匹配。"
+            section === "countries" ? m.two_letter_country_codes_one_cf0db3() : section === "ip"
+              ? m.supports_ipv4_ipv6_and_cidr_76028a()
+              : m.supports_wildcards_without_a_wildcard_272a37()
           }
         >
           <Textarea
@@ -1039,8 +1020,7 @@ function ShieldSettings({
         </Field>
         <Feedback error={save.error} />
         <Button disabled={!settings.canManage || save.isPending}>
-          保存屏蔽规则
-        </Button>
+          {m.save_exclusion_rules_4a56a7()} </Button>
       </form>
     </Section>
   );
@@ -1051,11 +1031,11 @@ function PauseSettings({ site, settings }: { site: Site; settings: Settings }) {
     enabled = settings.preferences.collectionEnabled;
   return (
     <Section
-      title={enabled ? "暂停数据收集" : "恢复数据收集"}
+      title={enabled ? m.pause_collection_c0d291() : m.resume_collection_0dc91c()}
       description={
         enabled
-          ? "暂停后将停止接收此站点的新事件，已有数据和配置会保留。"
-          : "此站点已暂停接收新事件。恢复后，已安装的脚本可继续发送。"
+          ? m.stops_accepting_new_events_for_3e3d12()
+          : m.this_site_is_not_accepting_c27f28()
       }
     >
       <Button
@@ -1063,31 +1043,29 @@ function PauseSettings({ site, settings }: { site: Site; settings: Settings }) {
         disabled={!settings.canManage}
         onClick={() => setConfirm(true)}
       >
-        {enabled ? "暂停收集" : "恢复收集"}
+        {enabled ? m.pause_collection_933da8() : m.resume_collection_012f3c()}
       </Button>
       <Dialog open={confirm} onOpenChange={setConfirm}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>
-              {enabled ? "暂停" : "恢复"} {site.domain} 的数据收集？
-            </DialogTitle>
+              {enabled ? m.pause_8d12fc() : m.resume_e0534b()} {site.domain} {m.data_collection_06dd02()} </DialogTitle>
             <DialogDescription>
               {enabled
-                ? "暂停期间的访问不会被记录。"
-                : "恢复后将继续统计新的访问。"}
+                ? m.visits_during_the_pause_will_973a09()
+                : m.new_visits_will_be_tracked_7767e2()}
             </DialogDescription>
           </DialogHeader>
           <Feedback error={save.error} />
           <div className="flex justify-end gap-2">
             <Button variant="outline" onClick={() => setConfirm(false)}>
-              取消
-            </Button>
+              {m.cancel_2cd0f3()} </Button>
             <Button
               variant={enabled ? "destructive" : "default"}
               disabled={save.isPending}
               onClick={() => save.mutate({ collectionEnabled: !enabled })}
             >
-              确认{enabled ? "暂停" : "恢复"}
+              {m.confirm_36f33a()}{enabled ? m.pause_8d12fc() : m.resume_e0534b()}
             </Button>
           </div>
         </DialogContent>
@@ -1099,22 +1077,22 @@ function PauseSettings({ site, settings }: { site: Site; settings: Settings }) {
 function VisibilitySettings({ site, canManage }: { site: Site; canManage: boolean }) {
   const client = useQueryClient();
   const [isPublic, setIsPublic] = useState(!!site.isPublic);
-  const save = useMutation({
+  const save = useMutation({meta:{successMessage:m.saved_1bd91a()},
     mutationFn: () => api<Site>(`/api/sites/${site.id}/settings/visibility`, { isPublic }, "PUT"),
     onSuccess: async () => {
       await Promise.all(["site-settings", "site-access", "workspace", "public-sites"].map(key => client.invalidateQueries({ queryKey: [key] })));
     },
   });
-  return <Section title="统计页面可见性" description="公开分享只允许查看统计，不会授予任何修改权限。">
+  return <Section title={m.analytics_visibility_f8ef13()} description={m.public_sharing_allows_viewing_analytics_2beaa4()}>
     <div className="max-w-lg space-y-5">
       <Label className="flex items-start gap-3 leading-6">
         <Checkbox checked={isPublic} disabled={!canManage || save.isPending} onCheckedChange={value => setIsPublic(value === true)} />
-        <span>公开统计页面<span className="block font-normal text-muted-foreground">任何人无需登录即可查看概览、来源、页面、事件、会话、漏斗和已连接的 SEO 数据。站点设置、凭证和成员资料不会公开。</span></span>
+        <span>{m.public_analytics_page_bf286f()}<span className="block font-normal text-muted-foreground">{m.anyone_can_view_the_overview_0d12f9()}</span></span>
       </Label>
-      <p className="text-sm leading-6 text-muted-foreground">关闭后，只有组织成员或获得此站点权限的用户能查看。编辑和管理仍由成员角色决定。</p>
-      {site.isPublic && <Button asChild variant="link" className="px-0"><Link to="/$domain" params={{ domain: site.domain }} search={{}}>打开公开统计页面<ExternalLink /></Link></Button>}
-      <div className="flex flex-wrap items-center gap-3"><Button disabled={!canManage || save.isPending || isPublic === !!site.isPublic} onClick={() => save.mutate()}>{save.isPending ? "保存中…" : "保存可见性"}</Button><Feedback error={save.error} success={save.isSuccess} /></div>
-      {!canManage && <p className="text-sm text-muted-foreground">只有组织所有者或管理员可以改变公开状态。</p>}
+      <p className="text-sm leading-6 text-muted-foreground">{m.when_disabled_only_team_members_5b4524()}</p>
+      {site.isPublic && <Button asChild variant="link" className="px-0"><Link to="/$domain" params={{ domain: site.domain }} search={{}}>{m.open_public_analytics_63cb24()}<ExternalLink /></Link></Button>}
+      <div className="flex flex-wrap items-center gap-3"><Button disabled={!canManage || save.isPending || isPublic === !!site.isPublic} onClick={() => save.mutate()}>{save.isPending ? m.saving_ff509c() : m.save_visibility_f4910a()}</Button><Feedback error={save.error} success={save.isSuccess} /></div>
+      {!canManage && <p className="text-sm text-muted-foreground">{m.only_team_owners_or_administrators_fcbd13()}</p>}
     </div>
   </Section>;
 }

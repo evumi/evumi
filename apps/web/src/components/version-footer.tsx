@@ -1,6 +1,9 @@
+import {useLocation} from "@tanstack/react-router";
+import * as m from "@evumi/i18n/messages";
 import metadata from "../../../../package.json";
 
 export function VersionFooter() {
+  const docs=useLocation({select:location=>location.pathname.startsWith("/docs")});
   return (
     <footer className="mx-auto flex w-full max-w-6xl flex-wrap items-center justify-center gap-x-3 gap-y-1 px-4 pb-5 pt-2 text-xs text-muted-foreground sm:px-8">
       <a
@@ -8,12 +11,13 @@ export function VersionFooter() {
         href={`https://github.com/evumi/evumi/releases/tag/v${metadata.version}`}
         target="_blank"
         rel="noopener noreferrer"
-        aria-label={`Evumi v${metadata.version} 更新日志`}
+        aria-label={docs?`Evumi v${metadata.version} release notes`:m.evumi_vvalue_release_notes_926a15({p0: metadata.version})}
       >
         Evumi <span className="tabular-nums">v{metadata.version}</span>
         <span aria-hidden="true">·</span>
-        <span>更新日志</span>
+        <span>{docs?"Release notes":m.release_notes_de6811()}</span>
       </a>
+      <a href="/docs" className="inline-flex min-h-8 items-center hover:text-foreground">Docs</a>
     </footer>
   );
 }

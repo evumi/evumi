@@ -16,6 +16,7 @@ import * as schema from "./schema";
 export { schema };
 export * from "./settings";
 export * from "./api-keys";
+export * from "./admin";
 
 const migrations = [
 	String.raw`
@@ -127,6 +128,9 @@ CREATE TRIGGER membership_removed_grants AFTER DELETE ON memberships BEGIN
   DELETE FROM site_grants WHERE user_id=OLD.user_id AND site_id IN (SELECT id FROM sites WHERE team_id=OLD.team_id);
 END;`,
 `ALTER TABLE sites ADD COLUMN is_public INTEGER NOT NULL DEFAULT 0 CHECK(is_public IN (0,1));`,
+`CREATE TABLE team_google_oauth (team_id TEXT PRIMARY KEY REFERENCES teams(id), credentials TEXT NOT NULL, updated_at INTEGER NOT NULL, updated_by TEXT NOT NULL REFERENCES user(id));
+ALTER TABLE google_oauth_states ADD COLUMN client_binding TEXT;`,
+`CREATE TABLE instance_admins (user_id TEXT PRIMARY KEY REFERENCES user(id) ON DELETE CASCADE, granted_at INTEGER NOT NULL);`,
 ];
 
 export class ControlDatabase {

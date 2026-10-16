@@ -2,24 +2,20 @@
 
 [English](README.md) · **简体中文**
 
-GitHub Packages 发布目标为 `@evumi/tracker`，初始为私有；React / Next.js / TanStack / Vue / Electron 均为同一包的子入口。发布状态与认证安装见 [发布说明](../../docs/publishing.md)。
-
-同一个底层，按框架选择入口。沿用校验过的 Plausible v3.2.1 MIT tracker 实现；适配层负责路由模板、客户端初始化和重复导航抑制。原有 `<script>` 接入方式仍可继续使用。**不要同时启用原版自动 pageview 脚本和 SDK**。
-
-包使用 GitHub Packages 的 `@evumi` 命名空间，初始为私有，同时支持服务内分发和本地构建/打包。未发布到 npmjs.org；GitHub 组织名称不等于 npmjs.org 组织名称。
+从公共 npm 安装，无需令牌：
 
 ```sh
-cd packages/tracker
-bun run build
-npm pack --ignore-scripts
-# 在接入项目中安装生成的 evumi-tracker-0.1.0.tgz
+npm install @evumi/tracker
+# pnpm add @evumi/tracker
+# yarn add @evumi/tracker
+# bun add @evumi/tracker
 ```
 
-站点设置 → 安装脚本可选择框架、复制当前站点代码，也可下载 SDK。部署构建生成 `/sdk/evumi-tracker-0.1.0.tgz`，例如：
+React / Next.js / TanStack / Vue / Electron 共用此包的不同入口。原有私有 GitHub Packages 镜像继续发布；使用 npm 时删除 `.npmrc` 中旧的 `@evumi:registry=https://npm.pkg.github.com`，或仅将该 scope 改为 `https://registry.npmjs.org`，保留其他配置。可用 `@evumi/tracker@<version>` 固定版本；站点设置仍提供当前实例 `.tgz` 下载作为备用。
 
-```sh
-npm install https://stats.example.com/sdk/evumi-tracker-0.1.0.tgz
-```
+`domain` 是在 Evumi 中创建的被统计站点，`apiHost` 是你的 Evumi 实例 origin（如 `https://stats.example.com`，也支持端口）。SDK 自动追加 `/api/event`，不要在 `apiHost` 中填路径、查询参数或凭据。所有框架和 Electron 共用此配置，支持自部署。生产使用 HTTPS，并在 CSP `connect-src` 允许该地址；浏览器代码不需要 npm 或 Evumi 管理密钥。
+
+沿用校验过的 Plausible v3.2.1 MIT tracker；路由适配器处理模板和重复导航。不要在同一页面同时启用原版自动 pageview 脚本和 SDK。
 
 ## Electron（渲染进程）
 

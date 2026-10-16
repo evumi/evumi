@@ -8,26 +8,18 @@ Do not enable both the original automatic pageview script and this SDK on the sa
 
 ## Installation
 
-The package uses the private `@evumi` scope on GitHub Packages. Configure your project's `.npmrc`:
-
-```ini
-@evumi:registry=https://npm.pkg.github.com
-```
-
-Log in with an account/token that has `read:packages` and access to the package, then install the preview release:
+Install the public npm package; no registry credentials are required:
 
 ```sh
-npm login --scope=@evumi --auth-type=legacy --registry=https://npm.pkg.github.com
-npm install @evumi/tracker@next
+npm install @evumi/tracker
+# pnpm add @evumi/tracker
+# yarn add @evumi/tracker
+# bun add @evumi/tracker
 ```
 
-Keep credentials in your own npm configuration, never in source control. See [release status and publication instructions](https://github.com/evumi/evumi/blob/main/docs/publishing.md). The package is not published on npmjs.org.
+If migrating from GitHub Packages, remove the old `@evumi:registry=https://npm.pkg.github.com` override from your project's `.npmrc`, or change that scope to `https://registry.npmjs.org`. Keep unrelated registry settings. The private GitHub Packages mirror is still published for existing consumers; see [publishing](https://github.com/evumi/evumi/blob/main/docs/publishing.md).
 
-You can also download the SDK from your self-hosted Evumi installation:
-
-```sh
-npm install https://stats.example.com/sdk/evumi-tracker-0.1.0.tgz
-```
+For a version pinned to a self-hosted release, use `@evumi/tracker@<version>`. The site's installation guide also provides an instance-hosted `.tgz` download as a fallback.
 
 To build locally, run `bun run build` inside `packages/tracker`, then `npm pack --ignore-scripts`. The site installation guide generates examples for your domain and framework.
 
@@ -48,6 +40,8 @@ await analytics.pageview({ routeTemplate: '/users/:id' })
 await analytics.track('Signup', { props: { plan: 'pro' } })
 await analytics.track('Purchase', { revenue: { amount: 29, currency: 'USD' } })
 ```
+
+`domain` is the site created in Evumi. `apiHost` is your Evumi server origin, such as `https://analytics.example.com` or `http://localhost:8787`; the SDK appends `/api/event`. It must not include a path, query, fragment or credentials. All adapters, including Electron, use this setting. Use HTTPS in production and allow this origin in CSP `connect-src`. No Evumi API key belongs in browser configuration.
 
 `/users/123` and `/users/456` both report as `/users/:id`, while still counting two actual navigations. Static patterns take precedence. Unmatched paths are reported unchanged; IDs are never inferred from numeric or UUID-like strings.
 

@@ -1,3 +1,5 @@
+import { getLocale } from "@evumi/i18n";
+import * as m from "@evumi/i18n/messages";
 import { reportQueryOptions, reportRefreshWindow } from "../lib/report-query";
 import { BotPage } from "../features/details/bot-page";
 import { HistoryNote, mergeHistory } from "../features/reports/history-note";
@@ -52,6 +54,7 @@ import {
   EmptyState,
   ErrorState,
   formatNumber,
+  formatExactNumber,
   type TrendPoint,
 } from "@evumi/ui";
 import { DataTable } from "@evumi/data-table";
@@ -123,8 +126,8 @@ export function SiteScreen({ view = "overview", section = "general", source = "c
   const error = session.error || access.error;
   if (error) return <AppFrame>
     {access.error instanceof ApiError && [401, 403, 404].includes(access.error.status)
-      ? <EmptyState title="站点不存在或没有访问权限" action={<Button asChild><Link to="/sites">返回站点列表</Link></Button>}>私有站点仅向获得权限的成员开放。请使用有权限的账户登录。</EmptyState>
-      : <ErrorState error={new Error(error.message || "暂时无法加载站点")} retry={() => { void session.refetch(); void access.refetch(); }} />}
+      ? <EmptyState title={m.site_not_found_or_access_67525f()} action={<Button asChild><Link to="/sites">{m.back_to_sites_bb182f()}</Link></Button>}>{m.private_sites_are_available_only_d917bf()}</EmptyState>
+      : <ErrorState error={new Error(error.message || m.could_not_load_the_site_e2e104())} retry={() => { void session.refetch(); void access.refetch(); }} />}
   </AppFrame>;
   if (!access.data) return <AppFrame><Skeleton className="h-96" /></AppFrame>;
   if (session.data) return <AuthGate>{(me) => <SitePage me={me} site={access.data} view={view} section={section} source={source} />}</AuthGate>;
@@ -148,15 +151,14 @@ function SitePage({ me, site, view, section, source }: { me: Me | null; site: Si
     return (
       <AppFrame me={me}>
         <EmptyState
-          title="站点不存在或没有访问权限"
+          title={m.site_not_found_or_access_67525f()}
           action={
             <Button asChild>
-              <Link to="/sites">返回站点列表</Link>
+              <Link to="/sites">{m.back_to_sites_bb182f()}</Link>
             </Button>
           }
         >
-          请选择你有权查看的站点。
-        </EmptyState>
+          {m.choose_a_site_you_have_fcb716()} </EmptyState>
       </AppFrame>
     );
   return (
@@ -168,7 +170,7 @@ function SitePage({ me, site, view, section, source }: { me: Me | null; site: Si
       }}
     >
       {view === "settings" && !site.canEdit ? (
-        <EmptyState title="没有站点设置权限">公开分享只提供统计查看权限。</EmptyState>
+        <EmptyState title={m.no_permission_to_manage_this_a483a7()}>{m.public_sharing_provides_read_only_81e89b()}</EmptyState>
       ) : view === "settings" ? (
         <SiteSettings
           site={site}
@@ -204,7 +206,7 @@ function SitePage({ me, site, view, section, source }: { me: Me | null; site: Si
                 <DropdownMenuTrigger asChild>
                   <Button
                     variant="ghost"
-                    aria-label={`选择站点：${site.domain}`}
+                    aria-label={m.choose_site_value_cc83ba({p0: site.domain})}
                     className="-ml-2 h-9 min-w-0 gap-2 px-2 text-sm font-semibold sm:-ml-3 sm:max-w-64 sm:px-3 sm:text-base"
                   >
                     <Globe className="size-4 text-muted-foreground" />
@@ -212,36 +214,36 @@ function SitePage({ me, site, view, section, source }: { me: Me | null; site: Si
                     <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
                   </Button>
                 </DropdownMenuTrigger>
-                <DropdownMenuContent align="start" className="w-64">
+                <DropdownMenuContent align="start" className="evumi-nav-menu">
+                  <DropdownMenuLabel>{m.all_sites_70662a()}</DropdownMenuLabel>
                   {(me?.sites.some((s) => s.id === site.id) ? me.sites : [site])
                     .filter((s) => s.teamId === site.teamId)
                     .map((s) => (
-                      <DropdownMenuItem asChild key={s.id}>
+                      <DropdownMenuItem asChild key={s.id} className="evumi-menu-row" data-current={s.id===site.id}>
                         <Link
                           to="/$domain"
+                          aria-current={s.id===site.id?"page":undefined}
                           params={{ domain: s.domain }}
                           search={{}}
                         >
                           <Globe className="size-4" />
-                          <span className="flex-1">{s.domain}</span>
-                          {s.id === site.id && <Check className="size-4" />}
+                          <span className="truncate" title={s.domain}>{s.domain}</span>
+                          {s.id === site.id ? <Check className="size-4 text-primary" /> : <span/>}
                         </Link>
                       </DropdownMenuItem>
                     ))}
                   <DropdownMenuSeparator />
-                  <DropdownMenuItem asChild>
+                  <DropdownMenuItem asChild className="evumi-menu-row">
                     <Link to="/sites">
                       <ArrowLeft />
-                      全部站点
-                    </Link>
+                      {m.all_sites_70662a()} </Link>
                   </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
               <CurrentVisitors site={site} />
               {site.isDemo ? (
                 <span className="hidden text-xs text-muted-foreground sm:inline">
-                  演示数据
-                </span>
+                  {m.demo_data_a646e0()} </span>
               ) : null}
             </div>
             <div className="flex shrink-0 flex-wrap items-center justify-end gap-1">
@@ -278,21 +280,21 @@ function SitePage({ me, site, view, section, source }: { me: Me | null; site: Si
               )}
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
-                  <Button variant="ghost" size="36" className="gap-2 px-2.5" aria-label={`切换报表，当前：${view === 'overview' ? '统计概览' : view === 'bots' ? '机器人流量' : detailTitles[view as keyof typeof detailTitles] || '统计概览'}`}>
-                    <span>{view === 'overview' ? '统计概览' : view === 'bots' ? '机器人流量' : detailTitles[view as keyof typeof detailTitles] || '统计概览'}</span>
+                  <Button variant="ghost" size="36" className="gap-2 px-2.5" aria-label={m.switch_report_currently_value_b668c5({p0: view === 'overview' ? m.overview_b1ce57() : view === 'bots' ? m.bot_traffic_a5e738() : detailTitles[view as keyof typeof detailTitles] || m.overview_b1ce57()})}>
+                    <span>{view === 'overview' ? m.overview_b1ce57() : view === 'bots' ? m.bot_traffic_a5e738() : detailTitles[view as keyof typeof detailTitles] || m.overview_b1ce57()}</span>
                     <ChevronDown className="size-4 text-muted-foreground" />
                   </Button>
                 </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" className="w-56 p-1.5">
-                  <DropdownMenuLabel className="px-2.5 py-1.5 text-xs font-normal normal-case tracking-normal">分析报表</DropdownMenuLabel>
+                <DropdownMenuContent align="end" className="evumi-nav-menu">
+                  <DropdownMenuLabel className="px-2.5 py-1.5 text-xs font-normal normal-case tracking-normal">{m.analytics_reports_c5ffc4()}</DropdownMenuLabel>
                   {[
-                    {key:'overview', title:'统计概览', icon:BarChart3},
-                    {key:'pages', title:'页面', icon:Layers},
-                    {key:'events', title:'事件', icon:ListFilter},
-                    {key:'sessions', title:'会话', icon:Users},
-                    {key:'realtime', title:'实时', icon:Radio},
+                    {key:'overview', title:m.overview_b1ce57(), icon:BarChart3},
+                    {key:'pages', title:m.pages_452c7b(), icon:Layers},
+                    {key:'events', title:m.events_c56020(), icon:ListFilter},
+                    {key:'sessions', title:m.sessions_a63280(), icon:Users},
+                    {key:'realtime', title:m.realtime_c69ec2(), icon:Radio},
                     {key:'seo', title:'SEO', icon:Search},
-                    {key:'bots', title:'机器人流量', icon:Bot},
+                    {key:'bots', title:m.bot_traffic_a5e738(), icon:Bot},
                   ].map(({key,title,icon:Icon}) => (
                     <DropdownMenuItem key={key} asChild className="grid min-h-11 grid-cols-[16px_minmax(0,1fr)_16px] items-center gap-2 rounded-sm px-2.5 py-1.5 font-normal sm:min-h-9 data-[current=true]:bg-muted data-[current=true]:font-medium" data-current={view===key}>
                       <Link to={key==='overview'?"/$domain":"/$domain/$view"} params={{domain:site.domain,view:key}} search={compactSiteSearch(search,key as SiteView)} aria-current={view===key?'page':undefined}>
@@ -304,14 +306,14 @@ function SitePage({ me, site, view, section, source }: { me: Me | null; site: Si
                   {view === "overview" && (
                     <DropdownMenuCheckboxItem className="grid min-h-11 grid-cols-[16px_minmax(0,1fr)_16px] items-center gap-2 rounded-sm px-2.5 py-1.5 sm:min-h-9 [&>span:first-child]:hidden" checked={search.includeImported !== false}
                       onCheckedChange={(checked) => void updateSearch({ ...search, includeImported: checked ? undefined : false })}>
-                      <History className="size-4 text-muted-foreground"/><span className="leading-5">包含导入历史</span>{search.includeImported!==false?<Check className="size-4 text-primary"/>:<span/>}
+                      <History className="size-4 text-muted-foreground"/><span className="leading-5">{m.include_imported_history_f00556()}</span>{search.includeImported!==false?<Check className="size-4 text-primary"/>:<span/>}
                     </DropdownMenuCheckboxItem>
                   )}
                   {site.canEdit && <DropdownMenuItem asChild className="grid min-h-11 grid-cols-[16px_minmax(0,1fr)_16px] items-center gap-2 rounded-sm px-2.5 py-1.5 font-normal sm:min-h-9">
-                    <Link to="/$domain/settings/$section" params={{domain:site.domain,section:'general'}} search={{}}><Settings2 className="size-4"/><span className="leading-5">站点设置</span><span/></Link>
+                    <Link to="/$domain/settings/$section" params={{domain:site.domain,section:'general'}} search={{}}><Settings2 className="size-4"/><span className="leading-5">{m.site_settings_f0cac3()}</span><span/></Link>
                   </DropdownMenuItem>}
                   <DropdownMenuItem asChild className="grid min-h-11 grid-cols-[16px_minmax(0,1fr)_16px] items-center gap-2 rounded-sm px-2.5 py-1.5 font-normal sm:min-h-9">
-                    <Link to="/sites"><ArrowLeft className="size-4"/><span className="leading-5">返回站点列表</span><span/></Link>
+                    <Link to="/sites"><ArrowLeft className="size-4"/><span className="leading-5">{m.back_to_sites_bb182f()}</span><span/></Link>
                   </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
@@ -404,14 +406,14 @@ function CurrentVisitors({ site }: { site: Site }) {
   if (!query.data) return null;
   return (
     <span
-      title={`${query.data.currentVisitors} 位当前访客`}
+      title={m.value_current_visitors_9044ce({p0: query.data.currentVisitors})}
       className="inline-flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground"
     >
       <span
         className={`size-1.5 rounded-full ${query.data.currentVisitors ? "bg-success" : "bg-muted-foreground/50"}`}
       />
       {query.data.currentVisitors}
-      <span className="hidden sm:inline">位当前访客</span>
+      <span className="hidden sm:inline">{m.current_visitors_c34913()}</span>
     </span>
   );
 }
@@ -533,40 +535,31 @@ function Analytics({
   const metrics = [
     {
       id: "visitors",
-      label: "独立访客",
+      label: m.unique_visitors_716b57(),
       value:
         data.visitors === null
           ? "—"
-          : new Intl.NumberFormat("zh-CN", {
-              notation: "compact",
-              maximumFractionDigits: 1,
-            }).format(data.visitors),
+          : formatNumber(data.visitors),
     },
     {
       id: "visits",
-      label: "访问次数",
+      label: m.total_visits_0339c6(),
       value:
         data.visits === null
           ? "—"
-          : new Intl.NumberFormat("zh-CN", {
-              notation: "compact",
-              maximumFractionDigits: 1,
-            }).format(data.visits),
+          : formatNumber(data.visits),
     },
     {
       id: "pageviews",
-      label: "页面浏览量",
+      label: m.total_pageviews_def2fd(),
       value:
         data.pageviews === null
           ? "—"
-          : new Intl.NumberFormat("zh-CN", {
-              notation: "compact",
-              maximumFractionDigits: 1,
-            }).format(data.pageviews),
+          : formatNumber(data.pageviews),
     },
     {
       id: "viewsPerVisit",
-      label: "每次访问页数",
+      label: m.views_per_visit_aa3b65(),
       value:
         data.visits && data.pageviews !== null
           ? (data.pageviews / data.visits).toFixed(2)
@@ -574,12 +567,12 @@ function Analytics({
     },
     {
       id: "bounceRate",
-      label: "跳出率",
+      label: m.bounce_rate_2ec91d(),
       value: data.bounceRate === null ? "—" : `${data.bounceRate.toFixed(1)}%`,
     },
     {
       id: "visitDuration",
-      label: "访问时长",
+      label: m.visit_duration_a7d86f(),
       value:
         data.visitDuration === null ? "—" : formatDuration(data.visitDuration),
     },
@@ -602,7 +595,7 @@ function Analytics({
                 <span className="whitespace-nowrap text-xs font-medium text-muted-foreground">
                   {m.label}
                 </span>
-                <strong className="text-xl leading-7 font-semibold tabular-nums sm:text-2xl">
+                <strong title={["visitors","visits","pageviews"].includes(m.id)?formatExactNumber(data[m.id as "visitors"|"visits"|"pageviews"]):undefined} aria-label={["visitors","visits","pageviews"].includes(m.id)?formatExactNumber(data[m.id as "visitors"|"visits"|"pageviews"]):undefined} className="text-xl leading-7 font-semibold tabular-nums sm:text-2xl">
                   {m.value}
                 </strong>
                 {data.previous && (
@@ -643,30 +636,29 @@ function Analytics({
         />
         <div className="px-4 pb-2">
           {(data.seriesInterval || data.previous?.seriesInterval) && (
-            <p className="mt-3 px-2 text-xs text-muted-foreground">包含历史日汇总，趋势按天显示；未生成小时数据。</p>
+            <p className="mt-3 px-2 text-xs text-muted-foreground">{m.includes_daily_historical_aggregates_trends_800e45()}</p>
           )}
-          <HistoryNote history={data.history} label="概览数据来源" />
+          <HistoryNote history={data.history} label={m.overview_data_sources_81abe7()} />
           {data.previous && (
             <HistoryNote
               history={data.previous.history}
-              label="对比周期数据来源"
+              label={m.comparison_data_sources_d7f5c9()}
             />
           )}
         </div>
         {data.compare && (
           <p className="px-5 pb-4 text-xs text-muted-foreground">
-            对比{" "}
-            {new Date(data.compare.start).toLocaleDateString("zh-CN", {
+            {m.compare_bc4b2d()}{" "}
+            {new Date(data.compare.start).toLocaleDateString(getLocale(), {
               timeZone: site.timezone,
             })}{" "}
             –{" "}
-            {new Date(data.compare.end - 1).toLocaleDateString("zh-CN", {
+            {new Date(data.compare.end - 1).toLocaleDateString(getLocale(), {
               timeZone: site.timezone,
             })}{" "}
             ·{" "}
             <span className="inline-block w-5 border-t border-dashed border-muted-foreground" />{" "}
-            虚线为对比周期
-          </p>
+            {m.dashed_line_comparison_period_265314()} </p>
         )}
       </Card>
       <div className="grid min-w-0 grid-cols-1 items-stretch gap-6 md:grid-cols-2">
@@ -675,39 +667,39 @@ function Analytics({
           initial="source"
           onFilter={onFilter}
           tabs={[
-            { id: "channel", label: "渠道" },
-            { id: "source", label: "来源" },
-            { id: "utm_campaign", label: "广告系列" },
-            { id: "utm_source", label: "UTM 来源" },
-            { id: "utm_medium", label: "UTM 媒介" },
+            { id: "channel", label: m.channels_c35ffb() },
+            { id: "source", label: m.sources_a488e9() },
+            { id: "utm_campaign", label: m.campaigns_dc4fb5() },
+            { id: "utm_source", label: m.utm_source_4ef45a() },
+            { id: "utm_medium", label: m.utm_medium_2ed975() },
           ]}
         />
         <ReportPanel
           scope={scope}
           onFilter={onFilter}
           tabs={[
-            { id: "page", label: "热门页面" },
-            { id: "entry_page", label: "入口页面" },
-            { id: "exit_page", label: "出口页面" },
+            { id: "page", label: m.top_pages_89d9db() },
+            { id: "entry_page", label: m.entry_pages_b2fc1f() },
+            { id: "exit_page", label: m.exit_pages_68962c() },
           ]}
         />
         <ReportPanel
           scope={scope}
           onFilter={onFilter}
           tabs={[
-            { id: "map", label: "地图" },
-            { id: "country", label: "国家" },
-            { id: "region", label: "地区" },
-            { id: "city", label: "城市" },
+            { id: "map", label: m.map_41ab2e() },
+            { id: "country", label: m.countries_0cc659() },
+            { id: "region", label: m.regions_0b5daa() },
+            { id: "city", label: m.cities_ed84a1() },
           ]}
         />
         <ReportPanel
           scope={scope}
           onFilter={onFilter}
           tabs={[
-            { id: "browser", label: "浏览器" },
-            { id: "os", label: "操作系统" },
-            { id: "device", label: "设备" },
+            { id: "browser", label: m.browsers_e19c3b() },
+            { id: "os", label: m.operating_systems_360480() },
+            { id: "device", label: m.devices_e15064() },
           ]}
         />
       </div>
@@ -723,7 +715,7 @@ function Analytics({
 
       {!data.watermark && site.canEdit && (
         <div className="flex flex-wrap items-center justify-between gap-3 px-1 text-sm text-muted-foreground">
-          <p>尚未收到事件，请完成统计脚本安装。</p>
+          <p>{m.no_events_received_yet_finish_659cab()}</p>
           <Button asChild variant="outline">
             <Link
               to="/$domain/settings/$section"
@@ -731,13 +723,12 @@ function Analytics({
               search={{}}
             >
               <Code2 />
-              安装脚本
-            </Link>
+              {m.installation_6dcf6f()} </Link>
           </Button>
         </div>
       )}
       <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-muted-foreground">
-        <span>时区：{site.timezone}</span>
+        <span>{m.timezone_7e70ca()}{site.timezone}</span>
         <Button
           variant="ghost"
           size="sm"
@@ -748,8 +739,8 @@ function Analytics({
         >
           <RefreshCw className="size-3" />
           {data.watermark
-            ? `最新事件 ${new Date(data.watermark).toLocaleTimeString("zh-CN", { timeZone: site.timezone, hour: "2-digit", minute: "2-digit" })}`
-            : "刷新统计"}
+            ? m.latest_event_value_d76495({p0: new Date(data.watermark).toLocaleTimeString(getLocale(), { timeZone: site.timezone, hour: "2-digit", minute: "2-digit" })})
+            : m.refresh_analytics_bc87a4()}
         </Button>
       </div>
     </div>
@@ -787,16 +778,15 @@ function Conversions({
           <div className="mb-2 flex items-start gap-2 border-b border-border">
             <TabsList className="h-auto min-w-0 flex-1 justify-start gap-5 overflow-x-auto rounded-none bg-transparent p-0">
               <TabsTrigger value="goals" className={reportTabClass}>
-                目标
-              </TabsTrigger>
+                {m.goals_57060c()} </TabsTrigger>
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <TabsTrigger
                     value="properties"
                     className={reportTabClass}
-                    aria-label="选择属性"
+                    aria-label={m.select_a_property_0b9c37()}
                   >
-                    属性 <ChevronDown className="ml-1 size-3" />
+                    {m.properties_86de52()} <ChevronDown className="ml-1 size-3" />
                   </TabsTrigger>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent
@@ -819,27 +809,24 @@ function Conversions({
                   ))}
                   {!properties.data?.length && (
                     <DropdownMenuItem disabled>
-                      {properties.isPending ? "正在加载属性…" : "暂无属性"}
+                      {properties.isPending ? m.loading_properties_4ba948() : m.no_properties_07b2ce()}
                     </DropdownMenuItem>
                   )}
                 </DropdownMenuContent>
               </DropdownMenu>
               <TabsTrigger value="funnels" className={reportTabClass}>
-                漏斗
-              </TabsTrigger>
+                {m.funnels_895948()} </TabsTrigger>
               <TabsTrigger value="explore" className={reportTabClass}>
-                探索
-              </TabsTrigger>
+                {m.explore_98ceb5()} </TabsTrigger>
               <TabsTrigger value="events" className={reportTabClass}>
-                自定义事件
-              </TabsTrigger>
+                {m.custom_event_430dfe()} </TabsTrigger>
             </TabsList>
             {scope.site.canEdit !== false && (
               <Button
                 variant="ghost"
                 size="icon"
                 className="-mt-1 size-8 text-muted-foreground"
-                aria-label="配置转化目标和属性"
+                aria-label={m.configure_goals_and_properties_add800()}
                 onClick={() => {
                   void navigate({
                     to: "/$domain/settings/$section",
@@ -857,8 +844,8 @@ function Conversions({
                 className="-mt-1 size-8 text-muted-foreground"
                 aria-label={
                   search.panel === "properties"
-                    ? "展开属性报表"
-                    : "展开目标报表"
+                    ? m.expand_property_report_0ad364()
+                    : m.expand_goal_report_35e103()
                 }
                 onClick={() => setExpanded(true)}
               >
@@ -871,36 +858,34 @@ function Conversions({
               ranking
               enableSorting={false}
               data={rows}
-              label="自定义事件"
+              label={m.custom_event_430dfe()}
               columns={[
-                { accessorKey: "name", header: "事件名称" },
+                { accessorKey: "name", header: m.event_name_cb48b5() },
                 {
                   accessorKey: "visitors",
-                  header: "访客",
+                  header: m.visitors_8b358d(),
                   cell: ({ getValue }) => formatNumber(getValue()),
                 },
                 {
                   accessorKey: "events",
-                  header: "完成次数",
+                  header: m.completions_0a9354(),
                   cell: ({ getValue }) => formatNumber(getValue()),
                 },
               ]}
             />
-            <HistoryNote history={eventHistory} label="自定义事件数据来源" />
+            <HistoryNote history={eventHistory} label={m.custom_event_data_sources_206ab4()} />
           </TabsContent>
           <TabsContent value="funnels">
             {hasHistory && (
               <p className="mb-3 text-xs leading-5 text-muted-foreground">
-                漏斗仅统计采集的原始事件。导入的每日汇总不包含事件顺序，因此未计入。
-              </p>
+                {m.funnels_use_collected_raw_events_9f1ff1()} </p>
             )}
             <Funnels scope={scope} />
           </TabsContent>
           <TabsContent value="explore">
             {hasHistory && (
               <p className="mb-3 text-xs leading-5 text-muted-foreground">
-                路径探索仅统计采集的原始事件。导入的每日汇总无法还原访问路径。
-              </p>
+                {m.path_exploration_uses_collected_raw_f49ea9()} </p>
             )}
             <Explore scope={scope} />
           </TabsContent>
@@ -915,11 +900,10 @@ function Conversions({
           <DialogContent className="flex max-h-[90dvh] flex-col overflow-auto sm:max-w-4xl">
             <DialogHeader>
               <DialogTitle>
-                {search.panel === "properties" ? property : "转化目标"}
+                {search.panel === "properties" ? property : m.conversion_goals_9caa16()}
               </DialogTitle>
               <DialogDescription>
-                {scope.site.domain} · 当前日期与筛选条件
-              </DialogDescription>
+                {scope.site.domain} {m.current_dates_and_filters_1d07ab()} </DialogDescription>
             </DialogHeader>
             {search.panel === "properties" && property ? (
               <ExpandedReport
@@ -981,12 +965,12 @@ function Goals({
         ranking
         enableSorting={expanded}
         data={expanded ? ranked : ranked.slice(0, 9)}
-        label="转化目标"
-        empty="还没有目标，请在站点设置中添加。"
+        label={m.conversion_goals_9caa16()}
+        empty={m.no_goals_yet_add_one_152a83()}
         columns={[
           {
             accessorKey: "name",
-            header: "目标",
+            header: m.goals_57060c(),
             cell: ({ row }) => (
               <Button
                 variant="ghost"
@@ -1004,19 +988,19 @@ function Goals({
           },
           {
             accessorKey: "visitors",
-            header: "独立转化",
+            header: m.unique_conversions_561b2a(),
             size: 88,
             cell: ({ getValue }) => formatNumber(getValue()),
           },
           {
             accessorKey: "events",
-            header: "总次数",
+            header: m.total_completions_daff30(),
             size: 88,
             cell: ({ getValue }) => formatNumber(getValue()),
           },
           {
             accessorKey: "rate",
-            header: "转化率",
+            header: m.conversion_rate_2acef1(),
             size: 88,
             cell: ({ getValue }) =>
               getValue() === null ? "—" : Number(getValue()).toFixed(1) + "%",
@@ -1025,12 +1009,11 @@ function Goals({
       />
       {query.data.some((g) => g.scrollThreshold !== undefined) && (
         <p className="mt-3 text-xs text-muted-foreground">
-          滚动目标按访客去重，多次滚动不累加为总次数。
-        </p>
+          {m.scroll_goals_are_deduplicated_by_e10170()} </p>
       )}
       <HistoryNote
         history={mergeHistory(query.data.map((g) => g.history))}
-        label="目标数据来源"
+        label={m.goal_data_sources_e0c85d()}
       />
     </>
   );
@@ -1048,7 +1031,7 @@ function MetricChange({
   if (current === null || previous === null || previous === 0)
     return (
       <span className="text-xs text-muted-foreground">
-        {previous === 0 && current ? "无可比数据" : "—"}
+        {previous === 0 && current ? m.no_comparable_data_63a962() : "—"}
       </span>
     );
   const change = ((current - previous) / previous) * 100;

@@ -19,7 +19,7 @@ const directory=await mkdtemp(join(tmpdir(),'evumi-package-'));
 try{
   await run(['tar','-xzf',archive,'-C',directory]);
   const packed=JSON.parse(await readFile(join(directory,'package/package.json'),'utf8'));
-  if(packed.name!=='@evumi/tracker'||packed.version!==metadata.version||packed.publishConfig.registry!=='https://npm.pkg.github.com'||packed.publishConfig.access!=='restricted')throw new Error('Invalid package publication metadata');
+  if(packed.name!=='@evumi/tracker'||packed.version!==metadata.version||packed.publishConfig!==undefined)throw new Error('Invalid package publication metadata');
   for(const entry of Object.values(packed.exports) as {types:string;import:string}[]){
     await readFile(join(directory,'package',entry.types));
     await readFile(join(directory,'package',entry.import));

@@ -61,7 +61,9 @@ export function dimensions(input: EventInput, ua: string) {
     } catch {}
   }
   const { browser, browserVersion } = browserDimensions(ua);
-  const os = /Android/.test(ua)
+  const os = /\b(?:HarmonyOS|OpenHarmony)\b/i.test(ua)
+    ? "HarmonyOS"
+    : /Android/.test(ua)
     ? "Android"
     : /iPhone|iPad/.test(ua)
       ? "iOS"
@@ -74,7 +76,9 @@ export function dimensions(input: EventInput, ua: string) {
             : "";
   const osVersion = (
     ua.match(
-      os === "Android"
+      os === "HarmonyOS"
+        ? /(?:HarmonyOS|OpenHarmony)[\/ ]?([\d.]+)/i
+        : os === "Android"
         ? /Android ([\d.]+)/
         : os === "iOS"
           ? /(?:CPU (?:iPhone )?OS|iPhone OS) ([\d_]+)/

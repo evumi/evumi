@@ -12,7 +12,7 @@ test("Google credential encryption authenticates site binding and rejects tamper
     },
     cipher = seal(tokens, key, "site-a");
   expect(cipher).not.toContain("refresh");
-  expect(unseal(cipher, key, "site-a")).toEqual(tokens);
+  expect(unseal<typeof tokens>(cipher, key, "site-a")).toEqual(tokens);
   expect(() => unseal(cipher, key, "site-b")).toThrow();
   expect(propertyMatches("sc-domain:example.com", "a.example.com")).toBe(true);
   expect(propertyMatches("sc-domain:example.com", "notexample.com")).toBe(

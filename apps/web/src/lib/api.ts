@@ -1,3 +1,5 @@
+import { localizeError } from "@evumi/i18n";
+import * as m from "@evumi/i18n/messages";
 export class ApiError extends Error {
 	constructor(
 		public status: number,
@@ -21,7 +23,7 @@ export async function api<T>(
 	if (!response.ok)
 		throw new ApiError(
 			response.status,
-			data.error || data.message || "请求失败",
+			localizeError(data.error || data.message || m.request_failed_126fbf()),
 		);
 	return data;
 }

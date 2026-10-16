@@ -39,3 +39,27 @@ test("anonymous mobile webviews are distinct from Chrome and unknown clients", (
   expect(browserDimensions(android).browser).toBe("Chrome");
   expect(browserDimensions("unknown-client").browser).toBe("");
 });
+
+test.each([
+ ['AliApp(TB/10.42.0)','Taobao','10.42.0'],['baiduboxapp/13.82.0','Baidu App','13.82.0'],
+ ['XiaoHongShu/8.55.0','Xiaohongshu','8.55.0'],['BiliApp/8.21.0','Bilibili','8.21.0'],
+ ['NewsArticle/9.9.0','Toutiao','9.9.0'],['Instagram 350.1.0','Instagram','350.1.0'],
+ ['[FB_IAB/FB4A;FBAV/490.0.0.0]','Facebook','490.0.0.0'],['[LinkedInApp]','LinkedIn',''],
+ ['Twitter for iPhone/10.59','Twitter','10.59'],['Pinterest for Android/12.34.0','Pinterest','12.34.0'],
+ ['Reddit/Version 2024.42.0','Reddit','2024.42.0'],['Snapchat/13.12.0','Snapchat','13.12.0'],
+ ['musical_ly_2024801000 app_version/37.3.2','TikTok','37.3.2'],['Line/14.3.0','LINE','14.3.0'],
+ ['WA4A/2.24.21','WhatsApp','2.24.21'],['KAKAOTALK/11.0.0','KakaoTalk','11.0.0'],
+ ['NAVER(inapp; search; 12.9.0)','Naver','12.9.0'],['ZaloApp/24.1.1','Zalo','24.1.1'],
+ ['GSA/340.0','Google App','340.0'],['BingSapphire/29.1','Bing App','29.1'],
+ ['MiuiBrowser/18.0.0','MIUI Browser','18.0.0'],['HeyTapBrowser/40.2','OPPO Browser','40.2'],
+ ['VivoBrowser/24.1','Vivo Browser','24.1'],['HuaweiBrowser/15.0.2','Huawei Browser','15.0.2'],
+])('recognizes a marked app/browser %s without recording its engine', (token,browser,browserVersion)=>{
+ expect(browserDimensions(android+token)).toEqual({browser,browserVersion});
+});
+test('Electron version wins over app tokens; OS needs explicit evidence',()=>{
+ const event=parseEvent({n:'pageview',d:'site.test',u:'https://site.test/'});
+ expect(browserDimensions(android+'Instagram 350.0 Electron/33.2.1')).toEqual({browser:'Electron',browserVersion:'33.2.1'});
+ expect(dimensions(event,android.replace('Android 14','HarmonyOS 4.0')+'HuaweiBrowser/15.0')).toMatchObject({os:'HarmonyOS',browser:'Huawei Browser'});
+ expect(dimensions(event,android.replace('Pixel 8','HUAWEI P60')+'HuaweiBrowser/15.0')).toMatchObject({os:'Android'});
+ expect(browserDimensions(android.replace('Pixel 8','Xiaomi 14')).browser).toBe('Chrome');
+});

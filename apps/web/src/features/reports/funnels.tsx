@@ -1,3 +1,4 @@
+import * as m from "@evumi/i18n/messages";
 import { reportQueryOptions } from "../../lib/report-query";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -50,9 +51,9 @@ import {
 import { api } from "../../lib/api";
 import type { Scope } from "./report-panel";
 const modeLabels = {
-	sequential: "顺序",
-	strict: "严格连续",
-	flexible: "可跳步",
+	get sequential() { return m.ordered_9249ca(); },
+	get strict() { return m.strict_sequence_fd6357(); },
+	get flexible() { return m.allow_skipped_steps_13b665(); },
 };
 const blankStep = (): FunnelStep => ({
 	name: "",
@@ -98,7 +99,7 @@ export function Funnels({
 				definition: funnel!.definition,
 			}),
 	});
-	const remove = useMutation({
+	const remove = useMutation({meta:{successMessage:m.archived_82395d()},
 		mutationFn: () =>
 			api(
 				`/api/sites/${scope.site.id}/funnels/${funnel!.id}`,
@@ -133,14 +134,13 @@ export function Funnels({
 						</DropdownMenuContent>
 					</DropdownMenu>
 				) : (
-					<h3 className="text-sm font-medium">转化漏斗</h3>
+					<h3 className="text-sm font-medium">{m.conversion_funnels_ec6e12()}</h3>
 				)}
 				{scope.site.canEdit !== false && (
 					<div className="flex items-center gap-1">
 						<Button variant="ghost" size="sm" onClick={() => setEditor({})}>
 							<Plus className="size-3.5" />
-							新建漏斗
-						</Button>
+							{m.new_funnel_34dd94()}</Button>
 						{funnel && (
 							<DropdownMenu>
 								<DropdownMenuTrigger asChild>
@@ -148,7 +148,7 @@ export function Funnels({
 										variant="ghost"
 										size="icon"
 										className="size-8"
-										aria-label="漏斗操作"
+										aria-label={m.funnel_actions_8b43c5()}
 									>
 										<MoreHorizontal />
 									</Button>
@@ -156,18 +156,15 @@ export function Funnels({
 								<DropdownMenuContent align="end">
 									<DropdownMenuItem onSelect={() => setEditor({ funnel })}>
 										<Pencil />
-										编辑漏斗
-									</DropdownMenuItem>
+										{m.edit_funnel_e80963()}</DropdownMenuItem>
 									<DropdownMenuItem
 										onSelect={() => setEditor({ funnel, copy: true })}
 									>
 										<Copy />
-										复制漏斗
-									</DropdownMenuItem>
+										{m.duplicate_funnel_5d82bc()}</DropdownMenuItem>
 									<DropdownMenuItem onSelect={() => setArchive(true)}>
 										<Trash2 />
-										归档漏斗
-									</DropdownMenuItem>
+										{m.archive_funnel_e6b1bd()}</DropdownMenuItem>
 								</DropdownMenuContent>
 							</DropdownMenu>
 						)}
@@ -179,28 +176,27 @@ export function Funnels({
 			) : list.isPending ? (
 				<Skeleton className="h-64" />
 			) : !funnel ? (
-				<EmptyState title="创建你的第一个转化漏斗">
-					选择页面或事件，查看访客从开始到完成在哪一步流失。
-				</EmptyState>
+				<EmptyState title={m.create_your_first_conversion_funnel_b18aed()}>
+					{m.choose_pages_or_events_to_3502da()}</EmptyState>
 			) : (
 				<>
 					<div className="mb-4 flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-muted-foreground">
 						<span>
-							{funnel.definition.steps.length} 个步骤 ·{" "}
+							{funnel.definition.steps.length} {m.steps_d446e6()}{" "}
 							{modeLabels[funnel.definition.mode]}
 						</span>
 						<span>
 							{funnel.definition.windowMinutes
-								? `${funnel.definition.windowMinutes} 分钟内`
-								: "同一会话内"}
+								? m.within_value_minutes_86a790({p0: funnel.definition.windowMinutes})
+								: m.within_one_session_8861d2()}
 						</span>
 						<span>
 							{funnel.definition.counting === "sessions"
-								? "会话转化"
-								: "日访客转化"}
+								? m.session_conversions_40c38e()
+								: m.daily_visitor_conversions_a4ae27()}
 						</span>
 						<span>
-							总转化率{" "}
+							{m.overall_conversion_rate_d8f72d()}{" "}
 							<strong className="text-foreground">
 								{report.data?.steps.at(-1)?.rate == null
 									? "—"
@@ -236,19 +232,16 @@ export function Funnels({
 			<Dialog open={archive} onOpenChange={setArchive}>
 				<DialogContent>
 					<DialogHeader>
-						<DialogTitle>归档“{funnel?.name}”</DialogTitle>
+						<DialogTitle>{m.archive_7e3554()}{funnel?.name}”</DialogTitle>
 						<DialogDescription>
-							归档后从当前列表隐藏，已有定义和分析数据会保留。
-						</DialogDescription>
+							{m.archiving_hides_this_funnel_from_e3aba2()}</DialogDescription>
 					</DialogHeader>
 					{remove.error && <ErrorState error={remove.error} />}
 					<div className="flex justify-end gap-2">
 						<Button variant="outline" onClick={() => setArchive(false)}>
-							取消
-						</Button>
+							{m.cancel_2cd0f3()}</Button>
 						<Button disabled={remove.isPending} onClick={() => remove.mutate()}>
-							归档
-						</Button>
+							{m.archive_5292ab()}</Button>
 					</div>
 				</DialogContent>
 			</Dialog>
@@ -271,7 +264,7 @@ export function FunnelEditor({
 	onSaved: (f: Funnel) => void;
 }) {
 	const [name, setName] = useState(
-			funnel ? funnel.name + (copy ? "（副本）" : "") : "",
+			funnel ? funnel.name + (copy ? m.copy_f60aba() : "") : "",
 		),
 		[definition, setDefinition] = useState<FunnelDefinition>(
 			funnel?.definition || {
@@ -283,7 +276,7 @@ export function FunnelEditor({
 		queryKey: ["goal-templates", scope.site.id],
 		queryFn: () => api<GoalDefinition[]>(`/api/sites/${scope.site.id}/goals`),
 	});
-	const save = useMutation({
+	const save = useMutation({meta:{successMessage:m.saved_1bd91a()},
 		mutationFn: () => {
 			const d = validFunnel(definition);
 			return api<Funnel>(
@@ -322,11 +315,10 @@ export function FunnelEditor({
 			<DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-3xl">
 				<DialogHeader>
 					<DialogTitle>
-						{funnel && !copy ? "编辑漏斗" : "创建转化漏斗"}
+						{funnel && !copy ? m.edit_funnel_e80963() : m.create_conversion_funnel_b59be3()}
 					</DialogTitle>
 					<DialogDescription>
-						选择 2–8 个步骤，可使用已有目标，也可以直接填写页面或事件。
-					</DialogDescription>
+						{m.choose_2_8_steps_using_2fca46()}</DialogDescription>
 				</DialogHeader>
 				<form
 					className="grid gap-6"
@@ -336,19 +328,19 @@ export function FunnelEditor({
 					}}
 				>
 					<div className="grid gap-2">
-						<Label htmlFor="funnel-name">漏斗名称</Label>
+						<Label htmlFor="funnel-name">{m.funnel_name_6d23b6()}</Label>
 						<Input
 							id="funnel-name"
 							value={name}
 							maxLength={200}
 							onChange={(e) => setName(e.target.value)}
-							placeholder="例如：访问定价 → 注册 → 购买"
+							placeholder={m.for_example_pricing_signup_purchase_e02ef0()}
 							required
 						/>
 					</div>
 					<div className="grid gap-3 sm:grid-cols-3">
 						<Choice
-							label="步骤模式"
+							label={m.step_mode_64f6bb()}
 							value={definition.mode}
 							options={Object.entries(modeLabels)}
 							onChange={(mode) => {
@@ -360,11 +352,11 @@ export function FunnelEditor({
 							}}
 						/>
 						<Choice
-							label="转换窗口"
+							label={m.conversion_window_3c5fe1()}
 							value={String(definition.windowMinutes)}
 							options={[
-								["0", "完整会话"],
-								...[5, 15, 30, 60].map((n) => [String(n), `${n} 分钟`]),
+								["0", m.full_session_d8dde7()],
+								...[5, 15, 30, 60].map((n) => [String(n), m.value_minutes_c36f6e({p0: n})]),
 							]}
 							onChange={(n) => {
 								setDefinition((d) => ({
@@ -375,11 +367,11 @@ export function FunnelEditor({
 							}}
 						/>
 						<Choice
-							label="计数方式"
+							label={m.count_by_a52755()}
 							value={definition.counting}
 							options={[
-								["sessions", "会话"],
-								["visitors", "日访客"],
+								["sessions", m.sessions_a63280()],
+								["visitors", m.daily_visitors_ec0cc5()],
 							]}
 							onChange={(counting) => {
 								setDefinition((d) => ({
@@ -394,7 +386,7 @@ export function FunnelEditor({
 						{definition.steps.map((s, i) => (
 							<section key={i} className="grid gap-3 py-5 first:pt-0">
 								<div className="flex items-center justify-between gap-2">
-									<h4 className="text-sm font-medium">步骤 {i + 1}</h4>
+									<h4 className="text-sm font-medium">{m.steps_4ec7d4()} {i + 1}</h4>
 									<div className="flex items-center gap-1">
 										<Button
 											type="button"
@@ -402,7 +394,7 @@ export function FunnelEditor({
 											size="icon"
 											className="size-8"
 											disabled={!i}
-											aria-label={`上移步骤 ${i + 1}`}
+											aria-label={m.move_step_value_up_7216a1({p0: i + 1})}
 											onClick={() => move(i, -1)}
 										>
 											<ArrowUp className="size-3.5" />
@@ -413,7 +405,7 @@ export function FunnelEditor({
 											size="icon"
 											className="size-8"
 											disabled={i === definition.steps.length - 1}
-											aria-label={`下移步骤 ${i + 1}`}
+											aria-label={m.move_step_value_down_cfbeb9({p0: i + 1})}
 											onClick={() => move(i, 1)}
 										>
 											<ArrowDown className="size-3.5" />
@@ -424,7 +416,7 @@ export function FunnelEditor({
 											size="icon"
 											className="size-8"
 											disabled={definition.steps.length <= 2}
-											aria-label={`删除步骤 ${i + 1}`}
+											aria-label={m.delete_step_value_16cfef({p0: i + 1})}
 											onClick={() =>
 												setDefinition((d) => ({
 													...d,
@@ -445,8 +437,8 @@ export function FunnelEditor({
 												update(i, goalToFunnelStep(g));
 										}}
 									>
-										<SelectTrigger aria-label={`步骤 ${i + 1} 使用已有目标`}>
-											<SelectValue placeholder="使用已有目标…" />
+										<SelectTrigger aria-label={m.use_an_existing_goal_for_d877f9({p0: i + 1})}>
+											<SelectValue placeholder={m.use_an_existing_goal_8141ce()} />
 										</SelectTrigger>
 										<SelectContent>
 											{goals.data.map((g) => (
@@ -459,12 +451,12 @@ export function FunnelEditor({
 								) : null}
 								<div className="grid gap-3 sm:grid-cols-[140px_1fr]">
 									<Choice
-										label={`步骤 ${i + 1} 类型`}
+										label={m.step_value_type_17df00({p0: i + 1})}
 										value={s.scrollThreshold!==undefined?"scroll":s.kind}
 										options={[
-											["event", "自定义事件"],
-											["page", "页面访问"],
-                          ["scroll", "滚动深度"],
+											["event", m.custom_event_430dfe()],
+											["page", m.page_visit_874ff1()],
+                          ["scroll", m.scroll_depth_503fce()],
 										]}
 										onChange={(kind) =>
 											update(i, {
@@ -476,7 +468,7 @@ export function FunnelEditor({
 									/>
 									<div className="grid gap-2">
 										<Label htmlFor={`step-value-${i}`}>
-											{s.kind === "page" ? "页面路径" : "事件名称"}
+											{s.kind === "page" ? m.page_path_c481e0() : m.event_name_cb48b5()}
 										</Label>
 										<Input
 											id={`step-value-${i}`}
@@ -497,7 +489,7 @@ export function FunnelEditor({
 								</div>
 								<div className="grid gap-3 sm:grid-cols-2">
 									<div className="grid gap-2">
-										<Label htmlFor={`step-name-${i}`}>显示名称</Label>
+										<Label htmlFor={`step-name-${i}`}>{m.display_name_a98585()}</Label>
 										<Input
 											id={`step-name-${i}`}
 											value={s.name}
@@ -508,12 +500,12 @@ export function FunnelEditor({
 									</div>
 									{s.kind === "page" && (
 										<Choice
-											label="匹配方式"
+											label={m.match_type_e1f0f1()}
 											value={s.match}
 											options={[
-												["exact", "完全匹配"],
-												["prefix", "路径前缀"],
-                          ["glob", "通配符 * / **"],
+												["exact", m.exact_match_6d42ca()],
+												["prefix", m.path_prefix_25ff4e()],
+                          ["glob", m.wildcard_04d5ba()],
 											]}
 											onChange={(match) =>
 												update(i, { match: match as "exact" | "prefix" | "glob" })
@@ -521,7 +513,7 @@ export function FunnelEditor({
 										/>
 									)}
 								</div>
-                {s.scrollThreshold!==undefined && <div className="grid gap-2"><Label htmlFor={`step-scroll-${i}`}>最小滚动深度（%）</Label><Input id={`step-scroll-${i}`} type="number" min={0} max={100} step={1} required value={Number.isFinite(s.scrollThreshold)?s.scrollThreshold:''} onChange={e=>update(i,{scrollThreshold:e.target.value===''?NaN:Number(e.target.value)})}/></div>}
+                {s.scrollThreshold!==undefined && <div className="grid gap-2"><Label htmlFor={`step-scroll-${i}`}>{m.minimum_scroll_depth_e9adef()}</Label><Input id={`step-scroll-${i}`} type="number" min={0} max={100} step={1} required value={Number.isFinite(s.scrollThreshold)?s.scrollThreshold:''} onChange={e=>update(i,{scrollThreshold:e.target.value===''?NaN:Number(e.target.value)})}/></div>}
 								{s.condition ? (
 									<ConditionEditor
 										value={s.condition}
@@ -544,8 +536,7 @@ export function FunnelEditor({
 										}
 									>
 										<Plus className="size-3" />
-										属性条件
-									</Button>
+										{m.property_conditions_b838b3()}</Button>
 								)}
 							</section>
 						))}
@@ -563,8 +554,7 @@ export function FunnelEditor({
 							}
 						>
 							<Plus />
-							添加步骤
-						</Button>
+							{m.add_step_f2ee4d()}</Button>
 					)}
 					{save.error && <ErrorState error={save.error} />}{" "}
 					{preview.error && <ErrorState error={preview.error} />}{" "}
@@ -573,18 +563,16 @@ export function FunnelEditor({
 					)}
 					<div className="flex flex-wrap justify-end gap-2">
 						<Button type="button" variant="ghost" onClick={onClose}>
-							取消
-						</Button>
+							{m.cancel_2cd0f3()}</Button>
 						<Button
 							type="button"
 							variant="outline"
 							disabled={preview.isPending}
 							onClick={() => preview.mutate(definition)}
 						>
-							预览结果
-						</Button>
+							{m.preview_results_96f5dc()}</Button>
 						<Button disabled={save.isPending}>
-							{save.isPending ? "保存中…" : "保存漏斗"}
+							{save.isPending ? m.saving_ff509c() : m.save_funnel_699599()}
 						</Button>
 					</div>
 				</form>
@@ -622,15 +610,15 @@ function Choice({
 	);
 }
 const opLabels = {
-	eq: "等于",
-	ne: "不等于",
-	contains: "包含",
-	exists: "存在",
-	missing: "不存在",
-	gt: "大于",
-	gte: "大于等于",
-	lt: "小于",
-	lte: "小于等于",
+	get eq() { return m.equals_4bc69a(); },
+	get ne() { return m.does_not_equal_9678e3(); },
+	get contains() { return m.contains_107319(); },
+	get exists() { return m.exists_4a5583(); },
+	get missing() { return m.does_not_exist_4e51b6(); },
+	get gt() { return m.greater_than_b4614a(); },
+	get gte() { return m.greater_than_or_equal_e1feef(); },
+	get lt() { return m.less_than_a39acc(); },
+	get lte() { return m.less_than_or_equal_035d78(); },
 };
 function ConditionEditor({
 	value,
@@ -653,12 +641,12 @@ function ConditionEditor({
 							onChange({ ...value, group: group as "and" | "or" })
 						}
 					>
-						<SelectTrigger className="w-44" aria-label="条件组合">
+						<SelectTrigger className="w-44" aria-label={m.condition_group_6edbe4()}>
 							<SelectValue />
 						</SelectTrigger>
 						<SelectContent>
-							<SelectItem value="and">满足全部条件 AND</SelectItem>
-							<SelectItem value="or">满足任一条件 OR</SelectItem>
+							<SelectItem value="and">{m.match_all_conditions_and_851b16()}</SelectItem>
+							<SelectItem value="or">{m.match_any_condition_or_277c2d()}</SelectItem>
 						</SelectContent>
 					</Select>
 					<Button
@@ -666,7 +654,7 @@ function ConditionEditor({
 						variant="ghost"
 						size="icon"
 						className="size-8"
-						aria-label="删除条件组"
+						aria-label={m.delete_condition_group_718135()}
 						onClick={onRemove}
 					>
 						<Trash2 className="size-3" />
@@ -711,8 +699,7 @@ function ConditionEditor({
 							})
 						}
 					>
-						添加条件
-					</Button>
+						{m.add_condition_236878()}</Button>
 					{depth < 2 && (
 						<Button
 							type="button"
@@ -731,8 +718,7 @@ function ConditionEditor({
 								})
 							}
 						>
-							添加条件组
-						</Button>
+							{m.add_condition_group_cb35cc()}</Button>
 					)}
 				</div>
 			</div>
@@ -743,9 +729,9 @@ function ConditionEditor({
 		<div className="flex flex-wrap items-center gap-2">
 			<Input
 				className="w-32 flex-1"
-				aria-label="属性名"
+				aria-label={m.property_name_a6f92a()}
 				value={value.key}
-				placeholder="属性名"
+				placeholder={m.property_name_a6f92a()}
 				onChange={(e) => onChange({ ...value, key: e.target.value })}
 			/>
 			<Select
@@ -758,7 +744,7 @@ function ConditionEditor({
 					})
 				}
 			>
-				<SelectTrigger aria-label="属性条件" className="w-28">
+				<SelectTrigger aria-label={m.property_conditions_b838b3()} className="w-28">
 					<SelectValue />
 				</SelectTrigger>
 				<SelectContent>
@@ -774,8 +760,8 @@ function ConditionEditor({
 					type={numeric ? "number" : "text"}
 					step="any"
 					className="w-32 flex-1"
-					aria-label="属性值"
-					placeholder="属性值"
+					aria-label={m.property_value_839fc8()}
+					placeholder={m.property_value_839fc8()}
 					value={value.value ?? ""}
 					onChange={(e) =>
 						onChange({
@@ -790,7 +776,7 @@ function ConditionEditor({
 				variant="ghost"
 				size="icon"
 				className="size-8"
-				aria-label="删除属性条件"
+				aria-label={m.delete_property_condition_8e3fba()}
 				onClick={onRemove}
 			>
 				<Trash2 className="size-3" />

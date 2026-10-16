@@ -15,6 +15,7 @@ COPY packages/shared/package.json packages/shared/package.json
 COPY packages/tracker/package.json packages/tracker/package.json
 COPY packages/tracker-assets/package.json packages/tracker-assets/package.json
 COPY packages/ui/package.json packages/ui/package.json
+COPY packages/i18n/package.json packages/i18n/package.json
 
 FROM manifests AS build
 RUN --mount=type=cache,target=/root/.bun/install/cache bun install --frozen-lockfile
@@ -28,6 +29,7 @@ FROM manifests AS runtime
 RUN --mount=type=cache,target=/root/.bun/install/cache bun install --production --frozen-lockfile --omit peer --filter '!@evumi/tracker'
 COPY . .
 COPY --from=build /app/apps/web/dist apps/web/dist
+COPY --from=build /app/packages/i18n/src/paraglide packages/i18n/src/paraglide
 COPY --from=build /app/packages/tracker-assets/public packages/tracker-assets/public
 
 FROM oven/bun:1.3.14-slim

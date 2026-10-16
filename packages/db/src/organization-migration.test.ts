@@ -16,6 +16,7 @@ test("v12 organization upgrade preserves team, site, membership and session iden
       CREATE TABLE memberships(team_id TEXT REFERENCES teams(id),user_id TEXT REFERENCES user(id),role TEXT NOT NULL,PRIMARY KEY(team_id,user_id));
       CREATE TABLE session(id TEXT PRIMARY KEY,user_id TEXT REFERENCES user(id),token TEXT NOT NULL);
       CREATE TABLE sites(id TEXT PRIMARY KEY,team_id TEXT REFERENCES teams(id),domain TEXT NOT NULL);
+      CREATE TABLE google_oauth_states(state_hash TEXT PRIMARY KEY,user_id TEXT,site_id TEXT,verifier TEXT,expires_at INTEGER,purpose TEXT);
       CREATE TABLE site_grants(site_id TEXT REFERENCES sites(id),user_id TEXT REFERENCES user(id),role TEXT NOT NULL,PRIMARY KEY(site_id,user_id));
       INSERT INTO user VALUES ('owner'),('guest');
       INSERT INTO teams VALUES ('original-team','Original team',1000);

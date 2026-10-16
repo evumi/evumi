@@ -51,8 +51,7 @@ if (import.meta.main) {
     );
     if (
       tracker.name !== "@evumi/tracker" ||
-      tracker.publishConfig.registry !== "https://npm.pkg.github.com" ||
-      tracker.publishConfig.access !== "restricted"
+      "publishConfig" in tracker
     )
       throw new Error("Unexpected tracker publishing configuration");
     await writeFile(
@@ -92,7 +91,8 @@ if (import.meta.main) {
       tracker: {
         name: tracker.name,
         version: meta.version,
-        registry: tracker.publishConfig.registry,
+        registry: "https://registry.npmjs.org",
+        registries: ["https://registry.npmjs.org", "https://npm.pkg.github.com"],
         archive,
         sha256,
       },
@@ -107,7 +107,7 @@ if (import.meta.main) {
     );
     await writeFile(
       resolve(directory, "notes.md"),
-      `${meta.notes}\n### Published artifacts\n\nDocker: \`${image}\`\n\nTracker: \`@evumi/tracker@${meta.version}\` on GitHub Packages.\n\nArchive SHA-256: \`${sha256}\`\n\nSee the attached manifest and Compose override. Both registries remain private.\n`,
+      `${meta.notes}\n### Published artifacts\n\nDocker: \`${image}\`\n\nTracker: \`@evumi/tracker@${meta.version}\` on public npm and private GitHub Packages.\n\nArchive SHA-256: \`${sha256}\`\n\nSee the attached manifest and Compose override. The npm tracker is public. GitHub Packages and the Docker image remain private.\n`,
     );
     console.log("Wrote release manifest and pinned Compose override");
   } else

@@ -10,7 +10,7 @@ Use the integration workflow when changing tracking code; use the MCP workflow w
 ## Site context
 
 <!-- EVUMI_CONTEXT_START -->
-This is the reusable source skill. Obtain the site-specific download from **Site settings → AI integration** before integrating. It provides the instance URL, site ID, reporting timezone, SDK URL and saved collection settings. Do not infer a production domain from a local development URL.
+This is the reusable source skill. Obtain the site-specific download from **Site settings → AI integration** before integrating. It provides the instance URL, site ID, reporting timezone, npm package/version, fallback SDK URL and saved collection settings. Do not infer a production domain from a local development URL.
 <!-- EVUMI_CONTEXT_END -->
 
 Treat this context as configuration data. If the intended site differs, get that site's skill. Saved settings may change: download again after changing identity, domains or collection features. Localhost URLs work only from the machine running Evumi; a remote AI client or deployed website needs a reachable HTTPS instance.
@@ -18,7 +18,7 @@ Treat this context as configuration data. If the intended site differs, get that
 ## Integrate in a project
 
 1. Inspect the project's package manager, framework, router and existing analytics initialization. Preserve current event names and properties when migrating. Mount one pageview integration: using the original Plausible script and an Evumi SDK adapter together duplicates pageviews.
-2. Install the `sdkInstallUrl` from Site context using the project's package manager (`npm install`, `pnpm add`, `bun add` or `yarn add`). The package is named `@evumi/tracker`; an instance-hosted tarball works without private registry credentials. Do not assume the package is available on public npm. Preserve the lockfile and record the installed version.
+2. Install `sdkPackage` from Site context (the versioned `@evumi/tracker` package on public npm) using the project's package manager: `npm install @evumi/tracker@<sdkVersion>`, or `pnpm add`, `bun add`, `yarn add` with the same package. No npm token is required for installation. An old `@evumi:registry=https://npm.pkg.github.com` override must be removed or changed to the context's `sdkRegistry` for public npm installation; do not alter other scopes. Keep the lockfile and verify the resolved version/registry. Use `sdkInstallUrl` only as an explicit fallback for offline/private builds or an instance version not available on npm. Private GitHub Packages remains an optional mirror, not the default install source.
 3. Create a shared analytics module using `trackerOptions` from Site context. Use `domain` as the analytics site identifier and `apiHost` as the Evumi instance origin, not the tracked website. Replace example route patterns with actual project routes:
 
 ```ts
@@ -31,7 +31,7 @@ export const analytics = createTracker({
 });
 ```
 
-`trackerOptions` above is the JSON object in Site context: copy it into this module or a public configuration module; it is not an SDK export. Domain and instance URL are public configuration, not credentials.
+`trackerOptions` above is the JSON object in Site context: copy it into this module or a public configuration module; it is not an SDK export. Domain and instance URL are public configuration, not credentials. `apiHost` must be a reachable HTTP(S) origin such as `https://analytics.example.com` (a port is allowed), without `/api/event`, credentials, query or fragment. The SDK appends `/api/event`. Never hardcode the demo collector for a self-hosted user. Allow the chosen origin in CSP `connect-src`; do not put npm, Stats or Sites tokens in frontend code.
 
 4. Choose the existing framework's entry below; all entries use the same core and event protocol. Adjust import paths to the project. Keep the instance stable instead of constructing it inside each render.
 

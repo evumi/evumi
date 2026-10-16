@@ -1,5 +1,7 @@
-import { Globe, Link2, Mail, Monitor, Smartphone, Tablet, MessagesSquare } from "lucide-react";
-import assets from "../../../public/icons/brands/sources.json";
+import * as m from "@evumi/i18n/messages";
+import { Globe, Link2, Mail, Monitor, Smartphone, Tablet } from "lucide-react";
+import { useState } from "react";
+import { brandAsset, isInAppBrowser } from "./brand-assets";
 export function BrandIcon({
   name,
   kind,
@@ -7,6 +9,7 @@ export function BrandIcon({
   name: string;
   kind: "source" | "browser" | "os" | "device";
 }) {
+  const [failedSrc, setFailedSrc] = useState<string>();
   if (kind === "device") {
     const Icon = name.toLowerCase() === "desktop" ? Monitor : name.toLowerCase() === "mobile" ? Smartphone : name.toLowerCase() === "tablet" ? Tablet : Globe;
     return <Icon className="size-[18px] shrink-0 text-muted-foreground" />;
@@ -15,24 +18,18 @@ export function BrandIcon({
     const Icon = kind === "source" ? Link2 : Globe;
     return <Icon className="size-4 shrink-0 text-muted-foreground" />;
   }
-  const normalized = name
-    .toLowerCase()
-    .replace(/^www\./, "")
-    .replace(/\.com$/, "")
-    .replaceAll(" ", "-");
-  const key = (kind === "browser" ? "browser-" : kind === "os" ? "os-" : "") + normalized;
-  if (kind === "browser" && normalized === "wecom") return <MessagesSquare className="size-[18px] shrink-0 text-muted-foreground" />;
-  const asset =
-    assets[key as keyof typeof assets] ||
-    assets[normalized as keyof typeof assets];
-  if (asset)
+  const asset = brandAsset(kind, name);
+  if (asset && failedSrc !== asset.file)
     return (
       <img
         alt=""
         src={"/icons/brands/" + asset.file}
         width={18}
         height={18}
-        className={`size-[18px] shrink-0 object-contain ${["github", "macos", "tiktok", "douyin"].includes(normalized) ? "dark:brightness-0 dark:invert" : ""}`}
+        draggable={false}
+        title={kind === "browser" && isInAppBrowser(name) ? m.value_in_app_browser_45bcc1({p0: name}) : name}
+        onError={() => setFailedSrc(asset.file)}
+        className={`size-[18px] shrink-0 select-none object-contain ${asset.invertInDark ? "dark:brightness-0 dark:invert" : ""}`}
         loading="lazy"
       />
     );

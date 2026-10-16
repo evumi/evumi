@@ -1,8 +1,11 @@
+import { apiSpecification } from "@evumi/shared";
+import packageInfo from "../../../../package.json";
 import { Elysia } from "elysia";
 import { API_PREFIX } from "../constants";
 import type { ServerServices } from "../services";
 import { authModule } from "./auth";
 import { ingestModule } from "./ingest";
+import { adminModule } from "./admin";
 import { accountModule } from "./account";
 import { visibilityModule } from "./visibility";
 import { apiKeysModule } from "./api-keys";
@@ -17,9 +20,11 @@ import { statsModule } from "./stats";
 import { sitesApiModule } from "./sites-api";
 export function apiModule(services: ServerServices) {
   return new Elysia({ name: "evumi-api", prefix: API_PREFIX, aot: false })
+    .get("/openapi.json", () => apiSpecification(packageInfo.version))
     .use(authModule(services))
     .use(ingestModule(services))
     .use(accountModule(services))
+    .use(adminModule(services))
     .use(visibilityModule(services))
     .use(apiKeysModule(services))
     .use(reportsModule(services))

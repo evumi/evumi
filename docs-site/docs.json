@@ -1,0 +1,72 @@
+{
+  "$schema": "https://mintlify.com/docs.json",
+  "theme": "mint",
+  "name": "Evumi",
+  "colors": {
+    "primary": "#4f46e5",
+    "light": "#818cf8",
+    "dark": "#4f46e5"
+  },
+  "favicon": "/images/favicon.ico",
+  "logo": {
+    "light": "/images/logo.svg",
+    "dark": "/images/logo-dark.svg",
+    "href": "https://github.com/evumi/evumi"
+  },
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Guides",
+        "groups": [
+          {
+            "group": "Get started",
+            "pages": [
+              "index",
+              "guides/quickstart",
+              "guides/authentication"
+            ]
+          },
+          {
+            "group": "Understand your data",
+            "pages": [
+              "guides/queries",
+              "guides/geography",
+              "guides/browsers"
+            ]
+          },
+          {
+            "group": "Integrate & operate",
+            "pages": [
+              "guides/tracker",
+              "guides/mcp",
+              "guides/google",
+              "guides/deployment"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "API Reference",
+        "openapi": "api-reference/openapi.json"
+      }
+    ]
+  },
+  "navbar": {
+    "links": [
+      {
+        "label": "Dashboard",
+        "href": "https://evumi.bunship.site/sites"
+      }
+    ],
+    "primary": {
+      "type": "button",
+      "label": "GitHub",
+      "href": "https://github.com/evumi/evumi"
+    }
+  },
+  "footer": {
+    "socials": {
+      "github": "https://github.com/evumi/evumi"
+    }
+  }
+}

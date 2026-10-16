@@ -83,7 +83,7 @@ docker compose exec -e BOOTSTRAP_EMAIL=owner@example.com -e BOOTSTRAP_PASSWORD='
 
 队列使用持久 FIFO 账本约束延迟重试与 stalled 恢复，临时存储故障会退避重试；不可恢复错误只暂停对应分区的消费，新事件仍可入队缓冲，避免后续事件越过失败批次。达到容量或顺序账本损坏才拒绝接收。升级旧开发版前须先排空旧队列；状态查询和修复后恢复命令见 [采集顺序与故障恢复](docs/ingest-recovery.md)。
 
-站点设置 → 安装脚本提供 HTML、JavaScript、React、Next.js App/Pages、TanStack Router/Start、Vue、Electron 和 HTTP 接入向导。框架共用 `@evumi/tracker`，支持 `:id` 路径归并；Electron 使用 `/electron` 入口，在隔离的 renderer 中处理 file / Hash / 自定义协议。当前通过本实例 `/sdk/evumi-tracker-0.1.0.tgz` 分发，同时已发布到私有 GitHub Packages，未发布到 npmjs.org。见 [SDK 文档](packages/tracker/README.md)。
+站点设置 → 安装脚本提供 HTML、JavaScript、React、Next.js App/Pages、TanStack Router/Start、Vue、Electron 和 HTTP 接入向导。框架共用 `@evumi/tracker`，支持 `:id` 路径归并；Electron 使用 `/electron` 入口，在隔离的 renderer 中处理 file / Hash / 自定义协议。直接使用 `npm install @evumi/tracker` 从公共 npm 安装。`apiHost` 指定你自部署的 Evumi origin，`domain` 指定被统计站点。实例内 `/sdk/evumi-tracker-<version>.tgz` 下载和私有 GitHub Packages 镜像继续保留。见 [SDK 文档](packages/tracker/README.md)。
 
 ## Stats / Sites API
 
@@ -151,3 +151,21 @@ Google 凭证或 API 密钥。
 
 浏览器识别优先匹配微信、企业微信、QQ、支付宝、微博、钉钉、抖音等明确的应用标记。
 隐藏自身标记的浏览器无法可靠区分；历史记录未保存原始 User-Agent，不能追溯重算。
+
+## 文档与账户设置
+
+[Markdown 文档](docs-site/README.md) 随应用部署在本站 `/docs`，无需额外文档服务。修改 MDX 指南后构建并部署即可更新。API 参考页与 `/api/openapi.json` 使用同一份接口定义，接口修改后执行 `bun run docs:sync`。也可通过 `npm --prefix docs-site ci`、`bun run docs:dev` 使用同源内容预览独立 Mintlify 站点。
+
+团队所有者和管理员可在团队设置编辑名称/标志、成员角色、生成绑定邮箱的邀请链接，并保存团队的 Google OAuth Client ID/Secret；各站点单独授权 SEO/GA4。Secret 用服务器 `TOKEN_ENCRYPTION_KEY` 加密，修改客户端 ID 后需重新授权。Google 环境变量仅作为未配置团队的兼容回退。个人设置提供资料与密码修改。
+
+平台管理员独立于团队角色。全新安装 bootstrap 会为指定所有者授予此角色；已有账户可在服务器运行 `bun scripts/admin.ts grant owner@example.com`，另有 `status` / `revoke`。管理员设置只查看用户、团队和站点基本情况，不绕过私有统计权限。
+
+### 控制台语言与界面开发
+
+账户菜单的「语言」可切换中文和英文，登录页与公开页面也提供入口。第一方 `evumi-locale` Cookie 保存选择，不改变报表分享链接。数量达到 5,000 后采用 k 缩写，导出和 API 保留精确值。
+
+翻译在 [`packages/i18n/messages`](packages/i18n/messages)，使用 Paraglide JS 编译。编辑后运行 `bun run i18n:compile`；网页构建、`bun run check` 和 `bun run test` 也会生成代码。SSR 按请求隔离语言，修改翻译须同步两个目录文件，不翻译 API 字段、域名、原始事件名或改变站点时区。`docs-site` API 文档统一英文。
+
+团队设置分为基本设置、成员与邀请、集成三个独立路径；手机显示顶部导航，角色与写入权限始终由 Better Auth 服务端检查。
+
+完整英文文档随 Evumi 部署在 `/docs`，包含接入指南、API 参数、请求示例与错误说明。编辑 `docs-site/*.mdx`、`docs-site/guides/*.mdx` 即可更新，无需额外文档服务。账户设置统一为个人资料 / 密码安全 / API 密钥导航，个人头像使用 Oreo 选择器。

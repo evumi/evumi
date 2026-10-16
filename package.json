@@ -1,7 +1,7 @@
 {
   "name": "evumi",
   "private": true,
-  "version": "0.1.13",
+  "version": "0.1.14",
   "type": "module",
   "packageManager": "bun@1.3.14",
   "workspaces": [
@@ -16,16 +16,21 @@
     "sdk:pack": "bun run --cwd packages/tracker build && bun run packages/tracker/pack.ts",
     "sdk:verify": "bun run packages/tracker/verify-package.ts",
     "tracker:build": "bun run packages/tracker-assets/build.ts",
-    "check": "tsc --noEmit",
-    "test": "bun test packages apps/server apps/web tests/unit",
+    "check": "bun run i18n:compile && tsc --noEmit",
+    "test": "bun run i18n:compile && bun test packages apps/server apps/web tests/unit",
     "test:integration": "bun test tests/integration",
     "bootstrap": "bun run scripts/bootstrap.ts",
     "ce:migrate": "bun run scripts/ce-migrate.ts",
     "benchmark:setup": "bun run scripts/benchmark.ts setup",
     "benchmark": "bun run scripts/benchmark.ts run",
-    "benchmark:stop": "bun run scripts/benchmark.ts stop"
+    "benchmark:stop": "bun run scripts/benchmark.ts stop",
+    "docs:sync": "bun scripts/docs-openapi.ts",
+    "docs:check": "bun scripts/docs-openapi.ts --check",
+    "docs:dev": "npm --prefix docs-site run dev",
+    "i18n:compile": "bun scripts/i18n-compile.ts"
   },
   "devDependencies": {
+    "@inlang/paraglide-js": "2.23.2",
     "@types/bun": "1.3.14",
     "@types/react": "19.2.17",
     "@types/react-dom": "19.2.3",

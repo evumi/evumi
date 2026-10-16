@@ -197,8 +197,11 @@ test("integration skill is site scoped, follows saved configuration, and downloa
     expect(response.headers.get("cache-control")).toBe("private, no-store");
     const skill = await response.json(), config = context(skill.markdown);
     expect(config).toMatchObject({ siteId: f.site.id, domain: f.site.domain, timezone: "UTC", collectionEnabled: false, allowAllDomains: false, allowedDomains: [f.site.domain], mcpEndpoint: "http://localhost:8787/api/mcp", trackerOptions: { identity: "browser", apiHost: "http://localhost:8787", outboundLinks: true, fileDownloads: false } });
+    expect(config.sdkPackage).toBe(`@evumi/tracker@${config.sdkVersion}`);
+    expect(config.sdkRegistry).toBe("https://registry.npmjs.org");
+    expect(config.sdkInstallUrl).toBe(`http://localhost:8787/sdk/evumi-tracker-${config.sdkVersion}.tgz`);
     expect(config.legacyScriptUrl).toBe("http://localhost:8787/js/script.outbound-links.js");
-    expect(Object.keys(config).sort()).toEqual(["siteId", "domain", "timezone", "sdkVersion", "sdkInstallUrl", "eventEndpoint", "mcpEndpoint", "legacyScriptUrl", "trackerOptions", "collectionEnabled", "allowAllDomains", "allowedDomains", "crossDomain", "clientRevenue"].sort());
+    expect(Object.keys(config).sort()).toEqual(["siteId", "domain", "timezone", "sdkVersion", "sdkPackage", "sdkRegistry", "sdkInstallUrl", "eventEndpoint", "mcpEndpoint", "legacyScriptUrl", "trackerOptions", "collectionEnabled", "allowAllDomains", "allowedDomains", "crossDomain", "clientRevenue"].sort());
     expect(skill.markdown).not.toContain("203.0.113.77");
     expect(skill.markdown).not.toContain("owner@example.test");
     expect(skill.markdown).not.toContain("EVUMI_CONTEXT_");
@@ -643,4 +646,17 @@ test("Better Auth organization roles authorize sites, protect the roster and cle
     const org = await newOrg.json();
     expect((await f.call("/api/sites", f.json({ teamId: org.id, domain: "second-org.test", timezone: "UTC" }))).status).toBe(200);
   } finally { await f.close(); }
+});
+
+test('admin metadata requires explicit platform role and OpenAPI stays public without secrets',async()=>{
+ const f=await fixture();try{
+  expect((await f.request('/api/admin/overview')).status).toBe(401);
+  expect((await f.call('/api/admin/overview')).status).toBe(403);
+  const me=await (await f.call('/api/me')).json();
+  f.db.sqlite.query('INSERT INTO instance_admins VALUES (?,?)').run(me.user.id,Date.now());
+  expect((await (await f.call('/api/workspace')).json()).isAdmin).toBe(true);
+  const response=await f.call('/api/admin/overview?kind=sites');expect(response.status).toBe(200);expect(response.headers.get('cache-control')).toContain('no-store');
+  expect((await response.json()).rows[0].domain).toBe(f.site.domain);
+  const spec=await (await f.request('/api/openapi.json')).json();expect(spec.openapi).toBe('3.1.0');expect(spec.paths['/api/v2/query'].post.requestBody).toBeDefined();expect(spec.paths['/api/admin/overview']).toBeUndefined();
+ }finally{await f.close();}
 });

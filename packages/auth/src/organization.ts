@@ -8,6 +8,16 @@ function validateRole(role: string) {
   if (!isOrganizationRole(role))
     throw new APIError("BAD_REQUEST", { message: "请选择一个有效的团队角色" });
 }
+function validateLogo(logo: string | null | undefined) {
+  if (!logo) return;
+  try {
+    const url = new URL(logo);
+    if (logo.length > 2048 || url.protocol !== "https:" || url.username || url.password)
+      throw new Error();
+  } catch {
+    throw new APIError("BAD_REQUEST", { message: "团队标志须为有效的 HTTPS 图片地址，最多 2048 个字符" });
+  }
+}
 
 export function organizationPlugin() {
   return organization({
@@ -19,12 +29,14 @@ export function organizationPlugin() {
     disableOrganizationDeletion: true,
     organizationHooks: {
       beforeCreateOrganization: async ({ organization }) => {
+        validateLogo(organization.logo);
         const name = organization.name?.trim();
         if (!name || name.length > 100)
           throw new APIError("BAD_REQUEST", { message: "团队名称须为 1–100 个字符" });
         return { data: { ...organization, name } };
       },
       beforeUpdateOrganization: async ({ organization }) => {
+        validateLogo(organization.logo);
         if (organization.name !== undefined) {
           const name = organization.name.trim();
           if (!name || name.length > 100)

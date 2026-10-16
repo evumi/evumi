@@ -9,7 +9,9 @@
   "dependencies": {
     "react": "19.2.7",
     "@tanstack/react-table": "8.21.3",
-    "@evumi/ui": "workspace:*"
+    "@evumi/ui": "workspace:*",
+    "@evumi/i18n": "workspace:*",
+    "lucide-react": "0.555.0"
   },
   "devDependencies": {}
 }

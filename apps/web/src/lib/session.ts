@@ -2,8 +2,9 @@ import { useQuery } from "@tanstack/react-query";
 import type { Site, TeamRole } from "@evumi/shared";
 import { api } from "./api";
 export type Me = {
-	user: { id: string; name: string; email: string };
-	teams: { id: string; name: string; role: TeamRole }[];
+	isAdmin?: boolean;
+	user: { id: string; name: string; email: string; image?: string | null };
+	teams: { id: string; name: string; logo?: string | null; role: TeamRole }[];
 	sites: Site[];
 };
 export function useWorkspace(userId: string) {
