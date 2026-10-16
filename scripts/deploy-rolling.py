@@ -156,7 +156,7 @@ def deploy(args, root):
     writer_stopped = False
     try:
         # Create first; retain previous hashed bundles so already-open tabs can lazy-load.
-        compose('create', '--no-build', '--no-deps', candidate, path=backup/'candidate.json')
+        compose('up', '--no-start', '--no-build', '--no-deps', candidate, path=backup/'candidate.json')
         new_id = container(candidate, path=backup/'candidate.json')
         run(['docker','cp',old_id+':/app/apps/web/dist/client/assets',str(backup/'assets')])
         run(['docker','cp',str(backup/'assets')+'/.',new_id+':/app/apps/web/dist/client/assets/'])

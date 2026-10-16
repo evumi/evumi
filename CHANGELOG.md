@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.12] - 2026-10-16
+
+- Use Compose `up --no-start --no-deps` to prepare the inactive app slot. This supports the deployed Compose CLI and avoids touching analytics/Redis dependencies before health checks. Includes the dashboard, download and rolling deployment improvements from 0.1.11.
+
 ## [0.1.11] - 2026-10-16
 
 - Keep report cards visible during focus and polling refreshes; isolate snapshots across sites, dates and filters. Replace the trend data dialog with a CSV download at the top right.
