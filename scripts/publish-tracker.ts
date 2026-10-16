@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
+import { waitForRegistryIntegrity } from "./registry-integrity";
 import tracker from "../packages/tracker/package.json";
 
 const targets = {
@@ -66,8 +67,7 @@ if (!existing) {
   );
   if (await publish.exited) throw new Error("Tracker publication failed");
 }
-if ((await current()) !== integrity)
-  throw new Error("Registry integrity does not match release tarball");
+await waitForRegistryIntegrity(current, integrity);
 const tag = Bun.spawn([
   "npm", "dist-tag", "add", `${tracker.name}@${tracker.version}`, channel!,
   ...registryArgs,
