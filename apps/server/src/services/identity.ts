@@ -52,7 +52,8 @@ export function safeReferrer(value: string, hostname: string) {
     return url.href;
   } catch { return ''; }
 }
-export function dimensions(input: EventInput, ua: string) {
+export function dimensions(input: EventInput, userAgent: string, headers?: Headers) {
+  const ua = userAgent.slice(0, 8192);
   let source = input.utmSource || input.referralSource || '';
   if (!source && input.referrer) {
     try {
@@ -60,45 +61,49 @@ export function dimensions(input: EventInput, ua: string) {
       if (host !== input.hostname) source = host;
     } catch {}
   }
-  const { browser, browserVersion } = browserDimensions(ua);
-  const os = /\b(?:HarmonyOS|OpenHarmony)\b/i.test(ua)
+  const { browser, browserVersion } = browserDimensions(ua, headers);
+  let os = /\b(?:HarmonyOS|OpenHarmony)\b/i.test(ua)
     ? "HarmonyOS"
-    : /Android/.test(ua)
+    : /Android/i.test(ua)
     ? "Android"
-    : /iPhone|iPad/.test(ua)
+    : /iPhone|iPad|iPod|\biOS\b/i.test(ua)
       ? "iOS"
-      : /Windows/.test(ua)
+      : /Windows/i.test(ua)
         ? "Windows"
-        : /Macintosh/.test(ua)
+        : /Macintosh|Mac OS X/i.test(ua)
           ? "macOS"
-          : /Linux/.test(ua)
+          : /Linux/i.test(ua)
             ? "Linux"
             : "";
-  const osVersion = (
+  const hintedOS = headers?.get('sec-ch-ua-platform')?.match(/^"(Android|Windows|macOS|Linux|iOS|Chrome OS)"$/)?.[1];
+  // An explicit HarmonyOS token is more specific than its Android compatibility hint.
+  if (hintedOS && os !== 'HarmonyOS') os = hintedOS;
+  let osVersion = (
     ua.match(
       os === "HarmonyOS"
         ? /(?:HarmonyOS|OpenHarmony)[\/ ]?([\d.]+)/i
         : os === "Android"
-        ? /Android ([\d.]+)/
+        ? /Android ([\d.]+)/i
         : os === "iOS"
-          ? /(?:CPU (?:iPhone )?OS|iPhone OS) ([\d_]+)/
+          ? /(?:CPU (?:iPhone )?OS|iPhone OS|iOS) ([\d_.]+)/i
           : os === "macOS"
-            ? /Mac OS X ([\d_]+)/
+            ? /Mac OS X ([\d_]+)/i
             : /$^/,
     )?.[1] || ""
   )
     .replaceAll("_", ".")
     .slice(0, 64);
+  const hintedVersion = headers?.get('sec-ch-ua-platform-version')?.match(/^"(\d+(?:\.\d+){0,7})"$/)?.[1];
+  if (hintedOS === os && hintedVersion && os !== 'Windows') osVersion = hintedVersion;
+  const device = /iPad|Tablet/i.test(ua) ? 'Tablet'
+    : /Mobile|iPhone|iPod/i.test(ua) || headers?.get('sec-ch-ua-mobile') === '?1' ? 'Mobile'
+    : /Android/i.test(ua) ? 'Tablet' : 'Desktop';
   return {
     browser,
     browserVersion,
     os,
     osVersion,
-    device: /iPad|Tablet/.test(ua)
-      ? "Tablet"
-      : /Mobile|Android|iPhone/.test(ua)
-        ? "Mobile"
-        : "Desktop",
+    device,
     country: "",
     source,
   };

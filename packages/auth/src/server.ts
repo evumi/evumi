@@ -8,7 +8,8 @@ import { getOAuthProviderApi } from "@better-auth/oauth-provider";
 import { z } from "zod";
 import { organizationPlugin } from "./organization";
 import { organizationReadGuard } from "./organization-guard";
-import { authEmailConfig, resendOtpSender, emailPlugin, type OtpSender } from "./email";
+import { defaultTeamName } from './default-team-name';
+import { authEmailConfig, resendOtpSender, resendInvitationSender, emailPlugin, limitEmailDelivery, type OtpSender, type InvitationSender } from "./email";
 export { authEmailConfig } from "./email";
 export {
   verifyOAuthQueryParams,
@@ -17,10 +18,15 @@ export {
 export const MCP_SCOPES = ["analytics:read", "offline_access"];
 export function createAuth(
   db: ControlDatabase,
-  opts: { appUrl: string; authSecret: string; allowSignup: boolean; sendOtp?: OtpSender | null },
+  opts: { appUrl: string; authSecret: string; allowSignup: boolean; sendOtp?: OtpSender | null; sendInvitation?: InvitationSender | null },
 ) {
   const mail = authEmailConfig();
-  const sendOtp = opts.sendOtp === null ? undefined : opts.sendOtp || (mail ? resendOtpSender(mail) : undefined);
+  const deliverOtp = opts.sendOtp === null ? undefined : opts.sendOtp || (mail ? resendOtpSender(mail) : undefined);
+  const sendOtp: OtpSender | undefined = deliverOtp && limitEmailDelivery(db, (message: Parameters<OtpSender>[0]) => deliverOtp({ ...message,
+    type: message.type === 'sign-in' && !db.sqlite.query('SELECT 1 FROM user WHERE lower(email)=lower(?)').get(message.email) ? 'sign-up' : message.type,
+  }));
+  const deliverInvitation = opts.sendInvitation === null ? undefined : opts.sendInvitation || (mail ? resendInvitationSender(mail) : undefined);
+  const sendInvitation = deliverInvitation && limitEmailDelivery(db, deliverInvitation);
   const oauthOptions = {
     loginPage: "/login",
     consentPage: "/oauth/consent",
@@ -39,7 +45,7 @@ export function createAuth(
     refreshTokenReuseInterval: 0,
     clientPrivileges: async () => false,
   };
-  let createDefaultOrganization: (user: { id: string; name: string }) => Promise<void>;
+  let createDefaultOrganization: (user: { id: string; name: string; email: string }) => Promise<void>;
   const auth = betterAuth({
     appName: "Evumi",
     baseURL: opts.appUrl,
@@ -84,8 +90,8 @@ export function createAuth(
     },
     rateLimit: { enabled: true },
     plugins: [
-      organizationPlugin(),
-      ...(sendOtp ? [emailPlugin(opts.allowSignup, sendOtp)] : []),
+      organizationPlugin({ appUrl: opts.appUrl, sendInvitation }),
+      ...(sendOtp ? [emailPlugin(opts.allowSignup, sendOtp, db)] : []),
       mcp(oauthOptions),
       {
         id: "evumi-mcp-verification",
@@ -110,7 +116,7 @@ export function createAuth(
   });
   createDefaultOrganization = async (user) => {
     await auth.api.createOrganization({ body: {
-      name: `${user.name.trim().slice(0, 95) || "我的"}的团队`,
+      name: defaultTeamName(user),
       slug: `team-${crypto.randomUUID()}`,
       userId: user.id,
     } });

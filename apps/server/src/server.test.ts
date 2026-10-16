@@ -652,11 +652,41 @@ test('admin metadata requires explicit platform role and OpenAPI stays public wi
  const f=await fixture();try{
   expect((await f.request('/api/admin/overview')).status).toBe(401);
   expect((await f.call('/api/admin/overview')).status).toBe(403);
+  expect((await f.request('/api/admin/email')).status).toBe(401);
+  expect((await f.call('/api/admin/email')).status).toBe(403);
+  expect((await f.call('/api/admin/email',{...f.json({enabled:false,dailyLimit:50}),method:'PUT'})).status).toBe(403);
   const me=await (await f.call('/api/me')).json();
   f.db.sqlite.query('INSERT INTO instance_admins VALUES (?,?)').run(me.user.id,Date.now());
+  expect(await (await f.call('/api/admin/email')).json()).toEqual({enabled:true,dailyLimit:3,resetTimezone:'UTC'});
+  const saved=await f.call('/api/admin/email',{...f.json({enabled:true,dailyLimit:5}),method:'PUT'});
+  expect(saved.status).toBe(200);expect((await saved.json()).dailyLimit).toBe(5);
+  expect((await f.call('/api/admin/email',{...f.json({enabled:true,dailyLimit:0}),method:'PUT'})).status).toBe(400);
   expect((await (await f.call('/api/workspace')).json()).isAdmin).toBe(true);
   const response=await f.call('/api/admin/overview?kind=sites');expect(response.status).toBe(200);expect(response.headers.get('cache-control')).toContain('no-store');
   expect((await response.json()).rows[0].domain).toBe(f.site.domain);
   const spec=await (await f.request('/api/openapi.json')).json();expect(spec.openapi).toBe('3.1.0');expect(spec.paths['/api/v2/query'].post.requestBody).toBeDefined();expect(spec.paths['/api/admin/overview']).toBeUndefined();
  }finally{await f.close();}
+});
+
+test('collector classifies received hints without changing identity or storing raw headers', async () => {
+  const f = await fixture();
+  try {
+    const ua = 'Mozilla/5.0 (Linux; Android 14; Pixel 8; wv) AppleWebKit/537.36 Chrome/130.0.0.0 Mobile Safari/537.36 Instagram 350.1';
+    const send = (agent: string, hint?: string) => f.request('/api/event', {
+      method: 'POST', headers: { 'content-type': 'text/plain', 'user-agent': agent, ...(hint ? { 'sec-ch-ua': hint } : {}) },
+      body: JSON.stringify({ n: 'pageview', d: f.site.domain, u: `https://${f.site.domain}/classifier` }),
+    });
+    expect((await send(ua)).status).toBe(202);
+    expect((await send(ua, '"Chromium";v="130", "Microsoft Edge";v="130"')).status).toBe(202);
+    expect(f.receipts).toHaveLength(2);
+    expect(f.receipts[1]).toMatchObject({ browser: 'Instagram', browserVersion: '350.1', os: 'Android', device: 'Mobile', visitorId: f.receipts[0]!.visitorId });
+    const desktop = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36';
+    expect((await send(desktop, '"Chromium";v="130", "Quark";v="2"')).status).toBe(202);
+    expect(f.receipts[2]).toMatchObject({ browser: 'Quark', browserVersion: '2', os: 'Windows', device: 'Desktop' });
+    for (const receipt of f.receipts) {
+      expect(receipt).not.toHaveProperty('userAgent');
+      expect(receipt).not.toHaveProperty('headers');
+      expect(JSON.stringify(receipt)).not.toContain('Mozilla/5.0');
+    }
+  } finally { await f.close(); }
 });

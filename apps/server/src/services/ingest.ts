@@ -105,7 +105,7 @@ export function createIngestService({
       if (!stableId) salts ??= db.salts(now);
       receipts.push({
         ...data,
-        ...dimensions({ ...input, referrer: data.referrer }, ua),
+        ...dimensions({ ...input, referrer: data.referrer }, ua, request.headers),
         ...geo,
         referrer: data.referrer,
         revenue: preferences.clientRevenue ? data.revenue : null,

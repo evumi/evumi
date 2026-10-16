@@ -4,7 +4,7 @@ import {useEffect,useState,type FormEvent} from 'react';
 import {useTableQuery} from '../../lib/table-query';
 import { Link } from '@tanstack/react-router';
 import { useQuery } from '@tanstack/react-query';
-import { ArrowLeft, Users, Building2, Globe } from 'lucide-react';
+import { ArrowLeft, Users, Building2, Globe, Mail } from 'lucide-react';
 import { DataTable,DataTablePagination } from '@evumi/data-table';
 import { Button } from '@evumi/ui/components/button';
 import { Input } from '@evumi/ui/components/input';
@@ -15,12 +15,13 @@ import { AppFrame } from '../../components/app-frame';
 import { api } from '../../lib/api';
 import type { Me } from '../../lib/session';
 import { SettingsSection } from './settings-shared';
+import {AdminEmailSettings} from './admin-email-settings';
 type Kind='users'|'teams'|'sites';
 type Row={id:string;name:string;email?:string;verified?:number;isAdmin?:number;domain?:string;team?:string;timezone?:string;isPublic?:number;members?:number;sites?:number;createdAt:number};
 type Result={summary:{users:number;teams:number;sites:number;publicSites:number};rows:Row[];total:number;hasMore:boolean};
-export function AdminSettingsPage({me,kind='users'}:{me:Me;kind?:Kind}) {
- const items=[{id:'users',label:m.users_0d0e1a(),icon:Users},{id:'teams',label:m.teams_acdf17(),icon:Building2},{id:'sites',label:m.site_a59fe6(),icon:Globe}];
- return <AppFrame me={me}><Link to="/sites" className="inline-flex items-center gap-2 text-sm text-primary hover:underline"><ArrowLeft className="size-4"/>{m.back_to_sites_7f3b2c()}</Link><h1 className="my-6 border-b border-border pb-6 text-2xl font-semibold">{m.administration_8dd597()}</h1>{me.isAdmin?<div className="team-settings-layout"><nav aria-label={m.administration_8dd597()} className="team-settings-nav">{items.map(({id,label,icon:Icon})=><Button asChild key={id} variant="ghost" className="team-settings-link"><Link to={id==='users'?'/settings/admin':'/settings/admin/$section'} params={id==='users'?{}:{section:id}} search={{}} activeOptions={{exact:true}} aria-current={id===kind?'page':undefined}><Icon className="size-4"/><span>{label}</span></Link></Button>)}</nav><AdminOverview key={kind} kind={kind}/></div>:<EmptyState title={m.instance_administrator_access_required_c879af()}>{m.only_instance_administrators_can_access_e13110()}</EmptyState>}</AppFrame>;
+export function AdminSettingsPage({me,kind='users'}:{me:Me;kind?:Kind|'email'}) {
+ const items=[{id:'users',label:m.users_0d0e1a(),icon:Users},{id:'teams',label:m.teams_acdf17(),icon:Building2},{id:'sites',label:m.site_a59fe6(),icon:Globe},{id:'email',label:m.admin_email_title(),icon:Mail}];
+ return <AppFrame me={me}><Link to="/sites" className="inline-flex items-center gap-2 text-sm text-primary hover:underline"><ArrowLeft className="size-4"/>{m.back_to_sites_7f3b2c()}</Link><h1 className="my-6 border-b border-border pb-6 text-2xl font-semibold">{m.administration_8dd597()}</h1>{me.isAdmin?<div className="team-settings-layout"><nav aria-label={m.administration_8dd597()} className="team-settings-nav">{items.map(({id,label,icon:Icon})=><Button asChild key={id} variant="ghost" className="team-settings-link"><Link to={id==='users'?'/settings/admin':'/settings/admin/$section'} params={id==='users'?{}:{section:id}} search={{}} activeOptions={{exact:true}} aria-current={id===kind?'page':undefined}><Icon className="size-4"/><span>{label}</span></Link></Button>)}</nav>{kind==='email'?<AdminEmailSettings/>:<AdminOverview key={kind} kind={kind}/>}</div>:<EmptyState title={m.instance_administrator_access_required_c879af()}>{m.only_instance_administrators_can_access_e13110()}</EmptyState>}</AppFrame>;
 }
 function AdminOverview({kind}:{kind:Kind}){
   const {page,pageSize,offset,search,setSearch,setPage}=useTableQuery();

@@ -373,5 +373,134 @@
   "notion": {
     "file": "notion.ico",
     "source": "https://www.notion.so/images/favicon.ico"
+  },
+  "browser-quark": {
+    "file": "browser-quark.png",
+    "source": "https://gw.alicdn.com/imgextra/i3/O1CN018r2tKf28YP7ev0fPF_!!6000000007944-2-tps-48-48.png",
+    "license": "Quark brand trademark; official website favicon",
+    "sha256": "824e079d7d987305f2a0d15de5b1dfe0dc8cb7131afe1dbdaf1ea3ae3dd2d740"
+  },
+  "browser-discord": {
+    "file": "browser-discord.svg",
+    "source": "https://raw.githubusercontent.com/simple-icons/simple-icons/15.0.0/icons/discord.svg",
+    "license": "CC0-1.0",
+    "sha256": "79a8105c2fc15d8caa6ee7b87b58597432e171386d22a2cc2237f0eb3bbbe7dd"
+  },
+  "browser-evernote": {
+    "file": "browser-evernote.svg",
+    "source": "https://raw.githubusercontent.com/simple-icons/simple-icons/15.0.0/icons/evernote.svg",
+    "license": "CC0-1.0",
+    "sha256": "c1552bb8d091a4f0a6a36d3e03a472a1aa970095d2771f6bc19a0e33c98205c1"
+  },
+  "browser-flipboard": {
+    "file": "browser-flipboard.svg",
+    "source": "https://raw.githubusercontent.com/simple-icons/simple-icons/15.0.0/icons/flipboard.svg",
+    "license": "CC0-1.0",
+    "sha256": "35c723ddcf576792ba003517f1e5c3c010c214cedddd8ff5041aeb7679ceaf95"
+  },
+  "browser-klarna": {
+    "file": "browser-klarna.svg",
+    "source": "https://raw.githubusercontent.com/simple-icons/simple-icons/15.0.0/icons/klarna.svg",
+    "license": "CC0-1.0",
+    "sha256": "88f8ddd478589c6dbe730292dc589d1baa6793d604a2e7643d522ffa48fa5084"
+  },
+  "browser-mattermost": {
+    "file": "browser-mattermost.svg",
+    "source": "https://raw.githubusercontent.com/simple-icons/simple-icons/15.0.0/icons/mattermost.svg",
+    "license": "CC0-1.0",
+    "sha256": "647b8210deb8bedac4c625e67fadeedccc77e2ca64cbf7245d6b6267f80976c2"
+  },
+  "browser-messenger": {
+    "file": "browser-messenger.svg",
+    "source": "https://raw.githubusercontent.com/simple-icons/simple-icons/15.0.0/icons/messenger.svg",
+    "license": "CC0-1.0",
+    "sha256": "979e35aa50b5ed29e88432a78f1f70b8cead3e1d643f57851bad0cb184daae1c"
+  },
+  "browser-slack": {
+    "file": "browser-slack.svg",
+    "source": "https://raw.githubusercontent.com/simple-icons/simple-icons/15.0.0/icons/slack.svg",
+    "license": "CC0-1.0",
+    "sha256": "91dc71675827188064fe5db5474bf5e01eac627fd12b3b4667e138140b197b37"
+  },
+  "browser-threads": {
+    "file": "browser-threads.svg",
+    "source": "https://raw.githubusercontent.com/simple-icons/simple-icons/15.0.0/icons/threads.svg",
+    "license": "CC0-1.0",
+    "sha256": "8747fe5e97c5a45b7dd512c72c497be9c418c692acee74d35d5469554ab734e4"
+  },
+  "browser-vivaldi": {
+    "file": "browser-vivaldi.svg",
+    "source": "https://raw.githubusercontent.com/simple-icons/simple-icons/15.0.0/icons/vivaldi.svg",
+    "license": "CC0-1.0",
+    "sha256": "e04a2f972af45a1ac255f3ddbf6ebf7d846c23d3ca9f49439833818a3dc3f63f"
+  },
+  "browser-microsoft-teams": {
+    "file": "browser-microsoft-teams.svg",
+    "source": "https://raw.githubusercontent.com/simple-icons/simple-icons/11.15.0/icons/microsoftteams.svg",
+    "license": "CC0-1.0",
+    "sha256": "11456d94041a9be6979acea75716d1e107f717d2c1e49baf5e6572de15bcc763"
+  },
+  "browser-360-browser": {
+    "file": "browser-360-browser.png",
+    "source": "https://raw.githubusercontent.com/alrra/browser-logos/58881b84c4d73adc03c06fa2c275a7abee02d935/src/archive/360-secure/360-secure_48x48.png",
+    "license": "Brand trademark; browser-logos collection",
+    "sha256": "bb6400e2fd2b3fef6a0a961672ab7886c45e2c712f1e1022cb4aee49a76e4904"
+  },
+  "browser-sogou-browser": {
+    "file": "browser-sogou-browser.png",
+    "source": "https://raw.githubusercontent.com/alrra/browser-logos/58881b84c4d73adc03c06fa2c275a7abee02d935/src/sogou-mobile/sogou-mobile_48x48.png",
+    "license": "Brand trademark; browser-logos collection",
+    "sha256": "b55be17bc2bbdfb3fc96421e3380789addac6ee9af1ea76d31140165bc7a559d"
+  },
+  "browser-messenger-lite": {
+    "file": "browser-messenger.svg",
+    "source": "https://raw.githubusercontent.com/simple-icons/simple-icons/15.0.0/icons/messenger.svg",
+    "license": "CC0-1.0",
+    "sha256": "979e35aa50b5ed29e88432a78f1f70b8cead3e1d643f57851bad0cb184daae1c"
+  },
+  "browser-tiktok-lite": {
+    "file": "browser-tiktok.svg",
+    "source": "https://raw.githubusercontent.com/simple-icons/simple-icons/15.0.0/icons/tiktok.svg",
+    "license": "CC0-1.0"
+  },
+  "browser-yahoo!-japan": {
+    "file": "yahoo.png",
+    "source": "https://demo.openpanel.dev/api/misc/favicon?url=https%3A%2F%2Fyahoo.com",
+    "brandDomain": "yahoo.com",
+    "sha256": "c9c86abb805d304b3c3c00769b28d0d653dd45bf46c80daad22795a30200c0ec"
+  },
+  "browser-kakaostory": {
+    "file": "browser-kakaostory.ico",
+    "source": "https://t1.kakaocdn.net/story_static/web/72cf24b4b_real/base/img/kakaostory/favicon.ico",
+    "license": "Brand trademark; official favicon",
+    "sha256": "5639d0501f24b63b8d280c6aa12e453f8055bdfa8634d92cafdf53c6a8107f10"
+  },
+  "browser-daum": {
+    "file": "browser-daum.ico",
+    "source": "https://t1.daumcdn.net/top/favicon/20260220/daum.ico",
+    "license": "Brand trademark; official favicon",
+    "sha256": "0603d3ce0fb17769b462287b2394412fbcc11ff2bebcf06268fb6fdf2b7fe35b"
+  },
+  "browser-chromium": {
+    "file": "browser-chromium.svg",
+    "source": "https://raw.githubusercontent.com/alrra/browser-logos/58881b84c4d73adc03c06fa2c275a7abee02d935/src/chromium/chromium.svg",
+    "license": "Brand trademark; browser-logos collection",
+    "sha256": "129d6af41f1041493d3e3aeba786a05a72ea0350bdef98bd37f00318ee93acce"
+  },
+  "browser-opera-gx": {
+    "file": "browser-opera-gx.svg",
+    "source": "https://raw.githubusercontent.com/alrra/browser-logos/58881b84c4d73adc03c06fa2c275a7abee02d935/src/opera-gx/opera-gx.svg",
+    "license": "Brand trademark; browser-logos collection",
+    "sha256": "387036a49cd240f6322ccbf873c78608eb5250cfe4107b3f061e5733b6952622"
+  },
+  "browser-firefox-focus": {
+    "file": "browser-firefox-focus.svg",
+    "source": "https://raw.githubusercontent.com/alrra/browser-logos/58881b84c4d73adc03c06fa2c275a7abee02d935/src/archive/firefox-focus_2/firefox-focus_2.svg",
+    "license": "Brand trademark; browser-logos collection",
+    "sha256": "7d96e348d081665ab5e10afdff7e7a11c7eeb753a36785f8097549550ae632f8"
+  },
+  "os-chrome-os": {
+    "file": "browser-chrome.svg",
+    "source": "https://plausible.io/images/icon/browser/chrome.svg"
   }
 }

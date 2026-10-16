@@ -29,11 +29,13 @@ export function BrandIcon({
         draggable={false}
         title={kind === "browser" && isInAppBrowser(name) ? m.value_in_app_browser_45bcc1({p0: name}) : name}
         onError={() => setFailedSrc(asset.file)}
-        className={`size-[18px] shrink-0 select-none object-contain ${asset.invertInDark ? "dark:brightness-0 dark:invert" : ""}`}
+        className={`size-[18px] shrink-0 select-none object-contain ${asset.monochrome ? "brightness-0" : ""} ${asset.invertInDark ? "dark:brightness-0 dark:invert" : ""}`}
         loading="lazy"
       />
     );
   if (/newsletter|email|mail/i.test(name))
     return <Mail className="size-4 shrink-0 text-muted-foreground" />;
+  if (kind === "browser" && name === "Mobile App")
+    return <Smartphone className="size-[18px] shrink-0 text-muted-foreground" />;
   return <Globe className="size-4 shrink-0 text-muted-foreground" />;
 }

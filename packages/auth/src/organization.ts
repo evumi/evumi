@@ -1,6 +1,7 @@
 import { organization } from "better-auth/plugins";
-import { APIError } from "better-auth/api";
+import { APIError, createAuthMiddleware } from "better-auth/api";
 import { organizationAccess, organizationRoles, isOrganizationRole } from "./organization-access";
+import type { InvitationSender } from './email';
 
 function validateRole(role: string) {
   // Evumi roles are mutually exclusive. Do not accept Better Auth multi-role
@@ -19,14 +20,30 @@ function validateLogo(logo: string | null | undefined) {
   }
 }
 
-export function organizationPlugin() {
-  return organization({
+export function organizationPlugin({ appUrl, sendInvitation }: { appUrl: string; sendInvitation?: InvitationSender }) {
+  const failures = new WeakMap<Request, APIError>();
+  const mailError = () => new APIError('SERVICE_UNAVAILABLE', { message: 'Invitation email could not be sent. Please retry or copy the invitation link.' });
+  const plugin = organization({
     ac: organizationAccess,
     roles: organizationRoles,
     creatorRole: "owner",
     // Deleting analytics, queues and imported data requires the data lifecycle
     // workflow; the auth endpoint must not delete only the control-plane tenant.
     disableOrganizationDeletion: true,
+    invitationExpiresIn: 48 * 3600,
+    sendInvitationEmail: sendInvitation ? async (data, request) => {
+      const url = new URL(`/invitations/${encodeURIComponent(data.id)}`, appUrl).href;
+      try {
+        await sendInvitation({ email: data.email, team: data.organization.name,
+          inviter: data.inviter.user.name, role: data.role, url, expiresAt: data.invitation.expiresAt });
+      } catch (error) {
+        // Better Auth swallows callback errors. Surface delivery failure on the
+        // originating HTTP request without logging recipients or invite URLs.
+        const failure = error instanceof APIError && error.body?.code === 'EMAIL_DAILY_LIMIT' ? error : mailError();
+        if (request) failures.set(request, failure);
+        else throw failure;
+      }
+    } : undefined,
     organizationHooks: {
       beforeCreateOrganization: async ({ organization }) => {
         validateLogo(organization.logo);
@@ -50,4 +67,14 @@ export function organizationPlugin() {
       beforeAcceptInvitation: async ({ invitation }) => { validateRole(invitation.role); },
     },
   });
+  return { ...plugin, hooks: { after: [{
+    matcher: (ctx: { path?: string }) => ctx.path === '/organization/invite-member',
+    handler: createAuthMiddleware(async ctx => {
+      if (ctx.request && failures.has(ctx.request)) {
+        const error = failures.get(ctx.request)!;
+        failures.delete(ctx.request);
+        throw error;
+      }
+    }),
+  }] } };
 }

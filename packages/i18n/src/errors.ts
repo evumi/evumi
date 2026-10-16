@@ -1,5 +1,10 @@
 import * as m from "./paraglide/messages.js";
 const translations: Record<string, () => string> = {
+  "Daily email limit reached for this recipient. Please try again after 00:00 UTC.": m.email_daily_limit_reached,
+  "Daily email limit must be a whole number between 1 and 1000.": m.email_daily_limit_invalid,
+  "Verification email could not be sent. Please try again.": m.email_delivery_failed,
+  "Invitation email could not be sent. Please retry or copy the invitation link.": m.invitation_delivery_failed,
+
   "请选择一个有效的团队角色": m.error_b7bab2564a,
   "Choose a valid team role.": m.error_b7bab2564a,
   "团队标志须为有效的 HTTPS 图片地址，最多 2048 个字符": m.error_2f77873260,

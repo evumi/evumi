@@ -17,6 +17,7 @@ export { schema };
 export * from "./settings";
 export * from "./api-keys";
 export * from "./admin";
+export * from "./email-limits";
 
 const migrations = [
 	String.raw`
@@ -131,6 +132,10 @@ END;`,
 `CREATE TABLE team_google_oauth (team_id TEXT PRIMARY KEY REFERENCES teams(id), credentials TEXT NOT NULL, updated_at INTEGER NOT NULL, updated_by TEXT NOT NULL REFERENCES user(id));
 ALTER TABLE google_oauth_states ADD COLUMN client_binding TEXT;`,
 `CREATE TABLE instance_admins (user_id TEXT PRIMARY KEY REFERENCES user(id) ON DELETE CASCADE, granted_at INTEGER NOT NULL);`,
+`CREATE TABLE email_delivery_settings (id INTEGER PRIMARY KEY CHECK(id=1),enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1)),daily_limit INTEGER NOT NULL DEFAULT 3 CHECK(daily_limit BETWEEN 1 AND 1000),updated_at INTEGER NOT NULL);
+INSERT INTO email_delivery_settings(id,enabled,daily_limit,updated_at) VALUES (1,1,3,0);
+CREATE TABLE email_daily_usage (recipient_hash TEXT NOT NULL,day TEXT NOT NULL,attempts INTEGER NOT NULL,PRIMARY KEY(recipient_hash,day));
+CREATE INDEX email_daily_usage_day ON email_daily_usage(day);`,
 ];
 
 export class ControlDatabase {

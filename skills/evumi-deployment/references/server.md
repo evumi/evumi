@@ -65,6 +65,20 @@ Email code login uses `RESEND_API_KEY` and `EMAIL_FROM`, e.g.
 required DNS records, verify it with Resend, and then enable `ALLOW_SIGNUP=true`
 if requested. Do not reuse the example domain or somebody else's sender.
 
+The same mail configuration sends separate English signup, sign-in, password-reset
+and team-invitation templates. Invitations include the team, role and a link to
+`/invitations/:id`; opening that page must never grant membership. The recipient
+must sign in with the invited email and explicitly accept within 48 hours. Check
+that switching between login and registration returns to this confirmation page.
+When mail is not configured, invitation links remain available to copy. When a
+send fails, show an error and retain the pending invitation for retry; do not claim
+successful delivery. Use a designated test recipient only when authorized.
+
+For browser/app attribution and local icon coverage, see
+[Browser detection](../../../docs/browser-detection.md). Collector classification
+and persisted report results are separate verification gates.
+
+
 Google imports/SEO use the team's Client ID and Client Secret from **Team settings
 → Integrations**; `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` are optional server
 fallbacks. The server still requires a separate `TOKEN_ENCRYPTION_KEY`, and an OAuth redirect URI matching
@@ -193,3 +207,21 @@ large manifest. Use Bun's `--smol` mode for bounded background tooling. Upload
 through the normal import service with its checksums and resume checkpoints;
 all DuckDB writes still belong to the existing analytics consumer. Do not launch
 a second analytics writer against the live data directory.
+
+### Shared daily email limits
+
+Instance administrators configure `/settings/admin/email`. The default is enabled,
+with three send attempts per recipient address per UTC calendar day. Sign-up,
+sign-in, verification, password reset, invitations and resends share the allowance,
+across teams and senders. Addresses are trimmed and compared case-insensitively;
+distinct plus-addresses remain distinct. The setting and hashed-recipient usage
+are stored in the control SQLite database, shared by rolling app slots and retained
+across restarts. Changing or disabling the limit does not reset the day's usage.
+
+A reservation is taken atomically before contacting Resend. Provider failures and
+ambiguous timeouts retain the reservation, because the provider may already have
+accepted the message; do not automatically retry or release it and risk sending
+above the configured maximum. HTTP 429 reports daily exhaustion separately from
+provider failures. UTC midnight (08:00 Beijing) starts a new allowance. Counters
+older than 30 days are pruned on sending. Do not validate production limits by
+sending unsolicited mail; use an injected sender and an isolated control database.

@@ -2,13 +2,14 @@ import assets from "../../../public/icons/brands/sources.json";
 
 export type BrandKind = "source" | "browser" | "os" | "device";
 const browsers: Record<string, string> = {
-  "mobile-chrome": "chrome", "chrome-mobile": "chrome", "chrome-ios": "chrome", chromium: "chrome",
+  "mobile-chrome": "chrome", "chrome-mobile": "chrome", "chrome-ios": "chrome",
   "mobile-safari": "safari", "safari-mobile": "safari", "mobile-firefox": "firefox",
   "microsoft-edge": "edge", "edge-mobile": "edge", "opera-mobile": "opera", "opera-mini": "opera",
   "internet-explorer": "ie", "ie-mobile": "ie", "samsung-browser": "samsung-internet",
   micromessenger: "wechat", "微信": "wechat", "微信浏览器": "wechat", "wechat-browser": "wechat",
   wxwork: "wecom", "企业微信": "wecom", mqqbrowser: "qq-browser", qqbrowser: "qq-browser", "qq浏览器": "qq-browser",
   "ucbrowser": "uc-browser", "uc浏览器": "uc-browser",
+  quarkpc: "quark", "quark-browser": "quark", "夸克": "quark", "夸克浏览器": "quark",
   "mi-browser": "miui-browser", "xiaomi-browser": "miui-browser", "miui": "miui-browser", "小米浏览器": "miui-browser",
   "heytapbrowser": "oppo-browser", "heytap-browser": "oppo-browser", "oppobrowser": "oppo-browser", "oppo浏览器": "oppo-browser",
   "huaweibrowser": "huawei-browser", "华为浏览器": "huawei-browser", "vivobrowser": "vivo-browser", "vivo浏览器": "vivo-browser",
@@ -16,6 +17,7 @@ const browsers: Record<string, string> = {
   "小红书": "xiaohongshu", "哔哩哔哩": "bilibili", "今日头条": "toutiao", "newsarticle-app": "toutiao",
   "百度app": "baidu", "baidu-app": "baidu", "淘宝": "taobao", "google-app": "google", gsa: "google",
   "bing-app": "bing", "linkedin-app": "linkedin", x: "twitter",
+  "facebook-messenger": "messenger", "facebook-messenger-lite": "messenger-lite", "teams": "microsoft-teams",
 };
 const sources: Record<string, string> = {
   "yandex.com":"yandex", "yandex.ru":"yandex", "ya.ru":"yandex",
@@ -47,7 +49,7 @@ const sources: Record<string, string> = {
   "tiktok.com": "browser-tiktok", tiktok: "browser-tiktok", "douyin.com": "browser-douyin", douyin: "browser-douyin",
   "weibo.com": "browser-weibo", weibo: "browser-weibo", "toutiao.com": "browser-toutiao",
 };
-const appBrowsers = new Set(["wechat", "wecom", "qq", "alipay", "weibo", "dingtalk", "douyin", "tiktok", "instagram", "facebook", "line", "baidu", "xiaohongshu", "toutiao", "bilibili", "taobao", "linkedin", "twitter", "snapchat", "pinterest", "reddit", "whatsapp", "kakaotalk", "naver", "zalo", "google", "bing"]);
+const appBrowsers = new Set(["wechat", "wecom", "qq", "alipay", "weibo", "dingtalk", "douyin", "tiktok", "instagram", "facebook", "line", "baidu", "xiaohongshu", "toutiao", "bilibili", "taobao", "linkedin", "twitter", "snapchat", "pinterest", "reddit", "whatsapp", "kakaotalk", "naver", "zalo", "google", "bing", "threads", "messenger", "messenger-lite", "tiktok-lite", "kakaostory", "daum", "klarna", "chatgpt", "discord", "slack", "microsoft-teams", "notion", "mattermost", "flipboard", "evernote", "yahoo!-japan"]);
 const normalize = (name: string) => name.trim().toLowerCase().replace(/\s+/g, "-");
 function browserName(name: string) { const key = normalize(name); return browsers[key] || key; }
 export function isInAppBrowser(name: string) { return appBrowsers.has(browserName(name)); }
@@ -77,5 +79,8 @@ export function brandAsset(kind: BrandKind, name: string) {
     key = `os-${key}`;
   } else return undefined;
   const asset = assets[key as keyof typeof assets];
-  return asset ? { ...asset, invertInDark: ["github", "os-macos", "browser-tiktok", "browser-douyin"].includes(key) } : undefined;
+  return asset ? { ...asset,
+    monochrome: ["browser-klarna.svg", "browser-electron.svg"].includes(asset.file),
+    invertInDark: ["github.ico", "os-macos.png", "browser-tiktok.svg", "browser-threads.svg", "browser-electron.svg", "browser-klarna.svg", "browser-slack.svg", "browser-kakaotalk.svg", "browser-oppo-browser.svg", "browser-vivo-browser.svg", "browser-microsoft-teams.svg"].includes(asset.file),
+  } : undefined;
 }

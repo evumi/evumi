@@ -1,9 +1,10 @@
 import {expect,test} from 'bun:test';
 import {ControlDatabase} from '@evumi/db';
 import {createAuth} from './server';
-function fixture(){
+import type { InvitationSender, InvitationMessage } from './email';
+function fixture(sendInvitation?:InvitationSender){
  const db=new ControlDatabase(':memory:'),origin='http://localhost:8787';
- const auth=createAuth(db,{appUrl:origin,authSecret:crypto.randomUUID()+crypto.randomUUID(),allowSignup:true,sendOtp:null});
+ const auth=createAuth(db,{appUrl:origin,authSecret:crypto.randomUUID()+crypto.randomUUID(),allowSignup:true,sendOtp:null,sendInvitation:sendInvitation||null});
  const request=(path:string,body?:unknown,cookie='')=>auth.handler(new Request(origin+'/api/auth'+path,{method:body?'POST':'GET',headers:{origin,'content-type':'application/json',cookie},...(body?{body:JSON.stringify(body)}:{})}));
  const cookie=(r:Response)=>r.headers.getSetCookie().map(x=>x.split(';')[0]).join('; ');
  const signup=async(email:string)=>{const response=await request('/sign-up/email',{name:email,password:'test-password-before',email});expect(response.status).toBe(200);return {user:(await response.json()).user,cookie:cookie(response)};};
@@ -56,5 +57,38 @@ test('Oreo avatar settings persist through Better Auth and reject arbitrary imag
    expect((await f.request('/update-user',{image:invalid},owner.cookie)).status).toBe(400);
   }
   expect((await (await f.request('/get-session',undefined,owner.cookie)).json()).user.image).toBe(image);
+ }finally{f.db.close();}
+});
+
+test('invitation email sends team context, supports retry, and never grants membership before acceptance',async()=>{
+ const sent:InvitationMessage[]=[];let fail=true;
+ const f=fixture(async message=>{if(fail)throw new Error('mail unavailable');sent.push(message);});
+ try{
+  const owner=await f.signup('owner@example.test'),viewer=await f.signup('viewer@example.test');
+  const team=f.db.teams(owner.user.id)[0]!;
+  f.db.sqlite.query('INSERT INTO memberships(team_id,user_id,role) VALUES (?,?,?)').run(team.id,viewer.user.id,'viewer');
+  const body={organizationId:team.id,email:'new@example.test',role:'editor'};
+  expect((await f.request('/organization/invite-member',body,viewer.cookie)).status).toBe(403);
+  expect(sent).toHaveLength(0);
+  expect((await f.request('/organization/invite-member',body,owner.cookie)).ok).toBe(false);
+  expect(sent).toHaveLength(0);
+  const pending=f.db.sqlite.query<{id:string},[]>('SELECT id FROM organization_invitations').all();
+  expect(pending).toHaveLength(1);
+  fail=false;
+  const retry=await f.request('/organization/invite-member',{...body,resend:true},owner.cookie);
+  expect(retry.status).toBe(200);
+  const invitation=await retry.json();expect(invitation.id).toBe(pending[0]!.id);
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).toMatchObject({email:body.email,role:'editor',team:team.name,inviter:'owner@example.test',url:`http://localhost:8787/invitations/${invitation.id}`});
+  expect(sent[0]!.expiresAt.getTime()-Date.now()).toBeGreaterThan(47*3600000);
+  expect(f.db.sqlite.query('SELECT id FROM user WHERE email=?').get(body.email)).toBeNull();
+  const invitee=await f.signup(body.email);
+  expect(f.db.teams(invitee.user.id)).toHaveLength(1);
+  expect((await f.request('/organization/get-invitation?id='+invitation.id,undefined,invitee.cookie)).status).toBe(200);
+  expect(f.db.teams(invitee.user.id)).toHaveLength(1);
+  expect((await f.request('/organization/accept-invitation',{invitationId:invitation.id},viewer.cookie)).ok).toBe(false);
+  expect((await f.request('/organization/accept-invitation',{invitationId:invitation.id},invitee.cookie)).status).toBe(200);
+  expect(f.db.teams(invitee.user.id)).toHaveLength(2);
+  expect(f.db.teamRole(invitee.user.id,team.id)).toBe('editor');
  }finally{f.db.close();}
 });

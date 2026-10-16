@@ -1,7 +1,7 @@
 import { LanguageSwitcher } from "../../components/language-menu";
 import * as m from "@evumi/i18n/messages";
 import { useEffect, useState, type FormEvent } from "react";
-import { Link, useNavigate } from "@tanstack/react-router";
+import { Link, useLocation, useNavigate } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { authClient } from "@evumi/auth/client";
 import { Button } from "@evumi/ui/components/button";
@@ -11,6 +11,7 @@ import { Label } from "@evumi/ui/components/label";
 import { Eye, EyeOff, ArrowRight, Loader2 } from "lucide-react";
 import { api } from "../../lib/api";
 import { EmailOtpForm } from "./email-otp-form";
+import { invitationReturnTo } from "../../lib/auth-return";
 import { EvumiBrand } from "../../components/evumi-brand";
 export function AuthPage({
   mode = "login",
@@ -28,6 +29,11 @@ export function AuthPage({
     [busy, setBusy] = useState(false);
   const [oauthSearch,setOauthSearch] = useState("");
   useEffect(()=>{if(window.location.search.includes("client_id="))setOauthSearch(window.location.search);},[]);
+  const location = useLocation();
+  const returnTo = invitationReturnTo(location.pathname, location.searchStr);
+  const authSearch = new URLSearchParams(oauthSearch);
+  if (returnTo) authSearch.set("returnTo", returnTo);
+  const authSuffix = authSearch.size ? "?" + authSearch.toString() : "";
   const navigate = useNavigate(),
     client = useQueryClient(),
     register = mode === "register";
@@ -40,7 +46,7 @@ export function AuthPage({
     if (result?.redirect && typeof result.url === "string") { window.location.assign(result.url); return; }
     client.removeQueries({ queryKey: ["site-access"] });
     await client.invalidateQueries({ queryKey: ["workspace"] });
-    if (onSuccess) onSuccess(); else await navigate({ to: "/sites" });
+    if (onSuccess) onSuccess(); else await navigate({ to: returnTo || "/sites" });
   }
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -89,7 +95,7 @@ export function AuthPage({
             <p className="text-sm leading-6 text-muted-foreground">
               {m.registration_is_disabled_on_this_25519b()} </p>
             <Button asChild className="h-11 w-full">
-              <Link to="/login">{m.back_to_sign_in_747b0f()}</Link>
+              <Link to="/login" search={returnTo ? {returnTo} : {}}>{m.back_to_sign_in_747b0f()}</Link>
             </Button>
           </div>
         ) : config.data?.emailOtp && (!passwordMode || register) ? (
@@ -187,13 +193,13 @@ export function AuthPage({
           {register ? (
             <>
               {m.already_have_an_account_9d84da()}{" "}
-              <Link to={"/login" + oauthSearch} className="text-primary hover:underline">
+              <Link to={"/login" + authSuffix} className="text-primary hover:underline">
                 {m.sign_in_1e2df9()} </Link>
             </>
           ) : config.data?.allowSignup ? (
             <>
               {m.new_here_9ca9ea()}{" "}
-              <Link to={"/register" + oauthSearch} className="text-primary hover:underline">
+              <Link to={"/register" + authSuffix} className="text-primary hover:underline">
                 {m.create_account_733dee()} </Link>
             </>
           ) : (

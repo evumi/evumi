@@ -49,6 +49,7 @@ test("email OTP verifies new users before creating their organization, consumes 
     expect(f.db.sqlite.query("SELECT * FROM user").all()).toEqual([]);
     const otp = f.sent.at(-1)!.otp;
     expect(otp).toMatch(/^\d{6}$/);
+    expect(f.sent.at(-1)!.type).toBe('sign-up');
     expect(JSON.stringify(f.db.sqlite.query("SELECT * FROM verification").all())).not.toContain(otp);
     const result = await f.request("/sign-in/email-otp", { email, otp, name: "OTP Owner" });
     expect(result.status).toBe(200);
@@ -64,6 +65,7 @@ test("email OTP verifies new users before creating their organization, consumes 
     await f.send(email);
     const again = await f.request("/sign-in/email-otp", { email, otp: f.sent.at(-1)!.otp });
     expect((await again.json()).user.id).toBe(user.id);
+    expect(f.sent.at(-1)!.type).toBe('sign-in');
     expect(f.db.teams(user.id)).toHaveLength(1);
   } finally { f.db.close(); }
 });
@@ -106,5 +108,17 @@ test("email OTP login resumes a signed MCP OAuth request", async () => {
     const result = await response.json();
     expect(result.redirect).toBe(true);
     expect(new URL(result.url, f.origin).pathname).toBe("/oauth/consent");
+  } finally { f.db.close(); }
+});
+
+test('OTP signup without a name creates exactly one correctly named default team', async () => {
+  const f = fixture();
+  try {
+    await f.send('unnamed@example.test');
+    const result = await f.request('/sign-in/email-otp', { email: 'unnamed@example.test', otp: f.sent.at(-1)!.otp });
+    expect(result.status).toBe(200);
+    const { user } = await result.json();
+    expect(f.db.teams(user.id)).toMatchObject([{ name: "unnamed's Team", role: 'owner' }]);
+    expect(f.db.teams(user.id)).toHaveLength(1);
   } finally { f.db.close(); }
 });
