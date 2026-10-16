@@ -42,6 +42,13 @@
               "guides/google",
               "guides/deployment"
             ]
+          },
+          {
+            "group": "Hosted service",
+            "pages": [
+              "guides/privacy",
+              "guides/terms"
+            ]
           }
         ]
       },
