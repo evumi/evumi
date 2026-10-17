@@ -1,0 +1,20 @@
+[Unit]
+Description=Evumi guarded HTTPS clock fallback
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/local/sbin/evumi-clock-guard.py --apply --sync-rtc
+TimeoutStartSec=30
+StateDirectory=evumi-clock
+StateDirectoryMode=0750
+UMask=0027
+CapabilityBoundingSet=CAP_SYS_TIME
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX

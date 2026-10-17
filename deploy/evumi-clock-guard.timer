@@ -1,0 +1,11 @@
+[Unit]
+Description=Check Evumi host time every five minutes
+
+[Timer]
+OnBootSec=30s
+OnUnitInactiveSec=5min
+AccuracySec=5s
+Unit=evumi-clock-guard.service
+
+[Install]
+WantedBy=timers.target
