@@ -245,7 +245,7 @@ export class AnalyticsStore {
 	importedReport(teamId: string, siteId: string, input: Parameters<ImportStorage['report']>[1]) { return this.withImports(teamId, s => s.report(siteId,input)); }
 	async ingest(
 		batch: IngestBatch,
-	): Promise<{ duplicate: boolean; written: number }> {
+	): Promise<{ duplicate: boolean; written: number; skipped?: number }> {
 		if (
 			!batch.id ||
 			!batch.teamId ||
@@ -267,13 +267,21 @@ export class AnalyticsStore {
 					await this.connection.run("ROLLBACK");
 					return { duplicate: true, written: 0 };
 				}
-				let written = 0;
+				let written = 0, kept = batch.events;
 				if (batch.events.length) {
-					const times = batch.events.map(e => e.receivedAt);
-					const coverage = await this.rows(`SELECT site_id,start_at,end_at FROM ${db}.source_coverage WHERE start_at<=? AND end_at>?`, [BigInt(Math.max(...times)),BigInt(Math.min(...times))]);
-					if (batch.events.some(e => coverage.some(c => c.site_id === e.siteId && e.receivedAt >= Number(c.start_at) && e.receivedAt < Number(c.end_at)))) throw new HttpError(409, 'Event overlaps published import coverage');
+					// A late native event inside a published aggregate day would double count it.
+					// Skip only those events: a deterministic data rule must not fail the batch,
+					// because a failed head pauses every site in this team's queue.
+					// Ranges published with preserve-sequences keep native rows; reports exclude them.
+					const times = batch.events.map(e => e.receivedAt), bounds = [BigInt(Math.max(...times)),BigInt(Math.min(...times))];
+					const coverage = await this.rows(`SELECT site_id,start_at,end_at FROM ${db}.source_coverage WHERE start_at<=? AND end_at>?`, bounds);
+					const precedence = coverage.length ? await this.rows(`SELECT site_id,start_at,end_at FROM ${db}.import_native_precedence WHERE start_at<=? AND end_at>?`, bounds) : [];
+					const inside = (ranges: Row[], e: Receipt) => ranges.some(c => c.site_id === e.siteId && e.receivedAt >= Number(c.start_at) && e.receivedAt < Number(c.end_at));
+					kept = batch.events.filter(e => !inside(coverage, e) || inside(precedence, e));
 				}
-				const events = [...batch.events].sort(
+				const skipped = batch.events.length - kept.length;
+				if (skipped) console.warn(`Skipped ${skipped} native events inside published import coverage`);
+				const events = [...kept].sort(
 					(a, b) =>
 						a.receivedAt - b.receivedAt ||
 						(BigInt(a.sequence) < BigInt(b.sequence) ? -1 : 1),
@@ -284,7 +292,7 @@ export class AnalyticsStore {
 					[batch.id, BigInt(Date.now()), written],
 				);
 				await this.connection.run("COMMIT");
-				return { duplicate: false, written };
+				return { duplicate: false, written, ...(skipped ? { skipped } : {}) };
 			} catch (error) {
 				await this.connection.run("ROLLBACK").catch(() => {});
 				throw error;

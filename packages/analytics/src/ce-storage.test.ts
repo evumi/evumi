@@ -74,7 +74,7 @@ test('coverage rejects duplicate snapshots, existing raw/aggregate periods and b
   const { db, directory, root } = await setup(); await db.stageCeImport(spec, directory); await db.publishCeImport(spec.teamId, spec.siteId, spec.id);
   await db.stageCeImport({ ...spec, id: 'repeat-snapshot' }, directory);
   await expect(db.publishCeImport(spec.teamId, spec.siteId, 'repeat-snapshot')).rejects.toThrow('coverage');
-  await expect(db.ingest({ id: 'empty-range', teamId: spec.teamId, events: [receipt(spec.start + 1000)] })).rejects.toThrow('coverage');
+  expect(await db.ingest({ id: 'empty-range', teamId: spec.teamId, events: [receipt(spec.start + 1000)] })).toEqual({ duplicate: false, written: 0, skipped: 1 });
   const filename = 'imported_visitors_20240101_20240101.csv', file = join(root, filename); await writeFile(file, 'date,visitors\n2024-01-01,1\n');
   await db.stageImport({ ...spec, id: 'csv-overlap', source: 'plausible-csv' }, [{ path: file, filename }]);
   expect((await db.previewImport(spec.teamId, spec.siteId, 'csv-overlap')).conflicts.some(c => c.reason === 'published_coverage')).toBe(true);

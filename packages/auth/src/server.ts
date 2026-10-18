@@ -16,6 +16,8 @@ export {
   oauthProviderAuthServerMetadata,
 } from "@better-auth/oauth-provider";
 export const MCP_SCOPES = ["analytics:read", "offline_access"];
+/** Set only by the Evumi server from the socket or trusted proxy address. */
+export const AUTH_CLIENT_IP_HEADER = "x-evumi-client-ip";
 export function createAuth(
   db: ControlDatabase,
   opts: { appUrl: string; authSecret: string; allowSignup: boolean; sendOtp?: OtpSender | null; sendInvitation?: InvitationSender | null },
@@ -61,6 +63,11 @@ export function createAuth(
     trustedOrigins: [opts.appUrl],
     hooks: { before: organizationReadGuard(db) },
     databaseHooks: {
+      // The address is resolved for rate limiting only; never persist it.
+      session: {
+        create: { before: async (session) => ({ data: { ...session, ipAddress: null } }) },
+        update: { before: async (session) => ("ipAddress" in session ? { data: { ...session, ipAddress: null } } : undefined) },
+      },
       user: {
         update: { before: async (user) => {
           if (user.image !== undefined && user.image !== null && !parseUserAvatar(user.image)) throw new APIError("BAD_REQUEST", { message: "Choose an Oreo avatar" });
@@ -81,7 +88,8 @@ export function createAuth(
     advanced: {
       // Preserve existing sessions across the product rename.
       cookiePrefix: "mizu",
-      ipAddress: { disableIpTracking: true },
+      // disableIpTracking makes Better Auth skip rate limiting entirely.
+      ipAddress: { ipAddressHeaders: [AUTH_CLIENT_IP_HEADER] },
       defaultCookieAttributes: {
         httpOnly: true,
         secure: opts.appUrl.startsWith("https:"),

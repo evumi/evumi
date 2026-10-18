@@ -10,8 +10,8 @@ test('invitations, OTP and password reset share one recipient allowance and retu
     await bootstrap.api.signUpEmail({body:{name:'Recipient',email:'recipient@example.test',password:crypto.randomUUID()}});
     const otp:OtpMessage[]=[],invitations:InvitationMessage[]=[];
     const auth=createAuth(db,{appUrl:origin,authSecret,allowSignup:true,sendOtp:async m=>{otp.push(m);},sendInvitation:async m=>{invitations.push(m);}});
-    const request=(path:string,body:unknown,cookie='')=>auth.handler(new Request(origin+'/api/auth'+path,{method:'POST',headers:{origin,'content-type':'application/json',cookie},body:JSON.stringify(body)}));
-    const signup=await bootstrap.handler(new Request(origin+'/api/auth/sign-up/email',{method:'POST',headers:{origin,'content-type':'application/json'},body:JSON.stringify({name:'Inviter',email:'inviter@example.test',password:'local-test-password'})}));
+    const request=(path:string,body:unknown,cookie='')=>auth.handler(new Request(origin+'/api/auth'+path,{method:'POST',headers:{origin,'content-type':'application/json',cookie,'x-evumi-client-ip':`198.18.${Math.random()*256|0}.${Math.random()*256|0}`},body:JSON.stringify(body)}));
+    const signup=await bootstrap.handler(new Request(origin+'/api/auth/sign-up/email',{method:'POST',headers:{origin,'content-type':'application/json','x-evumi-client-ip':`198.18.${Math.random()*256|0}.${Math.random()*256|0}`},body:JSON.stringify({name:'Inviter',email:'inviter@example.test',password:'local-test-password'})}));
     const inviter=await signup.json(),session=signup.headers.getSetCookie().map(v=>v.split(';')[0]).join('; ');
     const body={organizationId:db.teams(inviter.user.id)[0]!.id,email:'recipient@example.test',role:'viewer'};
     expect((await request('/organization/invite-member',body,session)).status).toBe(200);

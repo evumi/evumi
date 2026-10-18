@@ -5,7 +5,7 @@ import type { InvitationSender, InvitationMessage } from './email';
 function fixture(sendInvitation?:InvitationSender){
  const db=new ControlDatabase(':memory:'),origin='http://localhost:8787';
  const auth=createAuth(db,{appUrl:origin,authSecret:crypto.randomUUID()+crypto.randomUUID(),allowSignup:true,sendOtp:null,sendInvitation:sendInvitation||null});
- const request=(path:string,body?:unknown,cookie='')=>auth.handler(new Request(origin+'/api/auth'+path,{method:body?'POST':'GET',headers:{origin,'content-type':'application/json',cookie},...(body?{body:JSON.stringify(body)}:{})}));
+ const request=(path:string,body?:unknown,cookie='')=>auth.handler(new Request(origin+'/api/auth'+path,{method:body?'POST':'GET',headers:{origin,'content-type':'application/json',cookie,'x-evumi-client-ip':`198.18.${Math.random()*256|0}.${Math.random()*256|0}`},...(body?{body:JSON.stringify(body)}:{})}));
  const cookie=(r:Response)=>r.headers.getSetCookie().map(x=>x.split(';')[0]).join('; ');
  const signup=async(email:string)=>{const response=await request('/sign-up/email',{name:email,password:'test-password-before',email});expect(response.status).toBe(200);return {user:(await response.json()).user,cookie:cookie(response)};};
  return{db,request,cookie,signup};

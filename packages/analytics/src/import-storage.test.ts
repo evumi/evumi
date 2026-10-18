@@ -44,7 +44,7 @@ test('published duplicate packages, overlapping files and native ranges are reje
   await db.stageImport({...spec,id:'duplicate'},[source()]);
   expect((await db.previewImport(spec.teamId,spec.siteId,'duplicate')).conflicts.map(c=>c.reason)).toContain('duplicate_package');
   await expect(db.publishImport(spec.teamId,spec.siteId,'duplicate')).rejects.toMatchObject({status:409});
-  await expect(db.ingest({id:'overlap',teamId:spec.teamId,events:[native(Date.UTC(2024,0,15))]})).rejects.toThrow('coverage');
+  expect(await db.ingest({id:'overlap',teamId:spec.teamId,events:[native(Date.UTC(2024,0,15))]})).toEqual({duplicate:false,written:0,skipped:1});
   await db.ingest({id:'native-first',teamId:spec.teamId,events:[native(Date.UTC(2024,1,1))]});
   const next=source('date,visitors\n2024-02-01,1\n','imported_visitors_20240201_20240201.csv');
   await db.stageImport({...spec,id:'native-overlap'},[next]);

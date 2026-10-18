@@ -55,7 +55,9 @@ async function fixture() {
     async close() {},
   } as unknown as ImportQueue;
   const imports = new ImportService(db, importQueue, directory);
-  const app = createApp({ config, db, queue, bots, imports }).use(await webModule());
+  // Auth rate limits per client address; give each fixture its own.
+  const peer = `198.18.${Math.floor(Math.random() * 256)}.${Math.floor(Math.random() * 256)}`;
+  const app = createApp({ config, db, queue, bots, imports, getPeer: () => peer }).use(await webModule());
   let cookie = "";
   const request = (path: string, init: RequestInit = {}) =>
     app.handle(new Request(config.appUrl + path, init));
@@ -689,4 +691,19 @@ test('collector classifies received hints without changing identity or storing r
       expect(JSON.stringify(receipt)).not.toContain('Mozilla/5.0');
     }
   } finally { await f.close(); }
+});
+
+test("auth rate limits by the server-resolved client address, ignores a spoofed header and stores no IP", async () => {
+  const db = new ControlDatabase(":memory:");
+  const config: ServerConfig = { appUrl: "http://localhost:8787", port: 8787, sqlitePath: ":memory:", redisUrl: "redis://localhost:6379", analyticsUrl: "http://127.0.0.1:9", analyticsPort: 9, dataDir: tmpdir(), importsDir: tmpdir(), authSecret: crypto.randomUUID() + crypto.randomUUID(), internalSecret: crypto.randomUUID(), trustProxy: false, allowSignup: true };
+  const queue = { async health() {}, async enqueue() {} } as unknown as IngestQueue;
+  const app = createApp({ config, db, queue, getPeer: (r) => r.headers.get("x-test-peer") || undefined });
+  const post = (path: string, body: unknown, peer: string, spoof?: string) => app.handle(new Request(config.appUrl + path, { method: "POST", headers: { "content-type": "application/json", origin: config.appUrl, "x-test-peer": peer, ...(spoof ? { "x-evumi-client-ip": spoof } : {}) }, body: JSON.stringify(body) }));
+  expect((await post("/api/auth/sign-up/email", { name: "Rate", email: "rate@example.test", password: crypto.randomUUID() }, "198.51.100.1")).status).toBe(200);
+  expect(db.sqlite.query("SELECT count(*) n FROM session WHERE ip_address IS NOT NULL").get()).toEqual({ n: 0 });
+  const statuses: number[] = [];
+  for (let i = 0; i < 5; i++) statuses.push((await post("/api/auth/sign-in/email", { email: "rate@example.test", password: "wrong-password-123" }, "203.0.113.7", `192.0.2.${i}`)).status);
+  expect(statuses).toContain(429);
+  expect((await post("/api/auth/sign-in/email", { email: "rate@example.test", password: "wrong-password-123" }, "203.0.113.8")).status).not.toBe(429);
+  db.close();
 });

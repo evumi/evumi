@@ -231,6 +231,21 @@ export function comparisonRange(
 		end: shiftInstant(current.end, -days, timezone),
 	};
 }
+/** Local wall-clock minus UTC at an instant, in milliseconds. */
+function zoneOffset(at: number, timezone: string) {
+	const parts = new Intl.DateTimeFormat("en-GB", {
+		timeZone: timezone,
+		hourCycle: "h23",
+		year: "numeric",
+		month: "2-digit",
+		day: "2-digit",
+		hour: "2-digit",
+		minute: "2-digit",
+	}).formatToParts(at);
+	const part = (type: string) => Number(parts.find((p) => p.type === type)!.value);
+	const local = Date.UTC(part("year"), part("month") - 1, part("day"), part("hour"), part("minute"));
+	return local - Math.floor(at / 60000) * 60000;
+}
 export function seriesPoints<T extends { date: string }>(
 	rows: T[],
 	range: TimeRange,
@@ -241,8 +256,10 @@ export function seriesPoints<T extends { date: string }>(
 		keys: string[] = [];
 	if (range.interval === "hour" || range.interval === "minute") {
 		const step = range.interval === "hour" ? 3600000 : 60000;
+		// Align hours to the site's local clock, matching the server's bucket keys.
+		const offset = range.interval === "hour" ? zoneOffset(range.start, timezone) : 0;
 		for (
-			let at = Math.floor(range.start / step) * step;
+			let at = Math.floor((range.start + offset) / step) * step - offset;
 			at < range.end;
 			at += step
 		)

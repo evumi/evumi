@@ -9,7 +9,7 @@ function fixture(allowSignup = true, sender?: OtpSender) {
   const auth = createAuth(db, { appUrl: origin, authSecret, allowSignup,
     sendOtp: sender || (async (message) => { sent.push(message); }) });
   const request = (path: string, body?: unknown, cookie = "") => auth.handler(new Request(origin + "/api/auth" + path, {
-    method: body ? "POST" : "GET", headers: { origin, "content-type": "application/json", cookie }, ...(body ? { body: JSON.stringify(body) } : {}),
+    method: body ? "POST" : "GET", headers: { origin, "content-type": "application/json", cookie, 'x-evumi-client-ip':`198.18.${Math.random()*256|0}.${Math.random()*256|0}` }, ...(body ? { body: JSON.stringify(body) } : {}),
   }));
   const send = (email: string) => request("/email-otp/send-verification-otp", { email, type: "sign-in" });
   return { db, sent, request, send, origin, authSecret };

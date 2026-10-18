@@ -115,7 +115,8 @@ export class HistoryReports {
   }
   private native(group:'all'|'date'|ReportDimension,includePageviewEvents=false):SQL {
     const q=this.q,{from,values}=reportScope(q,this.db,false,true),interval=q.interval||(q.end-q.start>366*86400000?'month':'day');
-    const bucket=interval==='hour'||interval==='minute'?{sql:`CAST(CAST(floor(e.received_at/${interval==='minute'?60000:3600000})*${interval==='minute'?60000:3600000} AS BIGINT) AS VARCHAR)`,values:[]}: {sql:`strftime(timezone(?,to_timestamp(e.received_at/1000.0)),'${interval==='month'?'%Y-%m-01':'%Y-%m-%d'}')`,values:[q.timezone]};
+    // Hour keys are the epoch of the local hour start; UTC floors misalign half-hour offsets.
+    const bucket=interval==='minute'?{sql:`CAST(CAST(floor(e.received_at/60000)*60000 AS BIGINT) AS VARCHAR)`,values:[]}:interval==='hour'?{sql:`CAST(epoch_ms(timezone(?,date_trunc('hour',timezone(?,to_timestamp(e.received_at/1000.0))))) AS VARCHAR)`,values:[q.timezone,q.timezone]}: {sql:`strftime(timezone(?,to_timestamp(e.received_at/1000.0)),'${interval==='month'?'%Y-%m-01':'%Y-%m-%d'}')`,values:[q.timezone]};
     const bounce=bounceEligibility(q,group==='all'||group==='date'?undefined:group);
     const expr=group==='all'?{sql:"'all'",values:[]}:group==='date'?bucket:field(group);
     const extra=group==='page'?" AND e.name IN ('pageview','engagement')":group==='event'&&!includePageviewEvents?" AND e.name NOT IN ('pageview','engagement')":'';
