@@ -1,4 +1,5 @@
 import * as m from "@evumi/i18n/messages";
+import { ambiguousLocalTime, zoneOffset } from "@evumi/shared";
 import type { TrendMetric, TrendPoint } from "./index";
 
 export function trendDate(value: string, timezone: string) {
@@ -8,7 +9,11 @@ export function trendDate(value: string, timezone: string) {
     hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
   }).formatToParts(Number(value));
   const part = (type: string) => parts.find(p => p.type === type)?.value;
-  return `${part("year")}-${part("month")}-${part("day")} ${part("hour")}:${part("minute")}:${part("second")}`;
+  const local = `${part("year")}-${part("month")}-${part("day")} ${part("hour")}:${part("minute")}:${part("second")}`;
+  // A repeated fall-back hour needs its UTC offset to stay distinguishable.
+  if (!ambiguousLocalTime(Number(value), timezone)) return local;
+  const offset = zoneOffset(Number(value), timezone) / 60000, abs = Math.abs(offset);
+  return `${local} ${offset < 0 ? "-" : "+"}${String(Math.floor(abs / 60)).padStart(2, "0")}:${String(abs % 60).padStart(2, "0")}`;
 }
 
 export function trendCsv(data: TrendPoint[], metric: TrendMetric, label: string, timezone: string, comparing: boolean) {
