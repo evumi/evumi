@@ -1,4 +1,4 @@
-import { isbot } from "isbot";
+import { isbot, isbotPatterns } from "isbot";
 import { BlockList, isIP } from "node:net";
 import { readFileSync, statSync } from "node:fs";
 import spamDomains from "../data/referrer-spam.json";
@@ -18,6 +18,10 @@ export function isSpamReferrer(referrer: string): boolean {
   return false;
 }
 
+// isbot 5.2.2 matches these broad substrings in real Sogou, Toutiao and Alipay
+// in-app browsers ("Sogou", " News" in NewsArticle, "|" in AlipayDefined).
+const genericBotPatterns = new Set(["sogou", "(?:^|[^g])news(?!sapphire)", "\\|"]);
+const humanAppToken = /\b(?:SogouMobileBrowser|SogouSearch|NewsArticle|AlipayClient)\/?/i;
 /** A maintained UA list, not a missing-header heuristic. No raw UA/IP is retained. */
 export function isKnownBot(userAgent: string): boolean {
   if (
@@ -25,7 +29,9 @@ export function isKnownBot(userAgent: string): boolean {
     /^(?:node(?:\.js)?|undici)(?:\/v?\d+(?:\.\d+)*)?$/i.test(userAgent)
   )
     return false;
-  return isbot(userAgent);
+  if (!isbot(userAgent)) return false;
+  // An explicit app token only overrides the generic patterns, never a specific crawler match.
+  return !(humanAppToken.test(userAgent) && isbotPatterns(userAgent).every((p) => genericBotPatterns.has(p)));
 }
 
 /** Optional operator-owned IP intelligence. Loaded once, never fetched per event. */

@@ -5,6 +5,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { z } from "zod";
 import { ReportService } from "./reports";
+import { trustedAuthHeaders } from "./auth-request";
 import type { ServerServices } from "./index";
 
 type Grant = {
@@ -52,7 +53,8 @@ export class McpService {
       sites,
     };
   }
-  async consent(userId: string, headers: Headers, raw: unknown) {
+  async consent(userId: string, request: Request, raw: unknown) {
+    const headers = trustedAuthHeaders(request, this.services);
     const body = object(raw),
       query = string(body.oauth_query, "oauth_query", 16384);
     const info = await this.consentInfo(userId, headers, query);

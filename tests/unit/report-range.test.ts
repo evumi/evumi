@@ -64,3 +64,12 @@ test("custom dates include both selected dates and DST days have their real dura
 		),
 	).toEqual([{ date: "2026-03-08", count: 0 }]);
 });
+
+test("hourly chart keys align to local hours in half-hour offset timezones", () => {
+	const start = Date.parse("2026-10-14T00:00:00+05:30");
+	const keys = seriesPoints<{ date: string; count: number }>([], { start, end: start + 3 * 3600000, interval: "hour" }, "Asia/Kolkata", { count: 0 }).map(p => Number(p.date));
+	expect(keys).toEqual([start, start + 3600000, start + 7200000]);
+	const rolling = Date.parse("2026-10-14T06:47:00Z");
+	expect(seriesPoints<{ date: string; count: number }>([], { start: rolling, end: rolling + 3600000, interval: "hour" }, "Asia/Kolkata", { count: 0 })[0]!.date)
+		.toBe(String(Date.parse("2026-10-14T06:30:00Z")));
+});

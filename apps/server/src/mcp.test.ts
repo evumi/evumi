@@ -5,14 +5,14 @@ import { createApp } from "./server";
 import type { ServerConfig } from "./types";
 import type { IngestQueue } from "@evumi/queue";
 
-async function fixture() {
+async function fixture(options: { trustProxy?: boolean; getPeer?: (request: Request) => string | undefined } = {}) {
   const db = new ControlDatabase(":memory:");
   const origin = "http://localhost:8787";
   const config: ServerConfig = {
     appUrl: origin,
     authSecret: crypto.randomUUID() + crypto.randomUUID(),
     allowSignup: true,
-    trustProxy: false,
+    trustProxy: options.trustProxy ?? false,
     internalSecret: crypto.randomUUID(),
     port: 8787,
     analyticsPort: 8788,
@@ -25,6 +25,7 @@ async function fixture() {
   const app = createApp({
     config,
     db,
+    getPeer: options.getPeer,
     queue: {
       enqueue: async () => {},
       health: async () => {},
@@ -52,11 +53,11 @@ async function fixture() {
     .getSetCookie()
     .map((v) => v.split(";")[0])
     .join("; ");
-  const call = (path: string, body?: unknown, method = "POST") =>
+  const call = (path: string, body?: unknown, method = "POST", headers: Record<string, string> = {}) =>
     request(path, {
       ...json(body),
       method,
-      headers: { cookie, origin, "content-type": "application/json" },
+      headers: { cookie, origin, "content-type": "application/json", ...headers },
     });
   const team = db.teams(owner.id)[0]!;
   const site = db.createSite(owner.id, team.id, "mcp.test", "UTC");
@@ -128,6 +129,30 @@ async function fixture() {
     verifier,
     owner, password,
   };
+}
+for (const trustProxy of [false, true]) {
+  test(`MCP consent limits trusted ${trustProxy ? "proxy" : "socket"} addresses independently and rejects a spoofed rate-limit key`, async () => {
+    let peer = trustProxy ? "198.51.100.72" : "198.51.100.71";
+    const f = await fixture({ trustProxy, getPeer: () => peer });
+    try {
+      const query = await f.authorize();
+      const body = { oauth_query: query, accept: false };
+      const headers = { "x-forwarded-for": "203.0.113.71" };
+      for (let i = 0; i < 100; i++)
+        expect((await f.call("/api/mcp/consent", body, "POST", headers)).status).toBe(200);
+      expect((await f.call("/api/mcp/consent", body, "POST", headers)).status).toBe(400);
+      // Neither a valid nor an invalid caller-supplied internal header changes the key.
+      for (const spoof of ["192.0.2.71", "not-an-ip"])
+        expect((await f.call("/api/mcp/consent", body, "POST", { ...headers, "x-evumi-client-ip": spoof })).status).toBe(400);
+      if (trustProxy) headers["x-forwarded-for"] = "203.0.113.72";
+      else {
+        expect((await f.call("/api/mcp/consent", body, "POST", { "x-forwarded-for": "203.0.113.73" })).status).toBe(400);
+        peer = "198.51.100.73";
+      }
+      expect((await f.call("/api/mcp/consent", body, "POST", headers)).status).toBe(200);
+      expect(f.db.sqlite.query("SELECT count(*) n FROM session WHERE ip_address IS NOT NULL").get()).toEqual({ n: 0 });
+    } finally { f.db.close(); }
+  });
 }
 test("MCP discovery, OAuth PKCE, consent, selected sites, refresh and revocation work end to end", async () => {
   const f = await fixture();

@@ -1,4 +1,5 @@
 import type { DuckDBConnection, DuckDBValue } from '@duckdb/node-api';
+import { hourBuckets } from '@evumi/shared';
 import type { DimensionReport, GoalDefinition, GoalReport, HistoryCoverage, HistoryExclusion, HistoryRange, Overview, ReportDimension, ReportRequest } from '@evumi/shared';
 import { goalJSON } from './goal-sql';
 import { field, filterSQL, reportScope, channelFallbackSQL, bounceEligibility } from './report-sql';
@@ -114,8 +115,13 @@ export class HistoryReports {
     return {table,files,history};
   }
   private native(group:'all'|'date'|ReportDimension,includePageviewEvents=false):SQL {
-    const q=this.q,{from,values}=reportScope(q,this.db,false,true),interval=q.interval||(q.end-q.start>366*86400000?'month':'day');
-    const bucket=interval==='hour'||interval==='minute'?{sql:`CAST(CAST(floor(e.received_at/${interval==='minute'?60000:3600000})*${interval==='minute'?60000:3600000} AS BIGINT) AS VARCHAR)`,values:[]}: {sql:`strftime(timezone(?,to_timestamp(e.received_at/1000.0)),'${interval==='month'?'%Y-%m-01':'%Y-%m-%d'}')`,values:[q.timezone]};
+    const q=this.q,scope=reportScope(q,this.db,false,true),interval=q.interval||(q.end-q.start>366*86400000?'month':'day');
+    let {from,values}=scope;
+    // Hour keys are bucket start instants from the shared hourBuckets contract, so
+    // repeated and shortened DST hours stay distinct and match the dashboard's keys.
+    const hourly=group==='date'&&interval==='hour';
+    if(hourly){from=from.replace(' WHERE ',` ASOF JOIN (SELECT unnest(from_json(?, '["BIGINT"]')) AS at) hb ON e.received_at>=hb.at WHERE `);values=[JSON.stringify(hourBuckets(q.start,q.end,q.timezone)),...values];}
+    const bucket=interval==='minute'?{sql:`CAST(CAST(floor(e.received_at/60000)*60000 AS BIGINT) AS VARCHAR)`,values:[]}:interval==='hour'?{sql:`CAST(hb.at AS VARCHAR)`,values:[]}: {sql:`strftime(timezone(?,to_timestamp(e.received_at/1000.0)),'${interval==='month'?'%Y-%m-01':'%Y-%m-%d'}')`,values:[q.timezone]};
     const bounce=bounceEligibility(q,group==='all'||group==='date'?undefined:group);
     const expr=group==='all'?{sql:"'all'",values:[]}:group==='date'?bucket:field(group);
     const extra=group==='page'?" AND e.name IN ('pageview','engagement')":group==='event'&&!includePageviewEvents?" AND e.name NOT IN ('pageview','engagement')":'';

@@ -236,3 +236,4 @@ export * from './stats-v1';
 export * from './api-reference';
 
 export * from './avatar';
+export * from './hours';

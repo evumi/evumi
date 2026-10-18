@@ -370,3 +370,36 @@ test('session first-touch campaign attribution survives navigation, restart and 
  await recovered.ingest({id:'next-session',teamId:q.teamId,events:[event({receivedAt:t+1801001,source:'New campaign',utmCampaign:'second'})]});
  expect((await recovered.breakdown(q,'utm_campaign')).rows.map(r=>r.name).sort()).toEqual(['launch','second']);
 });
+
+test("late native events inside published import coverage are skipped without failing the batch", async () => {
+	const { db } = await store();
+	const covered = t - 2 * 86400000, fresh = t;
+	await db.ingest({ id: "warm", teamId: q.teamId, events: [event({ receivedAt: fresh - 60000 })] });
+	await (db as any).serial(async () => {
+		const alias = await (db as any).catalog(q.teamId);
+		await (db as any).connection.run(`INSERT INTO ${alias}.source_coverage VALUES ('imp',?,'imported_visitors',?,?,'UTC'),('kept',?,'imported_visitors',?,?,'UTC')`, [q.siteId, BigInt(covered - 3600000), BigInt(covered + 3600000), q.siteId, BigInt(covered + 7200000), BigInt(covered + 10800000)]);
+		await (db as any).connection.run(`INSERT INTO ${alias}.import_native_precedence VALUES ('kept',?,?,?)`, [q.siteId, BigInt(covered + 7200000), BigInt(covered + 10800000)]);
+	});
+	// One aggregate-only day event, one preserve-sequences event, one current event: the batch commits.
+	const result = await db.ingest({ id: "mixed", teamId: q.teamId, events: [
+		event({ receivedAt: covered, visitorId: "late" }),
+		event({ receivedAt: covered + 9000000, visitorId: "kept" }),
+		event({ receivedAt: fresh, visitorId: "fresh" }),
+	] });
+	expect(result).toEqual({ duplicate: false, written: 2, skipped: 1 });
+	expect(await db.ingest({ id: "mixed", teamId: q.teamId, events: [] })).toEqual({ duplicate: true, written: 0 });
+	const today = await db.overview({ ...q, start: t - 3600000, end: t + 3600000, includeImported: false });
+	expect(today.visitors).toBe(2);
+});
+
+test("hourly series keys start at local hours in half-hour offset timezones", async () => {
+	const { db } = await store();
+	const midnight = Date.parse("2026-10-14T00:00:00+05:30");
+	await db.ingest({ id: "ist", teamId: q.teamId, events: [
+		event({ receivedAt: midnight + 10 * 60000, visitorId: "a" }),
+		event({ receivedAt: midnight + 70 * 60000, visitorId: "b" }),
+		event({ receivedAt: midnight + 130 * 60000, visitorId: "c" }),
+	] });
+	const ov = await db.overview({ ...q, timezone: "Asia/Kolkata", start: midnight, end: midnight + 3 * 3600000, interval: "hour", includeImported: false });
+	expect(ov.series.map(s => [Number(s.date), s.visitors])).toEqual([[midnight, 1], [midnight + 3600000, 1], [midnight + 7200000, 1]]);
+});

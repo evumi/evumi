@@ -1,4 +1,5 @@
 import * as m from "@evumi/i18n/messages";
+import { hourBuckets } from "@evumi/shared";
 const day = 86_400_000;
 export function calendarDate(at: number, timezone: string) {
 	const parts = new Intl.DateTimeFormat("en", {
@@ -239,13 +240,11 @@ export function seriesPoints<T extends { date: string }>(
 ): T[] {
 	const map = new Map(rows.map((r) => [r.date, r])),
 		keys: string[] = [];
-	if (range.interval === "hour" || range.interval === "minute") {
-		const step = range.interval === "hour" ? 3600000 : 60000;
-		for (
-			let at = Math.floor(range.start / step) * step;
-			at < range.end;
-			at += step
-		)
+	if (range.interval === "hour") {
+		// Same bucket start instants as the server, including DST changes.
+		for (const at of hourBuckets(range.start, range.end, timezone)) keys.push(String(at));
+	} else if (range.interval === "minute") {
+		for (let at = Math.floor(range.start / 60000) * 60000; at < range.end; at += 60000)
 			keys.push(String(at));
 	} else {
 		let date = calendarDate(range.start, timezone),
@@ -259,6 +258,13 @@ export function seriesPoints<T extends { date: string }>(
 			date =
 				range.interval === "month" ? monthShift(date, 1) : shiftDate(date, 1);
 		}
+	}
+	// Zero filling must never hide a returned row, even if a key fell outside the grid.
+	const known = new Set(keys), extra = rows.filter((r) => !known.has(r.date)).map((r) => r.date);
+	if (extra.length) {
+		keys.push(...extra);
+		const instants = range.interval === "hour" || range.interval === "minute";
+		keys.sort((a, b) => (instants ? Number(a) - Number(b) : a < b ? -1 : a > b ? 1 : 0));
 	}
 	return keys.map((date) => map.get(date) || ({ ...empty, date } as T));
 }

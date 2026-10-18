@@ -111,3 +111,18 @@ test("country shields use resolved GeoIP and do not invent a country for unknown
     validatePreferences(prefs, { blockedCountries: ["United States"] }),
   ).toThrow();
 });
+
+test("Chinese in-app browsers that only trip generic isbot substrings stay human; crawlers remain bots", () => {
+  for (const ua of [
+    "Mozilla/5.0 (Linux; Android 11; PDVM00 Build/RP1A.200720.011; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/83.0.4103.106 Mobile Safari/537.36 SogouMobileBrowser/6.5.0",
+    "Mozilla/5.0 (Linux; Android 13; 22041216C Build/TP1A.220624.014; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/116.0.0.0 Mobile Safari/537.36 JsSdk/2 NewsArticle/9.5.8 NetType/wifi",
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 Nebula AlipayDefined(nt:WIFI,ws:390|0|3.0) AliApp(AP/10.5.60) AlipayClient/10.5.60 Language/zh-Hans",
+  ])
+    expect(isKnownBot(ua)).toBe(false);
+  for (const ua of [
+    "Sogou web spider/4.0(+http://www.sogou.com/docs/help/webmasters.htm#07)",
+    "Mozilla/5.0 (compatible; Googlebot/2.1) NewsArticle/9.5.8",
+    "Mozilla/5.0 AlipayClient/10.5 HeadlessChrome/129.0.0.0",
+  ])
+    expect(isKnownBot(ua)).toBe(true);
+});
