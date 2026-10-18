@@ -113,6 +113,9 @@ After `bun run build`, `bun run dev` serves both the compiled web app and API at
 
 For application upgrades on host Nginx, use the [rolling deployment runner](docs/rolling-deploy.md) to health-check a second app before switching traffic.
 
+Verify [collector clock health](docs/clock-health.md) when provisioning or rebooting
+a server; clock skew changes event timestamps and hourly reports.
+
 For AI-assisted deployment to your own server, use
 [skills/evumi-deployment/SKILL.md](skills/evumi-deployment/SKILL.md). It covers
 Docker, existing Redis/SQLite, private R2 storage, Resend, GeoIP setup, HTTPS, verification and

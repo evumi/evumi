@@ -1,4 +1,5 @@
 import { repairDimensions } from "./dimension-repair";
+import { repairClock } from "./clock-repair";
 import { createBotTable, insertBots, botReport } from "./bots";
 import type { BotReceipt, QueueBatch } from "@evumi/shared";
 import { insertReceipts } from './ingest-batch';
@@ -526,6 +527,9 @@ export class AnalyticsStore {
 	}
   async repairDimensions(q: ReportRequest, input: unknown) {
     return this.serial(async () => repairDimensions(this.connection, await this.catalog(q.teamId), q, input));
+  }
+  async repairClock(q: ReportRequest, input: unknown) {
+    return this.serial(async () => repairClock(this.connection, await this.catalog(q.teamId), q, input));
   }
 	async health() {
 		return this.serial(async () => ({

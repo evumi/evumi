@@ -6,6 +6,13 @@ names and mounts. The examples below assume a fresh checkout and a protected
 
 ## Storage and Redis
 
+Before enabling collection, compare the host's UTC clock with independent time
+sources and verify its UTC hardware clock after reboot. Prefer NTP. If UDP/123 is
+unavailable, see [Collector clock health](../../../docs/clock-health.md) for the
+guarded HTTPS fallback, systemd timer, failure checks, and audited historical
+repair boundaries. A timezone setting does not correct a slow clock; never shift
+all historical data by a newly measured offset.
+
 - `SQLITE_DATA_DIR=/opt/evumi/data/control` mounts the directory containing
   `control.sqlite`; outside Docker use `SQLITE_PATH` for the file itself.
 - `ANALYTICS_DATA_DIR` and `IMPORTS_DATA_DIR` mount persistent host directories.

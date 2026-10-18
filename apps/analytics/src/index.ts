@@ -29,6 +29,7 @@ const app = new Elysia({ aot: false })
   .get('/health', () => store.health())
   // Internal operator API: no corresponding public application route.
   .post('/maintenance/dimensions', ({body}) => store.repairDimensions(validateReport(body), object(body).repair))
+  .post('/maintenance/clock', ({body}) => store.repairClock(validateReport(body), object(body).repair))
   .post('/stats/query',({body})=>{const v=object(body);return store.statsQuery({teamId:string(v.teamId,'teamId'),siteId:string(v.siteId,'siteId'),timezone:string(v.timezone,'timezone')},v.query,v.goals as GoalDefinition[]);})
   .post('/stats/v1',({body})=>{const v=object(body);return store.statsV1({teamId:string(v.teamId,'teamId'),siteId:string(v.siteId,'siteId'),timezone:string(v.timezone,'timezone')},v.endpoint as StatsV1Endpoint,v.params,v.goals as GoalDefinition[]);})
   .post('/bots', ({body}) => {const v=object(body);return store.bots(validateReport(body),v.search as string || '',Number(v.offset||0));})
