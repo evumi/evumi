@@ -55,8 +55,7 @@ test("half-hour spring-forward: no event disappears from the chart", async () =>
     [z("2026-10-03T14:15:00Z"), z("2026-10-03T15:45:00Z"), z("2026-10-03T16:15:00Z")])).toEqual([["13:30", 1], ["15:30", 1], ["16:00", 1]]);
 });
 
-test("whole DST days, fractional zones, rolling 24 hours and comparisons agree with raw totals", async () => {
-  const cases: [string, string, string, number][] = [
+const cases: [string, string, string, number][] = [
     ["America/New_York", "2026-11-01", "2026-11-01T03:00:00Z", 26],
     ["America/New_York", "2026-03-08", "2026-03-08T04:00:00Z", 24],
     ["Australia/Lord_Howe", "2026-10-04", "2026-10-03T12:00:00Z", 26],
@@ -64,8 +63,10 @@ test("whole DST days, fractional zones, rolling 24 hours and comparisons agree w
     ["Asia/Kolkata", "2026-10-14", "2026-10-13T18:00:00Z", 26],
     ["Asia/Kathmandu", "2026-10-14", "2026-10-13T18:00:00Z", 26],
     ["Asia/Shanghai", "2026-10-14", "2026-10-13T15:00:00Z", 26],
-  ];
-  for (const [timezone, day, from, hours] of cases) {
+];
+// Each timezone gets its own deadline; 21 real DuckDB charts must not share Bun's default 5 seconds.
+for (const [timezone, day, from, hours] of cases) {
+  test(`${timezone} ${day}: daily, comparison and rolling 24-hour totals agree`, async () => {
     const team = `${timezone}-${day}`, times = every(from, new Date(z(from) + hours * 3_600_000).toISOString(), 11);
     const today = reportRange({ period: "custom", from: day, to: day }, z(from) + 72 * 3_600_000, timezone);
     await chart(team, timezone, { ...today, interval: "hour" }, times);
@@ -73,5 +74,5 @@ test("whole DST days, fractional zones, rolling 24 hours and comparisons agree w
     await chart(team + "-prev", timezone, { ...previous, interval: "hour" }, every(new Date(previous.start - 3_600_000).toISOString(), new Date(previous.end + 3_600_000).toISOString(), 13));
     const rolling = reportRange({ period: "24h" }, z(from) + 20 * 3_600_000 + 47 * 60_000, timezone);
     await chart(team + "-24h", timezone, rolling, times);
-  }
-});
+  }, 15_000);
+}

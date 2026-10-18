@@ -48,7 +48,7 @@ export function mcpModule(services: ServerServices) {
           return mcp.consentInfo(user.id, request.headers, body.oauth_query);
         })
         .post("/consent", ({ user, request, body }) =>
-          mcp.consent(user.id, request.headers, body),
+          mcp.consent(user.id, request, body),
         )
         .get("/connections", ({ user }) => ({
           endpoint: mcp.resource,
