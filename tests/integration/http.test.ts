@@ -274,7 +274,7 @@ integration('visitor modes, multi-tab pageviews and bot drops reach the real Duc
   expect((await configure('browser')).status).toBe(200);
   for(const id of [ids[0],ids[0],ids[1]])expect((await send('browser',id!)).status).toBe(202);
   expect((await send('browser',ids[0]!,ua.replace('143.0.0.0','144.0.0.0'))).status).toBe(202);
-  for(const agent of ['Googlebot/2.1 (+http://www.google.com/bot.html)','curl/8.0','Slackbot-LinkExpanding 1.0']){
+  for(const agent of ['Googlebot/2.1 (+http://www.google.com/bot.html)','Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/129.0.0.0 Safari/537.36','Slackbot-LinkExpanding 1.0']){
    const dropped=await send('bots',ids[0]!,agent);expect(dropped.status).toBe(202);expect(dropped.headers.get('x-plausible-dropped')).toBe('1');
   }
   let actual:any;

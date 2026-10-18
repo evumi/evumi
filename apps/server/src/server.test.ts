@@ -494,7 +494,14 @@ test("collector filters bots and spam before queueing while legitimate repeated 
     }
     expect((await post(human,'https://sub.semalt.com/')).headers.get('x-plausible-dropped')).toBe('1');
     expect(f.receipts).toHaveLength(0);
-    expect(f.botReceipts.map(e=>e.bot)).toEqual(['GPTBot','Slackbot','Headless browser']);
+    expect(f.botReceipts.map(e=>[e.bot,e.detector])).toEqual([['GPTBot','both'],['Slackbot','both'],['Headless Chrome','both']]);
+    // isbot-only agents are counted like Plausible, and listed for comparison without UA content.
+    const sogou='Mozilla/5.0 (Linux; Android 11; PDVM00) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/83.0 Mobile Safari/537.36 SogouMobileBrowser/6.5.0';
+    expect((await post(sogou)).headers.get('x-plausible-dropped')).toBeNull();
+    expect(f.receipts).toHaveLength(1);
+    expect(f.botReceipts.at(-1)).toMatchObject({bot:'isbot: sogou',detector:'isbot'});
+    expect(JSON.stringify(f.botReceipts)).not.toContain('SogouMobileBrowser');
+    f.receipts.length=0;
     expect(JSON.stringify(f.botReceipts)).not.toContain(human);
     for(const r of f.botReceipts) { expect(r).not.toHaveProperty('ip'); expect(r).not.toHaveProperty('visitorId'); expect(r).not.toHaveProperty('props'); }
     for(let n=0;n<2;n++)expect((await post(human,'https://chatgpt.com/')).headers.get('x-plausible-dropped')).toBeNull();

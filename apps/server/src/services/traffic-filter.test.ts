@@ -2,17 +2,14 @@ import { test, expect } from "bun:test";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  createTrafficFilter,
-  isKnownBot,
-  isSpamReferrer,
-} from "./traffic-filter";
+import { createTrafficFilter, isSpamReferrer } from "./traffic-filter";
+import { classifyAgent, isKnownBot, plausibleBot } from "./bot-rules";
 import { defaultPreferences } from "@evumi/shared";
 import { excludes, validatePreferences } from "@evumi/db";
 
 export const humanAgent =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36";
-test("known crawlers, previews and automation are dropped; browsers and Electron are retained", () => {
+test("Plausible-equivalent rule drops Matomo bots and Headless Chrome; browsers, Electron and HTTP libraries are retained", () => {
   for (const ua of [
     "Googlebot/2.1",
     "bingbot/2.0",
@@ -21,7 +18,6 @@ test("known crawlers, previews and automation are dropped; browsers and Electron
     "facebookexternalhit/1.1",
     "Slackbot-LinkExpanding 1.0",
     "Twitterbot/1.0",
-    "curl/8.0",
     humanAgent.replace("Chrome/", "HeadlessChrome/"),
     "Mozilla/5.0 Chrome-Lighthouse",
   ])
@@ -31,6 +27,8 @@ test("known crawlers, previews and automation are dropped; browsers and Electron
     "node",
     "Node.js/22.0.0",
     "undici",
+    "curl/8.0",
+    "python-requests/2.31",
     humanAgent,
     humanAgent.replace("Safari/537.36", "Electron/34.0.0 Safari/537.36"),
     "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1",
@@ -112,17 +110,22 @@ test("country shields use resolved GeoIP and do not invent a country for unknown
   ).toThrow();
 });
 
-test("Chinese in-app browsers that only trip generic isbot substrings stay human; crawlers remain bots", () => {
+test("Chinese in-app browsers stay human while their crawlers are named; isbot disagreements are labeled without UA content", () => {
+  const sogou = "Mozilla/5.0 (Linux; Android 11; PDVM00 Build/RP1A.200720.011; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/83.0.4103.106 Mobile Safari/537.36 SogouMobileBrowser/6.5.0";
   for (const ua of [
-    "Mozilla/5.0 (Linux; Android 11; PDVM00 Build/RP1A.200720.011; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/83.0.4103.106 Mobile Safari/537.36 SogouMobileBrowser/6.5.0",
+    sogou,
     "Mozilla/5.0 (Linux; Android 13; 22041216C Build/TP1A.220624.014; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/116.0.0.0 Mobile Safari/537.36 JsSdk/2 NewsArticle/9.5.8 NetType/wifi",
     "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 Nebula AlipayDefined(nt:WIFI,ws:390|0|3.0) AliApp(AP/10.5.60) AlipayClient/10.5.60 Language/zh-Hans",
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 MicroMessenger/8.0.47(0x18002f2f) NetType/WIFI Language/zh_CN",
   ])
     expect(isKnownBot(ua)).toBe(false);
-  for (const ua of [
-    "Sogou web spider/4.0(+http://www.sogou.com/docs/help/webmasters.htm#07)",
-    "Mozilla/5.0 (compatible; Googlebot/2.1) NewsArticle/9.5.8",
-    "Mozilla/5.0 AlipayClient/10.5 HeadlessChrome/129.0.0.0",
-  ])
-    expect(isKnownBot(ua)).toBe(true);
+  expect(plausibleBot("Sogou web spider/4.0(+http://www.sogou.com/docs/help/webmasters.htm#07)")).toEqual({ name: "Sogou Spider", category: "Search bot" });
+  expect(plausibleBot("Mozilla/5.0 (compatible; Baiduspider/2.0; +http://www.baidu.com/search/spider.html)")?.name).toBe("Baidu Spider");
+  expect(plausibleBot("Mozilla/5.0 (compatible; Bytespider; spider-feedback@bytedance.com)")?.name).toBe("Bytespider");
+  const compared = classifyAgent(sogou);
+  expect(compared).toEqual({ bot: false, detector: "isbot", label: { bot: "isbot: sogou", category: "automation" } });
+  expect(JSON.stringify(compared)).not.toContain("SogouMobileBrowser");
+  expect(classifyAgent("Googlebot/2.1").detector).toBe("both");
+  expect(classifyAgent("node").detector).toBeNull();
+  expect(classifyAgent(humanAgent)).toEqual({ bot: false, detector: null, label: null });
 });

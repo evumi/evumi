@@ -1190,5 +1190,12 @@
   "email_daily_limit_reached": "Daily email limit reached for this recipient. Please try again after 00:00 UTC.",
   "email_daily_limit_invalid": "Daily email limit must be a whole number between 1 and 1000.",
   "email_delivery_failed": "Verification email could not be sent. Please try again.",
-  "invitation_delivery_failed": "Invitation email could not be sent. Please retry or copy the invitation link."
+  "invitation_delivery_failed": "Invitation email could not be sent. Please retry or copy the invitation link.",
+  "bot_detector_both": "Plausible rule and isbot",
+  "bot_detector_plausible": "Plausible rule only",
+  "bot_detector_isbot": "isbot only · counted as human",
+  "bot_detector_blocklist": "IP blocklist",
+  "bots_counted_as_human": "{p0} counted as human because only isbot matched",
+  "bot_traffic_detection_note": "Detection follows Plausible: Matomo device-detector bots and Headless Chrome are excluded from visitors and conversions. Rows marked isbot only were counted, and are listed so the two rules can be compared.",
+  "bot_detector_unrecorded": "Detector not recorded (earlier release)"
 }
