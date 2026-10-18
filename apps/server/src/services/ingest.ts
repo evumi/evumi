@@ -10,7 +10,7 @@ import {
 } from "./identity";
 import {
   createTrafficFilter,
-  botLabel,
+  classifyAgent,
   isSpamReferrer,
 } from "./traffic-filter";
 import { geoLookup } from "./geoip";
@@ -43,10 +43,12 @@ export function createIngestService({
     const now = Date.now();
     let salts: [string, string] | undefined;
     const ip = peerAddress(request, getPeer(request), cfg.trustProxy);
+    const agent = classifyAgent(ua);
     const filtered = trafficFilter({
       userAgent: ua,
       referrer: input.referrer,
       ip,
+      bot: agent.bot,
     });
     if (
       filtered === "spam_referrer" ||
@@ -73,7 +75,7 @@ export function createIngestService({
         )
       )
         continue;
-      if (filtered) {
+      const diagnostic = (label: Pick<BotReceipt, "bot" | "category" | "detector">) =>
         diagnostics.push({
           id: crypto.randomUUID(),
           teamId: site.teamId,
@@ -82,12 +84,16 @@ export function createIngestService({
           name: input.name,
           hostname: input.hostname,
           pathname: input.pathname,
-          ...(filtered === "blocked_ip"
-            ? { bot: "Known bot network", category: "blocked_network" as const }
-            : botLabel(ua)),
+          ...label,
         });
+      if (filtered) {
+        diagnostic(filtered === "blocked_ip"
+          ? { bot: "Known bot network", category: "blocked_network", detector: "blocklist" }
+          : { ...agent.label!, detector: agent.detector! });
         continue;
       }
+      // Plausible counts this event; record that isbot alone would have dropped it.
+      if (agent.detector === "isbot") diagnostic({ ...agent.label!, detector: "isbot" });
       // Keep the primary host's historical identity; partition additional hosts unless explicitly enabled.
       const identityDomain =
         preferences.crossDomain || input.hostname === site.domain

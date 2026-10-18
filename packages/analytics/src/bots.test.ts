@@ -26,6 +26,7 @@ test("bot data is idempotent, isolated from human metrics and tenant scoped, wit
     pathname: `/page/${n}`,
     bot: "GPTBot",
     category: "crawler",
+    detector: "both",
   });
   const events = Array.from({ length: 30 }, (_, i) => event(i));
   const batch = { id: crypto.randomUUID(), teamId: q.teamId, events };
@@ -36,6 +37,8 @@ test("bot data is idempotent, isolated from human metrics and tenant scoped, wit
     expect((await db.overview(q)).visits).toBe(0);
     const first = await db.bots(q);
     expect(first.events).toBe(30);
+    expect(first.counted).toBe(0);
+    expect(first.rows[0]!.detector).toBe("both");
     expect(first.total).toBe(30);
     expect(first.rows).toHaveLength(25);
     expect(first.hasMore).toBe(true);
@@ -57,10 +60,15 @@ test("bot data is idempotent, isolated from human metrics and tenant scoped, wit
       30,
     );
     await expect(db.bots(q, "", -1)).rejects.toThrow();
+    await db.ingestBots({ ...batch, id: crypto.randomUUID(), events: [{ ...event(200), bot: "isbot: sogou", category: "automation", detector: "isbot" }] });
+    const compared = await db.bots(q, "isbot");
+    expect(compared).toMatchObject({ events: 1, counted: 1 });
+    expect(compared.rows[0]).toMatchObject({ bot: "isbot: sogou", detector: "isbot" });
+    await expect(db.ingestBots({ ...batch, id: crypto.randomUUID(), events: [{ ...event(201), detector: "unknown" as never }] })).rejects.toThrow();
     await db.close();
     db = await AnalyticsStore.open(dir);
     await db.ingestBots(batch);
-    expect((await db.bots(q)).events).toBe(30);
+    expect((await db.bots(q)).events).toBe(31);
   } finally {
     await db.close();
     rmSync(dir, { recursive: true, force: true });

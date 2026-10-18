@@ -18,6 +18,12 @@ const categories = {
   get automation() { return m.automation_cafa42(); },
   get blocked_network() { return m.known_bot_network_3e7cc5(); },
 };
+const detectors: Record<string, () => string> = {
+  both: () => m.bot_detector_both(),
+  plausible: () => m.bot_detector_plausible(),
+  isbot: () => m.bot_detector_isbot(),
+  blocklist: () => m.bot_detector_blocklist(),
+};
 export function BotPage({
   site,
   selection,
@@ -50,7 +56,7 @@ export function BotPage({
           <Bot className="size-5" />
           {m.bot_traffic_a5e738()} </h1>
         <p className="mt-1 text-sm leading-6 text-muted-foreground">
-          {m.crawlers_link_previews_and_automated_81444c()} </p>
+          {m.bot_traffic_detection_note()} </p>
       </div>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="relative w-full sm:w-72">
@@ -72,7 +78,9 @@ export function BotPage({
             <span className="font-medium tabular-nums text-foreground">
               {formatNumber(query.data.events)}
             </span>{" "}
-            {m.requests_60c38e()} </p>
+            {m.requests_60c38e()}
+            {query.data.counted > 0 && <> · {m.bots_counted_as_human({ p0: formatNumber(query.data.counted) })}</>}
+          </p>
         )}
       </div>
       {query.error ? (
@@ -102,6 +110,7 @@ export function BotPage({
                     <span className="font-medium">{row.original.bot}</span>
                     <p className="text-xs text-muted-foreground">
                       {categories[row.original.category]}
+                      {detectors[row.original.detector] && <> · {detectors[row.original.detector]!()}</>}
                     </p>
                   </div>
                 ),

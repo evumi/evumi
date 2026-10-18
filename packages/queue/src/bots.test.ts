@@ -20,6 +20,7 @@ test.skipIf(!url)(
       pathname: "/",
       bot: "GPTBot",
       category: "crawler",
+      detector: "both",
     });
     let busy = true;
     const seen: BotReceipt[] = [];

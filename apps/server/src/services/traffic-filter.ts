@@ -1,7 +1,9 @@
-import { isbot, isbotPatterns } from "isbot";
+import { isbot, isbotPattern } from "isbot";
+import type { BotReceipt } from "@evumi/shared";
 import { BlockList, isIP } from "node:net";
 import { readFileSync, statSync } from "node:fs";
 import spamDomains from "../data/referrer-spam.json";
+import matomo from "../data/matomo-bots.json";
 
 const spammers = new Set(spamDomains);
 export function isSpamReferrer(referrer: string): boolean {
@@ -18,20 +20,55 @@ export function isSpamReferrer(referrer: string): boolean {
   return false;
 }
 
-// isbot 5.2.2 matches these broad substrings in real Sogou, Toutiao and Alipay
-// in-app browsers ("Sogou", " News" in NewsArticle, "|" in AlipayDefined).
-const genericBotPatterns = new Set(["sogou", "(?:^|[^g])news(?!sapphire)", "\\|"]);
-const humanAppToken = /\b(?:SogouMobileBrowser|SogouSearch|NewsArticle|AlipayClient)\/?/i;
-/** A maintained UA list, not a missing-header heuristic. No raw UA/IP is retained. */
+// Plausible CE v3.2.1 drops an event when UAInspector (Matomo device-detector
+// 6.3.2) returns a bot, or reports the client as Headless Chrome. Same prefix and
+// case-insensitive matching as UAInspector.Util.Regex.build_regex.
+const prefix = "(?:^|[^A-Z0-9_-]|[^A-Z0-9-]_|sprd-|MZ-)";
+const rule = (regex: string) => new RegExp(`${prefix}(?:${regex})`, "i");
+const botRules = matomo.bots.map((b) => ({ ...b, pattern: rule(b.regex) }));
+// The rules contain no backreferences, so one alternation answers "any bot" quickly.
+const anyBot = rule(matomo.bots.map((b) => `(?:${b.regex})`).join("|"));
+const headlessChrome = rule(matomo.headlessChrome.regex);
+const earlierClients = rule(matomo.headlessChrome.preceding.map((r) => `(?:${r})`).join("|"));
+export type PlausibleBot = { name: string; category: string };
+/** The Plausible CE decision. An empty User-Agent is not a bot there either. */
+export function plausibleBot(userAgent: string): PlausibleBot | null {
+  if (!userAgent) return null;
+  if (anyBot.test(userAgent)) {
+    const found = botRules.find((b) => b.pattern.test(userAgent))!;
+    return { name: found.name, category: found.category };
+  }
+  // UAInspector names the first matching client; earlier clients win over Headless Chrome.
+  if (headlessChrome.test(userAgent) && !earlierClients.test(userAgent))
+    return { name: "Headless Chrome", category: "Headless browser" };
+  return null;
+}
+export type BotDecision = {
+  /** Plausible-equivalent decision: drop from human metrics. */
+  bot: boolean;
+  /** Which detectors matched, for diagnostics. */
+  detector: BotReceipt["detector"] | null;
+  label: Pick<BotReceipt, "bot" | "category"> | null;
+};
+/** Plausible decides; isbot is evaluated only to expose where the two disagree. */
+export function classifyAgent(userAgent: string): BotDecision {
+  const plausible = plausibleBot(userAgent);
+  // The previous Evumi rule: isbot, except bare Node/Undici runtime identifiers.
+  const legacy = !!userAgent && !/^(?:node(?:\.js)?|undici)(?:\/v?\d+(?:\.\d+)*)?$/i.test(userAgent) && isbot(userAgent);
+  if (plausible)
+    return { bot: true, detector: legacy ? "both" : "plausible", label: { bot: plausible.name.slice(0, 120), category: botCategory(plausible.category) } };
+  if (legacy)
+    // Library pattern text only, never User-Agent content.
+    return { bot: false, detector: "isbot", label: { bot: `isbot: ${String(isbotPattern(userAgent) ?? "").slice(0, 112)}`, category: "automation" } };
+  return { bot: false, detector: null, label: null };
+}
 export function isKnownBot(userAgent: string): boolean {
-  if (
-    !userAgent ||
-    /^(?:node(?:\.js)?|undici)(?:\/v?\d+(?:\.\d+)*)?$/i.test(userAgent)
-  )
-    return false;
-  if (!isbot(userAgent)) return false;
-  // An explicit app token only overrides the generic patterns, never a specific crawler match.
-  return !(humanAppToken.test(userAgent) && isbotPatterns(userAgent).every((p) => genericBotPatterns.has(p)));
+  return plausibleBot(userAgent) !== null;
+}
+function botCategory(category: string): BotReceipt["category"] {
+  if (["Search bot", "Crawler", "Security search bot", "Search tools"].includes(category)) return "crawler";
+  if (category === "Social Media Agent") return "preview";
+  return "automation";
 }
 
 /** Optional operator-owned IP intelligence. Loaded once, never fetched per event. */
@@ -65,12 +102,15 @@ export function createTrafficFilter(blocklistPath?: string) {
     userAgent,
     referrer,
     ip,
+    bot,
   }: {
     userAgent: string;
     referrer: string;
     ip: string;
+    /** Precomputed classifyAgent(userAgent).bot, to avoid matching twice. */
+    bot?: boolean;
   }): "bot" | "spam_referrer" | "blocked_ip" | null => {
-    if (isKnownBot(userAgent)) return "bot";
+    if (bot ?? isKnownBot(userAgent)) return "bot";
     if (isSpamReferrer(referrer)) return "spam_referrer";
     const normalized = ip.replace(/^::ffff:/i, "");
     const family = isIP(normalized);
@@ -78,15 +118,4 @@ export function createTrafficFilter(blocklistPath?: string) {
       return "blocked_ip";
     return null;
   };
-}
-
-/** Only normalized, allowlisted labels leave the collector. Never store the raw UA. */
-export function botLabel(ua: string): Pick<import('@evumi/shared').BotReceipt, 'bot' | 'category'> {
-  for (const name of ['Googlebot','bingbot','GPTBot','ClaudeBot','ChatGPT-User','OAI-SearchBot','PerplexityBot','Applebot','Bytespider','YandexBot','Baiduspider']) {
-    if (ua.toLowerCase().includes(name.toLowerCase())) return {bot:name, category:'crawler'};
-  }
-  for (const name of ['Slackbot','Twitterbot','facebookexternalhit','Discordbot','LinkedInBot','WhatsApp','TelegramBot']) {
-    if (ua.toLowerCase().includes(name.toLowerCase())) return {bot:name, category:'preview'};
-  }
-  return {bot: /headless/i.test(ua) ? 'Headless browser' : /lighthouse/i.test(ua) ? 'Lighthouse' : 'Other automation', category:'automation'};
 }

@@ -12,7 +12,8 @@ export async function createBotTable(c: DuckDBConnection, db: string) {
     id VARCHAR PRIMARY KEY, site_id VARCHAR NOT NULL, received_at BIGINT NOT NULL,
     name VARCHAR NOT NULL, hostname VARCHAR NOT NULL, pathname VARCHAR NOT NULL,
     bot VARCHAR NOT NULL, category VARCHAR NOT NULL);
-    CREATE INDEX IF NOT EXISTS bot_events_time ON ${db}.bot_events(received_at);`);
+    CREATE INDEX IF NOT EXISTS bot_events_time ON ${db}.bot_events(received_at);
+    ALTER TABLE ${db}.bot_events ADD COLUMN IF NOT EXISTS detector VARCHAR DEFAULT '';`);
 }
 export async function insertBots(
   c: DuckDBConnection,
@@ -30,7 +31,8 @@ export async function insertBots(
         !Number.isSafeInteger(e.receivedAt) ||
         !["crawler", "preview", "automation", "blocked_network"].includes(
           e.category,
-        ),
+        ) ||
+        !["both", "plausible", "isbot", "blocklist"].includes(e.detector),
     )
   )
     throw new Error("Invalid bot batch");
@@ -41,9 +43,9 @@ export async function insertBots(
     ]);
     if (rows.length)
       await c.run(
-        `INSERT INTO ${db}.bot_events
-      SELECT e.id,e.siteId,e.receivedAt,e.name,e.hostname,e.pathname,e.bot,e.category
-      FROM (SELECT unnest(from_json(?, '[{"id":"VARCHAR","siteId":"VARCHAR","receivedAt":"BIGINT","name":"VARCHAR","hostname":"VARCHAR","pathname":"VARCHAR","bot":"VARCHAR","category":"VARCHAR"}]')) AS e)
+        `INSERT INTO ${db}.bot_events (id,site_id,received_at,name,hostname,pathname,bot,category,detector)
+      SELECT e.id,e.siteId,e.receivedAt,e.name,e.hostname,e.pathname,e.bot,e.category,e.detector
+      FROM (SELECT unnest(from_json(?, '[{"id":"VARCHAR","siteId":"VARCHAR","receivedAt":"BIGINT","name":"VARCHAR","hostname":"VARCHAR","pathname":"VARCHAR","bot":"VARCHAR","category":"VARCHAR","detector":"VARCHAR"}]')) AS e)
       ON CONFLICT DO NOTHING`,
         [JSON.stringify(rows)],
       );
@@ -76,20 +78,21 @@ export async function botReport(
   const args = [q.siteId, BigInt(start), BigInt(q.end), search, search];
   const summary = (
     await c.runAndReadAll(
-      `SELECT count(*) AS events, count(DISTINCT (bot, category, hostname, pathname, name)) AS total ${sql}`,
+      `SELECT count(*) AS events, count(*) FILTER (WHERE detector='isbot') AS counted, count(DISTINCT (bot, category, detector, hostname, pathname, name)) AS total ${sql}`,
       args,
     )
   ).getRowObjectsJson()[0]!;
   const rows = (
     await c.runAndReadAll(
-      `SELECT bot,category,hostname,pathname,name,count(*) AS events,max(received_at) AS "lastSeen" ${sql}
-    GROUP BY bot,category,hostname,pathname,name ORDER BY events DESC,bot,category,hostname,pathname,name LIMIT 26 OFFSET ?`,
+      `SELECT bot,category,detector,hostname,pathname,name,count(*) AS events,max(received_at) AS "lastSeen" ${sql}
+    GROUP BY bot,category,detector,hostname,pathname,name ORDER BY events DESC,bot,category,detector,hostname,pathname,name LIMIT 26 OFFSET ?`,
       [...args, offset],
     )
   ).getRowObjectsJson();
   return {
     total: Number(summary.total),
     events: Number(summary.events),
+    counted: Number(summary.counted),
     hasMore: rows.length > 25,
     rows: rows
       .slice(0, 25)
