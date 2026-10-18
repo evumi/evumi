@@ -37,6 +37,8 @@ Cross-domain collection and cross-domain identification are distinct: allowed ho
 
 `BOT_IP_BLOCKLIST_PATH` accepts IPv4/IPv6 and CIDR lines (comments allowed), loaded locally at startup. Mount `TRAFFIC_FILTER_DATA_DIR` read-only in Docker. Invalid files fail startup. This is optional operator intelligence, not a bundled data-center subscription. The Matomo source and update checksum are in `apps/server/src/data/README.md`.
 
+`UA_CLASSIFIER_TIMEOUT_MS` is forwarded to the app by the standard Compose file. It limits an in-flight classification, not process startup: a child that never becomes ready is killed after 10 seconds, while individual waiting events still fall back after 250 ms. Unexpected exits, spawn/IPC failures and startup failures impose a one-second restart delay, including when the queue was empty. A classification timeout replaces the child immediately and activates the length guard. Closing the classifier cancels delayed restarts and resolves its pending events.
+
 Plausible's hosted product also describes proprietary traffic-pattern filtering and maintained data-center intelligence. OpenPanel distinguishes known bots from weaker combined suspicion signals. Evumi does **not** claim those proprietary systems or identical detection rates, and does not blindly drop VPN or missing-header requests. References: [Plausible bot filtering](https://plausible.io/docs/bot-traffic-filtering), [OpenPanel bot code at the reviewed revision](https://github.com/Openpanel-dev/openpanel/tree/7c4d22ae4b6b20fb08eb5c94a0cd3cfebb3d32ca/apps/api/src).
 
 ## Separate bot diagnostics

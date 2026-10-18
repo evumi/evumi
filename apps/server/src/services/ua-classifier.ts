@@ -51,7 +51,8 @@ export function createAgentClassifier(options: AgentClassifierOptions = {}): Age
   let child: Subprocess | null = null, ready = false, starting = false, closed = false;
   let current: Item | null = null, timer: ReturnType<typeof setTimeout> | undefined;
   let startup: ReturnType<typeof setTimeout> | undefined;
-  let nextId = 0, lastWarning = 0, lastSpawn = 0, spawns = 0, generation = 0, guardUntil = 0;
+  let restart: ReturnType<typeof setTimeout> | undefined;
+  let nextId = 0, lastWarning = 0, restartAfter = 0, spawns = 0, generation = 0, guardUntil = 0;
 
   function warn(status: AgentStatus) {
     stats[status as keyof AgentClassifierStats]++;
@@ -68,18 +69,19 @@ export function createAgentClassifier(options: AgentClassifierOptions = {}): Age
   function kill() {
     const old = child;
     child = null; ready = false; starting = false; generation++;
-    clearTimeout(startup);
+    clearTimeout(startup); clearTimeout(restart);
     try { old?.kill(9); } catch {}
   }
-  function spawn(backoff = false) {
+  function spawn() {
     if (child || starting || closed) return;
-    // Back off after unexpected exits, so a crash loop cannot consume the CPU.
-    const delay = backoff ? Math.max(0, lastSpawn + 1000 - Date.now()) : 0;
+    // Every path observes the crash deadline, including a new request arriving
+    // after the previous request exited with an empty queue. Use a monotonic clock.
+    const delay = Math.max(0, restartAfter - performance.now());
     starting = true;
     const attempt = ++generation;
-    setTimeout(() => {
+    restart = setTimeout(() => {
+      restart = undefined;
       if (closed || attempt !== generation) return;
-      lastSpawn = Date.now();
       if (spawns++ > 0) stats.restarts++;
       let proc: Subprocess;
       try {
@@ -98,20 +100,22 @@ export function createAgentClassifier(options: AgentClassifierOptions = {}): Age
           onExit() {
             if (proc !== child) return;
             child = null; ready = false; starting = false;
+            restartAfter = performance.now() + 1000;
             clearTimeout(timer); clearTimeout(startup);
             if (current) { const item = current; current = null; finish(item, unclassified("unavailable")); }
-            if (queue.length) spawn(true);
+            if (queue.length) spawn();
           },
         });
       } catch {
         starting = false;
+        restartAfter = performance.now() + 1000;
         for (const item of queue.splice(0)) finish(item, unclassified("unavailable"));
         return;
       }
       proc.unref();
       child = proc;
       // A child that never becomes ready is replaced, and waiting requests fall back.
-      startup = setTimeout(() => { if (proc === child && !ready) { kill(); if (queue.length) spawn(true); } }, 10_000);
+      startup = setTimeout(() => { if (proc === child && !ready) { kill(); restartAfter = performance.now() + 1000; if (queue.length) spawn(); } }, 10_000);
     }, delay);
   }
   function remember(key: string, decision: BotDecision) {
@@ -134,7 +138,7 @@ export function createAgentClassifier(options: AgentClassifierOptions = {}): Age
       pump();
     }, timeoutMs);
     try { child.send({ id: item.id, ua: item.ua }); }
-    catch { clearTimeout(timer); current = null; kill(); finish(item, unclassified("unavailable")); pump(); }
+    catch { clearTimeout(timer); current = null; kill(); restartAfter = performance.now() + 1000; finish(item, unclassified("unavailable")); pump(); }
   }
 
   return {

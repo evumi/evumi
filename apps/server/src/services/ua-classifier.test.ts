@@ -56,3 +56,21 @@ test("hostile User-Agents are bounded, counted as unclassified, and never block 
   expect(result.health.uaClassifier).toMatchObject({ too_long: 1, timeout: 1 });
   expect(result.leaked).toBe(false);
 }, 30_000);
+
+test("unexpected exits back off between sequential requests and shutdown cancels delayed restarts", async () => {
+  const child = Bun.spawn([process.execPath, resolve(import.meta.dir, "../../test-fixtures/classifier-lifecycle.ts")], { stdout: "pipe", stderr: "pipe" });
+  let killed = false;
+  const deadline = setTimeout(() => { killed = true; child.kill(9); }, 15_000);
+  try {
+    const [stdout, stderr] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text()]);
+    await child.exited;
+    expect(killed).toBe(false);
+    expect({ exitCode: child.exitCode, stderr: child.exitCode ? stderr : "" }).toEqual({ exitCode: 0, stderr: "" });
+    const result = JSON.parse(stdout.trim());
+    expect(result.sequentialBackoffMs).toBeGreaterThanOrEqual(1950);
+    expect(result.closedRestartCount).toBe(0);
+  } finally {
+    clearTimeout(deadline);
+    child.kill();
+  }
+}, 20_000);
