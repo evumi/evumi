@@ -1196,5 +1196,6 @@
   "bot_detector_isbot": "仅 isbot · 已计入访客",
   "bot_detector_blocklist": "IP 屏蔽列表",
   "bots_counted_as_human": "其中 {p0} 条仅被 isbot 识别，已计入访客",
-  "bot_traffic_detection_note": "识别规则与 Plausible 一致：Matomo device-detector 识别的机器人和 Headless Chrome 不计入访客和转化。标记为「仅 isbot」的记录已计入访客，列出以便对比两种规则。"
+  "bot_traffic_detection_note": "识别规则与 Plausible 一致：Matomo device-detector 识别的机器人和 Headless Chrome 不计入访客和转化。标记为「仅 isbot」的记录已计入访客，列出以便对比两种规则。",
+  "bot_detector_unrecorded": "未记录识别规则（早期版本）"
 }

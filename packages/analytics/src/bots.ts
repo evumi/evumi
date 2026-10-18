@@ -13,8 +13,13 @@ export async function createBotTable(c: DuckDBConnection, db: string) {
     name VARCHAR NOT NULL, hostname VARCHAR NOT NULL, pathname VARCHAR NOT NULL,
     bot VARCHAR NOT NULL, category VARCHAR NOT NULL);
     CREATE INDEX IF NOT EXISTS bot_events_time ON ${db}.bot_events(received_at);
-    ALTER TABLE ${db}.bot_events ADD COLUMN IF NOT EXISTS detector VARCHAR DEFAULT '';`);
+    CREATE TABLE IF NOT EXISTS ${db}.bot_event_detectors (id VARCHAR PRIMARY KEY, detector VARCHAR NOT NULL);`);
 }
+// bot_events keeps the column layout of earlier releases, whose analytics service
+// inserts positionally. A rolled-back analytics service therefore keeps working; the
+// detector is stored beside it. Queue messages from earlier collectors have no
+// detector: they are stored without one and reported as "" (not recorded).
+const detectors: readonly string[] = ["both", "plausible", "isbot", "blocklist"];
 export async function insertBots(
   c: DuckDBConnection,
   db: string,
@@ -32,7 +37,7 @@ export async function insertBots(
         !["crawler", "preview", "automation", "blocked_network"].includes(
           e.category,
         ) ||
-        !["both", "plausible", "isbot", "blocklist"].includes(e.detector),
+        (e.detector !== undefined && !detectors.includes(e.detector)),
     )
   )
     throw new Error("Invalid bot batch");
@@ -41,13 +46,22 @@ export async function insertBots(
     await c.run(`DELETE FROM ${db}.bot_events WHERE received_at < ?`, [
       BigInt(cutoff),
     ]);
+    // Also removes detectors orphaned by an earlier release's retention.
+    await c.run(`DELETE FROM ${db}.bot_event_detectors d WHERE NOT EXISTS (SELECT 1 FROM ${db}.bot_events b WHERE b.id=d.id)`);
     if (rows.length)
       await c.run(
-        `INSERT INTO ${db}.bot_events (id,site_id,received_at,name,hostname,pathname,bot,category,detector)
-      SELECT e.id,e.siteId,e.receivedAt,e.name,e.hostname,e.pathname,e.bot,e.category,e.detector
-      FROM (SELECT unnest(from_json(?, '[{"id":"VARCHAR","siteId":"VARCHAR","receivedAt":"BIGINT","name":"VARCHAR","hostname":"VARCHAR","pathname":"VARCHAR","bot":"VARCHAR","category":"VARCHAR","detector":"VARCHAR"}]')) AS e)
+        `INSERT INTO ${db}.bot_events (id,site_id,received_at,name,hostname,pathname,bot,category)
+      SELECT e.id,e.siteId,e.receivedAt,e.name,e.hostname,e.pathname,e.bot,e.category
+      FROM (SELECT unnest(from_json(?, '[{"id":"VARCHAR","siteId":"VARCHAR","receivedAt":"BIGINT","name":"VARCHAR","hostname":"VARCHAR","pathname":"VARCHAR","bot":"VARCHAR","category":"VARCHAR"}]')) AS e)
       ON CONFLICT DO NOTHING`,
         [JSON.stringify(rows)],
+      );
+    const detected = rows.filter((e) => e.detector !== undefined).map((e) => ({ id: e.id, detector: e.detector }));
+    if (detected.length)
+      await c.run(
+        `INSERT INTO ${db}.bot_event_detectors SELECT d.id,d.detector
+      FROM (SELECT unnest(from_json(?, '[{"id":"VARCHAR","detector":"VARCHAR"}]')) AS d) ON CONFLICT DO NOTHING`,
+        [JSON.stringify(detected)],
       );
     await c.run("COMMIT");
   } catch (error) {
@@ -73,8 +87,9 @@ export async function botReport(
   if (q.filters?.length)
     throw new HttpError(400, "Bot reports use their own search filter");
   const start = Math.max(q.start, Date.now() - 30 * 86400000);
-  const sql = `FROM ${db}.bot_events WHERE site_id=? AND received_at>=? AND received_at<?
-    AND (?='' OR contains(lower(bot || ' ' || hostname || pathname || ' ' || name),lower(?)))`;
+  const sql = `FROM (SELECT b.*,coalesce(d.detector,'') detector FROM ${db}.bot_events b LEFT JOIN ${db}.bot_event_detectors d ON d.id=b.id
+    WHERE b.site_id=? AND b.received_at>=? AND b.received_at<?
+    AND (?='' OR contains(lower(b.bot || ' ' || b.hostname || b.pathname || ' ' || b.name),lower(?))))`;
   const args = [q.siteId, BigInt(start), BigInt(q.end), search, search];
   const summary = (
     await c.runAndReadAll(

@@ -8,11 +8,7 @@ import {
   browserVisitorId,
   safeReferrer,
 } from "./identity";
-import {
-  createTrafficFilter,
-  classifyAgent,
-  isSpamReferrer,
-} from "./traffic-filter";
+import { createTrafficFilter, isSpamReferrer } from "./traffic-filter";
 import { geoLookup } from "./geoip";
 import type { ServerServices } from "./index";
 export function createIngestService({
@@ -21,6 +17,7 @@ export function createIngestService({
   queue,
   bots,
   getPeer,
+  classifier,
 }: ServerServices) {
   const locate = geoLookup(process.env.IP_GEOLOCATION_DB);
   const trafficFilter = createTrafficFilter(process.env.BOT_IP_BLOCKLIST_PATH);
@@ -43,24 +40,16 @@ export function createIngestService({
     const now = Date.now();
     let salts: [string, string] | undefined;
     const ip = peerAddress(request, getPeer(request), cfg.trustProxy);
-    const agent = classifyAgent(ua);
-    const filtered = trafficFilter({
-      userAgent: ua,
-      referrer: input.referrer,
-      ip,
-      bot: agent.bot,
-    });
-    if (
-      filtered === "spam_referrer" ||
-      (filtered && isSpamReferrer(input.referrer))
-    )
-      return { dropped: true };
+    // Spam referrers are dropped without diagnostics, bot or not.
+    if (isSpamReferrer(input.referrer)) return { dropped: true };
+    const blocked = trafficFilter({ ip }) === "blocked_ip";
     const geo = locate(ip);
     const { domains, browserId, referralSource, ...data } = input;
     data.referrer = safeReferrer(data.referrer, input.hostname);
     const seen = new Set<string>();
     const receipts: Receipt[] = [];
     const diagnostics: BotReceipt[] = [];
+    const eligible: { site: NonNullable<ReturnType<typeof db.resolveDomain>>; preferences: ReturnType<typeof sitePreferences> }[] = [];
     for (const domain of domains) {
       const site = db.resolveDomain(domain);
       if (!site || seen.has(site.id)) continue;
@@ -75,6 +64,12 @@ export function createIngestService({
         )
       )
         continue;
+      eligible.push({ site, preferences });
+    }
+    // Classify only events some site would accept. The bounded classifier runs the
+    // User-Agent rules in a separate, killable process; see ua-classifier.ts.
+    const agent = eligible.length ? await classifier.classify(ua) : null;
+    for (const { site, preferences } of eligible) {
       const diagnostic = (label: Pick<BotReceipt, "bot" | "category" | "detector">) =>
         diagnostics.push({
           id: crypto.randomUUID(),
@@ -86,14 +81,16 @@ export function createIngestService({
           pathname: input.pathname,
           ...label,
         });
-      if (filtered) {
-        diagnostic(filtered === "blocked_ip"
-          ? { bot: "Known bot network", category: "blocked_network", detector: "blocklist" }
-          : { ...agent.label!, detector: agent.detector! });
+      if (agent!.bot) {
+        diagnostic({ ...agent!.label!, detector: agent!.detector! });
+        continue;
+      }
+      if (blocked) {
+        diagnostic({ bot: "Known bot network", category: "blocked_network", detector: "blocklist" });
         continue;
       }
       // Plausible counts this event; record that isbot alone would have dropped it.
-      if (agent.detector === "isbot") diagnostic({ ...agent.label!, detector: "isbot" });
+      if (agent!.detector === "isbot") diagnostic({ ...agent!.label!, detector: "isbot" });
       // Keep the primary host's historical identity; partition additional hosts unless explicitly enabled.
       const identityDomain =
         preferences.crossDomain || input.hostname === site.domain

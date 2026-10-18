@@ -2,13 +2,8 @@ import { test, expect } from "bun:test";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  classifyAgent,
-  createTrafficFilter,
-  isKnownBot,
-  isSpamReferrer,
-  plausibleBot,
-} from "./traffic-filter";
+import { createTrafficFilter, isSpamReferrer } from "./traffic-filter";
+import { classifyAgent, isKnownBot, plausibleBot } from "./bot-rules";
 import { defaultPreferences } from "@evumi/shared";
 import { excludes, validatePreferences } from "@evumi/db";
 

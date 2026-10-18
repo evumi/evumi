@@ -5,6 +5,7 @@ import { ImportService } from "./services/imports";
 import { GoogleIntegration } from "./services/google";
 import { Ga4Imports } from "./services/ga4";
 import { createAnalyticsClient } from "./services/analytics";
+import { createAgentClassifier } from "./services/ua-classifier";
 import type { ServerConfig } from "./types";
 /** Owns process resources. Route factories remain side-effect free and testable. */
 export function createRuntime(config: ServerConfig) {
@@ -30,6 +31,7 @@ export function createRuntime(config: ServerConfig) {
     Number(process.env.CE_IMPORT_SPOOL_BYTES || 8 * 1024 ** 3),
   );
   const analytics = createAnalyticsClient(config);
+  const classifier = createAgentClassifier();
   let timer: ReturnType<typeof setInterval> | undefined;
   let pending: Promise<unknown> | undefined;
   function dispatch() {
@@ -44,7 +46,7 @@ export function createRuntime(config: ServerConfig) {
     });
   }
   return {
-    services: { config, db, queue, bots, ga4, imports, ceImports },
+    services: { config, db, queue, bots, ga4, imports, ceImports, classifier },
     start() {
       if (timer) return;
       ga4.startWorker(config.redisUrl);
@@ -60,6 +62,7 @@ export function createRuntime(config: ServerConfig) {
       await ceImports.close();
       await bots.close();
       await queue.close();
+      classifier.close();
       db.close();
     },
   };

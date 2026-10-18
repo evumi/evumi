@@ -19,6 +19,7 @@ const categories = {
   get blocked_network() { return m.known_bot_network_3e7cc5(); },
 };
 const detectors: Record<string, () => string> = {
+  "": () => m.bot_detector_unrecorded(),
   both: () => m.bot_detector_both(),
   plausible: () => m.bot_detector_plausible(),
   isbot: () => m.bot_detector_isbot(),

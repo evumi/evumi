@@ -74,3 +74,48 @@ test("bot data is idempotent, isolated from human metrics and tenant scoped, wit
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// The exact statement the previous release's analytics service runs (positional insert).
+const previousReleaseInsert = (db: string) => `INSERT INTO ${db}.bot_events
+      SELECT e.id,e.siteId,e.receivedAt,e.name,e.hostname,e.pathname,e.bot,e.category
+      FROM (SELECT unnest(from_json(?, '[{"id":"VARCHAR","siteId":"VARCHAR","receivedAt":"BIGINT","name":"VARCHAR","hostname":"VARCHAR","pathname":"VARCHAR","bot":"VARCHAR","category":"VARCHAR"}]')) AS e)
+      ON CONFLICT DO NOTHING`;
+
+test("bot batches from the previous release, mixed batches, replays and rollbacks stay compatible", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "evumi-bot-compat-"));
+  const db = await AnalyticsStore.open(dir, { maxAttached: 1 });
+  const now = Date.now(), q = { teamId: "team", siteId: "site", timezone: "UTC", start: now - 3600000, end: now + 1000 };
+  const fields = (id: string, bot = "Googlebot") => ({ id, teamId: "team", siteId: "site", receivedAt: now, name: "pageview", hostname: "example.test", pathname: `/${id}`, bot, category: "crawler" as const });
+  try {
+    // Serialized exactly as the previous release's collector wrote it to evumi-bots-v1: no detector.
+    const previous = JSON.stringify({ id: "old-batch", teamId: "team", events: [fields("old-1"), fields("old-2")] });
+    expect(JSON.parse(previous).events[0]).not.toHaveProperty("detector");
+    await db.ingestBots(JSON.parse(previous));
+    // A batch that mixes both shapes, as a backlog drains across a rolling deployment.
+    const mixed = { id: "mixed", teamId: "team", events: [{ ...fields("old-3") }, { ...fields("new-1"), detector: "both" as const }, { ...fields("new-2", "isbot: sogou"), category: "automation" as const, detector: "isbot" as const }] };
+    await db.ingestBots(mixed);
+    // A redelivery after a lost acknowledgement does not duplicate rows or detectors.
+    await db.ingestBots(JSON.parse(previous));
+    await db.ingestBots(mixed);
+    const report = await db.bots(q);
+    expect(report).toMatchObject({ events: 5, counted: 1 });
+    const byPath = Object.fromEntries(report.rows.map((r) => [r.pathname, r.detector]));
+    expect(byPath).toEqual({ "/old-1": "", "/old-2": "", "/old-3": "", "/new-1": "both", "/new-2": "isbot" });
+    // Supplied values outside the protocol are still rejected, and nothing from that batch is stored.
+    for (const detector of ["unknown", "", null, 1])
+      await expect(db.ingestBots({ id: crypto.randomUUID(), teamId: "team", events: [{ ...fields("bad-ok"), detector: "both" }, { ...fields(`bad-${String(detector)}`), detector: detector as never }] })).rejects.toThrow("Invalid bot batch");
+    expect((await db.bots(q)).events).toBe(5);
+    // Rollback: the previous release's analytics service still inserts into the current table,
+    // and a new collector's payload (with detector) is accepted by that previous consumer.
+    await (db as any).serial(async () => {
+      const alias = await (db as any).catalog("team");
+      await (db as any).connection.run(previousReleaseInsert(alias), [JSON.stringify([{ ...fields("rollback-1"), detector: "plausible" }])]);
+    });
+    const after = await db.bots(q);
+    expect(after.events).toBe(6);
+    expect(after.rows.find((r) => r.pathname === "/rollback-1")?.detector).toBe("");
+  } finally {
+    await db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
