@@ -96,7 +96,8 @@ export function Funnels({
 				...scope,
 				site: undefined,
                 refreshWindow: undefined,
-				definition: funnel!.definition,
+				funnelId: funnel!.id,
+                definition: scope.site.publicAccess ? undefined : funnel!.definition,
 			}),
 	});
 	const remove = useMutation({meta:{successMessage:m.archived_82395d()},

@@ -1,3 +1,4 @@
+import { authorizePublicReport, publicReportData } from "./public-reports";
 import { propertyKeys, siteGoals, type ControlDatabase } from "@evumi/db";
 import {
   HttpError,
@@ -22,6 +23,8 @@ export class ReportService {
       siteId: site.id,
       timezone: site.timezone,
     });
+    authorizePublicReport(site, input, scope.filters);
+    const read = async (path: string, body: unknown) => publicReportData(db, site, await analytics(path, body), input);
     if (scope.filters?.some((f) => f.dimension === "goal")) {
       scope.goalDefinitions = siteGoals(db, site.id);
       if (
@@ -35,29 +38,32 @@ export class ReportService {
       )
         throw new HttpError(404, "目标已删除或不属于当前站点，请移除该筛选");
     }
-    if (input.report === "bots") return analytics("/bots", {...scope, search: input.search ?? "", offset: input.offset ?? 0, limit: input.limit ?? 25});
+    if (input.report === "bots") return read("/bots", {...scope, search: input.search ?? "", offset: input.offset ?? 0, limit: input.limit ?? 25});
     if (input.report === "details")
-      return analytics("/details", {
+      return read("/details", {
         ...scope,
         options: object(input.options),
       });
     if (input.report === "session-timeline")
-      return analytics("/session-timeline", {
+      return read("/session-timeline", {
         ...scope,
         sessionId: input.sessionId,
       });
-    if (input.report === "overview") return analytics("/overview", scope);
+    if (input.report === "overview") return read("/overview", scope);
     if (input.report === "goals")
-      return analytics("/goals", { ...scope, goals: siteGoals(db, site.id) });
-    if (input.report === "funnel")
-      return analytics("/funnel", { ...scope, definition: input.definition });
+      return read("/goals", { ...scope, goals: siteGoals(db, site.id) });
+    if (input.report === "funnel") {
+      const saved = site.publicAccess ? db.funnels(userId, siteId, true).find(f => f.id === input.funnelId) : undefined;
+      if (site.publicAccess && !saved) throw new HttpError(404, "Public funnel not found");
+      return read("/funnel", { ...scope, definition: saved?.definition ?? input.definition });
+    }
     if (input.report === "explore")
-      return analytics("/explore", { ...scope, journey: input.journey });
+      return read("/explore", { ...scope, journey: input.journey });
     if (input.report === "properties") {
       const keys = (await analytics("/properties", scope)) as string[];
-      return propertyKeys(db, site.id, keys);
+      return publicReportData(db, site, propertyKeys(db, site.id, keys), input);
     }
-    return analytics("/breakdown", {
+    return read("/breakdown", {
       ...scope,
       dimension: validDimension(input.dimension),
       limit: input.limit ?? 9,
@@ -65,7 +71,7 @@ export class ReportService {
       offset: input.offset ?? 0,
     });
   }
-  overview(
+  async overview(
     userId: string | null,
     siteId: string,
     query: Record<string, string | undefined>,
@@ -74,7 +80,7 @@ export class ReportService {
     const site = allowPublic ? this.db.reportSite(userId, siteId) : this.db.site(userId!, siteId);
     const end = Number(query.end || Date.now()),
       start = Number(query.start || end - 30 * 86400000);
-    return this.analytics(
+    return publicReportData(this.db, site, await this.analytics(
       "/overview",
       validateReport({
         teamId: site.teamId,
@@ -91,17 +97,18 @@ export class ReportService {
                 ? false
                 : query.includeImported,
       }),
-    );
+    ), {report: "overview"});
   }
-  summary(userId: string | null, siteId: string, allowPublic = false) {
+  async summary(userId: string | null, siteId: string, allowPublic = false) {
     const site = allowPublic ? this.db.reportSite(userId, siteId) : this.db.site(userId!, siteId),
       end = Date.now();
-    return this.analytics("/summary", {
+    const result = await this.analytics("/summary", {
       teamId: site.teamId,
       siteId: site.id,
       timezone: site.timezone,
       start: end - 86400000,
       end,
-    });
+    }) as Record<string, unknown>;
+    return site.publicAccess && !site.publicSettings!.sections.realtime ? {...result,currentVisitors:null} : result;
   }
 }

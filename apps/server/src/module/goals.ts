@@ -1,3 +1,5 @@
+import { requirePublicSection } from "@evumi/shared";
+import { publicReportData } from "../services/public-reports";
 import { parseJsonBody } from "../middleware/json-body";
 import { Elysia } from "elysia";
 import type { ServerServices } from "../services";
@@ -13,8 +15,9 @@ export function goalsModule(services: ServerServices) {
     .use(authPlugin(auth))
     .onParse(parseJsonBody)
     .get("", async ({ readerId, params }) => {
-      db.reportSite(readerId, params.id);
-      return siteGoals(db, params.id);
+      const site = db.reportSite(readerId, params.id);
+      requirePublicSection(site, "goals");
+      return publicReportData(db, site, siteGoals(db, params.id));
     }, { optionalAuth: true })
     .guard({ auth: true })
     .post("", async ({ user, params, body }) =>

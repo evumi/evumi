@@ -1,3 +1,4 @@
+import { siteRouteKey } from "@evumi/shared";
 import * as m from "@evumi/i18n/messages";
 import {
 	createFileRoute,
@@ -185,7 +186,7 @@ function SiteCard({ site }: { site: Site }) {
 		<Card className="group relative gap-0 py-0">
 			<Link
 				to="/$domain"
-				params={{ domain: site.domain }}
+				params={{ domain: siteRouteKey(site) }}
 				search={{}}
 				className="block outline-offset-4"
 			>
@@ -241,7 +242,7 @@ function SiteCard({ site }: { site: Site }) {
 					<DropdownMenuItem asChild>
 						<Link
 							to="/$domain"
-							params={{ domain: site.domain }}
+							params={{ domain: siteRouteKey(site) }}
 							search={{}}
 						>
 							<ArrowUpRight />
@@ -250,7 +251,7 @@ function SiteCard({ site }: { site: Site }) {
 					{site.canEdit && <DropdownMenuItem asChild>
 						<Link
 							to="/$domain/settings/$section"
-							params={{ domain: site.domain, section: "general" }}
+							params={{ domain: siteRouteKey(site), section: "general" }}
 							search={{}}
 						>
 							<Settings2 />

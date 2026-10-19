@@ -5,6 +5,8 @@ export * from "./reports";
 export * from "./funnels";
 export * from "./settings";
 export * from "./goals";
+export * from "./public-sharing";
+import type { PublicSettings } from "./public-sharing";
 import { validGoal } from "./goals";
 export type TeamRole = "owner" | "admin" | "editor" | "viewer" | "guest";
 export type Site = {
@@ -18,6 +20,10 @@ export type Site = {
 	canManage?: boolean;
 	isPublic?: boolean;
 	isDemo?: boolean;
+  publicAccess?: boolean;
+  publicSettings?: PublicSettings;
+  routeKey?: string;
+  publicPath?: string;
 };
 export type Properties = Record<string, string>;
 export type EventInput = {
@@ -106,7 +112,7 @@ export type GoalReport = GoalDefinition & {
 export type SiteSummary = {
 	visitors: number;
 	previousVisitors: number;
-	currentVisitors: number;
+	currentVisitors: number | null;
 	hours: { hour: string; visitors: number }[];
 };
 export type Overview = {

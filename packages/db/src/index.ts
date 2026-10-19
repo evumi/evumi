@@ -1,3 +1,4 @@
+import { defaultPublicSettings, validPublicSettings } from "@evumi/shared";
 import { Database } from "bun:sqlite";
 import { drizzle } from "drizzle-orm/bun-sqlite";
 import { mkdirSync } from "node:fs";
@@ -136,6 +137,10 @@ ALTER TABLE google_oauth_states ADD COLUMN client_binding TEXT;`,
 INSERT INTO email_delivery_settings(id,enabled,daily_limit,updated_at) VALUES (1,1,3,0);
 CREATE TABLE email_daily_usage (recipient_hash TEXT NOT NULL,day TEXT NOT NULL,attempts INTEGER NOT NULL,PRIMARY KEY(recipient_hash,day));
 CREATE INDEX email_daily_usage_day ON email_daily_usage(day);`,
+`ALTER TABLE sites ADD COLUMN public_settings TEXT;
+ALTER TABLE sites ADD COLUMN public_slug TEXT;
+UPDATE sites SET public_slug='share-' || lower(hex(randomblob(16)));
+CREATE UNIQUE INDEX sites_public_slug ON sites(public_slug);`,
 ];
 
 export class ControlDatabase {
@@ -312,18 +317,34 @@ export class ControlDatabase {
             "SELECT CASE WHEN m.role='guest' THEN g.role ELSE m.role END role FROM memberships m LEFT JOIN site_grants g ON g.user_id=m.user_id AND g.site_id=? WHERE m.team_id=? AND m.user_id=?",
         ).get(siteId, row.teamId, userId)?.role ?? undefined;
         if (!effectiveRole && !row.isPublic) throw new HttpError(userId ? 404 : 401, userId ? "Site not found" : "Please sign in");
-        return { ...row, isPublic: !!row.isPublic, isDemo: !!row.isDemo, canEdit: !!effectiveRole && effectiveRole !== "viewer", canManage: ["owner","admin"].includes(effectiveRole || "") };
+        const stored = this.sqlite.query<{settings:string|null;slug:string|null},[string]>("SELECT public_settings settings,public_slug slug FROM sites WHERE id=?").get(siteId)!;
+        const publicSettings = stored.settings ? validPublicSettings(JSON.parse(stored.settings)) : defaultPublicSettings();
+        const publicPath = publicSettings.hideName ? stored.slug! : row.domain;
+        return { ...row, publicAccess: !effectiveRole, publicSettings, publicPath, routeKey: effectiveRole ? row.domain : publicPath, isPublic: !!row.isPublic, isDemo: !!row.isDemo, canEdit: !!effectiveRole && effectiveRole !== "viewer", canManage: ["owner","admin"].includes(effectiveRole || "") };
     }
     publicSites(): Site[] {
-        return this.sqlite.query<{id:string},[]>("SELECT id FROM sites WHERE is_public=1 ORDER BY created_at LIMIT 100").all().map(({id})=>this.reportSite(null,id));
+        return this.sqlite.query<{id:string},[]>("SELECT id FROM sites WHERE is_public=1 ORDER BY created_at LIMIT 100").all().map(({id})=>this.publicSiteView(this.reportSite(null,id)));
     }
-    setSiteVisibility(userId: string, siteId: string, isPublic: unknown) {
+    /** Only this projection may leave report endpoints; internal routing keeps the real tenant/domain. */
+    publicSiteView(site: Site): Site {
+        if (!site.publicAccess) return site;
+        const hidden = site.publicSettings?.hideName;
+        return { ...site, teamId: "public", name: hidden ? site.publicSettings!.label : site.name,
+          domain: hidden ? site.publicSettings!.label : site.domain, createdAt: 0, isDemo: false };
+    }
+    resolveReportSite(key: string): {id:string} | null {
+        return this.sqlite.query<{id:string},[string]>("SELECT id FROM sites WHERE public_slug=?").get(key) || this.resolveDomain(key);
+    }
+    setSiteVisibility(userId: string, siteId: string, isPublic: unknown, settings?: unknown) {
         const site = this.site(userId, siteId);
         this.requireTeamAdmin(userId, site.teamId);
         if (typeof isPublic !== "boolean") throw new HttpError(400, "Invalid visibility");
-        this.sqlite.query("UPDATE sites SET is_public=? WHERE id=?").run(isPublic ? 1 : 0, siteId);
+        const policy = settings === undefined ? this.reportSite(userId, siteId).publicSettings! : validPublicSettings(settings);
+        this.sqlite.query("UPDATE sites SET is_public=?,public_settings=?,public_slug=COALESCE(public_slug,?) WHERE id=?")
+          .run(isPublic ? 1 : 0, JSON.stringify(policy), "share-" + crypto.randomUUID().replaceAll("-", ""), siteId);
         return this.reportSite(userId, siteId);
     }
+
 	funnels(userId: string | null, siteId: string, allowPublic = false): Funnel[] {
 		if (allowPublic) this.reportSite(userId, siteId);
         else this.site(userId!, siteId);

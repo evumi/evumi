@@ -124,6 +124,14 @@ The client discovers OAuth metadata, uses authorization code + PKCE S256, opens 
 
 If tools are absent, finish connecting the MCP server before querying; do not fabricate results. If the client does not support remote HTTP + OAuth, report that limitation rather than replacing OAuth with a permanent token. Remote services cannot reach a user's localhost. Browser-based MCP clients may also require their exact origin in the operator's `MCP_ALLOWED_ORIGINS` configuration.
 
+The endpoint supports MCP `2026-07-28` (stateless `server/discover`, per-request protocol/capability metadata and `Mcp-Method`/`Mcp-Name` headers) as well as existing 2025 initialization-based clients. Prefer your client's official transport rather than hand-building envelopes. New and old clients require the same OAuth grant and current site membership. Public dashboard access never authorizes MCP tools.
+
+### Public reports and privacy
+
+Owners and team administrators configure **Site settings → Public settings**. Sharing can hide the site name/domain behind a custom label (default `***`) and a random `share-…` route. Optional path hiding masks page paths and disables their filters, search and outbound links. Public report switches include sources, pages, geography, devices, goals, properties, funnels, explore, custom events, sessions, realtime, SEO and bots. Overview totals stay visible; reports combining hidden datasets are restricted automatically.
+
+Anonymous users and signed-in non-members receive the same server-enforced public projection. Authorized site members, including granted viewers, retain full data. Hidden reports cannot be queried through a direct report URL, filter or export. Public funnels use saved IDs; their matching rules and goal conditions remain private. Use the saved anonymous link when sharing a masked site, and never replace a masked domain with a guessed hostname. A previous recipient may already know the original domain; masking cannot retract knowledge or previously downloaded data. This policy affects display/access only, not event collection, tracker configuration or historical analytics.
+
 ## Query data with MCP
 
 Discover the connected server's tool names and schemas; clients may prefix names. The following names are Evumi's unprefixed tools. First call `list_sites` with `{}` and resolve the intended site ID and timezone. Only selected, currently accessible sites are returned. Do not guess a site or switch to another site when permission fails.

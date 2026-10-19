@@ -1,3 +1,4 @@
+import { canViewSection, canFilterDimension, siteRouteKey } from "@evumi/shared";
 import { getLocale } from "@evumi/i18n";
 import * as m from "@evumi/i18n/messages";
 import { reportQueryOptions, reportRefreshWindow } from "../lib/report-query";
@@ -12,8 +13,8 @@ import { Explore } from "../features/reports/explore";
 import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { compactSiteSearch, type SiteSearch } from "../lib/site-search";
 import { importLocation, type SiteView } from "../lib/site-routes";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState, type CSSProperties } from "react";
+import { QueryClient, QueryClientProvider, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { Button } from "@evumi/ui/components/button";
 import { Card, CardContent } from "@evumi/ui/components/card";
 import { Input } from "@evumi/ui/components/input";
@@ -78,6 +79,7 @@ import {
   Plus,
   RefreshCw,
   Settings2,
+  Eye,
 } from "lucide-react";
 import type {
   Site,
@@ -121,7 +123,7 @@ export function SiteScreen({ view = "overview", section = "general", source = "c
     queryKey: ["site-access", domain, session.data?.user.id || "anonymous"],
     queryFn: () => api<Site>(`/api/site-access/${encodeURIComponent(domain)}`),
     enabled: !session.isPending && !session.error,
-    retry: false,
+    retry: false, refetchInterval: 15000,
   });
   const error = session.error || access.error;
   if (error) return <AppFrame>
@@ -130,20 +132,39 @@ export function SiteScreen({ view = "overview", section = "general", source = "c
       : <ErrorState error={new Error(error.message || m.could_not_load_the_site_e2e104())} retry={() => { void session.refetch(); void access.refetch(); }} />}
   </AppFrame>;
   if (!access.data) return <AppFrame><Skeleton className="h-96" /></AppFrame>;
-  if (session.data) return <AuthGate>{(me) => <SitePage me={me} site={access.data} view={view} section={section} source={source} />}</AuthGate>;
-  return <SitePage me={null} site={access.data} view={view} section={section} source={source} />;
+  const render = (me: Me | null) => {
+    const page = <SitePage me={me} site={access.data!} view={view} section={section} source={source} />;
+    return access.data!.publicAccess ? <PublicReportCache key={JSON.stringify([access.data!.id, session.data?.user.id, access.data!.publicSettings])}>{page}</PublicReportCache> : page;
+  };
+  if (session.data) return <AuthGate>{render}</AuthGate>;
+  return render(null);
 }
+// Anonymous/unauthorized views never reuse a member's report cache, even when
+// a session expires, membership is revoked, or sharing settings change.
+function PublicReportCache({ children }: { children: ReactNode }) {
+  const parent = useQueryClient();
+  const [client] = useState(() => new QueryClient({defaultOptions:parent.getDefaultOptions()}));
+  useEffect(() => () => client.clear(), [client]);
+  return <QueryClientProvider client={client}>{children}</QueryClientProvider>;
+}
+
 function SitePage({ me, site, view, section, source }: { me: Me | null; site: Site; view: SiteView; section: string; source: "csv" | "ce" | "ga4" }) {
   const search = useSearch({ strict: false }) as SiteSearch;
   const navigate = useNavigate();
+  const { domain: currentRoute } = useParams({strict:false}) as {domain:string};
+  useEffect(() => {
+    if (!site.publicAccess || currentRoute === siteRouteKey(site)) return;
+    void navigate({to:view==='overview'?"/$domain":"/$domain/$view",params:{domain:siteRouteKey(site),view},search:compactSiteSearch(search,view),replace:true});
+  }, [site.publicAccess, site.routeKey, currentRoute, view, navigate]);
   const updateSearch = (next: Partial<SiteSearch>) => navigate({
-    ...(view === "overview" ? { to: "/$domain" as const, params: { domain: site.domain } } : { to: "/$domain/$view" as const, params: { domain: site.domain, view } }),
+    ...(view === "overview" ? { to: "/$domain" as const, params: { domain: siteRouteKey(site) } } : { to: "/$domain/$view" as const, params: { domain: siteRouteKey(site), view } }),
     search: compactSiteSearch(next, view), resetScroll: false,
   });
   let filters: ReportFilter[] = [];
   try {
     filters = validFilters(search.filters ? JSON.parse(search.filters) : []);
   } catch {}
+  filters = filters.filter(f => canFilterDimension(site, f.dimension));
   const setFilters = (next: ReportFilter[]) => {
     void updateSearch({ ...search, filters: next.length ? JSON.stringify(next) : undefined });
   };
@@ -184,7 +205,7 @@ function SitePage({ me, site, view, section, source }: { me: Me | null; site: Si
           }}
           onSection={(settingsTab) => {
             void navigate({
-              to: "/$domain/settings/$section", params: { domain: site.domain, section: settingsTab }, search: {},
+              to: "/$domain/settings/$section", params: { domain: siteRouteKey(site), section: settingsTab }, search: {},
               resetScroll: false,
             });
           }}
@@ -223,7 +244,7 @@ function SitePage({ me, site, view, section, source }: { me: Me | null; site: Si
                         <Link
                           to="/$domain"
                           aria-current={s.id===site.id?"page":undefined}
-                          params={{ domain: s.domain }}
+                          params={{ domain: siteRouteKey(s) }}
                           search={{}}
                         >
                           <Globe className="size-4" />
@@ -240,7 +261,7 @@ function SitePage({ me, site, view, section, source }: { me: Me | null; site: Si
                   </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
-              <CurrentVisitors site={site} />
+              {(!site.publicAccess || site.publicSettings?.sections.realtime) && <CurrentVisitors site={site} />}
               {site.isDemo ? (
                 <span className="hidden text-xs text-muted-foreground sm:inline">
                   {m.demo_data_a646e0()} </span>
@@ -295,9 +316,9 @@ function SitePage({ me, site, view, section, source }: { me: Me | null; site: Si
                     {key:'realtime', title:m.realtime_c69ec2(), icon:Radio},
                     {key:'seo', title:'SEO', icon:Search},
                     {key:'bots', title:m.bot_traffic_a5e738(), icon:Bot},
-                  ].map(({key,title,icon:Icon}) => (
+                  ].filter(({key}) => canViewSection(site,key)).map(({key,title,icon:Icon}) => (
                     <DropdownMenuItem key={key} asChild className="grid min-h-11 grid-cols-[16px_minmax(0,1fr)_16px] items-center gap-2 rounded-sm px-2.5 py-1.5 font-normal sm:min-h-9 data-[current=true]:bg-muted data-[current=true]:font-medium" data-current={view===key}>
-                      <Link to={key==='overview'?"/$domain":"/$domain/$view"} params={{domain:site.domain,view:key}} search={compactSiteSearch(search,key as SiteView)} aria-current={view===key?'page':undefined}>
+                      <Link to={key==='overview'?"/$domain":"/$domain/$view"} params={{domain:siteRouteKey(site),view:key}} search={compactSiteSearch(search,key as SiteView)} aria-current={view===key?'page':undefined}>
                         <Icon className="size-4"/><span className="leading-5">{title}</span>{view===key?<Check className="size-4 text-primary"/>:<span/>}
                       </Link>
                     </DropdownMenuItem>
@@ -309,8 +330,11 @@ function SitePage({ me, site, view, section, source }: { me: Me | null; site: Si
                       <History className="size-4 text-muted-foreground"/><span className="leading-5">{m.include_imported_history_f00556()}</span>{search.includeImported!==false?<Check className="size-4 text-primary"/>:<span/>}
                     </DropdownMenuCheckboxItem>
                   )}
+                  {site.canManage && <DropdownMenuItem asChild className="evumi-menu-row">
+                    <Link to="/$domain/settings/$section" params={{domain:siteRouteKey(site),section:'visibility'}} search={{}}><Eye className="size-4"/><span>{m.public_settings_title()}</span><span/></Link>
+                  </DropdownMenuItem>}
                   {site.canEdit && <DropdownMenuItem asChild className="grid min-h-11 grid-cols-[16px_minmax(0,1fr)_16px] items-center gap-2 rounded-sm px-2.5 py-1.5 font-normal sm:min-h-9">
-                    <Link to="/$domain/settings/$section" params={{domain:site.domain,section:'general'}} search={{}}><Settings2 className="size-4"/><span className="leading-5">{m.site_settings_f0cac3()}</span><span/></Link>
+                    <Link to="/$domain/settings/$section" params={{domain:siteRouteKey(site),section:'general'}} search={{}}><Settings2 className="size-4"/><span className="leading-5">{m.site_settings_f0cac3()}</span><span/></Link>
                   </DropdownMenuItem>}
                   <DropdownMenuItem asChild className="grid min-h-11 grid-cols-[16px_minmax(0,1fr)_16px] items-center gap-2 rounded-sm px-2.5 py-1.5 font-normal sm:min-h-9">
                     <Link to="/sites"><ArrowLeft className="size-4"/><span className="leading-5">{m.back_to_sites_bb182f()}</span><span/></Link>
@@ -335,7 +359,7 @@ function SitePage({ me, site, view, section, source }: { me: Me | null; site: Si
               }}
             />
           )}
-          {view === "bots" ? (<BotPage key={site.id+JSON.stringify([search.period,search.from,search.to])} site={site} selection={search}/>) : view === "seo" ? (
+          {!canViewSection(site,view) ? <EmptyState title={m.public_report_unavailable()}>{m.public_report_unavailable_help()}</EmptyState> : view === "bots" ? (<BotPage key={site.id+JSON.stringify([search.period,search.from,search.to])} site={site} selection={search}/>) : view === "seo" ? (
             <SeoPage
               site={site}
               selection={search}
@@ -403,7 +427,7 @@ function CurrentVisitors({ site }: { site: Site }) {
     queryFn: () => api<SiteSummary>(`/api/sites/${site.id}/summary`),
     refetchInterval: 10000,
   });
-  if (!query.data) return null;
+  if (!query.data || query.data.currentVisitors === null) return null;
   return (
     <span
       title={m.value_current_visitors_9044ce({p0: query.data.currentVisitors})}
@@ -662,7 +686,7 @@ function Analytics({
         )}
       </Card>
       <div className="grid min-w-0 grid-cols-1 items-stretch gap-6 md:grid-cols-2">
-        <ReportPanel
+        {canViewSection(site,"sources") && <ReportPanel
           scope={scope}
           initial="source"
           onFilter={onFilter}
@@ -673,8 +697,8 @@ function Analytics({
             { id: "utm_source", label: m.utm_source_4ef45a() },
             { id: "utm_medium", label: m.utm_medium_2ed975() },
           ]}
-        />
-        <ReportPanel
+        />}
+        {canViewSection(site,"pages") && <ReportPanel
           scope={scope}
           onFilter={onFilter}
           tabs={[
@@ -682,8 +706,8 @@ function Analytics({
             { id: "entry_page", label: m.entry_pages_b2fc1f() },
             { id: "exit_page", label: m.exit_pages_68962c() },
           ]}
-        />
-        <ReportPanel
+        />}
+        {canViewSection(site,"geography") && <ReportPanel
           scope={scope}
           onFilter={onFilter}
           tabs={[
@@ -692,8 +716,8 @@ function Analytics({
             { id: "region", label: m.regions_0b5daa() },
             { id: "city", label: m.cities_ed84a1() },
           ]}
-        />
-        <ReportPanel
+        />}
+        {canViewSection(site,"devices") && <ReportPanel
           scope={scope}
           onFilter={onFilter}
           tabs={[
@@ -701,7 +725,7 @@ function Analytics({
             { id: "os", label: m.operating_systems_360480() },
             { id: "device", label: m.devices_e15064() },
           ]}
-        />
+        />}
       </div>
       <Conversions
         scope={scope}
@@ -719,7 +743,7 @@ function Analytics({
           <Button asChild variant="outline">
             <Link
               to="/$domain/settings/$section"
-              params={{ domain: site.domain, section: "installation" }}
+              params={{ domain: siteRouteKey(site), section: "installation" }}
               search={{}}
             >
               <Code2 />
@@ -766,20 +790,23 @@ function Conversions({
   const property = properties.data?.includes(search.property || "")
     ? search.property
     : properties.data?.[0];
+  const panels = ['goals','properties','funnels','explore','events'].filter(key => canViewSection(scope.site,key));
+  const panel = panels.includes(search.panel || '') ? search.panel! : panels[0];
+  if (!panel) return null;
   return (
     <Card className="gap-0 py-0">
       <CardContent className="px-4 py-4 sm:px-5">
         <Tabs
-          value={search.panel || "goals"}
+          value={panel}
           onValueChange={(panel) => {
             void navigate({ search: () => ({ ...search, panel }), resetScroll: false });
           }}
         >
           <div className="mb-2 flex items-start gap-2 border-b border-border">
             <TabsList className="h-auto min-w-0 flex-1 justify-start gap-5 overflow-x-auto rounded-none bg-transparent p-0">
-              <TabsTrigger value="goals" className={reportTabClass}>
-                {m.goals_57060c()} </TabsTrigger>
-              <DropdownMenu>
+              {canViewSection(scope.site,"goals") && <TabsTrigger value="goals" className={reportTabClass}>
+                {m.goals_57060c()} </TabsTrigger>}
+              {canViewSection(scope.site,"properties") && <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <TabsTrigger
                     value="properties"
@@ -813,13 +840,13 @@ function Conversions({
                     </DropdownMenuItem>
                   )}
                 </DropdownMenuContent>
-              </DropdownMenu>
-              <TabsTrigger value="funnels" className={reportTabClass}>
-                {m.funnels_895948()} </TabsTrigger>
-              <TabsTrigger value="explore" className={reportTabClass}>
-                {m.explore_98ceb5()} </TabsTrigger>
-              <TabsTrigger value="events" className={reportTabClass}>
-                {m.custom_event_430dfe()} </TabsTrigger>
+              </DropdownMenu>}
+              {canViewSection(scope.site,"funnels") && <TabsTrigger value="funnels" className={reportTabClass}>
+                {m.funnels_895948()} </TabsTrigger>}
+              {canViewSection(scope.site,"explore") && <TabsTrigger value="explore" className={reportTabClass}>
+                {m.explore_98ceb5()} </TabsTrigger>}
+              {canViewSection(scope.site,"events") && <TabsTrigger value="events" className={reportTabClass}>
+                {m.custom_event_430dfe()} </TabsTrigger>}
             </TabsList>
             {scope.site.canEdit !== false && (
               <Button
@@ -830,20 +857,20 @@ function Conversions({
                 onClick={() => {
                   void navigate({
                     to: "/$domain/settings/$section",
-                    params: { domain: scope.site.domain, section: search.panel === "properties" ? "properties" : "goals" }, search: {},
+                    params: { domain: scope.site.domain, section: panel === "properties" ? "properties" : "goals" }, search: {},
                   });
                 }}
               >
                 <Settings2 className="size-4" />
               </Button>
             )}
-            {["goals", "properties"].includes(search.panel || "goals") && (
+            {["goals", "properties"].includes(panel) && (
               <Button
                 variant="ghost"
                 size="icon"
                 className="-mt-1 size-8 text-muted-foreground"
                 aria-label={
-                  search.panel === "properties"
+                  panel === "properties"
                     ? m.expand_property_report_0ad364()
                     : m.expand_goal_report_35e103()
                 }
@@ -853,7 +880,7 @@ function Conversions({
               </Button>
             )}
           </div>
-          <TabsContent value="events">
+          {canViewSection(scope.site,"events") && <TabsContent value="events">
             <DataTable
               ranking
               enableSorting={false}
@@ -874,38 +901,38 @@ function Conversions({
               ]}
             />
             <HistoryNote history={eventHistory} label={m.custom_event_data_sources_206ab4()} />
-          </TabsContent>
-          <TabsContent value="funnels">
+          </TabsContent>}
+          {canViewSection(scope.site,"funnels") && <TabsContent value="funnels">
             {hasHistory && (
               <p className="mb-3 text-xs leading-5 text-muted-foreground">
                 {m.funnels_use_collected_raw_events_9f1ff1()} </p>
             )}
             <Funnels scope={scope} />
-          </TabsContent>
-          <TabsContent value="explore">
+          </TabsContent>}
+          {canViewSection(scope.site,"explore") && <TabsContent value="explore">
             {hasHistory && (
               <p className="mb-3 text-xs leading-5 text-muted-foreground">
                 {m.path_exploration_uses_collected_raw_f49ea9()} </p>
             )}
             <Explore scope={scope} />
-          </TabsContent>
-          <TabsContent value="properties">
+          </TabsContent>}
+          {canViewSection(scope.site,"properties") && <TabsContent value="properties">
             <PropertyReport scope={scope} name={property} onFilter={onFilter} />
-          </TabsContent>
-          <TabsContent value="goals">
+          </TabsContent>}
+          {canViewSection(scope.site,"goals") && <TabsContent value="goals">
             <Goals scope={scope} onFilter={onFilter} />
-          </TabsContent>
+          </TabsContent>}
         </Tabs>
         <Dialog open={expanded} onOpenChange={setExpanded}>
           <DialogContent className="flex max-h-[90dvh] flex-col overflow-auto sm:max-w-4xl">
             <DialogHeader>
               <DialogTitle>
-                {search.panel === "properties" ? property : m.conversion_goals_9caa16()}
+                {panel === "properties" ? property : m.conversion_goals_9caa16()}
               </DialogTitle>
               <DialogDescription>
                 {scope.site.domain} {m.current_dates_and_filters_1d07ab()} </DialogDescription>
             </DialogHeader>
-            {search.panel === "properties" && property ? (
+            {panel === "properties" && property ? (
               <ExpandedReport
                 key={property}
                 scope={scope}

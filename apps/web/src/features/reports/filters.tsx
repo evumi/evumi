@@ -1,3 +1,4 @@
+import { canViewSection, canFilterDimension } from "@evumi/shared";
 import * as m from "@evumi/i18n/messages";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -79,7 +80,7 @@ export function FilterButton(props: FilterProps) {
 	const scope = reportRange(props.selection, Date.now(), props.site.timezone);
 	const properties = useQuery({
 		queryKey: ["filter-properties", props.site.id, props.selection, props.filters, props.includeImported],
-		enabled: menu,
+		enabled: menu && canViewSection(props.site,"properties"),
 		queryFn: () =>
 			api<string[]>(`/api/sites/${props.site.id}/report`, {
 				report: "properties",
@@ -90,7 +91,7 @@ export function FilterButton(props: FilterProps) {
 	});
 	const goals = useQuery({
 		queryKey: ["filter-goals", props.site.id],
-		enabled: menu,
+		enabled: menu && canViewSection(props.site,"goals"),
 		queryFn: () => api<GoalDefinition[]>(`/api/sites/${props.site.id}/goals`),
 	});
 	const choose = (dimension: ReportDimension) => {
@@ -114,7 +115,7 @@ export function FilterButton(props: FilterProps) {
 					align="end"
 					className="w-52 max-h-[80dvh] overflow-y-auto"
 				>
-					{groups.map((g) =>
+					{groups.map(g=>({...g,items:g.items.filter(d=>canFilterDimension(props.site,d))})).filter(g=>g.items.length).map((g) =>
 						g.items.length === 1 ? (
 							<DropdownMenuItem
 								key={g.label}
@@ -135,7 +136,7 @@ export function FilterButton(props: FilterProps) {
 							</DropdownMenuSub>
 						),
 					)}
-					<DropdownMenuSub>
+					{canViewSection(props.site,"goals") && <DropdownMenuSub>
 						<DropdownMenuSubTrigger>{m.goals_57060c()}</DropdownMenuSubTrigger>
 						<DropdownMenuSubContent>
 							{goals.data?.map((g) => (
@@ -163,8 +164,8 @@ export function FilterButton(props: FilterProps) {
 								</DropdownMenuItem>
 							)}
 						</DropdownMenuSubContent>
-					</DropdownMenuSub>
-					<DropdownMenuSub>
+					</DropdownMenuSub>}
+					{canViewSection(props.site,"properties") && <DropdownMenuSub>
 						<DropdownMenuSubTrigger>{m.properties_86de52()}</DropdownMenuSubTrigger>
 						<DropdownMenuSubContent className="max-h-72 overflow-auto">
 							{properties.data?.map((key) => (
@@ -185,7 +186,7 @@ export function FilterButton(props: FilterProps) {
 								</DropdownMenuItem>
 							)}
 						</DropdownMenuSubContent>
-					</DropdownMenuSub>
+					</DropdownMenuSub>}
 				</DropdownMenuContent>
 			</DropdownMenu>
 			{draft && (

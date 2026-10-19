@@ -1,3 +1,4 @@
+import { PublicSettingsPanel } from "./public-settings";
 import * as m from "@evumi/i18n/messages";
 import { settingSections } from "../../lib/site-routes";
 import { GoogleConnection } from '../details/seo-page';
@@ -70,7 +71,7 @@ type Settings = {
 };
 const sections = [
   { id: "general", get label() { return m.general_f3f905(); }, icon: Rocket },
-  { id: "visibility", get label() { return m.visibility_7e228d(); }, icon: Eye },
+  { id: "visibility", get label() { return m.public_settings_title(); }, icon: Eye },
   { id: "people", get label() { return m.members_6e6d6d(); }, icon: Users },
   { id: "goals", get label() { return m.goals_57060c(); }, icon: CircleCheck },
   { id: "properties", get label() { return m.custom_properties_9d31ff(); }, icon: FileText },
@@ -266,7 +267,7 @@ function SettingsContent({
   onSection: (v: string) => void;
   onSiteChanged: (s: Site) => void;
 }) {
-  if (section === "visibility") return <VisibilitySettings site={settings.site} canManage={settings.canManage} />;
+  if (section === "visibility") return <PublicSettingsPanel site={settings.site} canManage={settings.canManage} />;
   if (section === "imports") return <ImportSettings site={site} canManage={settings.canManage} source={importSource} onSource={onImport}/>;
   if (section === "mcp") return <McpSettings siteId={site.id}/>;
   if (section === "ai") return <AiIntegration siteId={site.id} onSection={onSection}/>;
@@ -1072,27 +1073,4 @@ function PauseSettings({ site, settings }: { site: Site; settings: Settings }) {
       </Dialog>
     </Section>
   );
-}
-
-function VisibilitySettings({ site, canManage }: { site: Site; canManage: boolean }) {
-  const client = useQueryClient();
-  const [isPublic, setIsPublic] = useState(!!site.isPublic);
-  const save = useMutation({meta:{successMessage:m.saved_1bd91a()},
-    mutationFn: () => api<Site>(`/api/sites/${site.id}/settings/visibility`, { isPublic }, "PUT"),
-    onSuccess: async () => {
-      await Promise.all(["site-settings", "site-access", "workspace", "public-sites"].map(key => client.invalidateQueries({ queryKey: [key] })));
-    },
-  });
-  return <Section title={m.analytics_visibility_f8ef13()} description={m.public_sharing_allows_viewing_analytics_2beaa4()}>
-    <div className="max-w-lg space-y-5">
-      <Label className="flex items-start gap-3 leading-6">
-        <Checkbox checked={isPublic} disabled={!canManage || save.isPending} onCheckedChange={value => setIsPublic(value === true)} />
-        <span>{m.public_analytics_page_bf286f()}<span className="block font-normal text-muted-foreground">{m.anyone_can_view_the_overview_0d12f9()}</span></span>
-      </Label>
-      <p className="text-sm leading-6 text-muted-foreground">{m.when_disabled_only_team_members_5b4524()}</p>
-      {site.isPublic && <Button asChild variant="link" className="px-0"><Link to="/$domain" params={{ domain: site.domain }} search={{}}>{m.open_public_analytics_63cb24()}<ExternalLink /></Link></Button>}
-      <div className="flex flex-wrap items-center gap-3"><Button disabled={!canManage || save.isPending || isPublic === !!site.isPublic} onClick={() => save.mutate()}>{save.isPending ? m.saving_ff509c() : m.save_visibility_f4910a()}</Button><Feedback error={save.error} success={save.isSuccess} /></div>
-      {!canManage && <p className="text-sm text-muted-foreground">{m.only_team_owners_or_administrators_fcbd13()}</p>}
-    </div>
-  </Section>;
 }

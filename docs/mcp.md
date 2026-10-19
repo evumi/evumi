@@ -33,3 +33,13 @@ SEO uses inclusive `YYYY-MM-DD` dates in `America/Los_Angeles`, a maximum span o
 Analytics rows are bounded to 100 per page, offset up to 10000; SEO offset up to 25000. Realtime offset applies only to its activity list; use `query_report` with the returned boundaries to paginate its breakdowns. Do not add unique counts across pages or date windows. A permission, connection or query error must not be presented as zero.
 
 For working argument examples and geographic interpretation, use the self-contained [integration skill](../skills/evumi-integration/SKILL.md#query-data-with-mcp), also downloadable from site settings.
+
+## Protocol versions
+
+The same `/api/mcp` endpoint supports **2026-07-28** and existing 2025 clients. New clients can call `server/discover` and tools directly without `initialize`. Each modern request must include `MCP-Protocol-Version: 2026-07-28`, `Mcp-Method`, and, for `tools/call`, `Mcp-Name` matching the tool name. Its `params._meta` must contain `io.modelcontextprotocol/protocolVersion` and `io.modelcontextprotocol/clientCapabilities`. Completed results use `resultType: "complete"`. No MCP session ID is issued.
+
+The official TypeScript server SDK validates metadata, versions and matching HTTP headers; existing initialization-based clients retain their stateless JSON transport. GET/DELETE session operations are not supported. Subscription streams, background tasks and interactive elicitation are not advertised by this read-only analytics server. Browser clients still require an allowed origin; the CORS allowlist includes the new routing headers.
+
+OAuth and site permissions remain mandatory in both versions. Public sharing is **not** an MCP authorization grant: every tool call checks the approved sites and current membership. Do not treat a publicly visible site as an authorized MCP site.
+
+See the [official 2026-07-28 changelog](https://modelcontextprotocol.io/specification/2026-07-28/changelog).

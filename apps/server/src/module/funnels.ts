@@ -1,3 +1,5 @@
+import { requirePublicSection } from "@evumi/shared";
+import { publicReportData } from "../services/public-reports";
 import { parseJsonBody } from "../middleware/json-body";
 import { Elysia } from "elysia";
 import type { ServerServices } from "../services";
@@ -12,7 +14,11 @@ export function funnelsModule(services: ServerServices) {
   })
     .use(authPlugin(auth))
     .onParse(parseJsonBody)
-    .get("", ({ readerId, params }) => db.funnels(readerId, params.id, true), { optionalAuth: true })
+    .get("", ({ readerId, params }) => {
+      const site = db.reportSite(readerId, params.id);
+      requirePublicSection(site, "funnels");
+      return publicReportData(db, site, db.funnels(readerId, params.id, true));
+    }, { optionalAuth: true })
     .guard({ auth: true })
     .post("", async ({ user, params, body }) => {
       const i = object(body);

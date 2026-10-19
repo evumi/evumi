@@ -1,3 +1,4 @@
+import { canViewSection } from "@evumi/shared";
 import * as m from "@evumi/i18n/messages";
 import { reportQueryOptions } from "../../lib/report-query";
 import { HistoryNote } from "./history-note";
@@ -11,6 +12,7 @@ export function usePropertyKeys(scope: Scope) {
   const client = useQueryClient();
   return useQuery({
     ...reportQueryOptions<string[]>(client, scope, "properties"),
+    enabled: canViewSection(scope.site, "properties"),
     queryFn: () => api<string[]>(`/api/sites/${scope.site.id}/report`, {
       includeImported: scope.includeImported, interval: scope.interval, report: "properties", start: scope.start, end: scope.end, filters: scope.filters,
     }),

@@ -54,3 +54,13 @@ Connect Google and select a Search Console property in site settings first. `que
 SEO country filters use **alpha-3** codes such as CHN, while analytics uses **alpha-2** CN. SEO operators are equals, notEquals, contains, notContains, includingRegex and excludingRegex; regex uses RE2. The server always retains the authorized site's hostname restriction. Google finalized data can lag and omit anonymized or lower-volume queries.
 
 Read pages of at most 100 rows and follow `hasMore`; maximum offset is 10000 for analytics and 25000 for SEO. A failed or disconnected query is not zero traffic. These tools are read-only and never return credentials or accept raw SQL.
+
+## Protocol versions
+
+The same `/api/mcp` endpoint supports **2026-07-28** and existing 2025 clients. New clients can call `server/discover` and tools directly without `initialize`. Each modern request must include `MCP-Protocol-Version: 2026-07-28`, `Mcp-Method`, and, for `tools/call`, `Mcp-Name` matching the tool name. Its `params._meta` must contain `io.modelcontextprotocol/protocolVersion` and `io.modelcontextprotocol/clientCapabilities`. Completed results use `resultType: "complete"`. No MCP session ID is issued.
+
+The official TypeScript server SDK validates metadata, versions and matching HTTP headers; existing initialization-based clients retain their stateless JSON transport. GET/DELETE session operations are not supported. Subscription streams, background tasks and interactive elicitation are not advertised by this read-only analytics server. Browser clients still require an allowed origin; the CORS allowlist includes the new routing headers.
+
+OAuth and site permissions remain mandatory in both versions. Public sharing is **not** an MCP authorization grant: every tool call checks the approved sites and current membership. Do not treat a publicly visible site as an authorized MCP site.
+
+See the [official 2026-07-28 changelog](https://modelcontextprotocol.io/specification/2026-07-28/changelog).

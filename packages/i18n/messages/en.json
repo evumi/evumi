@@ -1197,5 +1197,21 @@
   "bot_detector_blocklist": "IP blocklist",
   "bots_counted_as_human": "{p0} counted as human because only isbot matched",
   "bot_traffic_detection_note": "Detection follows Plausible: Matomo device-detector bots and Headless Chrome are excluded from visitors and conversions. Rows marked isbot only were counted, and are listed so the two rules can be compared.",
-  "bot_detector_unrecorded": "Detector not recorded (earlier release)"
+  "bot_detector_unrecorded": "Detector not recorded (earlier release)",
+  "public_settings_title": "Public settings",
+  "public_settings_description": "Choose what visitors can see. These settings also apply to signed-in users without access to this site. Site members keep full access.",
+  "public_identity_title": "Identity and sharing link",
+  "public_hide_name": "Hide site name and domain",
+  "public_hide_name_help": "Use a replacement name and an anonymous sharing URL.",
+  "public_label": "Public display name",
+  "public_hide_paths": "Hide page paths",
+  "public_hide_paths_help": "Show *** in place of paths. Path filters, search and outbound links are disabled for public visitors.",
+  "public_sections_title": "Visible reports",
+  "public_sections_help": "Overview totals remain public. Detailed reports that combine hidden data are restricted automatically.",
+  "public_restricted_dependency": "Restricted by other privacy settings",
+  "public_link": "Public sharing link",
+  "public_copy_link": "Copy link",
+  "public_saved_link_help": "Save your changes to update the sharing link. Previously shared domain URLs will redirect to the anonymous URL.",
+  "public_report_unavailable": "This report is not public",
+  "public_report_unavailable_help": "The site owner has limited access to this report."
 }

@@ -13,14 +13,14 @@ export function visibilityModule({ db, auth, google }: ServerServices) {
       return db.publicSites();
     })
     .get("/site-access/:domain", ({ params, readerId }) => {
-      const site = db.resolveDomain(params.domain);
+      const site = db.resolveReportSite(params.domain);
       if (!site) throw new HttpError(404, "Site not found");
-      return db.reportSite(readerId, site.id);
+      return db.publicSiteView(db.reportSite(readerId, site.id));
     }, { optionalAuth: true })
     .get("/sites/:id/seo/status", ({ params, readerId }) =>
       google.reportStatus(readerId, params.id), { optionalAuth: true })
     .post("/sites/:id/seo", ({ params, readerId, body }) =>
       google.report(readerId, params.id, body, true), { optionalAuth: true })
     .put("/sites/:id/settings/visibility", ({ params, user, body }) =>
-      db.setSiteVisibility(user.id, params.id, object(body).isPublic), { auth: true });
+      db.setSiteVisibility(user.id, params.id, object(body).isPublic, object(body).publicSettings), { auth: true });
 }

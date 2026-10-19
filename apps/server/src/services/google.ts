@@ -1,3 +1,4 @@
+import { requirePublicSection } from "@evumi/shared";
 import {
   createHash,
   randomBytes,
@@ -487,11 +488,13 @@ export class GoogleIntegration {
   }
   reportStatus(userId: string | null, siteId: string) {
     const site = this.db.reportSite(userId, siteId), c = this.connection(siteId);
+    requirePublicSection(site, "seo");
     const needsReconnect=this.needsReconnect(siteId,c);
     return { connected: !!c && !needsReconnect, property: needsReconnect ? null : c?.property || null, needsReconnect, canManage: !!site.canManage };
   }
   async report(userId: string | null, siteId: string, input: unknown, allowPublic = false) {
     const site = allowPublic ? this.db.reportSite(userId, siteId) : this.db.site(userId!, siteId);
+    requirePublicSection(site, "seo");
     const parsed = seoQuerySchema.safeParse(input);
     if (!parsed.success)
       throw new HttpError(400, "无效的 SEO 查询，请选择 16 个月以内的日期。");

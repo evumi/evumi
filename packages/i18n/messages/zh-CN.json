@@ -1197,5 +1197,21 @@
   "bot_detector_blocklist": "IP 屏蔽列表",
   "bots_counted_as_human": "其中 {p0} 条仅被 isbot 识别，已计入访客",
   "bot_traffic_detection_note": "识别规则与 Plausible 一致：Matomo device-detector 识别的机器人和 Headless Chrome 不计入访客和转化。标记为「仅 isbot」的记录已计入访客，列出以便对比两种规则。",
-  "bot_detector_unrecorded": "未记录识别规则（早期版本）"
+  "bot_detector_unrecorded": "未记录识别规则（早期版本）",
+  "public_settings_title": "公开设置",
+  "public_settings_description": "选择访客可见的内容。已登录但没有该站点权限的用户也遵循此设置，有权限的成员仍可查看完整数据。",
+  "public_identity_title": "身份与分享链接",
+  "public_hide_name": "隐藏站点名称和域名",
+  "public_hide_name_help": "使用替代名称和不含域名的匿名分享地址。",
+  "public_label": "公开显示名称",
+  "public_hide_paths": "隐藏页面路径",
+  "public_hide_paths_help": "用 *** 替代页面路径，对公开访客关闭路径筛选、搜索及跳转链接。",
+  "public_sections_title": "公开栏目",
+  "public_sections_help": "总览汇总数据保持公开。包含隐藏数据的明细报表会自动限制访问。",
+  "public_restricted_dependency": "受其他隐私设置限制",
+  "public_link": "公开分享链接",
+  "public_copy_link": "复制链接",
+  "public_saved_link_help": "保存后更新分享链接。之前分享的域名地址会转至匿名地址。",
+  "public_report_unavailable": "此栏目未公开",
+  "public_report_unavailable_help": "站点所有者限制了此栏目的公开访问。"
 }

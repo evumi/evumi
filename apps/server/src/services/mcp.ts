@@ -1,8 +1,7 @@
 import { HttpError, object, string, type Overview } from "@evumi/shared";
 import { siteGoals } from "@evumi/db";
 import { verifyOAuthQueryParams } from "@evumi/auth/server";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
+import { McpServer, createMcpHandler, isLegacyRequest, WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { ReportService } from "./reports";
 import { trustedAuthHeaders } from "./auth-request";
@@ -492,23 +491,29 @@ export class McpService {
         return this.services.google.report(userId, args.siteId, args);
       }),
     );
-    const transport = new WebStandardStreamableHTTPServerTransport({
-      sessionIdGenerator: undefined,
-      enableJsonResponse: true,
+    const inputRequest = new Request(request.url, {
+      method: "POST", headers: request.headers, body: bytes,
+    });
+    // The official classifier owns modern envelope/header validation. Keep the
+    // established JSON transport for 2025 clients and use the same tools in both eras.
+    if (await isLegacyRequest(inputRequest.clone(), undefined, { maxRequestBodySize: 65536 })) {
+      const transport = new WebStandardStreamableHTTPServerTransport({
+        sessionIdGenerator: undefined, enableJsonResponse: true,
+      });
+      try {
+        await server.connect(transport);
+        const response = await transport.handleRequest(inputRequest);
+        response.headers.set("Cache-Control", "no-store");
+        return response;
+      } finally { await server.close(); }
+    }
+    const handler = createMcpHandler(() => server, {
+      legacy: "reject", responseMode: "auto", maxRequestBodySize: 65536,
     });
     try {
-      await server.connect(transport);
-      const response = await transport.handleRequest(
-        new Request(request.url, {
-          method: "POST",
-          headers: request.headers,
-          body: bytes,
-        }),
-      );
+      const response = await handler.fetch(inputRequest);
       response.headers.set("Cache-Control", "no-store");
       return response;
-    } finally {
-      await server.close();
-    }
+    } finally { await handler.close(); }
   }
 }

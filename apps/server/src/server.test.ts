@@ -4,13 +4,13 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { ControlDatabase } from "@evumi/db";
 import type { IngestQueue, ImportQueue } from "@evumi/queue";
-import type { Receipt, BotReceipt } from "@evumi/shared";
+import { defaultPublicSettings, type Receipt, type BotReceipt } from "@evumi/shared";
 import { createApp } from "./server";
 import { webModule } from "./module/web";
 import { ImportService } from "./services/imports";
 import type { ServerConfig } from "./types";
 
-async function fixture() {
+async function fixture(response?: (path:string, body:Record<string,unknown>) => unknown) {
   const db = new ControlDatabase(":memory:");
   const directory = mkdtempSync(join(tmpdir(), "evumi-modules-"));
   const receipts: Receipt[] = [];
@@ -27,7 +27,7 @@ async function fixture() {
         path,
         body: (await request.json()) as Record<string, unknown>,
       });
-      return Response.json({ received: true });
+      return Response.json(response ? response(path, queries.at(-1)!.body) : { received: true });
     },
   });
   const config: ServerConfig = {
@@ -598,7 +598,7 @@ test("public reports are anonymous read-only, private reports require membership
     expect(publish.status).toBe(200);
     const visible = await (await f.request("/api/site-access/modules.test")).json();
     expect(visible).toMatchObject({ id: f.site.id, isPublic: true, canEdit: false, canManage: false });
-    expect(Object.keys(visible).sort()).toEqual(["id", "name", "domain", "teamId", "timezone", "createdAt", "isPublic", "isDemo", "canEdit", "canManage"].sort());
+    expect(Object.keys(visible).sort()).toEqual(["id", "name", "domain", "teamId", "timezone", "createdAt", "isPublic", "isDemo", "canEdit", "canManage", "publicAccess", "publicSettings", "routeKey", "publicPath"].sort());
     for (const token of ["", cookie]) {
       const response = await read(token);
       expect(response.status).toBe(200);
@@ -734,5 +734,80 @@ test('client retry IDs are site-scoped, preserve event age, and do not acknowled
     expect(f.receipts[3]!.id).not.toBe(f.receipts[0]!.id);
     f.queue.enqueue = async () => { throw new Error('Redis unavailable'); };
     expect((await send()).status).toBeGreaterThanOrEqual(500);
+  } finally { await f.close(); }
+});
+
+test('public settings mask identity and paths, enforce all report entry points, and preserve member access', async () => {
+  const f = await fixture((path,body) => {
+    const row = {name:'/private-path',id:'/private-path',visitors:5,events:7,pageviews:9};
+    if(path==='/overview') return {visitors:12,pages:[row],sources:[{...row,name:'www.modules.test'}],eventNames:[{...row,name:'Secret event'}]};
+    if(path==='/goals') return [{...row,kind:'page',value:'/private-path',customProps:{key:'secret'}}];
+    if(path==='/funnel') return {steps:[{name:'Start',count:3},{name:'Finish',count:1}]};
+    if(path==='/properties') return ['safe','modules.test'];
+    return {rows:[{...row,name:body.dimension==='hostname'?'modules.test':row.name}],hasMore:false,totalVisitors:5};
+  });
+  try {
+    const base=`/api/sites/${f.site.id}`;
+    const policy=defaultPublicSettings(); policy.hideName=true;policy.hidePaths=true;
+    for(const key of ['events','sources','devices','geography','goals'] as const) policy.sections[key]=false;
+    f.db.sqlite.query('INSERT INTO site_domains VALUES (?,?)').run('www.modules.test',f.site.id);
+    const update=await f.call(base+'/settings/visibility',{...f.json({isPublic:true,publicSettings:policy}),method:'PUT'});
+    expect(update.status).toBe(200);
+    const updated=await update.json();
+    expect(updated.publicPath).toMatch(/^share-[a-f0-9]{32}$/);
+    const outsider=await f.request('/api/auth/sign-up/email',f.json({name:'Outside',email:'outside@test.example',password:crypto.randomUUID()}));
+    const user=(await outsider.json()).user;
+    const cookie=outsider.headers.getSetCookie().map(v=>v.split(';')[0]).join('; ');
+    const read=(input:object,token='')=>f.request(base+'/report',{...f.json({start:0,end:100000,...input}),headers:{...f.json({}).headers,cookie:token}});
+    for(const token of ['',cookie]) {
+      const access=await (await f.request('/api/site-access/'+updated.publicPath,{headers:{cookie:token}})).json();
+      expect(access).toMatchObject({domain:'***',name:'***',teamId:'public',routeKey:updated.publicPath,publicAccess:true,canEdit:false});
+      expect(JSON.stringify(access)).not.toContain('modules.test');
+      expect((await f.request('/api/site-access/modules.test',{headers:{cookie:token}})).status).toBe(200);
+      const overview=await (await read({report:'overview'},token)).json();
+      expect(overview.visitors).toBe(12);
+      expect(overview.sources).toEqual([]);expect(overview.eventNames).toEqual([]);
+      expect(overview.pages[0].name).toBe('***');
+      expect(JSON.stringify(overview)).not.toContain('/private-path');
+      const pages=await (await read({dimension:'page'},token)).json();
+      expect(pages.rows[0].name).toBe('***');
+      const details=await (await read({report:'details',options:{kind:'pages'}},token)).json();
+      expect(JSON.stringify(details)).not.toContain('/private-path');
+      for(const input of [
+        {report:'goals'}, {report:'properties'}, {dimension:'event'}, {dimension:'prop:secret'}, {dimension:'source'}, {dimension:'country'}, {dimension:'browser'},
+        {report:'explore',journey:{direction:'forward',path:[]}}, {report:'bots'}, {report:'session-timeline',sessionId:'id'},
+        {report:'details',options:{kind:'sessions'}}, {report:'details',options:{kind:'realtime'}}, {report:'details',options:{kind:'events'}},
+        {report:'details',options:{kind:'pages',search:'private'}}, {dimension:'page',search:'private'}, {dimension:'hostname',search:'modules'},
+        ...['page','hostname','event','goal','prop:secret','source','country','browser'].map(d=>({report:'overview',filters:[{dimension:d,operator:'is',values:['guess']}]})),
+      ]) {
+        const before=f.queries.length;
+        expect((await read(input,token)).status).toBe(403);
+        expect(f.queries.length).toBe(before);
+      }
+      for(const suffix of ['/goals','/seo/status']) expect((await f.request(base+suffix,{headers:{cookie:token}})).status).toBe(403);
+      expect((await f.request(base+'/seo',{...f.json({}),headers:{...f.json({}).headers,cookie:token}})).status).toBe(403);
+    }
+    expect(JSON.stringify(await (await f.request('/api/public/sites')).json())).not.toContain('modules.test');
+    expect(JSON.stringify(await (await f.request(base+'/overview?start=1&end=100000')).json())).not.toContain('/private-path');
+    // Same logged-in outsider becomes a granted viewer: no edit rights, but full data.
+    expect((await f.call(base+'/settings/people',f.json({email:user.email,role:'viewer'}))).status).toBe(200);
+    const granted=await (await f.request('/api/site-access/'+updated.publicPath,{headers:{cookie}})).json();
+    expect(granted).toMatchObject({domain:'modules.test',publicAccess:false,canEdit:false});
+    expect((await (await read({report:'overview'},cookie)).json()).pages[0].name).toBe('/private-path');
+    expect((await f.request(base+'/settings/visibility',{...f.json({isPublic:false}),method:'PUT',headers:{...f.json({}).headers,cookie}})).status).toBe(403);
+    // Public callers can select a saved funnel, never submit their own rules.
+    const definition={mode:'sequential',counting:'sessions',windowMinutes:30,steps:[{name:'Start',kind:'page',value:'/private-path',match:'exact'},{name:'Finish',kind:'event',value:'Secret event',match:'exact'}]};
+    const funnel=await (await f.call(base+'/funnels',f.json({name:'Saved',definition}))).json();
+    const funnels=await (await f.request(base+'/funnels')).json();
+    expect(JSON.stringify(funnels)).not.toContain('/private-path');expect(JSON.stringify(funnels)).not.toContain('Secret event');
+    expect((await read({report:'funnel',definition})).status).toBe(404);
+    expect((await read({report:'funnel',funnelId:funnel.id,definition:{steps:[]}})).status).toBe(200);
+    expect(f.queries.at(-1)?.body.definition).toEqual(definition);
+    // Turning sharing off revokes both the old and anonymous URLs immediately.
+    expect((await f.call(base+'/settings/visibility',{...f.json({isPublic:false}),method:'PUT'})).status).toBe(200);
+    expect((await f.request('/api/site-access/'+updated.publicPath)).status).toBe(401);
+    expect((await read({report:'overview'})).status).toBe(401);
+    expect((await f.call(base+'/settings/visibility',{...f.json({isPublic:true,publicSettings:policy}),method:'PUT'})).status).toBe(200);
+    expect((await (await f.request('/api/site-access/modules.test')).json()).publicPath).toBe(updated.publicPath);
   } finally { await f.close(); }
 });

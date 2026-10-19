@@ -31,6 +31,7 @@ async function fixture(options: { network?: boolean; trustProxy?: boolean; getPe
       expect(request.headers.get("authorization")).toBe("Bearer " + config.internalSecret);
       const body = await request.json();
       analyticsRequests.push({ path: new URL(request.url).pathname, body });
+      if (new URL(request.url).pathname === "/properties") return Response.json(["plan"]);
       return Response.json({ visitors: body.end - body.start === 300000 ? 3 : 8, rows: [], hasMore: false });
     },
   }) : undefined;
@@ -235,6 +236,39 @@ for (const network of [false, true]) test(`MCP discovery, OAuth PKCE, consent, s
     expect(
       JSON.stringify(f.db.sqlite.query("SELECT * FROM oauthAccessToken").all()),
     ).not.toContain(tokens.access_token);
+    // 0728 clients start directly with discovery/tools; no initialize handshake.
+    const modern = (method:string, params:Record<string,unknown> = {}, headers:Record<string,string> = {}) => f.request('/api/mcp', {
+      method:'POST', headers:{authorization:'Bearer '+tokens.access_token,'content-type':'application/json',accept:'application/json, text/event-stream',
+        'MCP-Protocol-Version':'2026-07-28','Mcp-Method':method,...(method==='tools/call'?{'Mcp-Name':String(params.name)}:{}),...headers},
+      body:JSON.stringify({jsonrpc:'2.0',id:2,method,params:{_meta:{'io.modelcontextprotocol/protocolVersion':'2026-07-28','io.modelcontextprotocol/clientCapabilities':{}},...params}}),
+    });
+    const discoverResponse = await modern('server/discover');
+    expect(discoverResponse.status).toBe(200);
+    expect(discoverResponse.headers.get('mcp-session-id')).toBeNull();
+    const discover = await discoverResponse.json();
+    expect(discover.error).toBeUndefined();
+    expect(discover.result.resultType).toBe('complete');
+    const modernTools = await (await modern('tools/list')).json();
+    expect(modernTools.result.tools).toHaveLength(8);
+    const modernSites = await (await modern('tools/call',{name:'list_sites',arguments:{}})).json();
+    expect(modernSites.result.resultType).toBe('complete');
+    expect(JSON.parse(modernSites.result.content[0].text).map((s:{id:string})=>s.id)).toEqual([f.site.id]);
+    expect((await (await modern('tools/call',{name:'list_goals',arguments:{siteId:f.other.id}})).json()).result.isError).toBe(true);
+    for (const [params,headers,code] of [
+      [{_meta:{}},{},-32602],
+      [{},{'Mcp-Method':'tools/list'},-32020],
+      [{},{'MCP-Protocol-Version':'2025-11-25'},-32020],
+      [{_meta:{'io.modelcontextprotocol/protocolVersion':'2099-01-01','io.modelcontextprotocol/clientCapabilities':{}}},{'MCP-Protocol-Version':'2099-01-01'},-32022],
+    ] as [Record<string,unknown>,Record<string,string>,number][]) {
+      const rejected = await modern('server/discover',params,headers);
+      expect(rejected.status).toBe(400);
+      expect((await rejected.json()).error.code).toBe(code);
+    }
+    const missingName = await modern('tools/call',{name:'list_sites',arguments:{}},{'Mcp-Name':''});
+    expect(missingName.status).toBe(400);
+    expect((await missingName.json()).error.code).toBe(-32020);
+    const preflight = await f.request('/api/mcp',{method:'OPTIONS',headers:{origin:f.origin,'access-control-request-method':'POST','access-control-request-headers':'authorization,content-type,mcp-protocol-version,mcp-method,mcp-name'}});
+    expect(preflight.status).toBe(204);
     const initialized = await (
       await f.rpc(tokens.access_token, "initialize", {
         protocolVersion: "2025-11-25",
@@ -324,6 +358,33 @@ for (const network of [false, true]) test(`MCP discovery, OAuth PKCE, consent, s
       expect(f.analyticsRequests.findLast(entry => entry.path === "/details")!.body.options).toEqual({ kind: "realtime", limit: 10, offset: 20 });
       const five = JSON.parse((await invoke("query_realtime", { siteId: f.site.id, windowMinutes: 5 })).content[0].text);
       expect(five.currentVisitors).toBe(five.overview.visitors);
+      // Exercise every read-only tool over the 0728 HTTP transport too.
+      for (const [name, args] of [
+        ["list_sites", {}],
+        ["list_goals", { siteId: f.site.id }],
+        ["list_funnels", { siteId: f.site.id }],
+        ["get_seo_status", { siteId: f.site.id }],
+        ["query_funnel", { ...range, funnelId: funnel.id, filters }],
+        ["query_realtime", { siteId: f.site.id, filters, windowMinutes: 5, limit: 3 }],
+        ...["overview", "goals", "properties"].map(report => ["query_report", { ...range, report, filters }]),
+        ["query_report", { ...range, report: "breakdown", dimension: "page", filters, limit: 3 }],
+        ["query_report", { ...range, report: "details", options: { kind: "sessions", limit: 3 } }],
+        ["query_report", { ...range, report: "session-timeline", sessionId: "session-1" }],
+        ["query_report", { ...range, report: "explore", journey: { direction: "forward", path: [{ kind: "page", value: "/" }] } }],
+        ["query_report", { ...range, report: "bots", limit: 1, offset: 1 }],
+      ] as [string, Record<string, unknown>][]) {
+        const response = await modern("tools/call", { name, arguments: args });
+        expect(response.status).toBe(200);
+        const body = await response.json();
+        expect(body.error).toBeUndefined();
+        expect(body.result.resultType).toBe("complete");
+        expect(body.result.isError, `${name} ${args.report || ""}: ${JSON.stringify(body.result.content)}`).toBeUndefined();
+        expect(body.result.content[0].type).toBe("text");
+        expect(() => JSON.parse(body.result.content[0].text)).not.toThrow();
+      }
+      const modernSeo = await (await modern("tools/call", { name: "query_seo", arguments: { siteId: f.site.id, ...seoQuery } })).json();
+      expect(modernSeo.result).toMatchObject({ resultType: "complete", isError: true });
+      expect(modernSeo.result.content[0].text).toContain("Search Console");
     }
     const rotated = await (
       await f.token({
@@ -349,6 +410,7 @@ for (const network of [false, true]) test(`MCP discovery, OAuth PKCE, consent, s
       ).status,
     ).toBe(200);
     expect((await f.rpc(rotated.access_token, "ping")).status).toBe(401);
+    expect((await modern("tools/list")).status).toBe(401);
     expect(
       (
         await f.token({

@@ -39,7 +39,7 @@ export function corsPolicy(appUrl: string) {
         if (mcp && origin && !mcpOrigins.includes(origin)) return new Response('Forbidden MCP origin',{status:403});
         if (tokenEndpoint && origin && origin !== allowedOrigin && request.headers.has('cookie')) return new Response('Cross-origin cookies are not accepted',{status:403});
         const methods = discovery ? ['GET','OPTIONS'] : mcp ? ['GET','POST','DELETE','OPTIONS'] : ['POST','OPTIONS'];
-        const headers = ['content-type','authorization','accept','mcp-protocol-version','mcp-session-id'];
+        const headers = ['content-type','authorization','accept','mcp-protocol-version','mcp-session-id','mcp-method','mcp-name'];
         if(request.method==='OPTIONS' && !validPreflight(request,methods,headers)) return new Response('Unsupported preflight',{status:403});
         Object.assign(set.headers,{'access-control-allow-origin':mcp ? (origin || allowedOrigin) : '*','access-control-allow-methods':methods.join(', '),'access-control-allow-headers':headers.join(', '),'access-control-expose-headers':'WWW-Authenticate, MCP-Session-Id, Retry-After','cache-control':'no-store',vary:'Origin'});
         if(request.method==='OPTIONS') return new Response(null,{status:204});

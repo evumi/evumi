@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.20] - 2026-10-19
+
+- Support MCP 2026-07-28 discovery and per-request metadata with the official server SDK while retaining legacy Streamable HTTP clients. Preserve OAuth, site grants, revocation and request-size limits; verify both transports over real HTTP.
+- Add a dedicated Public settings section with per-report visibility, optional site-name and domain masking, stable anonymous sharing links, and optional page-path masking.
+- Enforce public restrictions on report APIs, filters, saved funnels, exports and combined detail reports for anonymous visitors and signed-in non-members. Authorized members retain full access, and public query caches are isolated from member data.
+- Update English MCP documentation, integration guidance and the design skill. Existing public sites retain their current visibility until an administrator changes the settings. This application-only upgrade leaves the analytics writer running.
+
 ## [0.1.19] - 2026-10-19
 
 - Retry transient collection failures in the hosted scripts and npm SDK with a five-minute, 64-event, 256-KB session buffer. Preserve event IDs across retries and reloads; honor Retry-After and collection opt-out.

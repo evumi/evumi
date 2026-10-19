@@ -1,3 +1,4 @@
+import { canFilterDimension } from "@evumi/shared";
 import { getLocale } from "@evumi/i18n";
 import * as m from "@evumi/i18n/messages";
 import { useReportTab } from "../../lib/use-report-tab";
@@ -105,12 +106,14 @@ function displayName(name: string, dimension: string) {
   return names[name] || name;
 }
 export function ReportRows({
+  filterable = true,
   data,
   dimension,
   domain,
   onFilter,
 }: {
   domain?: string;
+  filterable?: boolean;
   data: DimensionReport;
   dimension: ReportDimension;
   onFilter: (
@@ -135,7 +138,7 @@ export function ReportRows({
             const href = ["page", "entry_page", "exit_page"].includes(dimension) && !row.original.missing
               ? reportPageUrl(domain, row.original.name) : undefined;
             return <div className="report-bar group flex w-full items-center" style={{ "--share": `${(100 * (row.original.visitors ?? 0)) / max}%` } as CSSProperties}>
-              <Button variant="ghost" title={label}
+              <Button variant="ghost" title={label} disabled={!filterable}
                 className="report-filter h-full min-w-0 flex-1 justify-start gap-2 rounded-sm px-0 font-normal hover:underline"
                 onClick={() => onFilter(dimension, row.original.name, row.original.missing)}>
                 {dimension === "source" || dimension === "browser" || dimension === "os" || dimension === "device" ? (
@@ -257,7 +260,7 @@ export function ReportPanel({
       onCountry={(code) => onFilter("country", code)}
     />
   ) : (
-    <ReportRows data={query.data} dimension={dimension} domain={scope.site.domain} onFilter={onFilter} />
+    <ReportRows data={query.data} dimension={dimension} domain={scope.site.publicAccess && scope.site.publicSettings?.hideName ? undefined : scope.site.domain} filterable={canFilterDimension(scope.site,dimension)} onFilter={onFilter} />
   );
   return (
     <Card className="min-h-[420px] gap-0 py-0">
@@ -380,6 +383,7 @@ export function ExpandedReport({
           className="min-w-0 flex-1"
           aria-label={m.search_report_08e726()}
           placeholder={m.search_value_ae41bc({p0: dimensionLabel(dimension)})}
+          disabled={!canFilterDimension(scope.site,dimension)}
           value={search}
           onChange={(e) => {
             setSearch(e.target.value);
@@ -402,7 +406,7 @@ export function ExpandedReport({
           <Skeleton className="h-64" />
         ) : (
           <ReportRows
-            domain={scope.site.domain}
+            domain={scope.site.publicAccess && scope.site.publicSettings?.hideName ? undefined : scope.site.domain} filterable={canFilterDimension(scope.site,dimension)}
             data={query.data}
             dimension={dimension}
             onFilter={onFilter}
