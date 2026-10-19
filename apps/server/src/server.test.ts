@@ -578,9 +578,9 @@ test('manual shields and disabled collection suppress bot diagnostics; failed bo
     expect((await send()).status).toBe(202);
     expect(f.receipts).toHaveLength(0);
     expect((await f.request(`/api/sites/${f.site.id}/report`,f.json({report:'bots',start:Date.now()-3600000,end:Date.now()}))).status).toBe(401);
-    const result=await f.call(`/api/sites/${f.site.id}/report`,f.json({report:'bots',teamId:'forged',siteId:'forged',start:Date.now()-3600000,end:Date.now()}));
+    const result=await f.call(`/api/sites/${f.site.id}/report`,f.json({report:'bots',teamId:'forged',siteId:'forged',start:Date.now()-3600000,end:Date.now(),limit:20,offset:1}));
     expect(result.status).toBe(200);
-    expect(f.queries.at(-1)).toMatchObject({path:'/bots',body:{teamId:f.site.teamId,siteId:f.site.id}});
+    expect(f.queries.at(-1)).toMatchObject({path:'/bots',body:{teamId:f.site.teamId,siteId:f.site.id,limit:20,offset:1}});
   } finally { await f.close(); }
 });
 

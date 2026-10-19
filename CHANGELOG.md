@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.1.17] - 2026-10-19
+
+- Honor the requested bot report page size throughout MCP, HTTP reports and the analytics service. Keep the default of 25 rows, support 1–100 rows and preserve stable offset pagination and whole-report totals.
+- Add pagination regression coverage against DuckDB and authenticated report/MCP requests. Update MCP documentation and the integration skill with the supported limits.
+
 ## [0.1.16] - 2026-10-19
 
 - Extend read-only MCP to filtered site reports, session timelines, journeys, bot traffic, realtime activity and Search Console SEO; document date, geographic and import coverage semantics in the downloadable integration skill.

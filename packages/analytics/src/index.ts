@@ -304,10 +304,10 @@ export class AnalyticsStore {
     if (this.pending) throw new HttpError(503, 'Interactive analytics has priority');
     return this.serial(async () => insertBots(this.connection, await this.catalog(batch.teamId), batch));
   }
-  async bots(q: ReportRequest, search = '', offset = 0) {
+  async bots(q: ReportRequest, search = '', offset = 0, limit = 25) {
     return this.serial(async () => {
       const db = await this.catalog(q.teamId), timer = setTimeout(() => this.connection.interrupt(), 15000);
-      try { return await botReport(this.connection, db, q, search, offset); }
+      try { return await botReport(this.connection, db, q, search, offset, limit); }
       finally { clearTimeout(timer); }
     });
   }

@@ -75,15 +75,19 @@ export async function botReport(
   q: ReportRequest,
   search: string,
   offset: number,
+  limit = 25,
 ): Promise<BotReport> {
   if (
     typeof search !== "string" ||
     search.length > 200 ||
     !Number.isSafeInteger(offset) ||
     offset < 0 ||
-    offset > 100000
+    offset > 100000 ||
+    !Number.isSafeInteger(limit) ||
+    limit < 1 ||
+    limit > 100
   )
-    throw new HttpError(400, "Invalid bot report search or offset");
+    throw new HttpError(400, "Invalid bot report search, offset or limit");
   if (q.filters?.length)
     throw new HttpError(400, "Bot reports use their own search filter");
   const start = Math.max(q.start, Date.now() - 30 * 86400000);
@@ -100,17 +104,17 @@ export async function botReport(
   const rows = (
     await c.runAndReadAll(
       `SELECT bot,category,detector,hostname,pathname,name,count(*) AS events,max(received_at) AS "lastSeen" ${sql}
-    GROUP BY bot,category,detector,hostname,pathname,name ORDER BY events DESC,bot,category,detector,hostname,pathname,name LIMIT 26 OFFSET ?`,
-      [...args, offset],
+    GROUP BY bot,category,detector,hostname,pathname,name ORDER BY events DESC,bot,category,detector,hostname,pathname,name LIMIT ? OFFSET ?`,
+      [...args, limit + 1, offset],
     )
   ).getRowObjectsJson();
   return {
     total: Number(summary.total),
     events: Number(summary.events),
     counted: Number(summary.counted),
-    hasMore: rows.length > 25,
+    hasMore: rows.length > limit,
     rows: rows
-      .slice(0, 25)
+      .slice(0, limit)
       .map((r) => ({
         ...r,
         events: Number(r.events),

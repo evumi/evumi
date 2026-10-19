@@ -291,7 +291,7 @@ for (const network of [false, true]) test(`MCP discovery, OAuth PKCE, consent, s
         { report: "details", options: { kind: "sessions", sort: "startedAt", limit: 10, offset: 20 } },
         { report: "session-timeline", sessionId: "session-1" },
         { report: "explore", journey: { direction: "forward", path: [{ kind: "page", value: "/" }] } },
-        { report: "bots", search: "Googlebot", offset: 50 },
+        { report: "bots", search: "Googlebot", offset: 1, limit: 1 },
       ]) {
         expect((await invoke("query_report", { ...range, ...input })).isError).toBeUndefined();
         const { report, ...forwarded } = input;

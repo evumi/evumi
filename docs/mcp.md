@@ -24,7 +24,7 @@ Resolve the site ID and reporting timezone with `list_sites` first. All tools ch
 - `query_realtime`: recent activity, overview and country/source/page breakdowns for 5 or 30 minutes (default 30). `currentVisitors` always uses five minutes. Explicit boundaries and observation time are returned; imports are excluded.
 - `get_seo_status`: Search Console connection/property status. `query_seo`: finalized search summary, daily trend and paginated query/page/country/device/search-appearance rows. A site must already be connected to Google.
 
-Analytics filters use `{ dimension, operator, values }`, up to 12 AND conditions and 20 values per condition. Operators are `is`, `is_not`, `contains`, `does_not_contain`, `is_set`, `is_not_set`. Goal filters require saved IDs and `is`; custom properties use `prop:<key>`. Countries use ISO alpha-2, such as `CN`. Bot reports use their own search/offset and reject analytics filters.
+Analytics filters use `{ dimension, operator, values }`, up to 12 AND conditions and 20 values per condition. Operators are `is`, `is_not`, `contains`, `does_not_contain`, `is_set`, `is_not_set`. Goal filters require saved IDs and `is`; custom properties use `prop:<key>`. Countries use ISO alpha-2, such as `CN`. Bot reports use their own search/limit/offset and reject analytics filters.
 
 Details require `options.kind` (`pages`, `events`, `sessions`, `realtime`); sorting and pagination belong inside `options`. Session timelines require a `sessionId` from session details. Explore requires `journey` with forward/backward direction and at most seven page/event points. Discover the current tool schemas for allowed sort fields.
 

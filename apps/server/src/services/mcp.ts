@@ -346,7 +346,7 @@ export class McpService {
       "query_report",
       {
         description:
-          "Read site overview/trends, dimension breakdowns, goals, property keys, page/event/session details, one session timeline, journeys or retained bot traffic. Details require options.kind; session-timeline requires sessionId from session details; explore requires journey. Bots support search/offset only, not analytics filters. Use interval to bound trend buckets (maximum 5000).",
+          "Read site overview/trends, dimension breakdowns, goals, property keys, page/event/session details, one session timeline, journeys or retained bot traffic. Details require options.kind; session-timeline requires sessionId from session details; explore requires journey. Bots support search/limit/offset only, not analytics filters. Use interval to bound trend buckets (maximum 5000).",
         inputSchema: {
           ...range,
           report: z.enum([

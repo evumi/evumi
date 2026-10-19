@@ -30,7 +30,7 @@ Analytics filters use `dimension`, `operator` and `values`, with up to 12 AND fi
 {"dimension":"country","operator":"is","values":["CN"]}
 ```
 
-Operators are `is`, `is_not`, `contains`, `does_not_contain`, `is_set` and `is_not_set`. Goal filters use saved goal IDs; custom properties use `prop:<key>`. Bot reports have separate search/offset support and do not accept analytics filters.
+Operators are `is`, `is_not`, `contains`, `does_not_contain`, `is_set` and `is_not_set`. Goal filters use saved goal IDs; custom properties use `prop:<key>`. Bot reports have separate search/limit/offset support and do not accept analytics filters.
 
 `query_realtime` accepts a 5- or 30-minute window (default 30). Its `currentVisitors` field always covers five minutes; other results use the requested window. Explicit observation time and boundaries are returned. Activity pagination does not change the visitor total.
 

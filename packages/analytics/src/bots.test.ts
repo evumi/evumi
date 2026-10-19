@@ -48,7 +48,22 @@ test("bot data is idempotent, isolated from human metrics and tenant scoped, wit
     expect(
       new Set([...first.rows, ...second.rows].map((r) => r.pathname)).size,
     ).toBe(30);
-    expect((await db.bots(q, "/page/29")).events).toBe(1);
+    const all = await db.bots(q, "", 0, 100);
+    expect(all.rows).toHaveLength(30);
+    expect(all.hasMore).toBe(false);
+    const one = await db.bots(q, "", 1, 1);
+    expect(one.rows).toEqual(all.rows.slice(1, 2));
+    expect(one).toMatchObject({ events: 30, total: 30, hasMore: true });
+    const twenty = await db.bots(q, "", 0, 20), tail = await db.bots(q, "", 20, 20);
+    expect(twenty.rows).toHaveLength(20);
+    expect(twenty.hasMore).toBe(true);
+    expect(tail.rows).toHaveLength(10);
+    expect(tail.hasMore).toBe(false);
+    expect([...twenty.rows, ...tail.rows]).toEqual(all.rows);
+    expect(await db.bots(q, "", 30, 1)).toMatchObject({ rows: [], hasMore: false, total: 30 });
+    for (const limit of [0, -1, 101, 1.5, NaN, Infinity, "1", null])
+      await expect(db.bots(q, "", 0, limit as number)).rejects.toThrow("limit");
+    expect((await db.bots(q, "/page/29", 0, 1)).events).toBe(1);
     expect((await db.bots({ ...q, siteId: "other" })).events).toBe(0);
     expect((await db.bots({ ...q, teamId: "other" })).events).toBe(0);
     await db.ingestBots({
