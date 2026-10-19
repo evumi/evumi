@@ -142,7 +142,7 @@ export async function insertReceipts(
   });
   if (!events.length) return 0;
   const visitors = [
-    ...new Set(events.flatMap((e) => [e.visitorId, e.previousVisitorId])),
+    ...new Set(events.flatMap((e) => [e.visitorId, e.previousVisitorId, ...(e.followingVisitorId ? [e.followingVisitorId] : [])])),
   ];
   const sites = [...new Set(events.map((e) => e.siteId))];
   const times = events.map((e) => e.receivedAt);
@@ -160,7 +160,7 @@ export async function insertReceipts(
       ...visitors,
       ...sites,
       BigInt(Math.min(...times) - 1800000),
-      BigInt(Math.max(...times)),
+      BigInt(Math.max(...times) + 1800000),
     ],
   );
   const legacy = candidates.filter((s) => !s.attribution);
@@ -202,25 +202,54 @@ export async function insertReceipts(
       session.attribution = JSON.parse(session.attribution);
     add(session);
   }
+  const repair = new Set<string>();
   const dirty = new Map<string, Row>(),
     inserted: Row[] = [];
   for (const e of events) {
     const matches = [
       ...(lookup.get(key(e.siteId, e.visitorId)) || []),
+      ...(e.followingVisitorId ? lookup.get(key(e.siteId, e.followingVisitorId)) || [] : []),
       ...(e.previousVisitorId === e.visitorId
         ? []
         : lookup.get(key(e.siteId, e.previousVisitorId)) || []),
     ];
-    let session = matches
-      .filter(
-        (s) =>
-          s.last_at >= e.receivedAt - 1800000 && s.started_at <= e.receivedAt,
-      )
-      .sort((a, b) => b.last_at - a.last_at)[0];
+    const overlapping = [...new Set(matches)].filter(s =>
+      s.last_at >= e.receivedAt - 1800000 && s.started_at <= e.receivedAt + (e.name === "engagement" ? 0 : 1800000),
+    ).sort((a, b) => a.started_at - b.started_at);
+    let session = overlapping[0];
     if (e.name === "engagement" && !session) continue;
+    // A bounded delayed event can bridge two previously separate sessions. Merge
+    // only identities already matched above, within the same owner transaction.
+    for (const other of overlapping.slice(1)) {
+      repair.add(session!.id);
+      await connection.run(`UPDATE ${db}.events SET session_id=? WHERE session_id=? AND site_id=?`, [session!.id, other.id, e.siteId]);
+      for (const row of inserted) if (row.session_id === other.id) row.session_id = session!.id;
+      await connection.run(`DELETE FROM ${db}.sessions WHERE id=? AND site_id=?`, [other.id, e.siteId]);
+      dirty.delete(other.id);
+      repair.delete(other.id);
+      for (const [k, group] of lookup) lookup.set(k, group.filter(s => s !== other));
+      if (other.last_behavior_at > session!.last_behavior_at && session!.latest_visitor_id !== other.latest_visitor_id) {
+        const oldKey = key(session!.site_id, session!.latest_visitor_id);
+        lookup.set(oldKey, (lookup.get(oldKey) || []).filter(s => s !== session));
+        session!.latest_visitor_id = other.latest_visitor_id;
+        add(session!);
+      }
+      session!.last_at = Math.max(session!.last_at, other.last_at);
+      session!.last_behavior_at = Math.max(session!.last_behavior_at, other.last_behavior_at);
+      session!.pageviews += other.pageviews;
+      session!.events += other.events;
+      session!.is_bounce &&= other.is_bounce && session!.pageviews < 2;
+    }
+    const earlier = session && e.name !== "engagement" && e.receivedAt < session.started_at;
+    if (session && (earlier || e.receivedAt < session.last_at)) repair.add(session.id);
     const attribution =
-      session?.attribution ||
+      (!earlier && session?.attribution) ||
       Object.fromEntries(attributionKeys.map((k) => [k, e[k] ?? null]));
+    if (earlier) {
+      session!.started_at = e.receivedAt;
+      session!.visitor_id = e.visitorId;
+      session!.source = e.source;
+    }
     const a = { ...e, ...attribution } as Receipt,
       pageview = e.name === "pageview";
     if (!session) {
@@ -245,11 +274,11 @@ export async function insertReceipts(
       session.attribution = attribution;
       session.last_at = Math.max(session.last_at, e.receivedAt);
       if (e.name !== "engagement") {
-        if (session.latest_visitor_id !== e.visitorId) {
+        if (e.receivedAt >= session.last_behavior_at && session.latest_visitor_id !== e.visitorId) {
           const oldKey = key(session.site_id, session.latest_visitor_id);
           lookup.set(
             oldKey,
-            lookup.get(oldKey)!.filter((s) => s !== session),
+            (lookup.get(oldKey) || []).filter((s) => s !== session),
           );
           session.latest_visitor_id = e.visitorId;
           add(session);
@@ -308,6 +337,23 @@ export async function insertReceipts(
       os_version: a.osVersion || "",
     });
   }
+  await write(connection, db, "events", eventTypes, inserted);
+  // Reconcile only affected late sessions. Ordinary in-order batches keep the
+  // bulk fast path. Raw IP/UA are never needed to repair chronology.
+  for (const id of repair) {
+    const session = dirty.get(id);
+    if (!session) continue;
+    const first = (await rows(`SELECT visitor_id,source,${attributionColumns.join(",")} FROM ${db}.events WHERE session_id=? AND name!='engagement' ORDER BY received_at,sequence,id LIMIT 1`, [id]))[0];
+    const pages = await rows(`SELECT first(pathname ORDER BY received_at,sequence,id) AS entry_page,last(pathname ORDER BY received_at,sequence,id) AS exit_page FROM ${db}.events WHERE session_id=? AND name='pageview'`, [id]);
+    session.entry_page = pages[0]?.entry_page || "";
+    session.exit_page = pages[0]?.exit_page || "";
+    if (first) {
+      session.visitor_id = first.visitor_id;
+      session.source = first.source;
+      session.attribution = Object.fromEntries(attributionKeys.map((k, i) => [k, first[attributionColumns[i]!] ?? null]));
+      await connection.run(`UPDATE ${db}.events SET source=?,${attributionColumns.map(c => `${c}=?`).join(",")} WHERE session_id=?`, [first.source, ...attributionColumns.map(c => first[c] ?? null), id]);
+    }
+  }
   await write(
     connection,
     db,
@@ -316,6 +362,5 @@ export async function insertReceipts(
     [...dirty.values()],
     true,
   );
-  await write(connection, db, "events", eventTypes, inserted);
   return inserted.length;
 }

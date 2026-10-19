@@ -106,7 +106,7 @@ export function createTrackerRuntime(options: TrackerOptions, environment?: Trac
           state.currentUrl = normalizedUrl;
           state.lastNavigation = navigation;
         }
-        const timeout = setTimeout(() => { if(page&&state.lastNavigation===navigation)state.lastNavigation=undefined; done(fail(new Error("Tracker request timed out"))); }, 10_000);
+        const timeout = setTimeout(() => { if(page&&state.lastNavigation===navigation)state.lastNavigation=undefined; done(fail(new Error("Tracker request timed out"))); }, 310_000);
         try {
           upstream.track(name, { ...eventOptions, callback: (response?: { status?: number; error?: Error }) => {
             clearTimeout(timeout);

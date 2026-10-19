@@ -70,7 +70,7 @@ Start the intended services. Verify separately:
   the SPA HTML response. Use the existing browser session when one is available.
 - Create/use an explicitly identified validation site, load its tracker from a
   browser, then confirm the event appears in its report after queue processing.
-  HTTP 202 proves acceptance only. Do not inject fake conversions into a real
+  HTTP 202 proves acceptance only. Upgrade analytics and collector before retry-capable SDK consumers; verify a lost response/replay on a validation site counts one stable event ID. See [delivery retries](../../docs/delivery-retries.md) for buffer limits and the failure matrix. Monitor intake 5xx, OOM/restarts, queue age/blocked/failed counts, Redis persistence errors and disk space; raising a memory cap alone is not a delivery guarantee. Do not inject fake conversions into a real
   business site or label seeded events as organic traffic.
 - In the site installation guide and downloaded integration skill, confirm `npm install @evumi/tracker` (or the versioned package) and `apiHost` matching the final HTTPS `APP_URL`. `domain` must identify the tracked site, not the collector. Public npm installation needs no token; keep the instance `/sdk/evumi-tracker-<version>.tgz` as a fallback. Verify the browser sends to this instance, including when a CDN or gateway fronts it.
 - Private sites reject anonymous report/settings access; public sites permit

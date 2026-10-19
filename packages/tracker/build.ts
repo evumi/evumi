@@ -1,4 +1,5 @@
 import { build } from 'esbuild';
+import { evumiTransport } from '../tracker-assets/transport-plugin';
 import { readFile, mkdir, copyFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -20,7 +21,7 @@ define.COMPILE_TRACKER_SCRIPT_VERSION = String(metadata.tracker_script_version);
 // Upstream has its npm export commented out for its own compiler. Expose it in a virtual entry;
 // source files and the MIT tracker implementation remain unchanged and checksummed.
 const source = await readFile(join(vendor, 'src/plausible.js'), 'utf8');
-await build({ stdin: { contents: source + '\nexport { init, track };', resolveDir: join(vendor, 'src'), sourcefile: 'plausible.js' },
+await build({ plugins: [evumiTransport], stdin: { contents: source + '\nexport { init, track };', resolveDir: join(vendor, 'src'), sourcefile: 'plausible.js' },
   outfile: join(root, 'dist/upstream.js'), bundle: true, minify: true, format: 'esm', target: 'es2020', define,
   banner: { js: '/*! Plausible Analytics tracker v3.2.1 — MIT — see THIRD_PARTY_NOTICES.md */' } });
 await copyFile(join(root, 'src/upstream.d.ts'), join(root, 'dist/upstream.d.ts'));

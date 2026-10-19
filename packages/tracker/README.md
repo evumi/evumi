@@ -49,7 +49,7 @@ Supported templates include `:id`, Next `[id]` / `[...slug]` / `[[...slug]]`, Ta
 
 Only UTM, `ref`, and `source` query parameters are retained by default. Add explicit query names with `includeSearchParams: ['sort']`. Hashes are excluded. Localhost tracking requires `captureOnLocalhost: true`; Plausible's `localStorage.plausible_ignore` opt-out remains supported. By default no persistent visitor ID or tracking cookie is created.
 
-`pageview` and `track` return `{ status: 'sent' | 'skipped' | 'error' }`. `sent` means the receiver accepted the HTTP request, not that analytics storage has committed it. `onError` receives failures; framework adapters do not throw network errors into the page. SSR calls return `skipped` without accessing browser globals.
+`pageview` and `track` return `{ status: 'sent' | 'skipped' | 'error' }`. `sent` means the receiver accepted the HTTP request, not that analytics storage has committed it. `onError` receives terminal failures after bounded retries (up to five minutes); framework adapters do not throw network errors into the page. SSR calls return `skipped` without accessing browser globals.
 
 ## Optional browser identity
 
@@ -176,3 +176,9 @@ No Electron dependency, preload bridge, or IPC is required. Keep `contextIsolati
 Core imports do not pull in React, Vue, or Next. Frameworks are optional peer dependencies. The browser runtime loads on demand and is shared once per page; adapters do not register duplicate tracker instances. Conflicting configurations on the same page return an error.
 
 References: [Next.js usePathname](https://nextjs.org/docs/app/api-reference/functions/use-pathname), [TanStack RouteMatch](https://tanstack.com/router/latest/docs/framework/react/api/router/RouteMatchType), [Vue Router afterEach](https://router.vuejs.org/guide/advanced/navigation-guards.html#Global-After-Hooks).
+
+## Transient delivery failures
+
+Hosted scripts and the SDK share a bounded retry transport. Pending events use per-event UUIDs and a first-party `sessionStorage` buffer (64 events / 256 KB / five minutes); this does not create a persistent visitor ID. Network errors, timeouts, 408, 429 and 5xx retry with backoff. Reloads can resume delivery; closing the tab or clearing storage can still lose events. Storage denial falls back to memory. Do not call `track()` again to retry a pending event.
+
+Upgrade the Evumi collector and analytics service before the SDK; older servers and third-party Plausible endpoints cannot guarantee retry deduplication. Successful HTTP acceptance follows Redis enqueue, and DuckDB deduplicates receipt IDs transactionally. See [delivery guarantees and limits](../../docs/delivery-retries.md).

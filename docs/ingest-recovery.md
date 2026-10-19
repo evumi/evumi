@@ -1,5 +1,7 @@
 # 采集顺序与故障恢复
 
+> Updated Evumi clients additionally support [bounded browser retries and per-event deduplication](delivery-retries.md). Deploy the matching collector and analytics first. The older-client limitations below still apply to original Plausible scripts and old SDKs.
+
 2026-10-15：修复 BullMQ 延迟重试可能被后续批次超越的问题。分析进程仍是唯一 DuckDB owner；不允许通过增加 worker 副本绕过该约束。
 
 ## 提交协议

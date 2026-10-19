@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { excludes, sitePreferences, allowsCollection } from "@evumi/db";
 import { readEvent } from "@evumi/plausible-compat";
 import { HttpError, type Receipt, type BotReceipt } from "@evumi/shared";
@@ -38,13 +39,18 @@ export function createIngestService({
     const ua = request.headers.get("user-agent") || "";
 
     const now = Date.now();
+    // Queue age is bounded, rather than trusting a browser wall clock or historical timestamp.
+    const occurredAt = now - (input.queueTime || 0);
+    const receiptId = (siteId: string) => input.deliveryId
+      ? createHash("sha256").update(JSON.stringify([siteId, input.deliveryId])).digest("hex")
+      : crypto.randomUUID();
     let salts: [string, string] | undefined;
     const ip = peerAddress(request, getPeer(request), cfg.trustProxy);
     // Spam referrers are dropped without diagnostics, bot or not.
     if (isSpamReferrer(input.referrer)) return { dropped: true };
     const blocked = trafficFilter({ ip }) === "blocked_ip";
     const geo = locate(ip);
-    const { domains, browserId, referralSource, ...data } = input;
+    const { domains, browserId, referralSource, deliveryId, queueTime, ...data } = input;
     data.referrer = safeReferrer(data.referrer, input.hostname);
     const seen = new Set<string>();
     const receipts: Receipt[] = [];
@@ -72,10 +78,10 @@ export function createIngestService({
     for (const { site, preferences } of eligible) {
       const diagnostic = (label: Pick<BotReceipt, "bot" | "category" | "detector">) =>
         diagnostics.push({
-          id: crypto.randomUUID(),
+          id: receiptId(site.id),
           teamId: site.teamId,
           siteId: site.id,
-          receivedAt: now,
+          receivedAt: occurredAt,
           name: input.name,
           hostname: input.hostname,
           pathname: input.pathname,
@@ -105,19 +111,21 @@ export function createIngestService({
               browserId,
             )
           : undefined;
-      if (!stableId) salts ??= db.salts(now);
+      if (!stableId) salts ??= db.salts(occurredAt);
       receipts.push({
         ...data,
         ...dimensions({ ...input, referrer: data.referrer }, ua, request.headers),
         ...geo,
         referrer: data.referrer,
         revenue: preferences.clientRevenue ? data.revenue : null,
-        id: crypto.randomUUID(),
+        id: receiptId(site.id),
         sequence: db.nextSequence(),
-        receivedAt: now,
+        receivedAt: occurredAt,
         siteId: site.id,
         teamId: site.teamId,
         visitorId: stableId ?? visitorId(salts![0], identityDomain, ip, ua),
+        ...(occurredAt < Math.floor(now / 86400000) * 86400000 && !stableId
+          ? { followingVisitorId: visitorId(db.salts(now)[0], identityDomain, ip, ua) } : {}),
         previousVisitorId:
           stableId ?? visitorId(salts![1], identityDomain, ip, ua),
       });

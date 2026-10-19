@@ -67,4 +67,8 @@ Compose Redis uses AOF `appendfsync always` and `noeviction`. External Redis dur
 
 Tests cover concurrent first-page identity creation, browser-storage failure, site separation, server hashing, cookie-less fallback, raw-ID removal, bots/spam/CIDR, proxy address normalization, daily rotation, same-visitor tabs, real repeated pageviews, campaign attribution through restart, transaction replay, and FIFO crash recovery with real Redis/DuckDB.
 
-Still pending: full browser/source/channel classifier parity, hosted proprietary bot intelligence, HTTP retry identifiers, cross-origin/cross-device identity, power-loss/disk-full and 24-hour load/backup tests, and real production-source count reconciliation. Do not treat a test suite or low idle memory as production replacement acceptance.
+Still pending: full browser/source/channel classifier parity, hosted proprietary bot intelligence, cross-origin/cross-device identity, power-loss/disk-full and 24-hour load/backup tests, and real production-source count reconciliation. Do not treat a test suite or low idle memory as production replacement acceptance.
+
+## Bounded delivery recovery
+
+Evumi transport now adds per-event retry identities and a five-minute sessionStorage outbox. These are not visitor identities. See [delivery retries](delivery-retries.md) for acknowledgement, expiry, upgrade ordering and timestamp limitations. Legacy clients retain their existing behavior.

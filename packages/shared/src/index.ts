@@ -21,6 +21,8 @@ export type Site = {
 };
 export type Properties = Record<string, string>;
 export type EventInput = {
+  deliveryId?: string;
+  queueTime?: number;
   browserId?: string;
   referralSource?: string;
 	name: string;
@@ -41,7 +43,7 @@ export type EventInput = {
 	revenue: { amount: string; currency: string } | null;
 };
 /** Transport contains normalized dimensions and anonymous IDs, never raw IP/UA. */
-export type Receipt = Omit<EventInput, "domains" | "browserId" | "referralSource"> & {
+export type Receipt = Omit<EventInput, "domains" | "browserId" | "referralSource" | "deliveryId" | "queueTime"> & {
 	id: string;
 	sequence: string;
 	receivedAt: number;
@@ -49,6 +51,8 @@ export type Receipt = Omit<EventInput, "domains" | "browserId" | "referralSource
 	siteId: string;
 	visitorId: string;
 	previousVisitorId: string;
+  /** Matching an already ingested session after a retry crosses UTC midnight. */
+  followingVisitorId?: string;
 	browser: string;
 	os: string;
 	device: string;

@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.19] - 2026-10-19
+
+- Retry transient collection failures in the hosted scripts and npm SDK with a five-minute, 64-event, 256-KB session buffer. Preserve event IDs across retries and reloads; honor Retry-After and collection opt-out.
+- Deduplicate receipt IDs per site and retain bounded event queue age. Reconcile delayed pageviews with session first touch, entry/exit pages and midnight visitor identities. Keep legitimate repeated events distinct.
+- Add network failure, lost-response, reload, backpressure, expiry and compiled hosted/compat/SDK regression coverage. Document upgrade order and recovery limits in integration and deployment skills.
+- Upgrade the collector and analytics service before SDK consumers. This release does not recover previously lost requests or guarantee delivery after a tab closes or the buffer expires.
+
 ## [0.1.18] - 2026-10-19
 
 - Include the MCP bot-report pagination fix from 0.1.17, whose release stopped during tests before publishing artifacts. Bot reports now honor page sizes from 1 to 100 with stable offset pagination and unchanged totals.

@@ -165,3 +165,7 @@ app.mount('#app')
 默认保持 Plausible 无 Cookie 模式。需要跨标签页、刷新和日期保持同一匿名访客时，在站点基本设置开启「浏览器匿名 ID」，并在共享 SDK 配置中添加 `identity: 'browser'`。所有框架和 Electron 入口共用该实现。
 
 SDK 通过 IndexedDB 事务按当前 origin 与站点创建 UUID，避免多个标签页同时首次打开各自产生 ID。服务端按站点再次哈希，原始 ID 不进入队列和 DuckDB。存储不可用时回退默认模式；清理站点数据、切浏览器配置或设备会产生新 ID。同一浏览器配置多人共用无法识别人，未实现跨域 linker 或账号 identify。原版 Plausible JS 保持无 Cookie 模式。客户端收入需在站点设置允许后才接收。
+
+## Transient delivery failures
+
+The SDK retries network errors, timeouts, 408, 429 and 5xx for up to five minutes. It keeps at most 64 events / 256 KB in first-party sessionStorage, falling back to memory when storage is unavailable. Per-event IDs prevent retry duplicates on the matching Evumi collector. Upgrade collector and analytics before SDK consumers. Closing the tab, clearing storage or exceeding limits can still lose events. See [delivery guarantees](../../docs/delivery-retries.md).

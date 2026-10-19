@@ -1,0 +1,18 @@
+# Reliable event delivery
+
+Evumi's hosted scripts and npm SDK use the same delivery overlay; the checksummed Plausible capture sources stay unchanged. Deploy the matching collector and analytics release **before** upgrading npm consumers. These retry guarantees require the updated Evumi collector; a third-party Plausible endpoint or older Evumi server does not deduplicate this protocol.
+
+- Snapshot every event (including engagement) with a random `evumi_event_id`. Send the same ID on each attempt. This is a per-event receipt ID, not a persistent visitor ID.
+- Keep a FIFO buffer in first-party `sessionStorage`, scoped to collector URL and site. Limit it to 64 events / 256 KB and five minutes. Reloads and same-origin navigation can resume the buffer; blocked/full storage falls back to memory. Clearing storage, closing the tab, leaving for another origin without returning, blocked JavaScript, or exceeding the limits can still lose events. Respect `plausible_ignore` when retrying.
+- Retry network errors, eight-second request timeouts, 408, 429 and 5xx with jittered exponential backoff, capped around 30 seconds. Respect a longer `Retry-After` without extending the five-minute lifetime. Other 4xx responses are terminal. Do not retry by calling `track()` again: that creates a different event.
+- Report `evumi_qt` as elapsed queue milliseconds (0–300000). The collector subtracts it from its receive clock; it does not trust an arbitrary client wall-clock timestamp. This estimates occurrence time, subject to network transit and reload clock changes. Late events reconcile session entry, exit and first-touch attribution without rewriting unrelated history.
+- Hash the ID with the resolved site ID. DuckDB commits events and sessions atomically and deduplicates that stable ID across retries and restarts. Identical legitimate events have different IDs and remain separate. Raw IP and User-Agent never enter the buffer's server receipts.
+- A normal, unfiltered HTTP 202 means the Redis enqueue completed; it does not mean DuckDB has committed. Redis must retain AOF `appendfsync always` and `noeviction`. A queue/storage failure must return an error, never a successful acknowledgement.
+
+The SDK promise resolves after a terminal response or expiry (up to five minutes); `onError` receives terminal delivery failures. A later page's replay cannot invoke callbacks belonging to a destroyed document. This is bounded recovery from transient failures, not guaranteed delivery or an archival event log.
+
+### Fault verification
+
+Use a disposable validation site. Interrupt collector access, generate a pageview and engagement, restore it within five minutes, then verify persisted IDs/counts and the original time bucket. Also test a lost HTTP response after enqueue, reload while offline, 429 with Retry-After, rejected 400, midnight, and a delayed pageview arriving behind a newer page. The same ID must count once; two identical events with distinct IDs must count twice. Never infer recovery from a 202 alone.
+
+Monitor intake 5xx, app OOM/restart counters, Redis memory/AOF errors, queue age/failed/blocked counts, analytics readiness and disk space. A higher app memory cap prevents one known failure but does not replace the delivery protocol or capacity planning. See [queue recovery](ingest-recovery.md) for retained server-side jobs.

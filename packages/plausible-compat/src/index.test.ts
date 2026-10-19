@@ -24,3 +24,11 @@ describe('Plausible event protocol', () => {
     await expect(readEvent(new Request('https://evumi.test/api/event', { method: 'POST', body: 'x'.repeat(64001) }))).rejects.toThrow('too large');
   });
 });
+
+test('delivery metadata is optional for legacy clients and strictly bounded for retry clients', () => {
+  const event = { n: 'pageview', u: 'https://example.com' }, id = crypto.randomUUID();
+  expect(parseEvent(event).deliveryId).toBeUndefined();
+  expect(parseEvent({ ...event, evumi_event_id: id, evumi_qt: 300000 })).toMatchObject({ deliveryId: id, queueTime: 300000 });
+  for (const extra of [{ evumi_qt: 0 }, { evumi_event_id: id }, { evumi_event_id: 'visitor' , evumi_qt: 0 }, ...[-1, 300001, 0.5, '1000', null].map(evumi_qt => ({ evumi_event_id: id, evumi_qt }))])
+    expect(() => parseEvent({ ...event, ...extra })).toThrow();
+});

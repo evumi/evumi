@@ -714,3 +714,25 @@ test("auth rate limits by the server-resolved client address, ignores a spoofed 
   expect((await post("/api/auth/sign-in/email", { email: "rate@example.test", password: "wrong-password-123" }, "203.0.113.8")).status).not.toBe(429);
   db.close();
 });
+
+test('client retry IDs are site-scoped, preserve event age, and do not acknowledge a failed enqueue', async () => {
+  const f = await fixture();
+  try {
+    const id = crypto.randomUUID(), before = Date.now();
+    const send = (extra: object = {}) => f.request('/api/event', { ...f.json({ n: 'pageview', d: f.site.domain, u: 'https://modules.test/', evumi_event_id: id, evumi_qt: 120000, ...extra }), headers: { 'content-type': 'text/plain' } });
+    expect((await send()).status).toBe(202);
+    expect((await send({ evumi_qt: 121000 })).status).toBe(202);
+    expect(f.receipts[0]!.id).toBe(f.receipts[1]!.id);
+    expect(f.receipts[0]!.receivedAt).toBeGreaterThanOrEqual(before - 120000);
+    expect(f.receipts[0]!.receivedAt).toBeLessThanOrEqual(Date.now() - 120000);
+    expect(f.receipts[0]).not.toHaveProperty('deliveryId');
+    expect(f.receipts[0]).not.toHaveProperty('queueTime');
+    expect((await send({ evumi_event_id: crypto.randomUUID() })).status).toBe(202);
+    expect(f.receipts[2]!.id).not.toBe(f.receipts[0]!.id);
+    const site = await (await f.call('/api/sites', f.json({ teamId: f.team.id, domain: 'second.test', timezone: 'UTC' }))).json();
+    expect((await send({ d: site.domain, u: 'https://second.test/' })).status).toBe(202);
+    expect(f.receipts[3]!.id).not.toBe(f.receipts[0]!.id);
+    f.queue.enqueue = async () => { throw new Error('Redis unavailable'); };
+    expect((await send()).status).toBeGreaterThanOrEqual(500);
+  } finally { await f.close(); }
+});

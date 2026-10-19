@@ -403,3 +403,44 @@ test("hourly series keys start at local hours in half-hour offset timezones", as
 	const ov = await db.overview({ ...q, timezone: "Asia/Kolkata", start: midnight, end: midnight + 3 * 3600000, interval: "hour", includeImported: false });
 	expect(ov.series.map(s => [Number(s.date), s.visitors])).toEqual([[midnight, 1], [midnight + 3600000, 1], [midnight + 7200000, 1]]);
 });
+
+test('a delayed pageview joins a later session, restores first touch and does not move the exit backwards', async () => {
+  const { db, dir } = await store();
+  const send = (events: Receipt[]) => db.ingest({ id: crypto.randomUUID(), teamId: q.teamId, events });
+  await send([event({ receivedAt: t + 120000, pathname: '/middle', sequence: '1', source: 'Later', country: 'US' }), event({ receivedAt: t + 180000, pathname: '/exit', sequence: '2' })]);
+  const delayed = event({ receivedAt: t, pathname: '/entry', sequence: '3', source: 'Original', country: 'CN' });
+  await send([delayed]);
+  await send([event({ receivedAt: t + 60000, pathname: '/between', sequence: '4' })]);
+  expect(await db.overview(q)).toMatchObject({ visits: 1, visitors: 1, pageviews: 4 });
+  expect((await db.breakdown(q, 'entry_page')).rows[0]!.name).toBe('/entry');
+  expect((await db.breakdown(q, 'exit_page')).rows[0]!.name).toBe('/exit');
+  expect((await db.breakdown(q, 'country')).rows).toMatchObject([{ name: 'CN', pageviews: 4 }]);
+  expect((await db.breakdown(q, 'source')).rows[0]!.name).toBe('Original');
+  await db.close(); stores.splice(stores.indexOf(db), 1);
+  const reopened = await AnalyticsStore.open(dir, { maxAttached: 1 }); stores.push(reopened);
+  expect(await reopened.ingest({ id: crypto.randomUUID(), teamId: q.teamId, events: [{ ...delayed, receivedAt: t + 1000, visitorId: 'changed-after-network-reconnect' }] })).toMatchObject({ written: 0 });
+  expect(await reopened.overview(q)).toMatchObject({ visits: 1, visitors: 1, pageviews: 4 });
+});
+
+test('late delivery can bridge a session gap without losing events or merging another visitor', async () => {
+  const { db } = await store();
+  const send = (events: Receipt[]) => db.ingest({ id: crypto.randomUUID(), teamId: q.teamId, events });
+  await send([event({ pathname: '/first', source: 'Original' }), event({ receivedAt: t + 31 * 60000, pathname: '/last', sequence: '2', source: 'Later' }), event({ receivedAt: t + 30 * 60000, visitorId: 'other', previousVisitorId: 'other-prev', sequence: '3' })]);
+  expect(await db.overview(q)).toMatchObject({ visits: 3, visitors: 2, pageviews: 3 });
+  await send([event({ receivedAt: t + 29 * 60000, pathname: '/bridge', sequence: '4' })]);
+  expect(await db.overview(q)).toMatchObject({ visits: 2, visitors: 2, pageviews: 4 });
+  const rows = (await db.breakdown(q, 'source')).rows;
+  expect(rows.find(r => r.name === 'Original')?.pageviews).toBe(3);
+  expect(rows.some(r => r.name === 'Later')).toBe(false);
+});
+
+test('late events across a salt rotation join the next-day session without moving its latest identity backwards', async () => {
+  const { db } = await store();
+  const send = (events: Receipt[]) => db.ingest({ id: crypto.randomUUID(), teamId: q.teamId, events });
+  await send([event({ receivedAt: t + 60000, visitorId: 'today', previousVisitorId: 'yesterday', pathname: '/next-day' })]);
+  await send([event({ visitorId: 'yesterday', previousVisitorId: 'day-before', followingVisitorId: 'today', pathname: '/previous-day', sequence: '2' })]);
+  await send([event({ receivedAt: t + 120000, visitorId: 'today', previousVisitorId: 'yesterday', pathname: '/last', sequence: '3' })]);
+  expect(await db.overview(q)).toMatchObject({ visits: 1, pageviews: 3 });
+  expect((await db.breakdown(q, 'entry_page')).rows[0]!.name).toBe('/previous-day');
+  expect((await db.breakdown(q, 'exit_page')).rows[0]!.name).toBe('/last');
+});
