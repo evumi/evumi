@@ -4,8 +4,10 @@ import { ControlDatabase } from "@evumi/db";
 import { createApp } from "./server";
 import type { ServerConfig } from "./types";
 import type { IngestQueue } from "@evumi/queue";
+import { version } from "../../../package.json";
 
-async function fixture(options: { trustProxy?: boolean; getPeer?: (request: Request) => string | undefined } = {}) {
+let fixtureNumber = 0;
+async function fixture(options: { network?: boolean; trustProxy?: boolean; getPeer?: (request: Request) => string | undefined } = {}) {
   const db = new ControlDatabase(":memory:");
   const origin = "http://localhost:8787";
   const config: ServerConfig = {
@@ -22,17 +24,32 @@ async function fixture(options: { trustProxy?: boolean; getPeer?: (request: Requ
     dataDir: "/tmp",
     importsDir: "/tmp",
   };
+  const analyticsRequests: { path: string; body: Record<string, any> }[] = [];
+  const analyticsServer = options.network ? Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    async fetch(request) {
+      expect(request.headers.get("authorization")).toBe("Bearer " + config.internalSecret);
+      const body = await request.json();
+      analyticsRequests.push({ path: new URL(request.url).pathname, body });
+      return Response.json({ visitors: body.end - body.start === 300000 ? 3 : 8, rows: [], hasMore: false });
+    },
+  }) : undefined;
+  if (analyticsServer) config.analyticsUrl = analyticsServer.url.href.replace(/\/$/, "");
+  const peer = `192.0.2.${++fixtureNumber}`;
   const app = createApp({
     config,
     db,
-    getPeer: options.getPeer,
+    getPeer: options.getPeer ?? (() => peer),
     queue: {
       enqueue: async () => {},
       health: async () => {},
     } as unknown as IngestQueue,
   });
+  if (options.network) app.listen({ hostname: "127.0.0.1", port: 0 });
   const request = (path: string, init: RequestInit = {}) =>
-    app.handle(new Request(origin + path, init));
+    options.network
+      ? fetch(new URL(path, app.server!.url), init)
+      : app.handle(new Request(origin + path, init));
   const json = (body: unknown): RequestInit => ({
     method: "POST",
     headers: { origin, "content-type": "application/json" },
@@ -114,6 +131,8 @@ async function fixture(options: { trustProxy?: boolean; getPeer?: (request: Requ
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params: args }),
     });
   return {
+    stop: async () => { if (options.network) await app.stop(); analyticsServer?.stop(true); },
+    analyticsRequests,
     db,
     origin,
     request,
@@ -154,8 +173,8 @@ for (const trustProxy of [false, true]) {
     } finally { f.db.close(); }
   });
 }
-test("MCP discovery, OAuth PKCE, consent, selected sites, refresh and revocation work end to end", async () => {
-  const f = await fixture();
+for (const network of [false, true]) test(`MCP discovery, OAuth PKCE, consent, selected sites, refresh and revocation work end to end (${network ? "HTTP" : "handler"})`, async () => {
+  const f = await fixture({ network });
   try {
     const resource = await (
       await f.request("/.well-known/oauth-protected-resource/api/mcp")
@@ -225,8 +244,17 @@ test("MCP discovery, OAuth PKCE, consent, selected sites, refresh and revocation
     ).json();
     expect(initialized.error).toBeUndefined();
     expect(initialized.result.serverInfo.name).toBe("evumi");
+    expect(initialized.result.serverInfo.version).toBe(version);
+    const oversized = await f.rpc(tokens.access_token, "ping", { padding: "x".repeat(65536) });
+    expect(oversized.status).toBe(413);
+    const malformed = await f.request("/api/mcp", {
+      method: "POST",
+      headers: { authorization: "Bearer " + tokens.access_token, "content-type": "application/json", accept: "application/json, text/event-stream" },
+      body: "{",
+    });
+    expect(malformed.status).toBe(400);
     const tools = await (await f.rpc(tokens.access_token, "tools/list")).json();
-    expect(tools.result.tools).toHaveLength(5);
+    expect(tools.result.tools.map((tool: { name: string }) => tool.name).sort()).toEqual(["get_seo_status", "list_funnels", "list_goals", "list_sites", "query_funnel", "query_realtime", "query_report", "query_seo"]);
     const sites = await (
       await f.rpc(tokens.access_token, "tools/call", {
         name: "list_sites",
@@ -243,6 +271,60 @@ test("MCP discovery, OAuth PKCE, consent, selected sites, refresh and revocation
       })
     ).json();
     expect(denied.result.isError).toBe(true);
+    const invoke = async (name: string, args: Record<string, unknown>) =>
+      (await (await f.rpc(tokens.access_token, "tools/call", { name, arguments: args })).json()).result;
+    const seoStatus = await invoke("get_seo_status", { siteId: f.site.id });
+    expect(JSON.parse(seoStatus.content[0].text)).toMatchObject({ connected: false, property: null });
+    const seoQuery = { startDate: "2026-10-01", endDate: "2026-10-14", dimension: "country", filters: [{ dimension: "device", operator: "equals", expression: "MOBILE" }] };
+    expect((await invoke("query_seo", { siteId: f.site.id, ...seoQuery })).isError).toBe(true);
+    for (const name of ["query_realtime", "get_seo_status", "query_seo"])
+      expect((await invoke(name, { siteId: f.other.id, ...(name === "query_seo" ? seoQuery : {}) })).isError).toBe(true);
+    if (network) {
+      expect(f.analyticsRequests).toHaveLength(0);
+      const range = { siteId: f.site.id, start: 1791936000000, end: 1792022400000 };
+      const filters = [{ dimension: "country", operator: "is", values: ["CN"] }];
+      const overview = await invoke("query_report", { ...range, report: "overview", interval: "hour", includeImported: false, filters, teamId: "forged", goalDefinitions: [{ id: "forged" }] });
+      expect(overview.isError).toBeUndefined();
+      expect(f.analyticsRequests.at(-1)).toMatchObject({ path: "/overview", body: { ...range, teamId: f.site.teamId, timezone: "UTC", interval: "hour", includeImported: false, filters } });
+      expect(f.analyticsRequests.at(-1)!.body.goalDefinitions).toBeUndefined();
+      for (const input of [
+        { report: "details", options: { kind: "sessions", sort: "startedAt", limit: 10, offset: 20 } },
+        { report: "session-timeline", sessionId: "session-1" },
+        { report: "explore", journey: { direction: "forward", path: [{ kind: "page", value: "/" }] } },
+        { report: "bots", search: "Googlebot", offset: 50 },
+      ]) {
+        expect((await invoke("query_report", { ...range, ...input })).isError).toBeUndefined();
+        const { report, ...forwarded } = input;
+        expect(f.analyticsRequests.at(-1)).toMatchObject({ path: "/" + report, body: { siteId: f.site.id, ...forwarded } });
+      }
+      const funnel = f.db.saveFunnel(f.owner.id, f.site.id, { name: "Signup", definition: { mode: "sequential", counting: "sessions", windowMinutes: 0, steps: ["Start", "Done"].map(value => ({ name: value, kind: "event", value, match: "exact" })) } });
+      expect((await invoke("query_funnel", { ...range, funnelId: funnel.id, filters })).isError).toBeUndefined();
+      expect(f.analyticsRequests.at(-1)).toMatchObject({ path: "/funnel", body: { definition: funnel.definition, filters, includeImported: false } });
+      expect((await invoke("query_funnel", { ...range, siteId: f.other.id, funnelId: funnel.id })).isError).toBe(true);
+      const count = f.analyticsRequests.length;
+      for (const input of [
+        { report: "details" }, { report: "session-timeline" }, { report: "explore" },
+        { report: "overview", filters: [{ dimension: "country", operator: "is", values: [] }] },
+        { report: "overview", filters: [{ dimension: "country", operator: "sql", values: ["CN"] }] },
+        { report: "overview", end: range.start - 1 },
+        { report: "overview", end: range.start + 367 * 86400000 },
+        { report: "overview", siteId: f.other.id },
+        { report: "bots", filters },
+      ]) expect((await invoke("query_report", { ...range, ...input })).isError).toBe(true);
+      expect(f.analyticsRequests).toHaveLength(count);
+      const realtime = await invoke("query_realtime", { siteId: f.site.id, filters, windowMinutes: 30, limit: 10, offset: 20 });
+      expect(realtime.isError).toBeUndefined();
+      const live = JSON.parse(realtime.content[0].text);
+      expect(live.currentVisitors).toBe(3);
+      expect(live.overview.visitors).toBe(8);
+      expect(live.end - live.start).toBe(1800000);
+      expect(live.end - live.currentVisitorsStart).toBe(300000);
+      for (const entry of f.analyticsRequests.slice(count))
+        expect(entry.body).toMatchObject({ siteId: f.site.id, teamId: f.site.teamId, filters, includeImported: false, end: live.end });
+      expect(f.analyticsRequests.findLast(entry => entry.path === "/details")!.body.options).toEqual({ kind: "realtime", limit: 10, offset: 20 });
+      const five = JSON.parse((await invoke("query_realtime", { siteId: f.site.id, windowMinutes: 5 })).content[0].text);
+      expect(five.currentVisitors).toBe(five.overview.visitors);
+    }
     const rotated = await (
       await f.token({
         grant_type: "refresh_token",
@@ -285,6 +367,7 @@ test("MCP discovery, OAuth PKCE, consent, selected sites, refresh and revocation
       ).status,
     ).toBe(404);
   } finally {
+    await f.stop();
     f.db.close();
   }
 }, 20000);

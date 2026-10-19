@@ -6,6 +6,7 @@ import type { ControlDatabase } from "@evumi/db";
 import { HttpError, object, string, type Site } from "@evumi/shared";
 import { seal, unseal } from "./sealed-credentials";
 import { TeamGoogleSettings, clientBinding, type GoogleClient } from "./google-settings";
+import { seoQuerySchema } from "./seo-query";
 export { seal, unseal } from "./sealed-credentials";
 type Tokens = {
   client_id?: string;
@@ -491,32 +492,10 @@ export class GoogleIntegration {
   }
   async report(userId: string | null, siteId: string, input: unknown, allowPublic = false) {
     const site = allowPublic ? this.db.reportSite(userId, siteId) : this.db.site(userId!, siteId);
-    const {
-      startDate,
-      endDate,
-      dimension = "query",
-      offset = 0,
-      search = "",
-    } = object(input);
-    const date = (v: unknown) =>
-      typeof v === "string" &&
-      /^\d{4}-\d{2}-\d{2}$/.test(v) &&
-      Number.isFinite(Date.parse(v)) &&
-      new Date(v).toISOString().slice(0, 10) === v;
-    if (
-      !date(startDate) ||
-      !date(endDate) ||
-      String(startDate) > String(endDate) ||
-      Date.parse(String(endDate)) - Date.parse(String(startDate)) >
-        500 * 86400000 ||
-      !["query", "page", "country", "device"].includes(String(dimension)) ||
-      !Number.isInteger(offset) ||
-      Number(offset) < 0 ||
-      Number(offset) > 25000 ||
-      typeof search !== "string" ||
-      search.length > 300
-    )
+    const parsed = seoQuerySchema.safeParse(input);
+    if (!parsed.success)
       throw new HttpError(400, "无效的 SEO 查询，请选择 16 个月以内的日期。");
+    const { startDate, endDate, dimension, offset, search, filters, type, limit } = parsed.data;
     const c = this.connection(siteId);
     if (!c?.property)
       throw new HttpError(409, "请先选择 Search Console 资源。");
@@ -530,6 +509,9 @@ export class GoogleIntegration {
         dimension,
         offset,
         search,
+        filters,
+        type,
+        limit,
       ]),
       cached = this.cache.get(key);
     if (cached && cached.expires > Date.now()) return cached.value;
@@ -539,7 +521,7 @@ export class GoogleIntegration {
     const base = {
       startDate,
       endDate,
-      type: "web",
+      type,
       dataState: "final",
       dimensionFilterGroups: [
         {
@@ -553,6 +535,7 @@ export class GoogleIntegration {
             ...(search
               ? [{ dimension, operator: "contains", expression: search }]
               : []),
+            ...filters,
           ],
         },
       ],
@@ -568,7 +551,7 @@ export class GoogleIntegration {
         ...base,
         dimensions: [dimension],
         startRow: offset,
-        rowLimit: 51,
+        rowLimit: limit + 1,
       }),
     ]);
     const value = {
@@ -579,8 +562,8 @@ export class GoogleIntegration {
         position: 0,
       },
       trend: trend.rows || [],
-      rows: (details.rows || []).slice(0, 50),
-      hasMore: (details.rows || []).length > 50,
+      rows: (details.rows || []).slice(0, limit),
+      hasMore: (details.rows || []).length > limit,
       property: c.property,
       timezone: "America/Los_Angeles",
     };

@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.1.16] - 2026-10-19
+
+- Extend read-only MCP to filtered site reports, session timelines, journeys, bot traffic, realtime activity and Search Console SEO; document date, geographic and import coverage semantics in the downloadable integration skill.
+- Fix MCP initialization over real HTTP on Bun 1.3.14. Add network-level OAuth, site isolation, token refresh/revocation, and request-size regression coverage.
+- Keep ingestion available during bot-classifier failures, bound classification work and restart attempts, and align bot detection with Plausible.
+- Correct hourly report buckets across daylight-saving transitions and enforce authentication rate limits using trusted client addresses.
+- Expand app/browser identification, complete English team invitations and configurable email delivery limits, and continuously refresh the public demo with isolated synthetic data.
+- Add collector clock diagnostics and audited timestamp repair tools, and improve dual-registry tracker publication verification.
+
 ## [0.1.15] - 2026-10-16
 
 - Fix dual-registry tracker releases by explicitly selecting both the default and scoped npm registry for metadata, publish and tag operations.

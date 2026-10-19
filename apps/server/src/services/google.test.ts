@@ -111,6 +111,25 @@ test("Google OAuth state is bound to user/site, single use; reports require veri
     expect(hostname.test("https://example.com/docs")).toBe(true);
     expect(hostname.test("https://private.example.com/docs")).toBe(false);
     expect(hostname.test("https://example.com.attacker.test/docs")).toBe(false);
+    const filteredInput = {
+      startDate: "2026-10-01", endDate: "2026-10-14", dimension: "page", type: "image", limit: 1, offset: 2,
+      filters: [{ dimension: "country", operator: "equals", expression: "CHN" }],
+    };
+    await google.report("viewer", site.id, filteredInput);
+    const filteredRequests = requests.filter(r => r.url.includes("searchAnalytics")).slice(-3).map(r => JSON.parse(r.body));
+    for (const request of filteredRequests) {
+      expect(request.type).toBe("image");
+      expect(request.dimensionFilterGroups[0].filters).toEqual([filter, ...filteredInput.filters]);
+    }
+    expect(filteredRequests[2]).toMatchObject({ dimensions: ["page"], startRow: 2, rowLimit: 2 });
+    const count = requests.length;
+    await google.report("viewer", site.id, filteredInput);
+    expect(requests).toHaveLength(count);
+    await google.report("viewer", site.id, { ...filteredInput, filters: [{ dimension: "country", operator: "equals", expression: "USA" }] });
+    expect(requests).toHaveLength(count + 3);
+    for (const changes of [{ limit: 101 }, { offset: -1 }, { endDate: "2026-09-30" }, { startDate: "2026-02-30" }, { filters: [{ dimension: "sql", operator: "equals", expression: "x" }] }])
+      await expect(google.report("viewer", site.id, { ...filteredInput, ...changes })).rejects.toThrow();
+    expect(requests).toHaveLength(count + 3);
     await expect(
       google.report("other", site.id, {
         startDate: "2026-10-01",
