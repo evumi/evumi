@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.1.18] - 2026-10-19
+
+- Include the MCP bot-report pagination fix from 0.1.17, whose release stopped during tests before publishing artifacts. Bot reports now honor page sizes from 1 to 100 with stable offset pagination and unchanged totals.
+- Make the hostile User-Agent timeout test independent of normal-request warm-up timing on busy CI runners. Keep production classification limits and fallback behavior unchanged.
+
 ## [0.1.17] - 2026-10-19
 
 - Honor the requested bot report page size throughout MCP, HTTP reports and the analytics service. Keep the default of 25 rows, support 1–100 rows and preserve stable offset pagination and whole-report totals.

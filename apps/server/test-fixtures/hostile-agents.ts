@@ -42,8 +42,10 @@ unbounded.close();
 const defaults = createAgentClassifier();
 result.tooLong = await timed(defaults.classify(hostile));
 defaults.close();
-const tight = createAgentClassifier({ timeoutMs: 5 });
-await tight.classify(human);
+// Exercise the hostile input first. A normal warm-up request can itself exceed
+// 5 ms on a busy runner and enable the length guard before the tested request.
+// Child startup has its own wait budget; the actual classification still gets 5 ms.
+const tight = createAgentClassifier({ timeoutMs: 5, maxWaitMs: 5000 });
 result.tightTimeout = await timed(tight.classify(shortHostile));
 tight.close();
 
