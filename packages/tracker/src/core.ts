@@ -1,4 +1,5 @@
 import { browserIdentity } from "./browser-identity.js";
+import { loadUpstream } from "./load-upstream.js";
 import { compileRoutes, reportUrl, type CompiledRoutes } from "./routes.js";
 export type Properties = Record<string, string | number | boolean>;
 export interface TrackerOptions {
@@ -62,7 +63,12 @@ export function createTrackerRuntime(options: TrackerOptions, environment?: Trac
     }
     if (browser.plausible?.l || document.querySelector('script[data-domain]')) throw new Error("Remove the existing Plausible script before enabling the Evumi SDK to avoid double counting");
     const state: Runtime = { fingerprint, routes, ready: undefined!, serial: Promise.resolve(), pending: 0 };
-    state.ready = import("./upstream.js").then(async (upstream) => {
+    state.ready = loadUpstream(() => import("./upstream.js")).catch(error => {
+      // A failed chunk must not poison every subsequent navigation on this page.
+      // Only retry loading here: partially completed upstream.init() is not repeatable.
+      if (browser[registryKey] === state) delete browser[registryKey];
+      throw error;
+    }).then(async (upstream) => {
       const anonymousId = options.identity === "browser" ? await browserIdentity(options.domain) : null;
       upstream.init({
         domain: options.domain, endpoint, autoCapturePageviews: false, bindToWindow: true,
