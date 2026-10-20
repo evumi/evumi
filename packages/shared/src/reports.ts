@@ -81,6 +81,10 @@ export type DimensionReport = {
 		visitors: number | null;
 		events: number | null;
 		pageviews: number | null;
+		/** City rows only: most frequent country and approximate (0.1°) coordinates, when known. */
+		country?: string;
+		latitude?: number;
+		longitude?: number;
 	}[];
 	totalVisitors: number | null;
 	hasMore: boolean;

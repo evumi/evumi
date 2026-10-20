@@ -1216,5 +1216,12 @@
   "public_report_unavailable_help": "The site owner has limited access to this report.",
   "datacenter_networks_title": "Data center and VPN networks",
   "datacenter_networks_label": "Exclude data center and VPN networks",
-  "datacenter_networks_hint": "Like hosted Plausible, drop visits from cloud, hosting and VPN-provider networks. iCloud Private Relay is still counted. Real visitors browsing through a commercial VPN are excluded too. Dropped events appear in Bot traffic as “Data center network”."
+  "datacenter_networks_hint": "Like hosted Plausible, drop visits from cloud, hosting and VPN-provider networks. iCloud Private Relay is still counted. Real visitors browsing through a commercial VPN are excluded too. Dropped events appear in Bot traffic as “Data center network”.",
+  "map_zoom_in": "Zoom in",
+  "map_zoom_out": "Zoom out",
+  "map_reset_view": "Reset view",
+  "globe_hint": "Drag to rotate. Pinch, or hold Ctrl/⌘ and scroll, to zoom. Arrow keys and +/− work when the globe is focused.",
+  "globe_label": "Globe of visitor locations",
+  "globe_no_locations": "No located visitors in this period",
+  "map_zoom_hint": "Pinch, or hold Ctrl/⌘ and scroll, to zoom; drag to pan when zoomed."
 }

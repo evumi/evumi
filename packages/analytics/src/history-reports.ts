@@ -173,7 +173,14 @@ export class HistoryReports {
     const rows=await this.rows(`SELECT * FROM (${query.sql}) combined ${search?'WHERE contains(lower(group_key),lower(?))':''} ORDER BY CAST(visitors AS HUGEINT) DESC NULLS LAST,group_key NULLS LAST LIMIT ? OFFSET ?`,[...query.values,...(search?[search]:[]),limit+1,offset]);
     const sameCoverage=coverageKey(plan.history.included)===coverageKey(denominator.history.included);
     plan.history.denominatorUnavailable=!sameCoverage;
-    return {dimension,totalVisitors:sameCoverage?total.visitors:null,hasMore:rows.length>limit,history:plan.history,rows:rows.slice(0,limit).map(r=>{const n=this.result(r,plan.history);return {name:r.group_key??'',missing:r.group_key===null,visitors:n.visitors,pageviews:n.pageviews,events:n.events};})};
+    const page=rows.slice(0,limit),located=dimension==='city'?await this.cityLocations(page.map(r=>r.group_key).filter((c):c is string=>typeof c==='string')):new Map();
+    return {dimension,totalVisitors:sameCoverage?total.visitors:null,hasMore:rows.length>limit,history:plan.history,rows:page.map(r=>{const n=this.result(r,plan.history);return {name:r.group_key??'',missing:r.group_key===null,visitors:n.visitors,pageviews:n.pageviews,events:n.events,...located.get(r.group_key)};})};
+  }
+  /** Approximate (0.1°) location per city name: its most frequent country/coordinates among native events in range. */
+  private async cityLocations(cities:string[]) {
+    if(!cities.length)return new Map<string,{country:string;latitude:number;longitude:number}>();
+    const rows=await this.rows(`SELECT city,arg_max(country,n) country,arg_max(latitude,n) latitude,arg_max(longitude,n) longitude FROM (SELECT city,country,latitude,longitude,count(*) n FROM ${this.db}.events WHERE site_id=? AND received_at>=? AND received_at<? AND latitude IS NOT NULL AND longitude IS NOT NULL AND city IN (SELECT unnest(from_json(?, '["VARCHAR"]'))) GROUP BY ALL) GROUP BY city`,[this.q.siteId,BigInt(this.q.start),BigInt(this.q.end),JSON.stringify(cities)]);
+    return new Map(rows.map(r=>[String(r.city),{country:String(r.country??''),latitude:Number(r.latitude),longitude:Number(r.longitude)}]));
   }
 
   /** Public API contributions, before metrics/ordering. Keeps aggregation in the owner database. */

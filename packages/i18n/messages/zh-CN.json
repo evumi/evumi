@@ -1216,5 +1216,12 @@
   "public_report_unavailable_help": "站点所有者限制了此栏目的公开访问。",
   "datacenter_networks_title": "机房与 VPN 网络",
   "datacenter_networks_label": "排除机房与 VPN 网络",
-  "datacenter_networks_hint": "与 Plausible 托管版一致，丢弃来自云服务、托管机房和 VPN 服务商网络的访问；iCloud 专用代理仍然统计。通过商业 VPN 访问的真实访客也会被排除。被丢弃的事件在机器人流量中显示为“Data center network”。"
+  "datacenter_networks_hint": "与 Plausible 托管版一致，丢弃来自云服务、托管机房和 VPN 服务商网络的访问；iCloud 专用代理仍然统计。通过商业 VPN 访问的真实访客也会被排除。被丢弃的事件在机器人流量中显示为“Data center network”。",
+  "map_zoom_in": "放大",
+  "map_zoom_out": "缩小",
+  "map_reset_view": "重置视图",
+  "globe_hint": "拖动旋转；双指捏合或按住 Ctrl/⌘ 滚动缩放；聚焦地球后可用方向键和 +/−。",
+  "globe_label": "访客位置地球仪",
+  "globe_no_locations": "此期间没有可定位的访客",
+  "map_zoom_hint": "双指捏合或按住 Ctrl/⌘ 滚动缩放；放大后可拖动平移。"
 }
