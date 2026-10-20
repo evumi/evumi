@@ -2,7 +2,7 @@ import { test, expect } from "bun:test";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createTrafficFilter, isSpamReferrer } from "./traffic-filter";
+import { cidrRanges, createTrafficFilter, isSpamReferrer } from "./traffic-filter";
 import { classifyAgent, isKnownBot, plausibleBot } from "./bot-rules";
 import { defaultPreferences } from "@evumi/shared";
 import { excludes, validatePreferences } from "@evumi/db";
@@ -128,4 +128,20 @@ test("Chinese in-app browsers stay human while their crawlers are named; isbot d
   expect(classifyAgent("Googlebot/2.1").detector).toBe("both");
   expect(classifyAgent("node").detector).toBeNull();
   expect(classifyAgent(humanAgent)).toEqual({ bot: false, detector: null, label: null });
+});
+
+test("bundled data-center networks are dropped like hosted Plausible dc_ip, keeping eyeball and Private Relay traffic", () => {
+  const filter = createTrafficFilter(undefined);
+  for (const ip of ["3.5.140.2", "34.120.0.1", "47.88.1.1", "5.9.1.1", "2600:1f18::1", "::ffff:3.5.140.2"])
+    expect(filter({ ip })).toBe("datacenter_ip");
+  // China Mobile/Telecom/Unicom, Comcast, a residential IPv6 range and iCloud Private Relay egress.
+  for (const ip of ["223.104.3.1", "113.87.1.1", "112.96.1.1", "73.15.1.1", "2408:8207::1", "104.28.28.1", "2606:54c0::1", "unknown"])
+    expect(filter({ ip })).toBeNull();
+  expect(createTrafficFilter(undefined, { datacenter: false })({ ip: "3.5.140.2" })).toBeNull();
+});
+test("CIDR ranges merge overlaps and match boundaries for both families", () => {
+  const match = cidrRanges(["10.0.0.0/9", "10.128.0.0/9", "10.1.0.0/16", "2001:db8::/32", "192.0.2.7"], "test");
+  for (const ip of ["10.0.0.0", "10.255.255.255", "2001:db8:ffff:ffff::1", "192.0.2.7"]) expect(match(ip)).toBe(true);
+  for (const ip of ["9.255.255.255", "11.0.0.0", "2001:db9::", "192.0.2.8", "nope"]) expect(match(ip)).toBe(false);
+  expect(() => cidrRanges(["10.0.0.0/33"], "test")).toThrow("Invalid test entry at line 1");
 });

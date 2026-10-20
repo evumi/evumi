@@ -6,6 +6,8 @@ import {
   browserVisitorId,
   safeReferrer,
   peerAddress,
+  clientAddress,
+  rootDomain,
 } from "./identity";
 import { parseEvent } from "@evumi/plausible-compat";
 import { ControlDatabase } from "@evumi/db";
@@ -61,6 +63,27 @@ test("referrers lose credentials, query and fragments before queueing, forwarded
   });
   expect(peerAddress(request, "127.0.0.1", false)).toBe("127.0.0.1");
   expect(peerAddress(request, "127.0.0.1", true)).toBe("198.51.100.9");
+});
+
+test('collection reads the visitor address in Plausible RemoteIP order without TRUST_PROXY',()=>{
+  const at=(headers:Record<string,string>)=>clientAddress(new Request('https://collector.test/api/event',{headers}),'10.0.0.1');
+  expect(at({})).toBe('10.0.0.1');
+  expect(at({'x-forwarded-for':'192.0.2.5, 198.51.100.9'})).toBe('192.0.2.5');
+  expect(at({'x-forwarded-for':'192.0.2.5:4711'})).toBe('192.0.2.5');
+  expect(at({'forwarded':'for="[2001:db8::1]:4711";proto=https'})).toBe('2001:db8::1');
+  expect(at({'b-forwarded-for':'203.0.113.4','x-forwarded-for':'192.0.2.5'})).toBe('203.0.113.4');
+  expect(at({'cf-connecting-ip':'2001:db8::2','x-forwarded-for':'192.0.2.5'})).toBe('2001:db8::2');
+  expect(at({'x-plausible-ip':'198.51.100.7','cf-connecting-ip':'2001:db8::2'})).toBe('198.51.100.7');
+  expect(at({'x-forwarded-for':'::ffff:192.0.2.9'})).toBe('192.0.2.9');
+  expect(at({'x-forwarded-for':'not-an-ip'})).toBe('10.0.0.1');
+});
+
+test('identity partitions by registrable root domain like Plausible',()=>{
+  expect(rootDomain('docs.example.com')).toBe('example.com');
+  expect(rootDomain('shop.example.co.uk')).toBe('example.co.uk');
+  expect(rootDomain('alice.github.io')).toBe('alice.github.io');
+  expect(rootDomain('192.0.2.1')).toBe('192.0.2.1');
+  expect(rootDomain('localhost')).toBe('localhost');
 });
 
 test('equivalent network addresses produce the same cookieless visitor',()=>{

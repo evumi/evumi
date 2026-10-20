@@ -1,6 +1,7 @@
 import { browserDimensions } from "./browser";
 import { createHmac } from "node:crypto";
 import { isIP } from "node:net";
+import { getDomain } from "tldts";
 import { normalizeDomain, type EventInput } from "@evumi/shared";
 /** Canonical socket/proxy representation, including IPv4-mapped IPv6. */
 export function canonicalAddress(value: string) {
@@ -28,6 +29,29 @@ export function peerAddress(
     if (ip && isIP(ip)) return canonicalAddress(ip);
   }
   return canonicalAddress(peer || "");
+}
+/** Strip an optional port and IPv6 brackets, as Plausible's RemoteIP.clean_ip does. */
+function cleanAddress(value: string) {
+  const ip = value.trim().replace(/((\.\d+)|(\]))(:[0-9]+)$/, "$1");
+  return ip.replace(/^\[/, "").replace(/\]$/, "");
+}
+/**
+ * Visitor address for collection, in Plausible's RemoteIP order: x-plausible-ip, cf-connecting-ip,
+ * b-forwarded-for, the first x-forwarded-for entry, Forwarded `for=`, then the socket peer.
+ * Like Plausible this trusts forwarding headers; security decisions keep using peerAddress.
+ */
+export function clientAddress(request: Request, peer: string | undefined) {
+  const header = (name: string) => request.headers.get(name)?.trim() || "";
+  const first = (value: string) => value.split(",")[0]!;
+  const forwarded = header("forwarded").match(/for=([^;,]+)/i)?.[1]?.trim().replace(/^"|"$/g, "");
+  const candidate = header("x-plausible-ip") || header("cf-connecting-ip")
+    || first(header("b-forwarded-for")) || first(header("x-forwarded-for")) || forwarded || "";
+  const ip = candidate && cleanAddress(candidate);
+  return canonicalAddress(ip && isIP(ip) ? ip : peer || "");
+}
+/** Registrable domain (public suffix list, private rules included) or the host itself, as Plausible hashes. */
+export function rootDomain(hostname: string) {
+  return getDomain(hostname, { allowPrivateDomains: true }) || hostname;
 }
 export function visitorId(
   salt: string,

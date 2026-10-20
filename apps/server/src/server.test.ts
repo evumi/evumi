@@ -131,7 +131,10 @@ test('site details enforce host policy before queueing, separate identities and 
     expect((await event('modules.test')).status).toBe(202);
     expect(f.receipts.at(-1)!.revenue).toBeNull();
     const first = f.receipts.at(-1)!.visitorId;
+    // Plausible hashes the registrable root domain: subdomains share, other roots stay separate.
     await event('shop.modules.test');
+    expect(f.receipts.at(-1)!.visitorId).toBe(first);
+    await event('other.test');
     expect(f.receipts.at(-1)!.visitorId).not.toBe(first);
     const saved = await f.call(path+'/details',{...f.json({name:'Commerce',allowAllDomains:false,allowedDomains:['https://modules.test','*.modules.test'],crossDomain:true,clientRevenue:true}),method:'PUT'});
     expect(saved.status).toBe(200);

@@ -13,3 +13,9 @@ No client-supplied skip flag is trusted. Known automation is detected with the M
 An event is dropped as a bot exactly when Plausible drops it: any `bots.yml` pattern matches, or the first matching client is Headless Chrome. Patterns use UAInspector's prefix `(?:^|[^A-Z0-9_-]|[^A-Z0-9-]_|sprd-|MZ-)` and case-insensitive matching. An empty User-Agent is not a bot. The pinned `isbot` package no longer decides; it only marks events it would have dropped (`detector: isbot`) in the bot diagnostics, so differences between the two rules stay visible.
 
 These rules are run only by `apps/server/src/services/ua-classifier-process.ts`, under the time and length limits described in `docs/collection-and-identity.md`. Do not call `bot-rules.ts` from request handlers: patterns such as `.*Java.*outbrain` take seconds on short hostile input.
+
+# Data-center networks
+
+`datacenter-ipv4.txt` and `datacenter-ipv6.txt` are the unmodified `output/datacenter` lists of [X4BNet/lists_vpn](https://github.com/X4BNet/lists_vpn) (MIT, © 2024 X4B), commit `e3562ba05b5f5e770aacda0bb8fc1af587c55532` (2026-10-20): 44,595 IPv4 and 8,752 IPv6 CIDRs. `bun scripts/update-datacenter-ips.ts` refreshes them and pins their SHA-256.
+
+Hosted Plausible drops events whose address its edge classifies as a data center (`dc_ip`); CE ships no list. Evumi drops matches by default and records them in bot diagnostics as "Data center network". The list is ASN-based and includes commercial VPN providers, so real visitors browsing through a VPN are dropped too, as on hosted Plausible. Set `DATACENTER_IP_FILTER=false` to keep them.

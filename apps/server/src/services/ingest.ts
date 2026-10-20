@@ -4,7 +4,8 @@ import { readEvent } from "@evumi/plausible-compat";
 import { HttpError, type Receipt, type BotReceipt } from "@evumi/shared";
 import {
   dimensions,
-  peerAddress,
+  clientAddress,
+  rootDomain,
   visitorId,
   browserVisitorId,
   safeReferrer,
@@ -21,7 +22,9 @@ export function createIngestService({
   classifier,
 }: ServerServices) {
   const locate = geoLookup(process.env.IP_GEOLOCATION_DB);
-  const trafficFilter = createTrafficFilter(process.env.BOT_IP_BLOCKLIST_PATH);
+  const trafficFilter = createTrafficFilter(process.env.BOT_IP_BLOCKLIST_PATH, {
+    datacenter: process.env.DATACENTER_IP_FILTER !== "false",
+  });
   let receiving = 0;
   return async (request: Request) => {
     // Bound concurrent parsing/enqueue promises, independently of database throughput.
@@ -45,10 +48,10 @@ export function createIngestService({
       ? createHash("sha256").update(JSON.stringify([siteId, input.deliveryId])).digest("hex")
       : crypto.randomUUID();
     let salts: [string, string] | undefined;
-    const ip = peerAddress(request, getPeer(request), cfg.trustProxy);
+    const ip = clientAddress(request, getPeer(request));
     // Spam referrers are dropped without diagnostics, bot or not.
     if (isSpamReferrer(input.referrer)) return { dropped: true };
-    const blocked = trafficFilter({ ip }) === "blocked_ip";
+    const network = trafficFilter({ ip });
     const geo = locate(ip);
     const { domains, browserId, referralSource, deliveryId, queueTime, ...data } = input;
     data.referrer = safeReferrer(data.referrer, input.hostname);
@@ -91,23 +94,24 @@ export function createIngestService({
         diagnostic({ ...agent!.label!, detector: agent!.detector! });
         continue;
       }
-      if (blocked) {
-        diagnostic({ bot: "Known bot network", category: "blocked_network", detector: "blocklist" });
+      if (network) {
+        // Hosted Plausible drops data-center addresses (dc_ip); both share the blocked-network diagnostic.
+        diagnostic({ bot: network === "datacenter_ip" ? "Data center network" : "Known bot network", category: "blocked_network", detector: "blocklist" });
         continue;
       }
       // Plausible counts this event; record that isbot alone would have dropped it.
       if (agent!.detector === "isbot") diagnostic({ ...agent!.label!, detector: "isbot" });
-      // Keep the primary host's historical identity; partition additional hosts unless explicitly enabled.
-      const identityDomain =
-        preferences.crossDomain || input.hostname === site.domain
-          ? site.domain
-          : JSON.stringify([site.domain, input.hostname]);
+      // Plausible hashes the registrable root domain, so subdomains share a visitor. Hosts under the
+      // site's own root keep its historical identity; other roots stay partitioned unless cross-domain.
+      const root = rootDomain(input.hostname);
+      const sameRoot = preferences.crossDomain || root === rootDomain(site.domain);
+      const identityDomain = sameRoot ? site.domain : JSON.stringify([site.domain, root]);
       const stableId =
         preferences.visitorIdentity === "browser" && browserId
           ? browserVisitorId(
               cfg.authSecret,
               site.id,
-              preferences.crossDomain ? "" : input.hostname,
+              sameRoot ? "" : root,
               browserId,
             )
           : undefined;

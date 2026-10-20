@@ -17,8 +17,71 @@ export function isSpamReferrer(referrer: string): boolean {
   return false;
 }
 
-/** Optional operator-owned IP intelligence. Loaded once, never fetched per event. */
-export function createTrafficFilter(blocklistPath?: string) {
+function addressValue(address: string, family: 4 | 6): bigint {
+  if (family === 4) return address.split(".").reduce((value, part) => (value << 8n) | BigInt(part), 0n);
+  const [head, tail = ""] = address.split("::");
+  const words = (part: string) => (part ? part.split(":") : []);
+  let groups = [...words(head!), ...words(tail)];
+  const last = groups.at(-1);
+  // An embedded IPv4 suffix (::ffff:192.0.2.1) occupies the final two groups.
+  if (last?.includes(".")) {
+    const v4 = Number(addressValue(last, 4));
+    groups = [...groups.slice(0, -1), (v4 >>> 16).toString(16), (v4 & 0xffff).toString(16)];
+  }
+  const full = address.includes("::")
+    ? [...words(head!), ...Array(8 - groups.length).fill("0"), ...groups.slice(words(head!).length)]
+    : groups;
+  return full.reduce((value, group) => (value << 16n) | BigInt(parseInt(group, 16)), 0n);
+}
+/** Sorted, merged CIDR ranges with binary search; tens of thousands of networks per lookup. */
+export function cidrRanges(lines: string[], source: string) {
+  const ranges: Record<4 | 6, [bigint, bigint][]> = { 4: [], 6: [] };
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index]!.split("#")[0]!.trim();
+    if (!line) continue;
+    const [address, prefix, ...extra] = line.split("/");
+    const family = isIP(address!) as 0 | 4 | 6;
+    const bits = family === 4 ? 32 : 128;
+    if (!family || extra.length || (prefix !== undefined && (!/^\d+$/.test(prefix) || Number(prefix) > bits)))
+      throw new Error(`Invalid ${source} entry at line ${index + 1}`);
+    const host = BigInt(bits - Number(prefix ?? bits));
+    const start = (addressValue(address!, family) >> host) << host;
+    ranges[family].push([start, start + (1n << host) - 1n]);
+  }
+  for (const family of [4, 6] as const) {
+    const merged: [bigint, bigint][] = [];
+    for (const range of ranges[family].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))) {
+      const previous = merged.at(-1);
+      if (previous && range[0] <= previous[1] + 1n) { if (range[1] > previous[1]) previous[1] = range[1]; }
+      else merged.push(range);
+    }
+    ranges[family] = merged;
+  }
+  return (address: string) => {
+    const family = isIP(address) as 0 | 4 | 6;
+    if (!family) return false;
+    const value = addressValue(address, family), list = ranges[family];
+    let low = 0, high = list.length - 1;
+    while (low <= high) {
+      const middle = (low + high) >> 1, [start, end] = list[middle]!;
+      if (value < start) high = middle - 1;
+      else if (value > end) low = middle + 1;
+      else return true;
+    }
+    return false;
+  };
+}
+const dataFile = (name: string) =>
+  readFileSync(new URL(`../data/${name}`, import.meta.url), "utf8").split(/\r?\n/);
+
+/**
+ * Optional operator-owned IP intelligence plus the bundled data-center networks that hosted
+ * Plausible drops as dc_ip. Loaded once, never fetched per event.
+ */
+export function createTrafficFilter(blocklistPath?: string, { datacenter = true }: { datacenter?: boolean } = {}) {
+  const inDatacenter = datacenter ? cidrRanges([...dataFile("datacenter-ipv4.txt"), ...dataFile("datacenter-ipv6.txt")], "data-center list") : () => false;
+  // iCloud Private Relay egresses through CDN data centers but carries real Safari visitors.
+  const inPrivateRelay = datacenter ? cidrRanges(dataFile("private-relay-egress.txt"), "Private Relay list") : () => false;
   const blocks = new BlockList();
   if (blocklistPath) {
     if (statSync(blocklistPath).size > 8 * 1024 * 1024)
@@ -45,11 +108,12 @@ export function createTrafficFilter(blocklistPath?: string) {
     }
   }
   // User-Agent rules run in the isolated classifier process (ua-classifier.ts), never here.
-  return ({ ip }: { ip: string }): "blocked_ip" | null => {
+  return ({ ip }: { ip: string }): "blocked_ip" | "datacenter_ip" | null => {
     const normalized = ip.replace(/^::ffff:/i, "");
     const family = isIP(normalized);
     if (family && blocks.check(normalized, family === 4 ? "ipv4" : "ipv6"))
       return "blocked_ip";
+    if (family && inDatacenter(normalized) && !inPrivateRelay(normalized)) return "datacenter_ip";
     return null;
   };
 }
