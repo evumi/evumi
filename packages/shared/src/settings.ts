@@ -34,6 +34,8 @@ export type SitePreferences = {
   allowedDomains: string[];
   allowAllDomains: boolean;
   crossDomain: boolean;
+  /** Drop data-center/VPN-provider networks, like hosted Plausible's dc_ip. Off by default. */
+  excludeDatacenters: boolean;
   clientRevenue: boolean;
   visitorIdentity: "cookieless" | "browser";
   trackerFeatures: string[];
@@ -50,6 +52,7 @@ export const defaultPreferences = (): SitePreferences => ({
   allowedDomains: [],
   allowAllDomains: true,
   crossDomain: false,
+  excludeDatacenters: false,
   clientRevenue: false,
   visitorIdentity: "cookieless",
   trackerFeatures: [],

@@ -1213,5 +1213,8 @@
   "public_copy_link": "复制链接",
   "public_saved_link_help": "保存后更新分享链接。之前分享的域名地址会转至匿名地址。",
   "public_report_unavailable": "此栏目未公开",
-  "public_report_unavailable_help": "站点所有者限制了此栏目的公开访问。"
+  "public_report_unavailable_help": "站点所有者限制了此栏目的公开访问。",
+  "datacenter_networks_title": "机房与 VPN 网络",
+  "datacenter_networks_label": "排除机房与 VPN 网络",
+  "datacenter_networks_hint": "与 Plausible 托管版一致，丢弃来自云服务、托管机房和 VPN 服务商网络的访问；iCloud 专用代理仍然统计。通过商业 VPN 访问的真实访客也会被排除。被丢弃的事件在机器人流量中显示为“Data center network”。"
 }

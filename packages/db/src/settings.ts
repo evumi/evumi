@@ -85,7 +85,7 @@ export function validatePreferences(current: SitePreferences, raw: unknown): Sit
   }
   if (v.allowedDomains !== undefined)
     next.allowedDomains = [...new Set(list(v.allowedDomains, "allowed domains").map(normalizeAllowedDomain))];
-  for (const key of ["allowAllDomains", "crossDomain", "clientRevenue"] as const) {
+  for (const key of ["allowAllDomains", "crossDomain", "clientRevenue", "excludeDatacenters"] as const) {
     if (v[key] === undefined) continue;
     if (typeof v[key] !== "boolean") throw new HttpError(400, `Invalid ${key}`);
     next[key] = v[key];

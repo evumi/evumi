@@ -1213,5 +1213,8 @@
   "public_copy_link": "Copy link",
   "public_saved_link_help": "Save your changes to update the sharing link. Previously shared domain URLs will redirect to the anonymous URL.",
   "public_report_unavailable": "This report is not public",
-  "public_report_unavailable_help": "The site owner has limited access to this report."
+  "public_report_unavailable_help": "The site owner has limited access to this report.",
+  "datacenter_networks_title": "Data center and VPN networks",
+  "datacenter_networks_label": "Exclude data center and VPN networks",
+  "datacenter_networks_hint": "Like hosted Plausible, drop visits from cloud, hosting and VPN-provider networks. iCloud Private Relay is still counted. Real visitors browsing through a commercial VPN are excluded too. Dropped events appear in Bot traffic as “Data center network”."
 }

@@ -141,3 +141,30 @@ test('a sleeping or clock-adjusted tab cannot replay events past the retention l
   expect(results[0].error.message).toContain('expired');
   expect(h.storage.size).toBe(0);
 });
+
+test('leaving the page beacons events that have not started, once, without dropping them from the buffer', () => {
+  const h = harness(), beacons: any[] = [];
+  h.env.beacon = (_url, body) => { beacons.push(JSON.parse(body)); return true; };
+  const delivery = createDelivery(h.env);
+  delivery.send(endpoint, payload);
+  h.requests[0]!.finish({ status: 503 }); h.advance(0);
+  delivery.send(endpoint, { ...payload, n: 'tool_start' });
+  h.advance(300);
+  delivery.flush();
+  delivery.flush();
+  expect(beacons.map(b => [b.n, b.evumi_qt])).toEqual([['pageview', 300], ['tool_start', 300]]);
+  expect(beacons[0].evumi_event_id).toBe(h.requests[0]!.body.evumi_event_id);
+  expect(JSON.parse([...h.storage.values()][0]!)).toHaveLength(2);
+});
+test('in-flight requests are not beaconed again, and opted-out visitors are never beaconed', () => {
+  const h = harness(), beacons: string[] = [];
+  h.env.beacon = (_url, body) => { beacons.push(body); return true; };
+  const delivery = createDelivery(h.env);
+  delivery.send(endpoint, payload);
+  delivery.flush();
+  expect(beacons).toHaveLength(0);
+  h.requests[0]!.finish({ status: 503 }); h.advance(0);
+  h.env.enabled = () => false;
+  delivery.flush();
+  expect(beacons).toHaveLength(0);
+});

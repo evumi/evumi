@@ -158,6 +158,34 @@ test('site details enforce host policy before queueing, separate identities and 
   } finally {await f.close();}
 });
 
+test('data-center drops are a site setting and every intake request logs its outcome without IP or User-Agent', async () => {
+  const f = await fixture();
+  const lines: string[] = [], log = console.log;
+  console.log = (line: unknown) => { lines.push(String(line)); };
+  try {
+    const event = (headers: Record<string, string> = {}, body: object = {}) => f.request('/api/event', {
+      ...f.json({n: 'pageview', d: f.site.domain, u: 'https://modules.test/', ...body}),
+      headers: {'content-type': 'application/json', origin: 'https://modules.test', 'user-agent': 'Mozilla/5.0 Chrome/129.0 Safari/537.36', 'x-request-id': 'req-1', 'cf-ray': '8f2a-SIN', ...headers},
+    });
+    const aws = {'x-forwarded-for': '3.5.140.2, 10.0.0.1'};
+    expect((await event(aws)).headers.get('x-plausible-dropped')).toBeNull();
+    const saved = await f.call(`/api/sites/${f.site.id}/settings/preferences`, {...f.json({excludeDatacenters: true}), method: 'PUT'});
+    expect((await saved.json()).excludeDatacenters ?? true).toBe(true);
+    expect((await event(aws)).headers.get('x-plausible-dropped')).toBe('1');
+    expect(f.botReceipts.at(-1)!.bot).toBe('Data center network');
+    expect((await event({'x-forwarded-for': '73.15.1.1'})).headers.get('x-plausible-dropped')).toBeNull();
+    await event({}, {d: 'unknown.test'});
+    await event({}, {r: 'https://semalt.com/'});
+    expect((await event({}, {n: ''})).status).toBe(400);
+    const entries = lines.filter(line => line.includes('"event":"intake"')).map(line => JSON.parse(line));
+    expect(entries.map(e => e.outcome)).toEqual(['enqueued', 'datacenter', 'enqueued', 'unknown_site', 'spam_referrer', 'invalid']);
+    expect(entries[0]).toMatchObject({requestId: 'req-1', ray: '8f2a-SIN', status: 202, name: 'pageview'});
+    expect(entries[0].receipts).toEqual([f.receipts[0]!.id]);
+    expect(entries.at(-1)).toMatchObject({status: 400});
+    for (const line of lines) for (const secret of ['3.5.140.2', '73.15.1.1', 'Mozilla', 'modules.test', 'semalt']) expect(line).not.toContain(secret);
+  } finally { console.log = log; await f.close(); }
+});
+
 test("CE hostname policy drops humans and bots before queueing without widening CORS or native access", async () => {
   const f = await fixture();
   try {

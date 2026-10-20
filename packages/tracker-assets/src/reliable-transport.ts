@@ -8,7 +8,7 @@ type Payload = Record<string, unknown>;
 type Result = { status?: number; error?: Error; retryAfter?: string | null };
 type Callback = (result: Result) => void;
 type Saved = { payload: Payload; created: number };
-type Pending = Saved & { start: number; age: number; callback?: Callback; sending?: boolean };
+type Pending = Saved & { start: number; age: number; callback?: Callback; sending?: boolean; beaconed?: boolean };
 export type DeliveryEnvironment = {
   now(): number;
   monotonic(): number;
@@ -19,10 +19,12 @@ export type DeliveryEnvironment = {
   later(callback: () => void, ms: number): unknown;
   cancel(timer: unknown): void;
   post(endpoint: string, body: string, callback: Callback): () => void;
+  /** Fire-and-forget delivery that survives page unload (navigator.sendBeacon). */
+  beacon?(endpoint: string, body: string): boolean;
 };
 
 export function createDelivery(env: DeliveryEnvironment) {
-  const lanes = new Map<string, { send(payload: Payload, callback?: Callback): void; wake(): void }>();
+  const lanes = new Map<string, { send(payload: Payload, callback?: Callback): void; wake(): void; flush(): void }>();
   const bytes = (value: unknown) => new Blob([JSON.stringify(value)]).size;
   function lane(endpoint: string, domain: unknown) {
     const key = 'evumi:delivery:v1:' + JSON.stringify([endpoint, domain]);
@@ -138,6 +140,18 @@ export function createDelivery(env: DeliveryEnvironment) {
         pump();
       },
       wake: pump,
+      // The page is being left: events still waiting (backoff, in-flight limit) would otherwise only
+      // be retried if the visitor returns to this site in the same tab. Beacon them now; they stay
+      // buffered because the outcome is unknown, and the collector deduplicates by event ID.
+      flush() {
+        if (!env.beacon || (env.enabled && !env.enabled())) return;
+        expire();
+        for (const item of pending) {
+          if (item.sending || item.beaconed) continue;
+          try { item.beaconed = env.beacon(endpoint, JSON.stringify({ ...item.payload, evumi_qt: Math.floor(age(item)) })); }
+          catch { /* Beacon unavailable or over quota: the buffer remains for a later visit. */ }
+        }
+      },
     };
     lanes.set(key, state);
     persist();
@@ -146,5 +160,6 @@ export function createDelivery(env: DeliveryEnvironment) {
   return {
     send(endpoint: string, payload: Payload, callback?: Callback) { lane(endpoint, payload.d).send(payload, callback); },
     wake() { for (const state of lanes.values()) state.wake(); },
+    flush() { for (const state of lanes.values()) state.flush(); },
   };
 }

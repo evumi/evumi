@@ -22,9 +22,7 @@ export function createIngestService({
   classifier,
 }: ServerServices) {
   const locate = geoLookup(process.env.IP_GEOLOCATION_DB);
-  const trafficFilter = createTrafficFilter(process.env.BOT_IP_BLOCKLIST_PATH, {
-    datacenter: process.env.DATACENTER_IP_FILTER !== "false",
-  });
+  const trafficFilter = createTrafficFilter(process.env.BOT_IP_BLOCKLIST_PATH);
   let receiving = 0;
   return async (request: Request) => {
     // Bound concurrent parsing/enqueue promises, independently of database throughput.
@@ -50,7 +48,7 @@ export function createIngestService({
     let salts: [string, string] | undefined;
     const ip = clientAddress(request, getPeer(request));
     // Spam referrers are dropped without diagnostics, bot or not.
-    if (isSpamReferrer(input.referrer)) return { dropped: true };
+    if (isSpamReferrer(input.referrer)) return { dropped: true, name: input.name, outcome: "spam_referrer", receipts: [] as string[] };
     const network = trafficFilter({ ip });
     const geo = locate(ip);
     const { domains, browserId, referralSource, deliveryId, queueTime, ...data } = input;
@@ -59,20 +57,17 @@ export function createIngestService({
     const receipts: Receipt[] = [];
     const diagnostics: BotReceipt[] = [];
     const eligible: { site: NonNullable<ReturnType<typeof db.resolveDomain>>; preferences: ReturnType<typeof sitePreferences> }[] = [];
+    // Why nothing was enqueued, for the intake diagnostic log (no IP, User-Agent or URL).
+    const reasons = new Set<string>();
     for (const domain of domains) {
       const site = db.resolveDomain(domain);
-      if (!site || seen.has(site.id)) continue;
+      if (!site) { reasons.add("unknown_site"); continue; }
+      if (seen.has(site.id)) continue;
       seen.add(site.id);
       const preferences = sitePreferences(db, site.id);
-      if (
-        excludes(preferences, { ...input, country: geo.country }, ip) ||
-        !allowsCollection(
-          preferences,
-          input.hostname,
-          request.headers.get("origin"),
-        )
-      )
-        continue;
+      if (!preferences.collectionEnabled) { reasons.add("paused"); continue; }
+      if (excludes(preferences, { ...input, country: geo.country }, ip)) { reasons.add("excluded"); continue; }
+      if (!allowsCollection(preferences, input.hostname, request.headers.get("origin"))) { reasons.add("host_not_allowed"); continue; }
       eligible.push({ site, preferences });
     }
     // Classify only events some site would accept. The bounded classifier runs the
@@ -91,11 +86,13 @@ export function createIngestService({
           ...label,
         });
       if (agent!.bot) {
+        reasons.add("bot");
         diagnostic({ ...agent!.label!, detector: agent!.detector! });
         continue;
       }
-      if (network) {
-        // Hosted Plausible drops data-center addresses (dc_ip); both share the blocked-network diagnostic.
+      // Hosted Plausible drops data-center addresses (dc_ip); here it is the site's choice.
+      if (network === "blocked_ip" || (network === "datacenter_ip" && preferences.excludeDatacenters)) {
+        reasons.add(network === "datacenter_ip" ? "datacenter" : "blocked_network");
         diagnostic({ bot: network === "datacenter_ip" ? "Data center network" : "Known bot network", category: "blocked_network", detector: "blocklist" });
         continue;
       }
@@ -137,6 +134,11 @@ export function createIngestService({
     // Diagnostics do not hold normal intake slots while waiting for their slower flush.
     if (diagnostics.length) void bots?.enqueue(diagnostics).catch(() => {});
     if (receipts.length) await queue.enqueue(receipts);
-    return { dropped: receipts.length === 0 };
+    return {
+      dropped: receipts.length === 0,
+      name: input.name,
+      outcome: receipts.length ? "enqueued" : [...reasons].sort().join(",") || "no_site",
+      receipts: receipts.map((receipt) => receipt.id),
+    };
   }
 }
