@@ -173,8 +173,8 @@ export function validTimezone(value: unknown): string {
 export function normalizeDomain(value: string): string {
 	return value
 		.trim()
-		.replace(/^www\./, "")
-		.toLowerCase();
+		.toLowerCase()
+		.replace(/^www\./, "");
 }
 export function config() {
 	const secret = (key: string) => {

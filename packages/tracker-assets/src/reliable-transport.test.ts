@@ -24,12 +24,11 @@ function harness(storage = new Map<string, string>(), start = 0) {
   }
   return { env, storage, requests, advance };
 }
-test('a lost response retries the same snapshot and identity, then sends engagement in order', () => {
+test('a lost response retries the same snapshot and identity', () => {
   const h = harness(), delivery = createDelivery(h.env), results: unknown[] = [];
   const event = { ...payload, p: { plan: 'free' } };
   delivery.send(endpoint, event, r => results.push(r));
   event.p.plan = 'changed';
-  delivery.send(endpoint, { ...payload, n: 'engagement', e: 1000, sd: 50 });
   expect(h.requests).toHaveLength(1);
   h.advance(9000);
   expect(h.requests).toHaveLength(2);
@@ -39,12 +38,36 @@ test('a lost response retries the same snapshot and identity, then sends engagem
   h.requests[0]!.finish({ status: 202 }); // Late success after timeout must not dequeue twice.
   h.requests[1]!.finish({ status: 202 });
   h.advance(0);
-  expect(h.requests[2]!.body.n).toBe('engagement');
-  expect(h.requests[2]!.body.evumi_event_id).not.toBe(h.requests[1]!.body.evumi_event_id);
-  h.requests[2]!.finish({ status: 202 });
-  h.advance(0);
   expect(results).toEqual([{ status: 202 }]);
   expect(h.storage.size).toBe(0);
+});
+test('a healthy lane sends queued events at once, so a slow response cannot hold them until the page is left', () => {
+  const h = harness(), delivery = createDelivery(h.env);
+  for (const n of ['pageview', 'tool_start', 'tool_success']) delivery.send(endpoint, { ...payload, n });
+  expect(h.requests.map(r => r.body.n)).toEqual(['pageview', 'tool_start', 'tool_success']);
+  expect(new Set(h.requests.map(r => r.body.evumi_event_id)).size).toBe(3);
+  // Every event is saved before its response, so a reload still retries the unacknowledged ones.
+  h.requests[1]!.finish({ status: 202 }); h.advance(0);
+  expect(JSON.parse([...h.storage.values()][0]!).map((p: any) => p.payload.n)).toEqual(['pageview', 'tool_success']);
+});
+test('after a failure the oldest event probes alone; later engagement cannot overtake the retried pageview', () => {
+  const h = harness(), delivery = createDelivery(h.env);
+  delivery.send(endpoint, payload);
+  h.requests[0]!.finish({ status: 503 });
+  delivery.send(endpoint, { ...payload, n: 'engagement', e: 1000, sd: 50 });
+  h.advance(500);
+  expect(h.requests).toHaveLength(1);
+  h.advance(1000);
+  expect(h.requests.map(r => r.body.n)).toEqual(['pageview', 'pageview']);
+  h.requests[1]!.finish({ status: 202 }); h.advance(0);
+  expect(h.requests.map(r => r.body.n)).toEqual(['pageview', 'pageview', 'engagement']);
+});
+test('in-flight requests are bounded per lane', () => {
+  const h = harness(), delivery = createDelivery(h.env);
+  for (let i = 0; i < 10; i++) delivery.send(endpoint, payload);
+  expect(h.requests).toHaveLength(8);
+  h.requests[0]!.finish({ status: 202 }); h.advance(0);
+  expect(h.requests).toHaveLength(9);
 });
 test('retry-after is respected; a permanent 400 is terminal and does not block later events', () => {
   const h = harness(), delivery = createDelivery(h.env), results: unknown[] = [];
@@ -117,4 +140,64 @@ test('a sleeping or clock-adjusted tab cannot replay events past the retention l
   expect(h.requests).toHaveLength(1);
   expect(results[0].error.message).toContain('expired');
   expect(h.storage.size).toBe(0);
+});
+
+test('leaving the page beacons events that have not started, once, without dropping them from the buffer', () => {
+  const h = harness(), beacons: any[] = [];
+  h.env.beacon = (_url, body) => { beacons.push(JSON.parse(body)); return true; };
+  const delivery = createDelivery(h.env);
+  delivery.send(endpoint, payload);
+  h.requests[0]!.finish({ status: 503 }); h.advance(0);
+  delivery.send(endpoint, { ...payload, n: 'tool_start' });
+  h.advance(300);
+  delivery.flush();
+  delivery.flush();
+  expect(beacons.map(b => [b.n, b.evumi_qt])).toEqual([['pageview', 300], ['tool_start', 300]]);
+  expect(beacons[0].evumi_event_id).toBe(h.requests[0]!.body.evumi_event_id);
+  expect(JSON.parse([...h.storage.values()][0]!)).toHaveLength(2);
+});
+test('in-flight requests are not beaconed again, and opted-out visitors are never beaconed', () => {
+  const h = harness(), beacons: string[] = [];
+  h.env.beacon = (_url, body) => { beacons.push(body); return true; };
+  const delivery = createDelivery(h.env);
+  delivery.send(endpoint, payload);
+  delivery.flush();
+  expect(beacons).toHaveLength(0);
+  h.requests[0]!.finish({ status: 503 }); h.advance(0);
+  h.env.enabled = () => false;
+  delivery.flush();
+  expect(beacons).toHaveLength(0);
+});
+
+test('a beacon rejected with 503 keeps the event buffered: it is retried on the page, re-beaconed on the next departure and survives a reload', () => {
+  const h = harness(), beacons: any[] = [];
+  h.env.beacon = (_url, body) => { beacons.push(JSON.parse(body)); return true; }; // Delivered, but the collector answered 503.
+  const delivery = createDelivery(h.env);
+  delivery.send(endpoint, payload);
+  h.requests[0]!.finish({ status: 503 }); h.advance(0);
+  delivery.flush();
+  expect(beacons).toHaveLength(1);
+  expect(JSON.parse([...h.storage.values()][0]!)).toHaveLength(1);
+  // The visitor returns and leaves again: beacon once more.
+  delivery.wake(); h.advance(0);
+  delivery.flush();
+  expect(beacons).toHaveLength(2);
+  expect(beacons[1].evumi_event_id).toBe(beacons[0].evumi_event_id);
+  // The next page in this tab restores the same event and sends it with the same ID.
+  const next = harness(h.storage, 3000);
+  createDelivery(next.env).send(endpoint, { ...payload, u: 'https://site.test/next' });
+  expect(next.requests[0]!.body.evumi_event_id).toBe(beacons[0].evumi_event_id);
+  next.requests[0]!.finish({ status: 202 }); next.requests[1]!.finish({ status: 202 }); next.advance(0);
+  expect(next.storage.size).toBe(0);
+});
+test('a beacon the browser refuses (quota) is not marked sent and is tried again on the same departure', () => {
+  const h = harness(); let accept = false; const beacons: string[] = [];
+  h.env.beacon = (_url, body) => { if (accept) beacons.push(body); return accept; };
+  const delivery = createDelivery(h.env);
+  delivery.send(endpoint, payload);
+  h.requests[0]!.finish({ status: 500 }); h.advance(0);
+  delivery.flush();
+  accept = true;
+  delivery.flush();
+  expect(beacons).toHaveLength(1);
 });

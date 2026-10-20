@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.1.21] - 2026-10-20
+
+- Fix tracker events lost before reaching Evumi. The SDK bundles the upstream tracker instead of loading a separate chunk that, once failed, stayed broken for the page in Vite, native ESM and Turbopack builds and delayed the first event by a round trip. Events are sent at once (up to eight in flight) rather than behind a slow response; after a failure the oldest event probes alone so engagement cannot overtake a retried pageview. On page hide or exit, buffered events are sent with `sendBeacon` and stay buffered, so a 500/503 is retried on the next departure or the next Evumi page in the same tab, deduplicated by event ID.
+- Share `window.plausible` with a Plausible script on the same page: neither tracker blocks or hijacks the other in either load order. The SDK no longer binds `window.plausible` and only refuses to start beside an Evumi script reporting to the same server.
+- Follow Plausible pageview rules in the SDK: a pageview when the pathname changes, the first pageview of a hidden or prerendered page deferred until shown, and a pageview after a back/forward-cache restore. `navigationId` is deprecated and ignored.
+- Read the visitor address in Plausible's RemoteIP order (`X-Plausible-IP`, `CF-Connecting-IP`, `B-Forwarded-For`, first `X-Forwarded-For`, `Forwarded`, socket) so proxies and CDNs no longer collapse visitors; `TRUST_PROXY` now governs authentication rate limits only. Hash the registrable root domain like Plausible, so subdomains share a visitor. Lower-case domains before removing `www.`.
+- Add the site setting "Exclude data center and VPN networks" (off by default), using a bundled X4BNet list that keeps iCloud Private Relay. Drops appear in Bot traffic as "Data center network".
+- Log one privacy-preserving JSON line per `/api/event` request (request ID, Cloudflare Ray, status, outcome or drop reason, receipt IDs); `INTAKE_DIAGNOSTICS=false` disables it. Forward `X-Request-ID` from nginx to correlate it.
+- Realtime shows a draggable, zoomable dotted globe with visitor-sized city/country bubbles and a linked ranking; the overview country map can be zoomed and panned. City breakdowns include approximate coordinates.
+- Upgrade the collector and analytics service before consumers upgrade `@evumi/tracker`. Historical gaps are not backfilled.
+
 ## [0.1.20] - 2026-10-19
 
 - Support MCP 2026-07-28 discovery and per-request metadata with the official server SDK while retaining legacy Streamable HTTP clients. Preserve OAuth, site grants, revocation and request-size limits; verify both transports over real HTTP.

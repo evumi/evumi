@@ -3,11 +3,12 @@ export const DELIVERY_TTL = 300_000;
 const MAX_EVENTS = 64;
 const MAX_BYTES = 256_000;
 const REQUEST_TIMEOUT = 8_000;
+const MAX_IN_FLIGHT = 8;
 type Payload = Record<string, unknown>;
 type Result = { status?: number; error?: Error; retryAfter?: string | null };
 type Callback = (result: Result) => void;
 type Saved = { payload: Payload; created: number };
-type Pending = Saved & { start: number; age: number; callback?: Callback };
+type Pending = Saved & { start: number; age: number; callback?: Callback; sending?: boolean; beaconed?: boolean };
 export type DeliveryEnvironment = {
   now(): number;
   monotonic(): number;
@@ -18,16 +19,18 @@ export type DeliveryEnvironment = {
   later(callback: () => void, ms: number): unknown;
   cancel(timer: unknown): void;
   post(endpoint: string, body: string, callback: Callback): () => void;
+  /** Fire-and-forget delivery that survives page unload (navigator.sendBeacon). */
+  beacon?(endpoint: string, body: string): boolean;
 };
 
 export function createDelivery(env: DeliveryEnvironment) {
-  const lanes = new Map<string, { send(payload: Payload, callback?: Callback): void; wake(): void }>();
+  const lanes = new Map<string, { send(payload: Payload, callback?: Callback): void; wake(): void; flush(): void }>();
   const bytes = (value: unknown) => new Blob([JSON.stringify(value)]).size;
   function lane(endpoint: string, domain: unknown) {
     const key = 'evumi:delivery:v1:' + JSON.stringify([endpoint, domain]);
     const existing = lanes.get(key);
     if (existing) return existing;
-    let pending: Pending[] = [], running = false, timer: unknown, attempt = 0, next = 0;
+    let pending: Pending[] = [], timer: unknown, attempt = 0, next = 0;
     const age = (item: Pending) => Math.max(0, item.age + env.monotonic() - item.start, env.now() - item.created);
     function persist() {
       try {
@@ -59,8 +62,10 @@ export function createDelivery(env: DeliveryEnvironment) {
       persist();
       for (const item of stale) notify(item, { error: new Error('Tracker delivery expired after 5 minutes') });
     }
+    // A healthy lane sends each event at once, like Plausible: waiting behind a slow response loses
+    // queued events when the page is left. After a failure it probes with the oldest event alone,
+    // so an outage is not hammered and later events (engagement) cannot overtake a retried pageview.
     function pump() {
-      if (running) return;
       env.cancel(timer);
       if (env.enabled && !env.enabled()) {
         const cancelled = pending;
@@ -70,13 +75,23 @@ export function createDelivery(env: DeliveryEnvironment) {
         return;
       }
       expire();
-      const item = pending[0];
-      if (!item) { attempt = 0; next = 0; return; }
-      if (env.monotonic() < next) {
-        timer = env.later(pump, Math.min(next - env.monotonic(), DELIVERY_TTL - age(item)));
+      if (!pending.length) { attempt = 0; next = 0; return; }
+      if (attempt) {
+        if (pending.some(item => item.sending)) return;
+        if (env.monotonic() < next) {
+          timer = env.later(pump, Math.min(next - env.monotonic(), DELIVERY_TTL - age(pending[0]!)));
+          return;
+        }
+        deliver(pending[0]!);
         return;
       }
-      running = true;
+      for (const item of pending) {
+        if (pending.filter(other => other.sending).length >= MAX_IN_FLIGHT) break;
+        if (!item.sending) deliver(item);
+      }
+    }
+    function deliver(item: Pending) {
+      item.sending = true;
       let done = false, abort = () => {};
       const timeout = env.later(() => {
         finish({ error: new Error('Tracker request timed out') });
@@ -86,19 +101,22 @@ export function createDelivery(env: DeliveryEnvironment) {
         if (done) return;
         done = true;
         env.cancel(timeout);
-        running = false;
+        item.sending = false;
+        // Expired or cancelled while in flight: already reported.
+        if (!pending.includes(item)) return;
         const retry = !!result.error || result.status === 0 || result.status === 408 || result.status === 429 || (result.status !== undefined && result.status >= 500);
         if (!retry) {
-          pending.shift();
+          pending = pending.filter(other => other !== item);
           persist();
+          // Any acknowledgement shows the collector is reachable again.
           attempt = 0;
           next = 0;
-          notify(item!, result);
+          notify(item, result);
         } else {
           const backoff = Math.min(30_000, 1000 * 2 ** Math.min(attempt++, 5)) * (0.75 + env.random() * 0.5);
           const header = result.retryAfter?.trim();
           const retryAfter = header ? (/^\d+(?:\.\d+)?$/.test(header) ? Number(header) * 1000 : Date.parse(header) - env.now()) : 0;
-          next = env.monotonic() + Math.max(backoff, Number.isFinite(retryAfter) ? retryAfter : 0);
+          next = Math.max(next, env.monotonic() + Math.max(backoff, Number.isFinite(retryAfter) ? retryAfter : 0));
         }
         timer = env.later(pump, 0);
       }
@@ -121,7 +139,24 @@ export function createDelivery(env: DeliveryEnvironment) {
         persist(); // Save before sending, including the response-lost case.
         pump();
       },
-      wake: pump,
+      wake() {
+        // Back on the page: a beacon's outcome is unknown (it may have met a 500/503), so the next
+        // departure beacons every still-buffered event again. Duplicates are deduplicated by ID.
+        for (const item of pending) item.beaconed = false;
+        pump();
+      },
+      // The page is being left: events still waiting (backoff, in-flight limit) would otherwise only
+      // be retried if the visitor returns to this site in the same tab. Beacon them now; they stay
+      // buffered because the outcome is unknown, and the collector deduplicates by event ID.
+      flush() {
+        if (!env.beacon || (env.enabled && !env.enabled())) return;
+        expire();
+        for (const item of pending) {
+          if (item.sending || item.beaconed) continue;
+          try { item.beaconed = env.beacon(endpoint, JSON.stringify({ ...item.payload, evumi_qt: Math.floor(age(item)) })); }
+          catch { /* Beacon unavailable or over quota: the buffer remains for a later visit. */ }
+        }
+      },
     };
     lanes.set(key, state);
     persist();
@@ -130,5 +165,6 @@ export function createDelivery(env: DeliveryEnvironment) {
   return {
     send(endpoint: string, payload: Payload, callback?: Callback) { lane(endpoint, payload.d).send(payload, callback); },
     wake() { for (const state of lanes.values()) state.wake(); },
+    flush() { for (const state of lanes.values()) state.flush(); },
   };
 }

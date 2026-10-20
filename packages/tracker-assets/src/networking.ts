@@ -32,10 +32,15 @@ export function sendRequest(endpoint: string, payload: Record<string, unknown>, 
           .catch(error => callback({ error }));
         return () => controller.abort();
       },
+      beacon: (url, body) => typeof navigator.sendBeacon === 'function' && navigator.sendBeacon(url, new Blob([body], { type: 'text/plain' })),
     });
     window.addEventListener('online', () => delivery!.wake());
     window.addEventListener('pageshow', () => delivery!.wake());
-    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') delivery!.wake(); });
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') delivery!.wake();
+      else delivery!.flush();
+    });
+    window.addEventListener('pagehide', () => delivery!.flush());
   }
   delivery.send(endpoint, payload, options?.callback);
 }

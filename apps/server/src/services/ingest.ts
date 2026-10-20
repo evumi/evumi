@@ -4,7 +4,8 @@ import { readEvent } from "@evumi/plausible-compat";
 import { HttpError, type Receipt, type BotReceipt } from "@evumi/shared";
 import {
   dimensions,
-  peerAddress,
+  clientAddress,
+  rootDomain,
   visitorId,
   browserVisitorId,
   safeReferrer,
@@ -45,10 +46,10 @@ export function createIngestService({
       ? createHash("sha256").update(JSON.stringify([siteId, input.deliveryId])).digest("hex")
       : crypto.randomUUID();
     let salts: [string, string] | undefined;
-    const ip = peerAddress(request, getPeer(request), cfg.trustProxy);
+    const ip = clientAddress(request, getPeer(request));
     // Spam referrers are dropped without diagnostics, bot or not.
-    if (isSpamReferrer(input.referrer)) return { dropped: true };
-    const blocked = trafficFilter({ ip }) === "blocked_ip";
+    if (isSpamReferrer(input.referrer)) return { dropped: true, name: input.name, outcome: "spam_referrer", receipts: [] as string[] };
+    const blockedNetwork = trafficFilter.blocked(ip);
     const geo = locate(ip);
     const { domains, browserId, referralSource, deliveryId, queueTime, ...data } = input;
     data.referrer = safeReferrer(data.referrer, input.hostname);
@@ -56,25 +57,24 @@ export function createIngestService({
     const receipts: Receipt[] = [];
     const diagnostics: BotReceipt[] = [];
     const eligible: { site: NonNullable<ReturnType<typeof db.resolveDomain>>; preferences: ReturnType<typeof sitePreferences> }[] = [];
+    // Why nothing was enqueued, for the intake diagnostic log (no IP, User-Agent or URL).
+    const reasons = new Set<string>();
     for (const domain of domains) {
       const site = db.resolveDomain(domain);
-      if (!site || seen.has(site.id)) continue;
+      if (!site) { reasons.add("unknown_site"); continue; }
+      if (seen.has(site.id)) continue;
       seen.add(site.id);
       const preferences = sitePreferences(db, site.id);
-      if (
-        excludes(preferences, { ...input, country: geo.country }, ip) ||
-        !allowsCollection(
-          preferences,
-          input.hostname,
-          request.headers.get("origin"),
-        )
-      )
-        continue;
+      if (!preferences.collectionEnabled) { reasons.add("paused"); continue; }
+      if (excludes(preferences, { ...input, country: geo.country }, ip)) { reasons.add("excluded"); continue; }
+      if (!allowsCollection(preferences, input.hostname, request.headers.get("origin"))) { reasons.add("host_not_allowed"); continue; }
       eligible.push({ site, preferences });
     }
     // Classify only events some site would accept. The bounded classifier runs the
     // User-Agent rules in a separate, killable process; see ua-classifier.ts.
     const agent = eligible.length ? await classifier.classify(ua) : null;
+    // Only sites that exclude data centers wait for (and, the first time, build) that list.
+    const datacenter = !blockedNetwork && eligible.some(({ preferences }) => preferences.excludeDatacenters) && await trafficFilter.datacenter(ip);
     for (const { site, preferences } of eligible) {
       const diagnostic = (label: Pick<BotReceipt, "bot" | "category" | "detector">) =>
         diagnostics.push({
@@ -88,26 +88,29 @@ export function createIngestService({
           ...label,
         });
       if (agent!.bot) {
+        reasons.add("bot");
         diagnostic({ ...agent!.label!, detector: agent!.detector! });
         continue;
       }
-      if (blocked) {
-        diagnostic({ bot: "Known bot network", category: "blocked_network", detector: "blocklist" });
+      // Hosted Plausible drops data-center addresses (dc_ip); here it is the site's choice.
+      if (blockedNetwork || (datacenter && preferences.excludeDatacenters)) {
+        reasons.add(blockedNetwork ? "blocked_network" : "datacenter");
+        diagnostic({ bot: blockedNetwork ? "Known bot network" : "Data center network", category: "blocked_network", detector: "blocklist" });
         continue;
       }
       // Plausible counts this event; record that isbot alone would have dropped it.
       if (agent!.detector === "isbot") diagnostic({ ...agent!.label!, detector: "isbot" });
-      // Keep the primary host's historical identity; partition additional hosts unless explicitly enabled.
-      const identityDomain =
-        preferences.crossDomain || input.hostname === site.domain
-          ? site.domain
-          : JSON.stringify([site.domain, input.hostname]);
+      // Plausible hashes the registrable root domain, so subdomains share a visitor. Hosts under the
+      // site's own root keep its historical identity; other roots stay partitioned unless cross-domain.
+      const root = rootDomain(input.hostname);
+      const sameRoot = preferences.crossDomain || root === rootDomain(site.domain);
+      const identityDomain = sameRoot ? site.domain : JSON.stringify([site.domain, root]);
       const stableId =
         preferences.visitorIdentity === "browser" && browserId
           ? browserVisitorId(
               cfg.authSecret,
               site.id,
-              preferences.crossDomain ? "" : input.hostname,
+              sameRoot ? "" : root,
               browserId,
             )
           : undefined;
@@ -133,6 +136,11 @@ export function createIngestService({
     // Diagnostics do not hold normal intake slots while waiting for their slower flush.
     if (diagnostics.length) void bots?.enqueue(diagnostics).catch(() => {});
     if (receipts.length) await queue.enqueue(receipts);
-    return { dropped: receipts.length === 0 };
+    return {
+      dropped: receipts.length === 0,
+      name: input.name,
+      outcome: receipts.length ? "enqueued" : [...reasons].sort().join(",") || "no_site",
+      receipts: receipts.map((receipt) => receipt.id),
+    };
   }
 }

@@ -15,7 +15,7 @@ React / Next.js / TanStack / Vue / Electron 共用此包的不同入口。原有
 
 `domain` 是在 Evumi 中创建的被统计站点，`apiHost` 是你的 Evumi 实例 origin（如 `https://stats.example.com`，也支持端口）。SDK 自动追加 `/api/event`，不要在 `apiHost` 中填路径、查询参数或凭据。所有框架和 Electron 共用此配置，支持自部署。生产使用 HTTPS，并在 CSP `connect-src` 允许该地址；浏览器代码不需要 npm 或 Evumi 管理密钥。
 
-沿用校验过的 Plausible v3.2.1 MIT tracker；路由适配器处理模板和重复导航。不要在同一页面同时启用原版自动 pageview 脚本和 SDK。
+沿用校验过的 Plausible v3.2.1 MIT tracker；路由适配器处理模板和重复导航。tracker 打包进引入 SDK 的模块，首个事件前不再额外加载 chunk。SDK 不占用 `window.plausible`，可与 Plausible 官方脚本或 npm SDK 共存；仅当页面已有向同一 Evumi 服务器上报的脚本标签时拒绝启动，避免重复计数。
 
 ## Electron（渲染进程）
 
@@ -43,7 +43,7 @@ export function onProjectCreated() {
 }
 ```
 
-React / TanStack / Vue 桌面应用将这个 `analytics` 传入对应框架适配器即可，不再同时安装 Hash 监听。手动导航使用 `analytics.pageview({ url: '/projects/123', navigationId: routerKey })`。无 Router 的不同窗口可传各自的应用路径，例如 `/settings`。每个渲染窗口独立初始化，统计仍按服务器的匿名会话规则归并，默认不新增永久设备 ID。
+React / TanStack / Vue 桌面应用将这个 `analytics` 传入对应框架适配器即可，不再同时安装 Hash 监听。手动导航使用 `analytics.pageview({ url: '/projects/123' })`。无 Router 的不同窗口可传各自的应用路径，例如 `/settings`。每个渲染窗口独立初始化，统计仍按服务器的匿名会话规则归并，默认不新增永久设备 ID。
 
 | 渲染 URL | 上报 URL（配置上述模板） |
 | --- | --- |
@@ -87,16 +87,16 @@ import { EvumiProvider, EvumiPageview, useEvumi } from '@evumi/tracker/react'
 import { analytics } from './analytics'
 
 // 接收你实际使用的路由器状态；不另行 patch History API。
-function App({ pathname, locationKey }: { pathname: string; locationKey: string }) {
+function App({ pathname, search }: { pathname: string; search: string }) {
   return <EvumiProvider tracker={analytics}>
-    <EvumiPageview url={pathname} navigationId={locationKey} />
+    <EvumiPageview url={pathname + search} />
     <YourRoutes />
   </EvumiProvider>
 }
 // 后代组件内：const analytics = useEvumi(); analytics.track('Signup')
 ```
 
-`navigationId` 可使用路由器的 location key；未传时使用完整导航 URL。相邻重复的导航通知会合并（包括 React StrictMode effect 重放），真实的 A→B→A 导航和连续两次自定义事件保留。props 变化本身不触发重复 pageview。
+pageview 与 Plausible 的 SPA 规则一致：仅在 pathname 变化时发送，因此仅 query/hash 变化、重复通知及 React StrictMode effect 重放会合并，真实的 A→B→A 导航和连续两次自定义事件保留。props 变化本身不触发重复 pageview。`navigationId` 已弃用并被忽略。与 Plausible 相同，隐藏或预渲染页面的首个 pageview 会等到页面可见再发送，从往返缓存（bfcache）恢复的页面会再次发送 pageview。
 
 ## Next.js App Router
 

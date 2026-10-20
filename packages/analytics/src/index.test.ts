@@ -339,6 +339,8 @@ test('detail pages paginate, sort and isolate site scope; timelines exclude othe
  await expect(db.sessionTimeline({...q,siteId:'private-site'},sessions.rows[0]!.id)).rejects.toThrow('Session not found');
  await expect(db.details(q,{kind:'pages',sort:'name;DROP TABLE events'})).rejects.toThrow('Invalid detail sort');
  const live=await db.details(q,{kind:'realtime'});expect(live.rows).toHaveLength(3);expect(live.rows.at(-1)).toMatchObject({city:'Mountain View',latitude:37.4,longitude:-122.1});
+ const cities=await db.breakdown(q,'city');expect(cities.rows.find(r=>r.name==='Mountain View')).toMatchObject({visitors:1,country:'US',latitude:37.4,longitude:-122.1});
+ expect(cities.rows.find(r=>r.missing)?.latitude).toBeUndefined();
 });
 
 

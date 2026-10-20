@@ -1,0 +1,298 @@
+import * as m from "@evumi/i18n/messages";
+import { geoCentroid, geoOrthographic, type GeoPermissibleObjects } from "d3-geo";
+import { Minus, Plus, RotateCcw } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import dots from "../data/globe-dots.json";
+import world from "../data/world.json";
+
+/** A located group (city or country) with a visitor count; coordinates are approximate. */
+export type GlobeLocation = { key: string; label: string; longitude: number; latitude: number; visitors: number };
+type View = { lon: number; lat: number; zoom: number };
+
+const MIN_ZOOM = 1, MAX_ZOOM = 6, SPIN = 4; // degrees per second while idle
+const radians = Math.PI / 180;
+const clampLat = (lat: number) => Math.max(-80, Math.min(80, lat));
+const clampZoom = (zoom: number) => Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, zoom));
+const unit = (lon: number, lat: number) => [Math.cos(lat * radians) * Math.cos(lon * radians), Math.cos(lat * radians) * Math.sin(lon * radians), Math.sin(lat * radians)] as const;
+const land = Array.from({ length: dots.length / 2 }, (_, i) => [dots[2 * i]!, dots[2 * i + 1]!] as [number, number]);
+const landUnits = land.map(([lon, lat]) => unit(lon, lat));
+
+const centroids = new Map(world.features.map((f) => [f.properties.code, geoCentroid(f as unknown as GeoPermissibleObjects)]));
+/** Approximate country position for country-level bubbles; undefined for unknown codes. */
+export function countryCentroid(code: string): [number, number] | undefined {
+	return centroids.get(code);
+}
+
+/** Resolve theme tokens (including color-mix) to colors the canvas understands. */
+function themeColors(element: HTMLElement) {
+	const probe = document.createElement("span");
+	element.appendChild(probe);
+	const read = (value: string) => { probe.style.color = value; return getComputedStyle(probe).color; };
+	const colors = {
+		land: read("color-mix(in srgb, var(--views-1) 62%, var(--card))"),
+		bubble: read("var(--views-1)"),
+		center: read("var(--card)"),
+		edge: read("color-mix(in srgb, var(--muted-foreground) 14%, var(--card))"),
+		glow: read("color-mix(in srgb, var(--views-1) 22%, transparent)"),
+		ring: read("var(--foreground)"),
+	};
+	probe.remove();
+	return colors;
+}
+
+/**
+ * Cloudflare-style dotted globe. Drag to rotate, pinch/Ctrl+wheel/buttons to zoom; the list beside
+ * it turns the globe to a location. Bubble area follows visitors; positions are approximate.
+ */
+export function GlobeMap({ locations, onSelect }: { locations: GlobeLocation[]; onSelect?: (location: GlobeLocation) => void }) {
+	const wrap = useRef<HTMLDivElement>(null), canvas = useRef<HTMLCanvasElement>(null);
+	const sorted = useMemo(() => [...locations].filter((l) => l.visitors > 0).sort((a, b) => b.visitors - a.visitors), [locations]);
+	const top = sorted[0];
+	const view = useRef<View>({ lon: top ? top.longitude : 10, lat: top ? clampLat(top.latitude * 0.6) : 20, zoom: 1 });
+	const [active, setActive] = useState<string | null>(null);
+	const [tip, setTip] = useState<{ x: number; y: number; location: GlobeLocation } | null>(null);
+	const state = useRef({ size: 0, dragging: false, idleUntil: 0, tween: null as null | { from: View; to: View; start: number }, frame: 0, last: 0 });
+	const draw = useRef<() => void>(() => {});
+	const request = () => { if (!state.current.frame) state.current.frame = requestAnimationFrame(tick); };
+	function tick(now: number) {
+		const s = state.current;
+		s.frame = 0;
+		const elapsed = s.last ? Math.min(100, now - s.last) : 0;
+		s.last = now;
+		let moving = false;
+		if (s.tween) {
+			const t = Math.min(1, (now - s.tween.start) / 700), ease = 1 - (1 - t) ** 3, { from, to } = s.tween;
+			const dLon = ((to.lon - from.lon + 540) % 360) - 180;
+			view.current = { lon: from.lon + dLon * ease, lat: from.lat + (to.lat - from.lat) * ease, zoom: from.zoom + (to.zoom - from.zoom) * ease };
+			if (t >= 1) s.tween = null;
+			moving = true;
+		} else if (!s.dragging && now > s.idleUntil && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+			view.current = { ...view.current, lon: view.current.lon - (SPIN * elapsed) / 1000 };
+			moving = true;
+		}
+		draw.current();
+		if (moving) request();
+		else s.last = 0;
+	}
+	const pause = (ms = 5000) => { state.current.idleUntil = performance.now() + ms; };
+	const projection = () => {
+		const { size } = state.current, v = view.current;
+		return geoOrthographic().rotate([-v.lon, -v.lat]).translate([size / 2, size / 2]).scale((size / 2 - 12) * v.zoom).clipAngle(90);
+	};
+	const bubbles = () => {
+		const max = Math.max(1, ...sorted.map((l) => l.visitors)), center = unit(view.current.lon, view.current.lat), p = projection();
+		return sorted.flatMap((location) => {
+			const u = unit(location.longitude, location.latitude);
+			if (u[0] * center[0] + u[1] * center[1] + u[2] * center[2] <= 0.02) return [];
+			const xy = p([location.longitude, location.latitude]);
+			return xy ? [{ location, x: xy[0], y: xy[1], r: 3 + 14 * Math.sqrt(location.visitors / max) }] : [];
+		});
+	};
+
+	useEffect(() => {
+		const element = canvas.current!, container = wrap.current!;
+		let colors = themeColors(container);
+		draw.current = () => {
+			const { size } = state.current, context = element.getContext("2d");
+			if (!context || !size) return;
+			const ratio = devicePixelRatio || 1, v = view.current, radius = (size / 2 - 12) * v.zoom, c = size / 2;
+			context.setTransform(ratio, 0, 0, ratio, 0, 0);
+			context.clearRect(0, 0, size, size);
+			context.save();
+			context.shadowColor = colors.glow;
+			context.shadowBlur = 24;
+			const shade = context.createRadialGradient(c - radius * 0.35, c - radius * 0.4, radius * 0.1, c, c, radius);
+			shade.addColorStop(0, colors.center);
+			shade.addColorStop(1, colors.edge);
+			context.fillStyle = shade;
+			context.beginPath();
+			context.arc(c, c, radius, 0, 2 * Math.PI);
+			context.fill();
+			context.restore();
+			const p = projection(), center = unit(v.lon, v.lat), dot = Math.max(1.3, Math.min(3.2, radius / 105));
+			context.fillStyle = colors.land;
+			for (let i = 0; i < land.length; i++) {
+				const u = landUnits[i]!, facing = u[0] * center[0] + u[1] * center[1] + u[2] * center[2];
+				if (facing <= 0) continue;
+				const xy = p(land[i]!);
+				if (!xy) continue;
+				// Fade toward the limb for depth.
+				context.globalAlpha = 0.35 + 0.65 * facing;
+				context.fillRect(xy[0] - dot / 2, xy[1] - dot / 2, dot, dot);
+			}
+			context.globalAlpha = 1;
+			for (const b of bubbles()) {
+				context.globalAlpha = 0.85;
+				context.fillStyle = colors.bubble;
+				context.beginPath();
+				context.arc(b.x, b.y, b.r, 0, 2 * Math.PI);
+				context.fill();
+				if (b.location.key === activeRef.current) {
+					context.globalAlpha = 1;
+					context.strokeStyle = colors.ring;
+					context.lineWidth = 2;
+					context.beginPath();
+					context.arc(b.x, b.y, b.r + 3, 0, 2 * Math.PI);
+					context.stroke();
+				}
+			}
+			context.globalAlpha = 1;
+		};
+		const resize = () => {
+			const size = Math.round(container.clientWidth), ratio = devicePixelRatio || 1;
+			state.current.size = size;
+			element.width = size * ratio;
+			element.height = size * ratio;
+			element.style.height = `${size}px`;
+			draw.current();
+		};
+		const observer = new ResizeObserver(resize);
+		observer.observe(container);
+		// Re-read tokens when the theme class changes.
+		const theme = new MutationObserver(() => { colors = themeColors(container); draw.current(); });
+		theme.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
+		resize();
+		request();
+		return () => { observer.disconnect(); theme.disconnect(); cancelAnimationFrame(state.current.frame); state.current.frame = 0; };
+	}, [sorted]);
+
+	const activeRef = useRef<string | null>(null);
+	activeRef.current = active;
+	useEffect(() => { draw.current(); }, [active]);
+
+	const focus = (location: GlobeLocation) => {
+		setActive(location.key);
+		pause(8000);
+		state.current.tween = { from: { ...view.current }, to: { lon: location.longitude, lat: clampLat(location.latitude), zoom: Math.max(view.current.zoom, 1.6) }, start: performance.now() };
+		request();
+	};
+	const zoomBy = (factor: number) => {
+		pause();
+		state.current.tween = { from: { ...view.current }, to: { ...view.current, zoom: clampZoom(view.current.zoom * factor) }, start: performance.now() };
+		request();
+	};
+	const reset = () => {
+		pause(0);
+		setActive(null);
+		state.current.tween = { from: { ...view.current }, to: { lon: view.current.lon, lat: top ? clampLat(top.latitude * 0.6) : 20, zoom: 1 }, start: performance.now() };
+		request();
+	};
+
+	// Pointer drag rotates; two pointers pinch-zoom.
+	const pointers = useRef(new Map<number, { x: number; y: number }>());
+	const onPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+		e.currentTarget.setPointerCapture(e.pointerId);
+		pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+		state.current.dragging = true;
+		state.current.tween = null;
+		setTip(null);
+	};
+	const onPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+		const previous = pointers.current.get(e.pointerId);
+		if (!previous) {
+			const rect = e.currentTarget.getBoundingClientRect(), x = e.clientX - rect.left, y = e.clientY - rect.top;
+			const hit = bubbles().reverse().find((b) => (b.x - x) ** 2 + (b.y - y) ** 2 <= (b.r + 3) ** 2);
+			setTip(hit ? { x, y, location: hit.location } : null);
+			setActive(hit?.location.key ?? null);
+			if (hit) pause();
+			return;
+		}
+		if (pointers.current.size === 2) {
+			const [a, b] = [...pointers.current.values()], before = Math.hypot(a!.x - b!.x, a!.y - b!.y);
+			pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+			const [c, d] = [...pointers.current.values()], after = Math.hypot(c!.x - d!.x, c!.y - d!.y);
+			if (before > 0) view.current = { ...view.current, zoom: clampZoom(view.current.zoom * (after / before)) };
+		} else {
+			const degrees = 180 / Math.PI / ((state.current.size / 2 - 12) * view.current.zoom);
+			view.current = { ...view.current, lon: view.current.lon - (e.clientX - previous.x) * degrees, lat: clampLat(view.current.lat + (e.clientY - previous.y) * degrees) };
+			pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+		}
+		pause();
+		draw.current();
+	};
+	const onPointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+		pointers.current.delete(e.pointerId);
+		if (!pointers.current.size) { state.current.dragging = false; pause(); request(); }
+	};
+	useEffect(() => {
+		const element = canvas.current!;
+		// Plain wheel scrolls the page; pinch gestures arrive as Ctrl+wheel.
+		const wheel = (e: WheelEvent) => {
+			if (!e.ctrlKey && !e.metaKey) return;
+			e.preventDefault();
+			pause();
+			view.current = { ...view.current, zoom: clampZoom(view.current.zoom * Math.exp(-e.deltaY / 300)) };
+			draw.current();
+		};
+		element.addEventListener("wheel", wheel, { passive: false });
+		return () => element.removeEventListener("wheel", wheel);
+	}, []);
+	const onKeyDown = (e: React.KeyboardEvent<HTMLCanvasElement>) => {
+		const step = 15 / view.current.zoom, v = view.current;
+		const next = { ArrowLeft: { ...v, lon: v.lon - step }, ArrowRight: { ...v, lon: v.lon + step }, ArrowUp: { ...v, lat: clampLat(v.lat + step) }, ArrowDown: { ...v, lat: clampLat(v.lat - step) } }[e.key];
+		if (next) { e.preventDefault(); pause(8000); state.current.tween = { from: { ...v }, to: next, start: performance.now() }; request(); }
+		else if (e.key === "+" || e.key === "=") { e.preventDefault(); zoomBy(1.4); }
+		else if (e.key === "-" || e.key === "_") { e.preventDefault(); zoomBy(1 / 1.4); }
+		else if (e.key === "0") { e.preventDefault(); reset(); }
+	};
+
+	const max = Math.max(1, ...sorted.map((l) => l.visitors));
+	return (
+		<div className="grid min-w-0 gap-6 md:grid-cols-[minmax(0,1fr)_minmax(12rem,16rem)] md:items-center">
+			<div ref={wrap} className="relative mx-auto w-full max-w-[520px]">
+				<canvas
+					ref={canvas}
+					tabIndex={0}
+					role="img"
+					aria-label={m.globe_label()}
+					aria-describedby="globe-hint"
+					className="block w-full cursor-grab touch-none rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring active:cursor-grabbing"
+					onPointerDown={onPointerDown}
+					onPointerMove={onPointerMove}
+					onPointerUp={onPointerUp}
+					onPointerCancel={onPointerUp}
+					onPointerLeave={() => { if (!pointers.current.size) { setTip(null); setActive(null); } }}
+					onKeyDown={onKeyDown}
+					onClick={() => { if (tip) onSelect?.(tip.location); }}
+				/>
+				{tip && (
+					<div className="pointer-events-none absolute z-10 -translate-x-1/2 -translate-y-full rounded-md border border-border bg-popover px-2.5 py-1.5 text-xs text-popover-foreground shadow-sm" style={{ left: tip.x, top: tip.y - 10 }}>
+						<span className="font-medium">{tip.location.label}</span> · {tip.location.visitors} {m.visitors_b3cb4d()}
+					</div>
+				)}
+				<div className="absolute bottom-1 right-1 flex flex-col overflow-hidden rounded-md border border-border bg-card shadow-sm">
+					{([[m.map_zoom_in(), Plus, () => zoomBy(1.4)], [m.map_zoom_out(), Minus, () => zoomBy(1 / 1.4)], [m.map_reset_view(), RotateCcw, reset]] as const).map(([label, Icon, action]) => (
+						<button key={label} type="button" aria-label={label} title={label} onClick={action} className="grid size-8 place-items-center text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring [&+&]:border-t [&+&]:border-border">
+							<Icon className="size-4" />
+						</button>
+					))}
+				</div>
+				<p id="globe-hint" className="sr-only">{m.globe_hint()}</p>
+			</div>
+			<div className="min-w-0 md:border-l md:border-border md:pl-6">
+				{sorted.length ? (
+					<ol className="space-y-1">
+						{sorted.slice(0, 12).map((location) => (
+							<li key={location.key}>
+								<button
+									type="button"
+									className={`report-bar flex w-full min-w-0 items-center justify-between gap-3 text-left text-sm focus-visible:outline-2 focus-visible:outline-ring ${active === location.key ? "text-primary" : ""}`}
+									style={{ "--share": `${(100 * location.visitors) / max}%` } as React.CSSProperties}
+									onMouseEnter={() => focus(location)}
+									onFocus={() => focus(location)}
+									onMouseLeave={() => setActive(null)}
+									onClick={() => onSelect?.(location)}
+								>
+									<span className="truncate">{location.label}</span>
+									<span className="shrink-0 tabular-nums text-muted-foreground">{location.visitors}</span>
+								</button>
+							</li>
+						))}
+					</ol>
+				) : (
+					<p className="py-8 text-center text-sm text-muted-foreground">{m.globe_no_locations()}</p>
+				)}
+			</div>
+		</div>
+	);
+}

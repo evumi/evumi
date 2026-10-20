@@ -56,8 +56,11 @@ location / {
     proxy_set_header Host $host;
     proxy_set_header X-Forwarded-Proto $scheme;
     proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Request-ID $request_id;
 }
 ```
+
+Event collection reads the visitor address like Plausible: `X-Plausible-IP`, `CF-Connecting-IP`, `B-Forwarded-For`, the first `X-Forwarded-For` entry, `Forwarded`, then the socket. Behind Cloudflare, `CF-Connecting-IP` passes through nginx unchanged, so `TRUST_PROXY` is not needed for visitor counts; it only governs authentication rate limits. `X-Request-ID` lets the app's intake log line be joined to the nginx access log.
 
 For an outer CDN/proxy, configure trusted real-IP handling before relying on
 `$remote_addr`. `TRUST_PROXY=true` is valid only when clients cannot bypass that

@@ -322,6 +322,10 @@ function SettingsContent({
     <HostnameAllowSettings site={site} settings={settings}/>
     <ShieldSettings site={site} settings={settings} section={section}/>
   </div>;
+  if (section === "ip") return <div className="space-y-6">
+    <DatacenterSetting site={site} settings={settings}/>
+    <ShieldSettings site={site} settings={settings} section={section}/>
+  </div>;
   return <ShieldSettings site={site} settings={settings} section={section} />;
 }
 function usePreferenceSave(siteId: string) {
@@ -1023,6 +1027,25 @@ function ShieldSettings({
         <Button disabled={!settings.canManage || save.isPending}>
           {m.save_exclusion_rules_4a56a7()} </Button>
       </form>
+    </Section>
+  );
+}
+function DatacenterSetting({ site, settings }: { site: Site; settings: Settings }) {
+  const save = usePreferenceSave(site.id),
+    checked = save.isPending && save.variables?.excludeDatacenters !== undefined
+      ? save.variables.excludeDatacenters
+      : settings.preferences.excludeDatacenters;
+  return (
+    <Section title={m.datacenter_networks_title()} description={m.datacenter_networks_hint()}>
+      <Label className="flex cursor-pointer items-center gap-3">
+        <Checkbox
+          checked={checked}
+          disabled={!settings.canManage || save.isPending}
+          onCheckedChange={(v) => save.mutate({ excludeDatacenters: v === true })}
+        />
+        <span className="text-sm font-medium">{m.datacenter_networks_label()}</span>
+      </Label>
+      <Feedback error={save.error} />
     </Section>
   );
 }

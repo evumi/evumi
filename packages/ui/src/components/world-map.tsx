@@ -1,14 +1,21 @@
 import * as m from "@evumi/i18n/messages";
-import { useMemo, useState } from "react";
-import { defineChart } from "@tanstack/charts";
-import { geoShape } from "@tanstack/charts/geo";
-import { Chart } from "@tanstack/charts/react";
-import { geoNaturalEarth1, type GeoPermissibleObjects } from "d3-geo";
+import { Minus, Plus, RotateCcw } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { geoNaturalEarth1, geoPath, type GeoPermissibleObjects } from "d3-geo";
 import world from "../data/world.json";
 type Country = GeoPermissibleObjects & {
 	properties: { code: string; name: string };
 };
 const countries = world.features as unknown as Country[];
+const WIDTH = 1000, HEIGHT = 520, MAX_ZOOM = 8;
+type View = { k: number; x: number; y: number };
+const clamp = ({ k, x, y }: View): View => {
+	const zoom = Math.max(1, Math.min(MAX_ZOOM, k));
+	// Keep the map covering the frame: no panning past its edges.
+	return { k: zoom, x: Math.min(0, Math.max(WIDTH * (1 - zoom), x)), y: Math.min(0, Math.max(HEIGHT * (1 - zoom), y)) };
+};
+
+/** Country choropleth. Buttons, pinch or Ctrl/⌘+wheel zoom; drag pans when zoomed; countries filter on click. */
 export function WorldMap({
 	rows,
 	onCountry,
@@ -17,47 +24,117 @@ export function WorldMap({
 	onCountry?: (code: string) => void;
 }) {
 	const [hover, setHover] = useState<Country | null>(null);
+	const [view, setView] = useState<View>({ k: 1, x: 0, y: 0 });
+	const svg = useRef<SVGSVGElement>(null);
+	const drag = useRef({ pointers: new Map<number, { x: number; y: number }>(), moved: 0 });
 	const known = rows.filter((r) => /^[A-Z]{2}$/.test(r.name)),
-		maximum = Math.max(1, ...known.map((r) => r.visitors ?? 0));
-	const definition = useMemo(() => {
-		const counts = new Map(known.map((r) => [r.name, r.visitors]));
-		return defineChart({
-			marks: [
-				geoShape(countries, {
-					projection: { type: geoNaturalEarth1, fit: "data", inset: 4 },
-					key: (f) => f.properties.code + f.properties.name,
-					fill: (f) => {
-						const count = counts.get(f.properties.code);
-						return count == null
-							? "var(--map-empty)"
-							: `color-mix(in srgb, var(--views-1) ${Math.round(25 + (75 * count) / maximum)}%, var(--map-empty))`;
-					},
-					stroke: "var(--card)",
-					strokeWidth: 0.6,
-				}),
-			],
-			scales: { x: null, y: null },
-			margin: 0,
+		maximum = Math.max(1, ...known.map((r) => r.visitors ?? 0)),
+		counts = new Map(known.map((r) => [r.name, r.visitors]));
+	const shapes = useMemo(() => {
+		const path = geoPath(geoNaturalEarth1().fitExtent([[4, 4], [WIDTH - 4, HEIGHT - 4]], world as unknown as GeoPermissibleObjects));
+		return countries.map((f) => ({ f, d: path(f) || "" }));
+	}, []);
+	// Client point → SVG units, so zoom stays anchored under the cursor or pinch centre.
+	const local = (clientX: number, clientY: number) => {
+		const rect = svg.current!.getBoundingClientRect();
+		return { x: ((clientX - rect.left) / rect.width) * WIDTH, y: ((clientY - rect.top) / rect.height) * HEIGHT };
+	};
+	const zoomAt = (factor: number, at = { x: WIDTH / 2, y: HEIGHT / 2 }) =>
+		setView((v) => {
+			const k = Math.max(1, Math.min(MAX_ZOOM, v.k * factor)), scale = k / v.k;
+			return clamp({ k, x: at.x - (at.x - v.x) * scale, y: at.y - (at.y - v.y) * scale });
 		});
-	}, [rows]);
+	useEffect(() => {
+		const element = svg.current!;
+		// Plain wheel scrolls the page; trackpad pinch arrives as Ctrl+wheel.
+		const wheel = (e: WheelEvent) => {
+			if (!e.ctrlKey && !e.metaKey) return;
+			e.preventDefault();
+			zoomAt(Math.exp(-e.deltaY / 300), local(e.clientX, e.clientY));
+		};
+		element.addEventListener("wheel", wheel, { passive: false });
+		return () => element.removeEventListener("wheel", wheel);
+	}, []);
+	const onPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
+		drag.current.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+		drag.current.moved = 0;
+	};
+	const onPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+		const { pointers } = drag.current, previous = pointers.get(e.pointerId);
+		if (!previous) return;
+		if (pointers.size === 2) {
+			const [a, b] = [...pointers.values()], before = Math.hypot(a!.x - b!.x, a!.y - b!.y);
+			pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+			const [c, d] = [...pointers.values()], after = Math.hypot(c!.x - d!.x, c!.y - d!.y);
+			if (before > 0) zoomAt(after / before, local((c!.x + d!.x) / 2, (c!.y + d!.y) / 2));
+			drag.current.moved += 10;
+			return;
+		}
+		const rect = svg.current!.getBoundingClientRect(), dx = ((e.clientX - previous.x) / rect.width) * WIDTH, dy = ((e.clientY - previous.y) / rect.height) * HEIGHT;
+		drag.current.moved += Math.abs(dx) + Math.abs(dy);
+		pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+		// Capture only once a real drag starts, so a plain click still reaches the country.
+		if (drag.current.moved > 4 && !e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.setPointerCapture(e.pointerId);
+		setView((v) => (v.k > 1 ? clamp({ ...v, x: v.x + dx, y: v.y + dy }) : v));
+	};
+	const onPointerUp = (e: React.PointerEvent<SVGSVGElement>) => { drag.current.pointers.delete(e.pointerId); };
+	const select = (code: string) => {
+		if (drag.current.moved > 4) return;
+		if (counts.has(code)) onCountry?.(code);
+	};
 	return (
 		<div className="relative min-w-0">
-			<Chart
-				definition={definition}
-				initialWidth={500}
-				height={310}
-				ariaLabel={m.visitor_countries_map_860407()}
-				onFocusChange={(point) => setHover(point?.datum || null)}
-				onSelect={(point) => {
-					const code = point?.datum.properties.code;
-					if (code && /^[A-Z]{2}$/.test(code)) onCountry?.(code);
-				}}
-			/>
+			<svg
+				ref={svg}
+				viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
+				role="group"
+				aria-label={m.visitor_countries_map_860407()}
+				aria-describedby="world-map-hint"
+				className={`block w-full select-none ${view.k > 1 ? "cursor-grab active:cursor-grabbing" : ""}`}
+				style={{ touchAction: view.k > 1 ? "none" : "pan-y" }}
+				onPointerDown={onPointerDown}
+				onPointerMove={onPointerMove}
+				onPointerUp={onPointerUp}
+				onPointerCancel={onPointerUp}
+			>
+				<g transform={`translate(${view.x} ${view.y}) scale(${view.k})`}>
+					{shapes.map(({ f, d }) => {
+						const code = f.properties.code, count = counts.get(code), active = count != null;
+						return (
+							<path
+								key={code + f.properties.name}
+								d={d}
+								fill={active ? `color-mix(in srgb, var(--views-1) ${Math.round(25 + (75 * (count ?? 0)) / maximum)}%, var(--map-empty))` : "var(--map-empty)"}
+								stroke="var(--card)"
+								strokeWidth={0.6}
+								vectorEffect="non-scaling-stroke"
+								tabIndex={active ? 0 : undefined}
+								role={active ? "button" : undefined}
+								aria-label={active ? `${f.properties.name} · ${count} ${m.visitors_b3cb4d()}` : undefined}
+								className={active ? "cursor-pointer outline-none hover:opacity-75 focus-visible:opacity-75" : undefined}
+								onMouseEnter={() => setHover(f)}
+								onMouseLeave={() => setHover(null)}
+								onFocus={() => setHover(f)}
+								onBlur={() => setHover(null)}
+								onClick={() => select(code)}
+								onKeyDown={(e) => { if (active && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); onCountry?.(code); } }}
+							/>
+						);
+					})}
+				</g>
+			</svg>
+			<div className="absolute bottom-6 right-1 flex flex-col overflow-hidden rounded-md border border-border bg-card shadow-sm">
+				{([[m.map_zoom_in(), Plus, () => zoomAt(1.5)], [m.map_zoom_out(), Minus, () => zoomAt(1 / 1.5)], [m.map_reset_view(), RotateCcw, () => setView({ k: 1, x: 0, y: 0 })]] as const).map(([label, Icon, action]) => (
+					<button key={label} type="button" aria-label={label} title={label} onClick={action} className="grid size-8 place-items-center text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring [&+&]:border-t [&+&]:border-border">
+						<Icon className="size-4" />
+					</button>
+				))}
+			</div>
+			<p id="world-map-hint" className="sr-only">{m.map_zoom_hint()}</p>
 			{hover && (
-				<div className="absolute left-3 top-2 rounded bg-popover px-2 py-1 text-xs text-popover-foreground">
-					{hover.properties.name} ·{" "}
-					{rows.find((r) => r.name === hover.properties.code)?.visitors ?? "—"}{" "}
-					{m.visitors_b3cb4d()}</div>
+				<div className="pointer-events-none absolute left-3 top-2 rounded bg-popover px-2 py-1 text-xs text-popover-foreground">
+					{hover.properties.name} · {counts.get(hover.properties.code) ?? "—"} {m.visitors_b3cb4d()}
+				</div>
 			)}
 			{!known.length && (
 				<p className="mt-3 text-center text-xs text-muted-foreground">

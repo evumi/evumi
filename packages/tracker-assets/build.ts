@@ -1,5 +1,6 @@
 import { build } from 'esbuild';
 import { evumiTransport } from './transport-plugin';
+import { hostedEntry } from './hosted-entry';
 import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -19,6 +20,6 @@ for (let mask = 0; mask < 1 << flags.length; mask++) {
   const define = Object.fromEntries([...flags, 'PLAUSIBLE_WEB','PLAUSIBLE_NPM','CONFIG','CUSTOM_PROPERTIES'].map(f => [`COMPILE_${f}`, String(active.includes(f))]));
   define.COMPILE_PLAUSIBLE_LEGACY_VARIANT = 'true';
   define.COMPILE_TRACKER_SCRIPT_VERSION = String(pkg.tracker_script_version);
-  await build({ plugins: [evumiTransport], entryPoints: [join(root,'vendor/src/plausible.js')], outfile: join(root, `public/script${suffix ? `.${suffix}` : ''}.js`), bundle: true, minify: true, format: 'iife', target: 'es2017', define, banner: { js: '/*! Plausible Analytics tracker — MIT — upstream v3.2.1; license: /js/LICENSE */' } });
+  await build({ plugins: [evumiTransport], stdin: hostedEntry, outfile: join(root, `public/script${suffix ? `.${suffix}` : ''}.js`), bundle: true, minify: true, format: 'iife', target: 'es2017', define, banner: { js: '/*! Plausible Analytics tracker — MIT — upstream v3.2.1; license: /js/LICENSE */' } });
 }
 console.log('Built 1024 Plausible v3.2.1 capture variants with Evumi delivery');
