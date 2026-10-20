@@ -65,16 +65,16 @@ Browser-side revenue is accepted only when enabled in site settings. Public coll
 import { EvumiProvider, EvumiPageview, useEvumi } from '@evumi/tracker/react'
 import { analytics } from './analytics'
 
-function App({ pathname, locationKey }: { pathname: string; locationKey: string }) {
+function App({ pathname, search }: { pathname: string; search: string }) {
   return <EvumiProvider tracker={analytics}>
-    <EvumiPageview url={pathname} navigationId={locationKey} />
+    <EvumiPageview url={pathname + search} />
     <YourRoutes />
   </EvumiProvider>
 }
 // In a descendant: const analytics = useEvumi(); analytics.track('Signup')
 ```
 
-Pass the state from your router. The adapter does not patch History API. `navigationId` can be the router's location key; otherwise the full navigation URL is used. Adjacent duplicate notifications, including React StrictMode effect replays, are coalesced. A→B→A navigations and repeated custom events remain separate. Changing props alone does not send another pageview.
+Pass the state from your router. The adapter does not patch History API. Pageviews follow Plausible's SPA rule: one is sent when the pathname changes, so query or hash changes, repeated notifications and React StrictMode effect replays are coalesced, while A→B→A navigations and repeated custom events remain separate. Changing props alone does not send another pageview. `navigationId` is deprecated and ignored. As in Plausible, the first pageview of a hidden or prerendered page waits until it is shown, and a page restored from the back/forward cache sends a pageview again.
 
 ## Next.js App Router
 
@@ -156,7 +156,7 @@ export function onProjectCreated() {
 }
 ```
 
-For React, TanStack, or Vue desktop apps, pass this `analytics` instance to that framework's adapter and omit the Hash listener. Manual navigation can call `analytics.pageview({ url: '/projects/123', navigationId: routerKey })`. Windows without a router can pass application paths such as `/settings`.
+For React, TanStack, or Vue desktop apps, pass this `analytics` instance to that framework's adapter and omit the Hash listener. Manual navigation can call `analytics.pageview({ url: '/projects/123' })`. Windows without a router can pass application paths such as `/settings`.
 
 | Renderer URL | Reported URL with the pattern above |
 | --- | --- |

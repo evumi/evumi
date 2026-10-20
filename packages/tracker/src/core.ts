@@ -22,14 +22,29 @@ export interface TrackerOptions {
   onError?: (error: Error) => void;
 }
 export interface EventOptions { props?: Properties; revenue?: { amount: number | string; currency: string }; interactive?: boolean; }
-export interface PageviewOptions { url?: string; routeTemplate?: string; props?: Properties; /** Use router location keys to distinguish repeat visits to the same URL. */ navigationId?: string; }
+export interface PageviewOptions { url?: string; routeTemplate?: string; props?: Properties; /** @deprecated Ignored: like Plausible, a pageview is sent when the pathname changes. */ navigationId?: string; }
 export type TrackResult = { status: "sent" | "skipped" | "error"; error?: Error; httpStatus?: number };
 export interface Tracker {
   pageview(options?: PageviewOptions): Promise<TrackResult>;
   track(name: string, options?: EventOptions): Promise<TrackResult>;
 }
-type Runtime = { fingerprint: string; ready: Promise<Upstream>; routes: CompiledRoutes; currentUrl?: string; lastNavigation?: string; serial: Promise<unknown>; pending: number; };
+type Runtime = { fingerprint: string; ready: Promise<Upstream>; routes: CompiledRoutes; currentUrl?: string; lastNavigation?: string; lastPage?: PageviewOptions; visible?: boolean; serial: Promise<unknown>; pending: number; };
 const registryKey = Symbol.for("mizu.tracker.runtime.v1");
+/** Plausible defers the initial pageview of hidden and prerendered documents until they are shown. */
+function whenVisible(): Promise<void> {
+  const shown = () => document.visibilityState !== "hidden" && (document.visibilityState as string) !== "prerender" && !(document as { prerendering?: boolean }).prerendering;
+  if (typeof document.addEventListener !== "function" || shown()) return Promise.resolve();
+  return new Promise(resolve => {
+    const check = () => {
+      if (!shown()) return;
+      document.removeEventListener("visibilitychange", check);
+      document.removeEventListener("prerenderingchange", check);
+      resolve();
+    };
+    document.addEventListener("visibilitychange", check);
+    document.addEventListener("prerenderingchange", check);
+  });
+}
 
 /** Internal renderer adaptation; public framework entrypoints share this transport. */
 export interface TrackerEnvironment {
@@ -85,9 +100,13 @@ export function createTrackerRuntime(options: TrackerOptions, environment?: Trac
       return tracker;
     });
     browser[registryKey] = state;
+    // Like Plausible, a page restored from the back/forward cache is a new pageview.
+    if (typeof window.addEventListener === "function") window.addEventListener("pageshow", event => {
+      if (event.persisted && state.lastPage) void dispatch("pageview", { props: state.lastPage.props }, state.lastPage, true);
+    });
     return state;
   }
-  function dispatch(name: string, eventOptions: EventOptions, page?: PageviewOptions): Promise<TrackResult> {
+  function dispatch(name: string, eventOptions: EventOptions, page?: PageviewOptions, restored = false): Promise<TrackResult> {
     if (typeof window === "undefined" || typeof document === "undefined") return Promise.resolve({ status: "skipped" });
     try {
       const state = runtime();
@@ -97,7 +116,8 @@ export function createTrackerRuntime(options: TrackerOptions, environment?: Trac
         ? environment?.resolveUrl(new URL(page.url, baseUrl).href) || new URL(page.url, baseUrl).href
         : baseUrl;
       const normalizedUrl = page ? reportUrl(actualUrl, routes, page.routeTemplate, options.includeSearchParams) : undefined;
-      const navigation = page ? (page.navigationId ?? actualUrl.split("#")[0]) : undefined;
+      // Plausible's SPA autocapture ignores query and hash changes: only a new pathname is a pageview.
+      const navigation = page ? new URL(actualUrl).pathname : undefined;
       if (state.pending >= 64) return Promise.resolve(fail(new Error("Tracker queue is full")));
       state.pending++;
       let finish!: (result: TrackResult) => void;
@@ -108,9 +128,11 @@ export function createTrackerRuntime(options: TrackerOptions, environment?: Trac
       state.serial = state.serial.then(async () => {
         const upstream = await state.ready;
         if (page) {
-          if (state.lastNavigation === navigation) { done({status:"skipped"}); return; }
+          if (!state.visible) { await whenVisible(); state.visible = true; }
+          if (!restored && state.lastNavigation === navigation) { done({status:"skipped"}); return; }
           state.currentUrl = normalizedUrl;
           state.lastNavigation = navigation;
+          state.lastPage = { url: actualUrl, routeTemplate: page.routeTemplate, props: page.props };
         }
         const timeout = setTimeout(() => { if(page&&state.lastNavigation===navigation)state.lastNavigation=undefined; done(fail(new Error("Tracker request timed out"))); }, 310_000);
         try {
