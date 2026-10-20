@@ -18,3 +18,38 @@ The SDK promise resolves after a terminal response or expiry (up to five minutes
 Use a disposable validation site. Interrupt collector access, generate a pageview and engagement, restore it within five minutes, then verify persisted IDs/counts and the original time bucket. Also test a lost HTTP response after enqueue, reload while offline, 429 with Retry-After, rejected 400, midnight, and a delayed pageview arriving behind a newer page. The same ID must count once; two identical events with distinct IDs must count twice. Never infer recovery from a 202 alone.
 
 Monitor intake 5xx, app OOM/restart counters, Redis memory/AOF errors, queue age/failed/blocked counts, analytics readiness and disk space. A higher app memory cap prevents one known failure but does not replace the delivery protocol or capacity planning. See [queue recovery](ingest-recovery.md) for retained server-side jobs.
+
+### Cloudflare gateway
+
+Use [`deploy/cloudflare-gateway/worker.ts`](../deploy/cloudflare-gateway/worker.ts)
+when Cloudflare Workers proxies the collector. The Worker registers event
+forwarding with `ctx.waitUntil()` before awaiting the body or origin. Once the
+complete body has arrived (at most 64,000 bytes, matching the collector), the
+origin receives an independent buffered request, with a 25-second timeout.
+Cloudflare permits up to 30 seconds of continued work after a client disconnect.
+The original origin response is still awaited and returned; the gateway never
+returns an early 202 or retries with a new event identity.
+
+Use the example Wrangler configuration, set your existing custom domain and
+`ORIGIN_URL`, and retain `ORIGIN_SECRET` as a Worker secret. The origin must reject
+requests without that secret and use `x-evumi-client-ip` from this gateway only.
+Caller-supplied alternative IP headers are removed. Do not expose an unprotected
+origin or accept the custom header directly from the Internet.
+
+Only collection requests emit `gateway_intake` logs: `received`, `forwarding`,
+and `completed`. Join their `requestId` to the application's intake log. The
+gateway sets `X-Request-ID` from its edge Ray ID (or a generated UUID); ensure the
+authenticated origin proxy preserves it. Cloudflare assigns a different Ray ID
+to the origin subrequest, so directly joining both `cf-ray` headers will fail.
+The final status distinguishes origin acceptance, deliberate drops and failures.
+`received` without `forwarding` can indicate an incomplete upload; `forwarding`
+without a matching application receipt still needs origin/log investigation.
+Disable automatic invocation logs and traces as in the example: do not log
+requests, IPs, User-Agents, credentials, page URLs, event payloads or error objects.
+Log retention is bounded by the Cloudflare plan; absence of an old log is not
+proof that a request never arrived.
+
+These guarantees start after the gateway receives a complete event. They cannot
+recover a script that never loaded or bytes the browser never uploaded, and
+they do not change cookieless visitor identity. Requests from a changed public
+IP can produce another anonymous visitor even when their browser is unchanged.

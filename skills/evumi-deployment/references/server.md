@@ -68,6 +68,18 @@ proxy and it overwrites forwarded headers. Do not trust arbitrary client XFF.
 The HTTP/1.1 upstream setting also avoids Bun response framing errors observed
 with an HTTP/1.0 upstream. Never bypass TLS warnings to claim HTTPS works.
 
+For a Cloudflare Worker gateway, use
+[`deploy/cloudflare-gateway/worker.ts`](../../../deploy/cloudflare-gateway/worker.ts)
+and its example Wrangler configuration. Keep `ORIGIN_SECRET` protected and
+authenticate it at the origin before trusting `x-evumi-client-ip`. Event
+forwarding must be registered with `ctx.waitUntil()` and use a bounded, complete
+body so a departing browser does not cancel an already-uploaded event. Preserve
+the origin response and receipt identity; never acknowledge before enqueue.
+Enable only the sanitized intake logs, with automatic invocation logs and traces
+disabled. Verify a real disconnect in the Worker runtime, origin readiness and a
+validation-site receipt after deployment. See
+[delivery retries](../../../docs/delivery-retries.md) for guarantees and limits.
+
 Read `scripts/bootstrap.ts` for the current first-owner bootstrap arguments.
 Do not rerun bootstrap against existing users or reset their credentials.
 Email code login uses `RESEND_API_KEY` and `EMAIL_FROM`, e.g.
