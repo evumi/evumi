@@ -54,19 +54,24 @@ export function createTrackerRuntime(options: TrackerOptions, environment?: Trac
     return { status: "error", error };
   };
   function runtime(): Runtime {
-    const browser = window as Window & { [registryKey]?: Runtime; plausible?: { l?: boolean } };
+    const browser = window as Window & { [registryKey]?: Runtime };
     const existing = browser[registryKey];
     if (existing) {
       if (existing.fingerprint !== fingerprint) throw new Error("Evumi tracker is already configured differently on this page");
       return existing;
     }
-    if (browser.plausible?.l || document.querySelector('script[data-domain]')) throw new Error("Remove the existing Plausible script before enabling the Evumi SDK to avoid double counting");
+    // Plausible's own script may share the page; only an Evumi script reporting here would double count.
+    const scripts = typeof document.querySelectorAll === "function" ? Array.from(document.querySelectorAll<HTMLScriptElement>("script[data-domain]")) : [];
+    if (scripts.some(script => { try { return new URL(script.getAttribute("data-api") || script.src, location.href).origin === host.origin; } catch { return false; } }))
+      throw new Error("Remove the Evumi script tag reporting to this server before enabling the SDK to avoid double counting");
     const state: Runtime = { fingerprint, routes, ready: undefined!, serial: Promise.resolve(), pending: 0 };
     state.ready = Promise.resolve().then(async () => {
       const tracker = upstream();
       const anonymousId = options.identity === "browser" ? await browserIdentity(options.domain) : null;
       tracker.init({
-        domain: options.domain, endpoint, autoCapturePageviews: false, bindToWindow: true,
+        domain: options.domain, endpoint, autoCapturePageviews: false,
+        // Leave window.plausible to a Plausible script on the same page; the SDK API is the Tracker.
+        bindToWindow: false,
         captureOnLocalhost: !!options.captureOnLocalhost,
         outboundLinks: !!options.outboundLinks, fileDownloads: !!options.fileDownloads,
         formSubmissions: !!options.formSubmissions, logging: false,

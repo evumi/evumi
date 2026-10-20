@@ -2,7 +2,7 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-One analytics core with React, Next.js, TanStack Router/Start, Vue, and Electron adapters. The SDK wraps the verified Plausible v3.2.1 MIT tracker and adds route templates, initialization, and duplicate-navigation suppression.
+One analytics core with React, Next.js, TanStack Router/Start, Vue, and Electron adapters. The SDK wraps the verified Plausible v3.2.1 MIT tracker and adds route templates, initialization, and duplicate-navigation suppression. The tracker is bundled into the module that imports the SDK, so no extra chunk is fetched before the first event. The SDK leaves `window.plausible` alone, so Plausible's own script or npm SDK may run on the same page; it refuses to start only when an Evumi script tag already reports to the same server.
 
 Do not enable both the original automatic pageview script and this SDK on the same page.
 

@@ -15,7 +15,7 @@ React / Next.js / TanStack / Vue / Electron 共用此包的不同入口。原有
 
 `domain` 是在 Evumi 中创建的被统计站点，`apiHost` 是你的 Evumi 实例 origin（如 `https://stats.example.com`，也支持端口）。SDK 自动追加 `/api/event`，不要在 `apiHost` 中填路径、查询参数或凭据。所有框架和 Electron 共用此配置，支持自部署。生产使用 HTTPS，并在 CSP `connect-src` 允许该地址；浏览器代码不需要 npm 或 Evumi 管理密钥。
 
-沿用校验过的 Plausible v3.2.1 MIT tracker；路由适配器处理模板和重复导航。不要在同一页面同时启用原版自动 pageview 脚本和 SDK。
+沿用校验过的 Plausible v3.2.1 MIT tracker；路由适配器处理模板和重复导航。tracker 打包进引入 SDK 的模块，首个事件前不再额外加载 chunk。SDK 不占用 `window.plausible`，可与 Plausible 官方脚本或 npm SDK 共存；仅当页面已有向同一 Evumi 服务器上报的脚本标签时拒绝启动，避免重复计数。
 
 ## Electron（渲染进程）
 
