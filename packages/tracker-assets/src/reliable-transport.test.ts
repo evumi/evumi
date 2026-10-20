@@ -168,3 +168,36 @@ test('in-flight requests are not beaconed again, and opted-out visitors are neve
   delivery.flush();
   expect(beacons).toHaveLength(0);
 });
+
+test('a beacon rejected with 503 keeps the event buffered: it is retried on the page, re-beaconed on the next departure and survives a reload', () => {
+  const h = harness(), beacons: any[] = [];
+  h.env.beacon = (_url, body) => { beacons.push(JSON.parse(body)); return true; }; // Delivered, but the collector answered 503.
+  const delivery = createDelivery(h.env);
+  delivery.send(endpoint, payload);
+  h.requests[0]!.finish({ status: 503 }); h.advance(0);
+  delivery.flush();
+  expect(beacons).toHaveLength(1);
+  expect(JSON.parse([...h.storage.values()][0]!)).toHaveLength(1);
+  // The visitor returns and leaves again: beacon once more.
+  delivery.wake(); h.advance(0);
+  delivery.flush();
+  expect(beacons).toHaveLength(2);
+  expect(beacons[1].evumi_event_id).toBe(beacons[0].evumi_event_id);
+  // The next page in this tab restores the same event and sends it with the same ID.
+  const next = harness(h.storage, 3000);
+  createDelivery(next.env).send(endpoint, { ...payload, u: 'https://site.test/next' });
+  expect(next.requests[0]!.body.evumi_event_id).toBe(beacons[0].evumi_event_id);
+  next.requests[0]!.finish({ status: 202 }); next.requests[1]!.finish({ status: 202 }); next.advance(0);
+  expect(next.storage.size).toBe(0);
+});
+test('a beacon the browser refuses (quota) is not marked sent and is tried again on the same departure', () => {
+  const h = harness(); let accept = false; const beacons: string[] = [];
+  h.env.beacon = (_url, body) => { if (accept) beacons.push(body); return accept; };
+  const delivery = createDelivery(h.env);
+  delivery.send(endpoint, payload);
+  h.requests[0]!.finish({ status: 500 }); h.advance(0);
+  delivery.flush();
+  accept = true;
+  delivery.flush();
+  expect(beacons).toHaveLength(1);
+});

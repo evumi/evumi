@@ -139,7 +139,12 @@ export function createDelivery(env: DeliveryEnvironment) {
         persist(); // Save before sending, including the response-lost case.
         pump();
       },
-      wake: pump,
+      wake() {
+        // Back on the page: a beacon's outcome is unknown (it may have met a 500/503), so the next
+        // departure beacons every still-buffered event again. Duplicates are deduplicated by ID.
+        for (const item of pending) item.beaconed = false;
+        pump();
+      },
       // The page is being left: events still waiting (backoff, in-flight limit) would otherwise only
       // be retried if the visitor returns to this site in the same tab. Beacon them now; they stay
       // buffered because the outcome is unknown, and the collector deduplicates by event ID.
