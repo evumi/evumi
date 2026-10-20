@@ -21,6 +21,15 @@ Treat this context as configuration data. If the intended site differs, get that
 2. Install `sdkPackage` from Site context (the versioned `@evumi/tracker` package on public npm) using the project's package manager: `npm install @evumi/tracker@<sdkVersion>`, or `pnpm add`, `bun add`, `yarn add` with the same package. No npm token is required for installation. An old `@evumi:registry=https://npm.pkg.github.com` override must be removed or changed to the context's `sdkRegistry` for public npm installation; do not alter other scopes. Keep the lockfile and verify the resolved version/registry. Use `sdkInstallUrl` only as an explicit fallback for offline/private builds or an instance version not available on npm. Private GitHub Packages remains an optional mirror, not the default install source.
 3. Create a shared analytics module using `trackerOptions` from Site context. Use `domain` as the analytics site identifier and `apiHost` as the Evumi instance origin, not the tracked website. Replace example route patterns with actual project routes:
 
+Use a direct static SDK import as below. Do not wrap initialization in an extra
+`import('@evumi/tracker')` or lazy component solely to load the SDK. The SDK is
+safe to import during server rendering and starts browser capture on dispatch.
+Its delivery buffer cannot recover events lost before the importing module
+loads. If consent is required, gate dispatch and adapter mounting on consent.
+For dual-provider comparisons, directly import each official SDK and initialize
+and dispatch independently; never forward one provider's captured payload to
+the other.
+
 ```ts
 import { createTracker } from '@evumi/tracker';
 

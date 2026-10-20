@@ -2,7 +2,7 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-One analytics core with React, Next.js, TanStack Router/Start, Vue, and Electron adapters. The SDK wraps the verified Plausible v3.2.1 MIT tracker and adds route templates, initialization, and duplicate-navigation suppression. The tracker is bundled into the module that imports the SDK, so no extra chunk is fetched before the first event. The SDK leaves `window.plausible` alone, so Plausible's own script or npm SDK may run on the same page; it refuses to start only when an Evumi script tag already reports to the same server.
+One analytics core with React, Next.js, TanStack Router/Start, Vue, and Electron adapters. The SDK wraps the verified Plausible v3.2.1 MIT tracker and adds route templates, initialization, and duplicate-navigation suppression. Its capture implementation is statically imported; the SDK does not dynamically fetch another tracker module before the first event. Your application's bundler still determines how its JavaScript is split and loaded. The SDK leaves `window.plausible` alone, so Plausible's own script or npm SDK may run on the same page; it refuses to start only when an Evumi script tag already reports to the same server.
 
 Do not enable both the original automatic pageview script and this SDK on the same page.
 
@@ -24,6 +24,13 @@ For a version pinned to a self-hosted release, use `@evumi/tracker@<version>`. T
 To build locally, run `bun run build` inside `packages/tracker`, then `npm pack --ignore-scripts`. The site installation guide generates examples for your domain and framework.
 
 ## Shared configuration
+
+Import the SDK directly as below and keep one instance. Do not add an
+`import('@evumi/tracker')` loader solely to initialize analytics: if that separate
+download fails, the SDK has not started and cannot retain the first event.
+Static imports are safe during server rendering; browser capture starts when
+the client dispatches an event. If consent requires delayed tracking, wait for
+consent before dispatching or mounting the pageview adapter.
 
 ```ts
 import { createTracker } from '@evumi/tracker'
