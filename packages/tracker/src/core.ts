@@ -1,6 +1,6 @@
 import { browserIdentity } from "./browser-identity.js";
-import { loadUpstream } from "./load-upstream.js";
 import { compileRoutes, reportUrl, type CompiledRoutes } from "./routes.js";
+import { upstream, type Payload, type Upstream } from "./upstream.js";
 export type Properties = Record<string, string | number | boolean>;
 export interface TrackerOptions {
   domain: string;
@@ -28,7 +28,6 @@ export interface Tracker {
   pageview(options?: PageviewOptions): Promise<TrackResult>;
   track(name: string, options?: EventOptions): Promise<TrackResult>;
 }
-type Upstream = typeof import("./upstream.js");
 type Runtime = { fingerprint: string; ready: Promise<Upstream>; routes: CompiledRoutes; currentUrl?: string; lastNavigation?: string; serial: Promise<unknown>; pending: number; };
 const registryKey = Symbol.for("mizu.tracker.runtime.v1");
 
@@ -63,26 +62,22 @@ export function createTrackerRuntime(options: TrackerOptions, environment?: Trac
     }
     if (browser.plausible?.l || document.querySelector('script[data-domain]')) throw new Error("Remove the existing Plausible script before enabling the Evumi SDK to avoid double counting");
     const state: Runtime = { fingerprint, routes, ready: undefined!, serial: Promise.resolve(), pending: 0 };
-    state.ready = loadUpstream(() => import("./upstream.js")).catch(error => {
-      // A failed chunk must not poison every subsequent navigation on this page.
-      // Only retry loading here: partially completed upstream.init() is not repeatable.
-      if (browser[registryKey] === state) delete browser[registryKey];
-      throw error;
-    }).then(async (upstream) => {
+    state.ready = Promise.resolve().then(async () => {
+      const tracker = upstream();
       const anonymousId = options.identity === "browser" ? await browserIdentity(options.domain) : null;
-      upstream.init({
+      tracker.init({
         domain: options.domain, endpoint, autoCapturePageviews: false, bindToWindow: true,
         captureOnLocalhost: !!options.captureOnLocalhost,
         outboundLinks: !!options.outboundLinks, fileDownloads: !!options.fileDownloads,
         formSubmissions: !!options.formSubmissions, logging: false,
-        transformRequest: (payload: import("./upstream.js").Payload) => ({
+        transformRequest: (payload: Payload) => ({
           ...payload,
           ...(anonymousId ? {evumi_id: anonymousId} : {}),
           ...(environment?.omitReferrer || options.captureReferrer === false ? { r: null } : {}),
           u: state.currentUrl || reportUrl(environment?.resolveUrl(payload.u) || payload.u, routes, undefined, options.includeSearchParams),
         }),
       });
-      return upstream;
+      return tracker;
     });
     browser[registryKey] = state;
     return state;
