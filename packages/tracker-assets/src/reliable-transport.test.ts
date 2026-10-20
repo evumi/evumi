@@ -24,12 +24,11 @@ function harness(storage = new Map<string, string>(), start = 0) {
   }
   return { env, storage, requests, advance };
 }
-test('a lost response retries the same snapshot and identity, then sends engagement in order', () => {
+test('a lost response retries the same snapshot and identity', () => {
   const h = harness(), delivery = createDelivery(h.env), results: unknown[] = [];
   const event = { ...payload, p: { plan: 'free' } };
   delivery.send(endpoint, event, r => results.push(r));
   event.p.plan = 'changed';
-  delivery.send(endpoint, { ...payload, n: 'engagement', e: 1000, sd: 50 });
   expect(h.requests).toHaveLength(1);
   h.advance(9000);
   expect(h.requests).toHaveLength(2);
@@ -39,12 +38,36 @@ test('a lost response retries the same snapshot and identity, then sends engagem
   h.requests[0]!.finish({ status: 202 }); // Late success after timeout must not dequeue twice.
   h.requests[1]!.finish({ status: 202 });
   h.advance(0);
-  expect(h.requests[2]!.body.n).toBe('engagement');
-  expect(h.requests[2]!.body.evumi_event_id).not.toBe(h.requests[1]!.body.evumi_event_id);
-  h.requests[2]!.finish({ status: 202 });
-  h.advance(0);
   expect(results).toEqual([{ status: 202 }]);
   expect(h.storage.size).toBe(0);
+});
+test('a healthy lane sends queued events at once, so a slow response cannot hold them until the page is left', () => {
+  const h = harness(), delivery = createDelivery(h.env);
+  for (const n of ['pageview', 'tool_start', 'tool_success']) delivery.send(endpoint, { ...payload, n });
+  expect(h.requests.map(r => r.body.n)).toEqual(['pageview', 'tool_start', 'tool_success']);
+  expect(new Set(h.requests.map(r => r.body.evumi_event_id)).size).toBe(3);
+  // Every event is saved before its response, so a reload still retries the unacknowledged ones.
+  h.requests[1]!.finish({ status: 202 }); h.advance(0);
+  expect(JSON.parse([...h.storage.values()][0]!).map((p: any) => p.payload.n)).toEqual(['pageview', 'tool_success']);
+});
+test('after a failure the oldest event probes alone; later engagement cannot overtake the retried pageview', () => {
+  const h = harness(), delivery = createDelivery(h.env);
+  delivery.send(endpoint, payload);
+  h.requests[0]!.finish({ status: 503 });
+  delivery.send(endpoint, { ...payload, n: 'engagement', e: 1000, sd: 50 });
+  h.advance(500);
+  expect(h.requests).toHaveLength(1);
+  h.advance(1000);
+  expect(h.requests.map(r => r.body.n)).toEqual(['pageview', 'pageview']);
+  h.requests[1]!.finish({ status: 202 }); h.advance(0);
+  expect(h.requests.map(r => r.body.n)).toEqual(['pageview', 'pageview', 'engagement']);
+});
+test('in-flight requests are bounded per lane', () => {
+  const h = harness(), delivery = createDelivery(h.env);
+  for (let i = 0; i < 10; i++) delivery.send(endpoint, payload);
+  expect(h.requests).toHaveLength(8);
+  h.requests[0]!.finish({ status: 202 }); h.advance(0);
+  expect(h.requests).toHaveLength(9);
 });
 test('retry-after is respected; a permanent 400 is terminal and does not block later events', () => {
   const h = harness(), delivery = createDelivery(h.env), results: unknown[] = [];
