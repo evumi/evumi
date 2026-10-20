@@ -33,10 +33,16 @@ function addressValue(address: string, family: 4 | 6): bigint {
     : groups;
   return full.reduce((value, group) => (value << 16n) | BigInt(parseInt(group, 16)), 0n);
 }
-/** Sorted, merged CIDR ranges with binary search; tens of thousands of networks per lookup. */
-export function cidrRanges(lines: string[], source: string) {
+const pause = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+const before = (a: [bigint, bigint], b: [bigint, bigint]) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0);
+/**
+ * Sorted, merged CIDR ranges with binary search; tens of thousands of networks per lookup. Parsing
+ * yields to the event loop every 2,000 lines so building a large list never stalls intake.
+ */
+export async function cidrRanges(lines: string[], source: string) {
   const ranges: Record<4 | 6, [bigint, bigint][]> = { 4: [], 6: [] };
   for (let index = 0; index < lines.length; index++) {
+    if (index % 2000 === 1999) await pause();
     const line = lines[index]!.split("#")[0]!.trim();
     if (!line) continue;
     const [address, prefix, ...extra] = line.split("/");
@@ -49,8 +55,11 @@ export function cidrRanges(lines: string[], source: string) {
     ranges[family].push([start, start + (1n << host) - 1n]);
   }
   for (const family of [4, 6] as const) {
-    const merged: [bigint, bigint][] = [];
-    for (const range of ranges[family].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))) {
+    const merged: [bigint, bigint][] = [], list = ranges[family];
+    // The bundled lists are already in address order; sort only input that is not.
+    if (list.some((range, i) => i > 0 && before(list[i - 1]!, range) > 0)) list.sort(before);
+    await pause();
+    for (const range of list) {
       const previous = merged.at(-1);
       if (previous && range[0] <= previous[1] + 1n) { if (range[1] > previous[1]) previous[1] = range[1]; }
       else merged.push(range);
@@ -71,17 +80,24 @@ export function cidrRanges(lines: string[], source: string) {
     return false;
   };
 }
-const dataFile = (name: string) =>
-  readFileSync(new URL(`../data/${name}`, import.meta.url), "utf8").split(/\r?\n/);
+const dataFile = async (name: string) =>
+  (await Bun.file(new URL(`../data/${name}`, import.meta.url)).text()).split(/\r?\n/);
+
+/** Bundled data-center networks (hosted Plausible's dc_ip), minus iCloud Private Relay egress. */
+async function datacenterNetworks() {
+  const inDatacenter = await cidrRanges([...await dataFile("datacenter-ipv4.txt"), ...await dataFile("datacenter-ipv6.txt")], "data-center list");
+  // iCloud Private Relay egresses through CDN data centers but carries real Safari visitors.
+  const inPrivateRelay = await cidrRanges(await dataFile("private-relay-egress.txt"), "Private Relay list");
+  return (ip: string) => inDatacenter(ip) && !inPrivateRelay(ip);
+}
 
 /**
- * Optional operator-owned IP intelligence plus the bundled data-center networks that hosted
- * Plausible drops as dc_ip. Loaded once, never fetched per event.
+ * Optional operator-owned IP intelligence, plus the bundled data-center networks for sites that
+ * exclude them. Loaded once, never fetched per event; the data-center list is built in the
+ * background the first time a site needs it.
  */
-export function createTrafficFilter(blocklistPath?: string, { datacenter = true }: { datacenter?: boolean } = {}) {
-  const inDatacenter = datacenter ? cidrRanges([...dataFile("datacenter-ipv4.txt"), ...dataFile("datacenter-ipv6.txt")], "data-center list") : () => false;
-  // iCloud Private Relay egresses through CDN data centers but carries real Safari visitors.
-  const inPrivateRelay = datacenter ? cidrRanges(dataFile("private-relay-egress.txt"), "Private Relay list") : () => false;
+export function createTrafficFilter(blocklistPath?: string) {
+  let datacenters: Promise<(ip: string) => boolean> | undefined;
   const blocks = new BlockList();
   if (blocklistPath) {
     if (statSync(blocklistPath).size > 8 * 1024 * 1024)
@@ -108,12 +124,17 @@ export function createTrafficFilter(blocklistPath?: string, { datacenter = true 
     }
   }
   // User-Agent rules run in the isolated classifier process (ua-classifier.ts), never here.
-  return ({ ip }: { ip: string }): "blocked_ip" | "datacenter_ip" | null => {
-    const normalized = ip.replace(/^::ffff:/i, "");
-    const family = isIP(normalized);
-    if (family && blocks.check(normalized, family === 4 ? "ipv4" : "ipv6"))
-      return "blocked_ip";
-    if (family && inDatacenter(normalized) && !inPrivateRelay(normalized)) return "datacenter_ip";
-    return null;
+  const normalize = (ip: string) => ip.replace(/^::ffff:/i, "");
+  return {
+    blocked(ip: string) {
+      const normalized = normalize(ip), family = isIP(normalized);
+      return !!family && blocks.check(normalized, family === 4 ? "ipv4" : "ipv6");
+    },
+    async datacenter(ip: string) {
+      const normalized = normalize(ip);
+      if (!isIP(normalized)) return false;
+      datacenters ??= datacenterNetworks();
+      return (await datacenters)(normalized);
+    },
   };
 }

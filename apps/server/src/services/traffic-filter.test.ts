@@ -63,17 +63,16 @@ test("optional IP intelligence handles IPv4, mapped IPv4 and IPv6, rejects inval
       file,
       "# operator list\n192.0.2.0/24\n2001:db8::/32\n198.51.100.2 # single host\n",
     );
-    const filter = createTrafficFilter(file),
-      input = { userAgent: humanAgent, referrer: "" };
+    const filter = createTrafficFilter(file);
     for (const ip of [
       "192.0.2.10",
       "::ffff:192.0.2.10",
       "2001:db8::1",
       "198.51.100.2",
     ])
-      expect(filter({ ...input, ip })).toBe("blocked_ip");
+      expect(filter.blocked(ip)).toBe(true);
     for (const ip of ["192.0.3.1", "2001:db9::1", "198.51.100.3", "unknown"])
-      expect(filter({ ...input, ip })).toBeNull();
+      expect(filter.blocked(ip)).toBe(false);
     writeFileSync(file, "192.0.2.0/33");
     expect(() => createTrafficFilter(file)).toThrow("line 1");
   } finally {
@@ -130,18 +129,27 @@ test("Chinese in-app browsers stay human while their crawlers are named; isbot d
   expect(classifyAgent(humanAgent)).toEqual({ bot: false, detector: null, label: null });
 });
 
-test("bundled data-center networks are dropped like hosted Plausible dc_ip, keeping eyeball and Private Relay traffic", () => {
+test("bundled data-center networks are dropped like hosted Plausible dc_ip, keeping eyeball and Private Relay traffic", async () => {
   const filter = createTrafficFilter(undefined);
   for (const ip of ["3.5.140.2", "34.120.0.1", "47.88.1.1", "5.9.1.1", "2600:1f18::1", "::ffff:3.5.140.2"])
-    expect(filter({ ip })).toBe("datacenter_ip");
+    expect(await filter.datacenter(ip)).toBe(true);
   // China Mobile/Telecom/Unicom, Comcast, a residential IPv6 range and iCloud Private Relay egress.
   for (const ip of ["223.104.3.1", "113.87.1.1", "112.96.1.1", "73.15.1.1", "2408:8207::1", "104.28.28.1", "2606:54c0::1", "unknown"])
-    expect(filter({ ip })).toBeNull();
-  expect(createTrafficFilter(undefined, { datacenter: false })({ ip: "3.5.140.2" })).toBeNull();
+    expect(await filter.datacenter(ip)).toBe(false);
 });
-test("CIDR ranges merge overlaps and match boundaries for both families", () => {
-  const match = cidrRanges(["10.0.0.0/9", "10.128.0.0/9", "10.1.0.0/16", "2001:db8::/32", "192.0.2.7"], "test");
+test("the data-center list is built lazily without stalling the event loop", async () => {
+  const filter = createTrafficFilter(undefined);
+  let maxLag = 0, last = performance.now();
+  const monitor = setInterval(() => { const now = performance.now(); maxLag = Math.max(maxLag, now - last - 5); last = now; }, 5);
+  try {
+    // Creating the filter does no data-center work; the first lookup builds the list in slices.
+    expect(await filter.datacenter("3.5.140.2")).toBe(true);
+  } finally { clearInterval(monitor); }
+  expect(maxLag).toBeLessThan(60);
+});
+test("CIDR ranges merge overlaps, sort unsorted input and match boundaries for both families", async () => {
+  const match = await cidrRanges(["10.128.0.0/9", "2001:db8::/32", "10.0.0.0/9", "10.1.0.0/16", "192.0.2.7"], "test");
   for (const ip of ["10.0.0.0", "10.255.255.255", "2001:db8:ffff:ffff::1", "192.0.2.7"]) expect(match(ip)).toBe(true);
   for (const ip of ["9.255.255.255", "11.0.0.0", "2001:db9::", "192.0.2.8", "nope"]) expect(match(ip)).toBe(false);
-  expect(() => cidrRanges(["10.0.0.0/33"], "test")).toThrow("Invalid test entry at line 1");
+  await expect(cidrRanges(["10.0.0.0/33"], "test")).rejects.toThrow("Invalid test entry at line 1");
 });

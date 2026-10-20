@@ -49,7 +49,7 @@ export function createIngestService({
     const ip = clientAddress(request, getPeer(request));
     // Spam referrers are dropped without diagnostics, bot or not.
     if (isSpamReferrer(input.referrer)) return { dropped: true, name: input.name, outcome: "spam_referrer", receipts: [] as string[] };
-    const network = trafficFilter({ ip });
+    const blockedNetwork = trafficFilter.blocked(ip);
     const geo = locate(ip);
     const { domains, browserId, referralSource, deliveryId, queueTime, ...data } = input;
     data.referrer = safeReferrer(data.referrer, input.hostname);
@@ -73,6 +73,8 @@ export function createIngestService({
     // Classify only events some site would accept. The bounded classifier runs the
     // User-Agent rules in a separate, killable process; see ua-classifier.ts.
     const agent = eligible.length ? await classifier.classify(ua) : null;
+    // Only sites that exclude data centers wait for (and, the first time, build) that list.
+    const datacenter = !blockedNetwork && eligible.some(({ preferences }) => preferences.excludeDatacenters) && await trafficFilter.datacenter(ip);
     for (const { site, preferences } of eligible) {
       const diagnostic = (label: Pick<BotReceipt, "bot" | "category" | "detector">) =>
         diagnostics.push({
@@ -91,9 +93,9 @@ export function createIngestService({
         continue;
       }
       // Hosted Plausible drops data-center addresses (dc_ip); here it is the site's choice.
-      if (network === "blocked_ip" || (network === "datacenter_ip" && preferences.excludeDatacenters)) {
-        reasons.add(network === "datacenter_ip" ? "datacenter" : "blocked_network");
-        diagnostic({ bot: network === "datacenter_ip" ? "Data center network" : "Known bot network", category: "blocked_network", detector: "blocklist" });
+      if (blockedNetwork || (datacenter && preferences.excludeDatacenters)) {
+        reasons.add(blockedNetwork ? "blocked_network" : "datacenter");
+        diagnostic({ bot: blockedNetwork ? "Known bot network" : "Data center network", category: "blocked_network", detector: "blocklist" });
         continue;
       }
       // Plausible counts this event; record that isbot alone would have dropped it.
