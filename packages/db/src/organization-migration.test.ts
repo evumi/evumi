@@ -29,7 +29,8 @@ test("v12 organization upgrade preserves team, site, membership and session iden
     old.close();
     for (let attempt = 0; attempt < 2; attempt++) {
       const db = new ControlDatabase(path);
-      expect(db.sqlite.query("SELECT id,name,slug FROM teams").get()).toEqual({ id: "original-team", name: "Original team", slug: "team-6f726967696e616c2d7465616d" });
+      expect(db.sqlite.query("SELECT id,name,slug FROM teams").get()).toEqual({ id: "original-team", name: "Original team", slug: expect.stringMatching(/^[a-z0-9]{6}$/) });
+      expect(db.teamBySlug("owner", "team-6f726967696e616c2d7465616d").id).toBe("original-team");
       expect(db.sqlite.query("SELECT id,user_id,token,active_organization_id FROM session").get()).toEqual({ id: "original-session", user_id: "owner", token: "original-token", active_organization_id: null });
       expect(db.sqlite.query("SELECT id,team_id,is_public FROM sites").get()).toEqual({ id: "original-site", team_id: "original-team", is_public: 0 });
       expect(db.sqlite.query("SELECT role,created_at FROM memberships WHERE user_id='owner'").get()).toEqual({ role: "owner", created_at: 1000 });

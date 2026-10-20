@@ -72,9 +72,13 @@ in ten minutes; existing password accounts can still sign in. Email provider
 failures are returned to the form. The bootstrap command can initialize an empty
 installation even when email is configured.
 
-Sites are private by default. An organization administrator can publish a site
-under **Site settings → Visibility**; anonymous visitors can then read its reports,
-but cannot access settings or change data. Viewer and guest permissions remain
+Sites are private by default. An organization administrator can enable sharing
+under **Site settings → Public settings**; anonymous visitors can then read the
+allowed reports, but cannot access settings or change data. **Publish to Explore**
+is a separate opt-in that lists the site in `/sites` for everyone. Signed-in users
+default to `/:teamSlug/sites`, including their authorized private sites; unlisted
+shares use `/share/:publicSiteId`. See [site directory and migration details](docs/site-directory.md).
+Viewer and guest permissions remain
 server-enforced. Google credentials, member email addresses and API keys are never
 included in public report responses.
 

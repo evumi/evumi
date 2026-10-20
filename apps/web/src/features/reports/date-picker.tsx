@@ -112,11 +112,11 @@ export function DatePicker({
 				<DropdownMenuTrigger asChild>
 					<Button
 						variant="ghost"
-						className="gap-1.5 px-2 sm:gap-2"
+						className="max-w-24 gap-1 px-1.5 min-[380px]:max-w-32 sm:max-w-none sm:gap-2 sm:px-2"
 						ref={trigger} aria-label={m.date_range_value_12cc8a({p0: label})}
 					>
 						<CalendarDays className="size-4" />
-						<span>{label}</span>
+						<span className="truncate">{label}</span>
 						<ChevronDown className="size-3.5" />
 					</Button>
 				</DropdownMenuTrigger>

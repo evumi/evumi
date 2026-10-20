@@ -17,10 +17,15 @@ export function visibilityModule({ db, auth, google }: ServerServices) {
       if (!site) throw new HttpError(404, "Site not found");
       return db.publicSiteView(db.reportSite(readerId, site.id));
     }, { optionalAuth: true })
+    .get("/share-access/:slug", ({params, readerId}) => {
+      const site = db.resolveSharedSite(params.slug);
+      if (!site) throw new HttpError(404, "Site not found");
+      return db.publicSiteView(db.reportSite(readerId, site.id));
+    }, { optionalAuth: true })
     .get("/sites/:id/seo/status", ({ params, readerId }) =>
       google.reportStatus(readerId, params.id), { optionalAuth: true })
     .post("/sites/:id/seo", ({ params, readerId, body }) =>
       google.report(readerId, params.id, body, true), { optionalAuth: true })
     .put("/sites/:id/settings/visibility", ({ params, user, body }) =>
-      db.setSiteVisibility(user.id, params.id, object(body).isPublic, object(body).publicSettings), { auth: true });
+      db.setSiteVisibility(user.id, params.id, object(body).isPublic, object(body).publicSettings, object(body).isListed), { auth: true });
 }

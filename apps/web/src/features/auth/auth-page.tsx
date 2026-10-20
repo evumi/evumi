@@ -1,3 +1,4 @@
+import { rememberDirectory } from "../../lib/team-sites";
 import { LanguageSwitcher } from "../../components/language-menu";
 import * as m from "@evumi/i18n/messages";
 import { useEffect, useState, type FormEvent } from "react";
@@ -44,6 +45,8 @@ export function AuthPage({
   async function complete(data: unknown) {
     const result = data as { redirect?: boolean; url?: string } | null;
     if (result?.redirect && typeof result.url === "string") { window.location.assign(result.url); return; }
+    const signedIn = await authClient.getSession();
+    if (signedIn.data?.user.id) rememberDirectory(signedIn.data.user.id, undefined, false);
     client.removeQueries({ queryKey: ["site-access"] });
     await client.invalidateQueries({ queryKey: ["workspace"] });
     if (onSuccess) onSuccess(); else await navigate({ to: returnTo || "/sites" });

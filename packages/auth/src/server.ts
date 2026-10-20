@@ -98,7 +98,7 @@ export function createAuth(
     },
     rateLimit: { enabled: true },
     plugins: [
-      organizationPlugin({ appUrl: opts.appUrl, sendInvitation }),
+      organizationPlugin({ db, appUrl: opts.appUrl, sendInvitation }),
       ...(sendOtp ? [emailPlugin(opts.allowSignup, sendOtp, db)] : []),
       mcp(oauthOptions),
       {

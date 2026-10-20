@@ -1,5 +1,19 @@
 import { defaultStringifySearch, notFound, redirect, type SearchMiddleware, type SearchSchemaInput } from "@tanstack/react-router";
 import { compactSiteSearch, validateSiteSearch, type SiteSearch } from "./site-search";
+import { siteRouteKey, type Site } from "@evumi/shared";
+
+export function siteReportLocation(site: Site, view = "overview") {
+  const key = siteRouteKey(site);
+  if (key.startsWith("share/")) {
+    const publicSiteId = key.slice(6);
+    return view === "overview"
+      ? { to: "/share/$publicSiteId" as const, params: { publicSiteId } }
+      : { to: "/share/$publicSiteId/$view" as const, params: { publicSiteId, view } };
+  }
+  return view === "overview"
+    ? { to: "/$domain" as const, params: { domain: key } }
+    : { to: "/$domain/$view" as const, params: { domain: key, view } };
+}
 
 export const reportViews = ["pages", "events", "sessions", "realtime", "bots", "seo"] as const;
 export type SiteView = "overview" | "settings" | typeof reportViews[number];
@@ -13,7 +27,12 @@ export function importLocation(domain: string, source: "csv" | "ce" | "ga4") {
 
 /** Resolve old navigation queries once. On deep links the path always wins. */
 export function canonicalSiteLocation(pathname: string, search: SiteSearch) {
-  const segments = pathname.split("/").filter(Boolean);
+  let segments = pathname.split("/").filter(Boolean);
+  const shared = segments[0] === "share";
+  if (shared) {
+    if (!/^[a-z0-9]{6}$/.test(segments[1] || "")) return null;
+    segments = segments.slice(1);
+  }
   const domain = segments[0];
   if (!domain) return null;
   let view: SiteView = "overview", section = "general", source = "csv";
@@ -30,7 +49,8 @@ export function canonicalSiteLocation(pathname: string, search: SiteSearch) {
   } else if (segments.length === 2 && reportViews.includes(segments[1] as typeof reportViews[number])) {
     view = segments[1] as SiteView;
   } else return null;
-  const path = `/${domain}${view === "overview" ? "" : view === "settings" ? `/settings/${section}${section === "imports" && source !== "csv" ? `/${source}` : ""}` : `/${view}`}`;
+  if (shared && view === "settings") return null;
+  const path = `${shared ? "/share" : ""}/${domain}${view === "overview" ? "" : view === "settings" ? `/settings/${section}${section === "imports" && source !== "csv" ? `/${source}` : ""}` : `/${view}`}`;
   const clean = compactSiteSearch(search, view);
   return { pathname: path, search: clean, href: path + defaultStringifySearch(clean) };
 }

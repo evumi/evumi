@@ -14,6 +14,8 @@ import {
 	string,
 } from "@evumi/shared";
 import * as schema from "./schema";
+import { migrateSiteDirectory, uniqueSlug } from "./slugs";
+export { uniqueSlug, validateTeamSlug } from "./slugs";
 export { schema };
 export * from "./settings";
 export * from "./api-keys";
@@ -141,6 +143,7 @@ CREATE INDEX email_daily_usage_day ON email_daily_usage(day);`,
 ALTER TABLE sites ADD COLUMN public_slug TEXT;
 UPDATE sites SET public_slug='share-' || lower(hex(randomblob(16)));
 CREATE UNIQUE INDEX sites_public_slug ON sites(public_slug);`,
+  migrateSiteDirectory,
 ];
 
 export class ControlDatabase {
@@ -163,7 +166,8 @@ export class ControlDatabase {
 						.get(i + 1)
 				)
 					continue;
-				this.sqlite.exec(sql);
+				if (typeof sql === "function") sql(this.sqlite);
+				else this.sqlite.exec(sql);
 				this.sqlite
 					.query("INSERT INTO schema_migrations VALUES (?, ?)")
 					.run(i + 1, Date.now());
@@ -179,7 +183,7 @@ export class ControlDatabase {
 		this.sqlite.transaction(() => {
 			this.sqlite
 				.query("INSERT INTO teams(id,name,created_at,slug) VALUES (?, ?, ?, ?)")
-				.run(id, name, Date.now(), `team-${id}`);
+				.run(id, name, Date.now(), uniqueSlug(this.sqlite, "team"));
 			this.sqlite
 				.query("INSERT INTO memberships(team_id,user_id,role,created_at) VALUES (?, ?, ?, ?)")
 				.run(id, userId, "owner", Date.now());
@@ -188,11 +192,19 @@ export class ControlDatabase {
 	}
 	teams(userId: string) {
 		return this.sqlite
-			.query<{ id: string; name: string; role: TeamRole }, [string]>(
-				"SELECT t.id,t.name,m.role FROM teams t JOIN memberships m ON m.team_id=t.id WHERE m.user_id=? ORDER BY t.created_at",
+			.query<{ id: string; name: string; slug: string; role: TeamRole }, [string]>(
+				"SELECT t.id,t.name,t.slug,m.role FROM teams t JOIN memberships m ON m.team_id=t.id WHERE m.user_id=? ORDER BY t.created_at",
 			)
 			.all(userId);
 	}
+  teamBySlug(userId: string, slug: string) {
+    const team = this.sqlite.query<{id:string;slug:string},[string]>(
+      "SELECT t.id,t.slug FROM teams t JOIN team_slug_aliases a ON a.team_id=t.id WHERE a.slug=?",
+    ).get(slug);
+    if (!team) throw new HttpError(404, "Team not found");
+    this.teamRole(userId, team.id);
+    return team;
+  }
 	teamRole(userId: string, teamId: string): TeamRole {
 		const row = this.sqlite
 			.query<{ role: TeamRole }, [string, string]>(
@@ -255,8 +267,8 @@ export class ControlDatabase {
 			throw new HttpError(409, "Tracking domain is already registered");
 		this.sqlite.transaction(() => {
 			this.sqlite
-				.query("INSERT INTO sites(id,team_id,domain,timezone,created_at) VALUES (?, ?, ?, ?, ?)")
-				.run(site.id, teamId, domain, timezone, site.createdAt);
+				.query("INSERT INTO sites(id,team_id,domain,timezone,created_at,public_slug) VALUES (?, ?, ?, ?, ?, ?)")
+				.run(site.id, teamId, domain, timezone, site.createdAt, uniqueSlug(this.sqlite, "site"));
 			this.sqlite
 				.query("INSERT INTO site_domains VALUES (?, ?)")
 				.run(domain, site.id);
@@ -317,13 +329,13 @@ export class ControlDatabase {
             "SELECT CASE WHEN m.role='guest' THEN g.role ELSE m.role END role FROM memberships m LEFT JOIN site_grants g ON g.user_id=m.user_id AND g.site_id=? WHERE m.team_id=? AND m.user_id=?",
         ).get(siteId, row.teamId, userId)?.role ?? undefined;
         if (!effectiveRole && !row.isPublic) throw new HttpError(userId ? 404 : 401, userId ? "Site not found" : "Please sign in");
-        const stored = this.sqlite.query<{settings:string|null;slug:string|null},[string]>("SELECT public_settings settings,public_slug slug FROM sites WHERE id=?").get(siteId)!;
+        const stored = this.sqlite.query<{settings:string|null;slug:string;listed:number},[string]>("SELECT public_settings settings,public_slug slug,is_listed listed FROM sites WHERE id=?").get(siteId)!;
         const publicSettings = stored.settings ? validPublicSettings(JSON.parse(stored.settings)) : defaultPublicSettings();
-        const publicPath = publicSettings.hideName ? stored.slug! : row.domain;
-        return { ...row, publicAccess: !effectiveRole, publicSettings, publicPath, routeKey: effectiveRole ? row.domain : publicPath, isPublic: !!row.isPublic, isDemo: !!row.isDemo, canEdit: !!effectiveRole && effectiveRole !== "viewer", canManage: ["owner","admin"].includes(effectiveRole || "") };
+        const publicPath = publicSettings.hideName || !stored.listed ? `share/${stored.slug}` : row.domain;
+        return { ...row, publicAccess: !effectiveRole, publicSettings, publicPath, routeKey: effectiveRole ? row.domain : publicPath, isListed: !!stored.listed, isPublic: !!row.isPublic, isDemo: !!row.isDemo, canEdit: !!effectiveRole && effectiveRole !== "viewer", canManage: ["owner","admin"].includes(effectiveRole || "") };
     }
     publicSites(): Site[] {
-        return this.sqlite.query<{id:string},[]>("SELECT id FROM sites WHERE is_public=1 ORDER BY created_at LIMIT 100").all().map(({id})=>this.publicSiteView(this.reportSite(null,id)));
+        return this.sqlite.query<{id:string},[]>("SELECT id FROM sites WHERE is_public=1 AND is_listed=1 ORDER BY created_at").all().map(({id})=>this.publicSiteView(this.reportSite(null,id)));
     }
     /** Only this projection may leave report endpoints; internal routing keeps the real tenant/domain. */
     publicSiteView(site: Site): Site {
@@ -333,15 +345,23 @@ export class ControlDatabase {
           domain: hidden ? site.publicSettings!.label : site.domain, createdAt: 0, isDemo: false };
     }
     resolveReportSite(key: string): {id:string} | null {
-        return this.sqlite.query<{id:string},[string]>("SELECT id FROM sites WHERE public_slug=?").get(key) || this.resolveDomain(key);
+        // Existing domain routes take precedence. Short share IDs have their own
+        // /share/:id namespace and must not shadow a registered hostname.
+        return this.resolveDomain(key) || this.resolveSharedSite(key);
     }
-    setSiteVisibility(userId: string, siteId: string, isPublic: unknown, settings?: unknown) {
+    resolveSharedSite(key: string): {id:string} | null {
+        return this.sqlite.query<{id:string},[string,string]>("SELECT id FROM sites WHERE public_slug=? UNION ALL SELECT site_id id FROM site_share_aliases WHERE slug=? LIMIT 1").get(key, key);
+    }
+    setSiteVisibility(userId: string, siteId: string, isPublic: unknown, settings?: unknown, isListed?: unknown) {
         const site = this.site(userId, siteId);
         this.requireTeamAdmin(userId, site.teamId);
         if (typeof isPublic !== "boolean") throw new HttpError(400, "Invalid visibility");
         const policy = settings === undefined ? this.reportSite(userId, siteId).publicSettings! : validPublicSettings(settings);
-        this.sqlite.query("UPDATE sites SET is_public=?,public_settings=?,public_slug=COALESCE(public_slug,?) WHERE id=?")
-          .run(isPublic ? 1 : 0, JSON.stringify(policy), "share-" + crypto.randomUUID().replaceAll("-", ""), siteId);
+        if (isListed !== undefined && typeof isListed !== "boolean") throw new HttpError(400, "Invalid directory visibility");
+        if (isListed === true && !isPublic) throw new HttpError(400, "Enable public sharing before publishing to Explore");
+        const listed = !!isPublic && (isListed ?? this.reportSite(userId, siteId).isListed ?? false);
+        this.sqlite.query("UPDATE sites SET is_public=?,is_listed=?,public_settings=?,public_slug=COALESCE(public_slug,?) WHERE id=?")
+          .run(isPublic ? 1 : 0, listed ? 1 : 0, JSON.stringify(policy), uniqueSlug(this.sqlite, "site"), siteId);
         return this.reportSite(userId, siteId);
     }
 

@@ -6,7 +6,7 @@ import { validateSiteSearch } from "./site-search";
 const validate = (s: Record<string, unknown>) => validateSiteSearch(s, settingSections);
 function makeRouter(url: string) {
   const root = createRootRoute();
-  const children = ["$domain", "$domain/$view", "$domain/settings/$section", "$domain/settings/imports/$source"].map(path => createRoute({ getParentRoute: () => root, path, ...siteRouteOptions }));
+  const children = ["$domain", "$domain/$view", "$domain/settings/$section", "$domain/settings/imports/$source", "share/$publicSiteId", "share/$publicSiteId/$view"].map(path => createRoute({ getParentRoute: () => root, path, ...siteRouteOptions }));
   return createRouter({ routeTree: root.addChildren(children), history: createMemoryHistory({ initialEntries: [url] }), isServer: false, origin: "http://localhost" });
 }
 
@@ -71,4 +71,17 @@ test("SSR canonicalization retains the legacy destination until the route redire
   expect(validate(beforeLoad.search).view).toBe("settings");
   expect(validate(beforeLoad.search).settingsTab).toBe("ai");
   expect(canonicalSiteLocation(beforeLoad.pathname, validate(beforeLoad.search))?.href).toBe("/demo.evumi.test/settings/ai");
+});
+
+test("short share routes retain filters and report navigation without admitting settings", async () => {
+  for (const suffix of ["", "/pages?period=7d", "/events", "/realtime"]) {
+    const router = makeRouter("/share/abc123" + suffix);
+    await router.load();
+    expect(router.state.location.href).toBe("/share/abc123" + suffix);
+    expect(router.state.matches.at(-1)?.status).toBe("success");
+  }
+  expect(canonicalSiteLocation("/share/abc123", validate({view:"pages",period:"7d"}))?.href).toBe("/share/abc123/pages?period=7d");
+  for (const path of ["/share/abc123/settings/general", "/share/invalid", "/share/abc123/missing"])
+    expect(canonicalSiteLocation(path,validate({}))).toBeNull();
+  expect(canonicalSiteLocation("/share/abc123",validate({view:"settings"}))).toBeNull();
 });

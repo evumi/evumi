@@ -1,3 +1,4 @@
+import { teamSitesLocation } from "../lib/team-sites";
 import { AccountMenu } from "./account-menu";
 import { LanguageSwitcher } from "./language-menu";
 import * as m from "@evumi/i18n/messages";
@@ -39,7 +40,7 @@ function WorkspaceGate({ user, children }: { user: Me["user"]; children: (me: Me
 	const roles = new Map(workspace.data.teams.map((team) => [team.id, team.role]));
 	const teams = organizations.data.flatMap((organization) => {
 		const role = roles.get(organization.id);
-		return role ? [{ id: organization.id, name: organization.name, logo: organization.logo, role }] : [];
+		return role ? [{ id: organization.id, slug: organization.slug, name: organization.name, logo: organization.logo, role }] : [];
 	});
 	return children({ user, teams, isAdmin:workspace.data.isAdmin, sites: workspace.data.sites });
 }
@@ -76,7 +77,7 @@ export function AppFrame({
 		<div className="min-w-0">
 			<header className="mx-auto flex h-16 sm:h-20 max-w-6xl items-center justify-between gap-2 px-4 sm:px-8">
 				<Link
-					to="/sites"
+					{...teamSitesLocation(team)}
 					className="shrink-0 text-xl sm:text-2xl font-semibold tracking-tight"
 					aria-label={m.evumi_sites_a98b2b()}
 				>
@@ -101,7 +102,7 @@ export function AppFrame({
 									onSelect={() => {
 										if (onTeamChange) onTeamChange(t.id);
 										else
-											void navigate({ to: "/sites", search: { team: t.id } });
+											void navigate(teamSitesLocation(t));
 									}}
 								>
 									<TeamAvatar name={t.name} logo={t.logo} />
@@ -116,9 +117,9 @@ export function AppFrame({
 								<DropdownMenuSeparator />
 							</>}
 							<DropdownMenuItem asChild className="evumi-menu-row">
-								<Link to="/sites">
+								<Link {...teamSitesLocation(team)}>
 									<Globe className="size-4" />
-									<span>{m.all_sites_70662a()}</span><span/></Link>
+									<span>{m.team_sites_label()}</span><span/></Link>
 							</DropdownMenuItem>
 						</DropdownMenuContent>
 					</DropdownMenu>

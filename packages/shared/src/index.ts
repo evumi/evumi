@@ -19,6 +19,7 @@ export type Site = {
 	canEdit?: boolean;
 	canManage?: boolean;
 	isPublic?: boolean;
+  isListed?: boolean;
 	isDemo?: boolean;
   publicAccess?: boolean;
   publicSettings?: PublicSettings;

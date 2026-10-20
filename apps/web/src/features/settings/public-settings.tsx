@@ -26,6 +26,7 @@ export function PublicSettingsPanel({
 }) {
   const client = useQueryClient();
   const [isPublic, setIsPublic] = useState(!!site.isPublic);
+  const [isListed, setIsListed] = useState(!!site.isListed);
   const [settings, setSettings] = useState(
     site.publicSettings || defaultPublicSettings(),
   );
@@ -49,11 +50,12 @@ export function PublicSettingsPanel({
     mutationFn: () =>
       api<Site>(
         `/api/sites/${site.id}/settings/visibility`,
-        { isPublic, publicSettings: settings },
+        { isPublic, isListed: isPublic && isListed, publicSettings: settings },
         "PUT",
       ),
     onSuccess: async (updated) => {
       setIsPublic(!!updated.isPublic);
+      setIsListed(!!updated.isListed);
       setSettings(updated.publicSettings!);
       await Promise.all(
         ["site-settings", "site-access", "workspace", "public-sites"].map(
@@ -65,9 +67,10 @@ export function PublicSettingsPanel({
   const disabled = !canManage || save.isPending;
   const dirty =
     isPublic !== !!site.isPublic ||
+    (isPublic && isListed) !== !!site.isListed ||
     JSON.stringify(settings) !==
       JSON.stringify(site.publicSettings || defaultPublicSettings());
-  const path = "/" + encodeURIComponent(site.publicPath || site.domain);
+  const path = "/" + (site.publicPath || site.domain).split("/").map(encodeURIComponent).join("/");
   const link =
     typeof window === "undefined" ? path : window.location.origin + path;
   return (
@@ -85,10 +88,17 @@ export function PublicSettingsPanel({
           <Checkbox
             checked={isPublic}
             disabled={disabled}
-            onCheckedChange={(v) => setIsPublic(v === true)}
+            onCheckedChange={(v) => {setIsPublic(v === true); if (v !== true) setIsListed(false);}}
           />
           {m.public_analytics_page_bf286f()}
         </Label>
+        <div className="space-y-2">
+          <Label className="flex items-center gap-3">
+            <Checkbox checked={isPublic && isListed} disabled={disabled || !isPublic} onCheckedChange={v => setIsListed(v === true)}/>
+            {m.publish_to_explore()}
+          </Label>
+          <p className="pl-7 text-sm leading-6 text-muted-foreground">{m.publish_to_explore_help()}</p>
+        </div>
         <fieldset
           disabled={disabled}
           className="min-w-0 space-y-5 border-t border-border pt-5"

@@ -2,6 +2,7 @@ import { organization } from "better-auth/plugins";
 import { APIError, createAuthMiddleware } from "better-auth/api";
 import { organizationAccess, organizationRoles, isOrganizationRole } from "./organization-access";
 import type { InvitationSender } from './email';
+import { uniqueSlug, validateTeamSlug, type ControlDatabase } from "@evumi/db";
 
 function validateRole(role: string) {
   // Evumi roles are mutually exclusive. Do not accept Better Auth multi-role
@@ -20,7 +21,7 @@ function validateLogo(logo: string | null | undefined) {
   }
 }
 
-export function organizationPlugin({ appUrl, sendInvitation }: { appUrl: string; sendInvitation?: InvitationSender }) {
+export function organizationPlugin({ db, appUrl, sendInvitation }: { db: ControlDatabase; appUrl: string; sendInvitation?: InvitationSender }) {
   const failures = new WeakMap<Request, APIError>();
   const mailError = () => new APIError('SERVICE_UNAVAILABLE', { message: 'Invitation email could not be sent. Please retry or copy the invitation link.' });
   const plugin = organization({
@@ -50,16 +51,22 @@ export function organizationPlugin({ appUrl, sendInvitation }: { appUrl: string;
         const name = organization.name?.trim();
         if (!name || name.length > 100)
           throw new APIError("BAD_REQUEST", { message: "团队名称须为 1–100 个字符" });
-        return { data: { ...organization, name } };
+        // All default organizations use the same short URL allocation as manual creation.
+        const slug = !organization.slug || organization.slug.startsWith("team-")
+          ? uniqueSlug(db.sqlite, "team") : checkSlug(organization.slug);
+        return { data: { ...organization, name, slug } };
       },
-      beforeUpdateOrganization: async ({ organization }) => {
+      beforeUpdateOrganization: async ({ organization, member }) => {
         validateLogo(organization.logo);
+        const data = { ...organization };
+        if (organization.slug !== undefined) data.slug = checkSlug(organization.slug, member.organizationId);
         if (organization.name !== undefined) {
           const name = organization.name.trim();
           if (!name || name.length > 100)
             throw new APIError("BAD_REQUEST", { message: "团队名称须为 1–100 个字符" });
-          return { data: { ...organization, name } };
+          data.name = name;
         }
+        return { data };
       },
       beforeAddMember: async ({ member }) => { validateRole(member.role); },
       beforeUpdateMemberRole: async ({ newRole }) => { validateRole(newRole); },
@@ -67,6 +74,10 @@ export function organizationPlugin({ appUrl, sendInvitation }: { appUrl: string;
       beforeAcceptInvitation: async ({ invitation }) => { validateRole(invitation.role); },
     },
   });
+  function checkSlug(value: string, teamId?: string) {
+    try { return validateTeamSlug(db.sqlite, value, teamId); }
+    catch (error) { throw new APIError("BAD_REQUEST", { message: (error as Error).message }); }
+  }
   return { ...plugin, hooks: { after: [{
     matcher: (ctx: { path?: string }) => ctx.path === '/organization/invite-member',
     handler: createAuthMiddleware(async ctx => {

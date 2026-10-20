@@ -1,3 +1,4 @@
+import { teamSitesLocation } from "../lib/team-sites";
 import * as m from "@evumi/i18n/messages";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
@@ -55,7 +56,7 @@ function NewSite({ me }: { me: Me }) {
 					size="sm"
 					className="-ml-3 mb-6 text-muted-foreground"
 				>
-					<Link to="/sites">
+					<Link {...teamSitesLocation(teams.find(t => t.id === teamId))}>
 						<ArrowLeft />
 						{m.back_to_sites_bb182f()}</Link>
 				</Button>

@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.22] - 2026-10-20
+
+- Open the current team's site directory automatically after sign-in, including authorized private and unlisted sites. Keep the existing domain report routes and provide an explicit switch between `/:teamSlug/sites` and the public Explore directory.
+- Separate public sharing from publishing to Explore. Only explicitly listed public sites appear in `/sites`, for both anonymous and signed-in visitors; identity hiding, path hiding and report permissions remain enforced.
+- Introduce six-character team URLs and `/share/:publicSiteId` links. Administrators can edit unique team slugs, historical links remain compatible, and the transactional control-database migration preserves internal IDs and leaves existing sites unlisted.
+- Show metric changes against the comparable previous period, including bounce-rate direction and zero-baseline handling. Keep the report toolbar on one row at narrow widths while preserving the responsive metrics layout.
+- Include the tracker, collection and map improvements from v0.1.21 unchanged. App and SDK versions remain aligned; existing deployments must back up their control database before upgrading.
+
 ## [0.1.21] - 2026-10-20
 
 - Fix tracker events lost before reaching Evumi. The SDK bundles the upstream tracker instead of loading a separate chunk that, once failed, stayed broken for the page in Vite, native ESM and Turbopack builds and delayed the first event by a round trip. Events are sent at once (up to eight in flight) rather than behind a slow response; after a failure the oldest event probes alone so engagement cannot overtake a retried pageview. On page hide or exit, buffered events are sent with `sendBeacon` and stay buffered, so a 500/503 is retried on the next departure or the next Evumi page in the same tab, deduplicated by event ID.

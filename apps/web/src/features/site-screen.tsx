@@ -1,3 +1,4 @@
+import { teamSitesLocation, exploreSitesLocation, directoryPreference, rememberDirectory } from "../lib/team-sites";
 import { canViewSection, canFilterDimension, siteRouteKey } from "@evumi/shared";
 import { getLocale } from "@evumi/i18n";
 import * as m from "@evumi/i18n/messages";
@@ -12,7 +13,7 @@ import { Funnels } from "../features/reports/funnels";
 import { Explore } from "../features/reports/explore";
 import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { compactSiteSearch, type SiteSearch } from "../lib/site-search";
-import { importLocation, type SiteView } from "../lib/site-routes";
+import { importLocation, siteReportLocation, type SiteView } from "../lib/site-routes";
 import { QueryClient, QueryClientProvider, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { Button } from "@evumi/ui/components/button";
@@ -110,18 +111,20 @@ import {
 import { FilterButton, FilterChips } from "../features/reports/filters";
 import {
   reportRange,
-  comparisonRange,
   seriesPoints,
   type DateSelection,
 } from "../lib/report-range";
+import { metricComparisonRange } from "../lib/metric-comparison";
+import { MetricChange } from "./reports/metric-change";
 import { DatePicker } from "../features/reports/date-picker";
 import { AuthGate, AppFrame } from "../components/app-frame";
 export function SiteScreen({ view = "overview", section = "general", source = "csv" }: { view?: SiteView; section?: string; source?: "csv" | "ce" | "ga4" }) {
-  const { domain } = useParams({ strict: false }) as { domain: string };
+  const { domain, publicSiteId } = useParams({ strict: false }) as { domain?: string; publicSiteId?: string };
+  const accessKey = publicSiteId ? `share/${publicSiteId}` : domain!;
   const session = authClient.useSession();
   const access = useQuery({
-    queryKey: ["site-access", domain, session.data?.user.id || "anonymous"],
-    queryFn: () => api<Site>(`/api/site-access/${encodeURIComponent(domain)}`),
+    queryKey: ["site-access", accessKey, session.data?.user.id || "anonymous"],
+    queryFn: () => api<Site>(publicSiteId ? `/api/share-access/${encodeURIComponent(publicSiteId)}` : `/api/site-access/${encodeURIComponent(domain!)}`),
     enabled: !session.isPending && !session.error,
     retry: false, refetchInterval: 15000,
   });
@@ -151,13 +154,19 @@ function PublicReportCache({ children }: { children: ReactNode }) {
 function SitePage({ me, site, view, section, source }: { me: Me | null; site: Site; view: SiteView; section: string; source: "csv" | "ce" | "ga4" }) {
   const search = useSearch({ strict: false }) as SiteSearch;
   const navigate = useNavigate();
-  const { domain: currentRoute } = useParams({strict:false}) as {domain:string};
+  const { domain, publicSiteId } = useParams({strict:false}) as {domain?:string;publicSiteId?:string};
+  const currentRoute = publicSiteId ? `share/${publicSiteId}` : domain;
+  const team = me?.teams.find(t => t.id === site.teamId);
+  const backToSites = team ? teamSitesLocation(team) : exploreSitesLocation();
+  useEffect(() => {
+    if (me && team) rememberDirectory(me.user.id, team.id, !!directoryPreference(me.user.id).explore);
+  }, [me?.user.id, team?.id]);
   useEffect(() => {
     if (!site.publicAccess || currentRoute === siteRouteKey(site)) return;
-    void navigate({to:view==='overview'?"/$domain":"/$domain/$view",params:{domain:siteRouteKey(site),view},search:compactSiteSearch(search,view),replace:true});
+    void navigate({...siteReportLocation(site, view),search:compactSiteSearch(search,view),replace:true});
   }, [site.publicAccess, site.routeKey, currentRoute, view, navigate]);
   const updateSearch = (next: Partial<SiteSearch>) => navigate({
-    ...(view === "overview" ? { to: "/$domain" as const, params: { domain: siteRouteKey(site) } } : { to: "/$domain/$view" as const, params: { domain: siteRouteKey(site), view } }),
+    ...siteReportLocation(site, view),
     search: compactSiteSearch(next, view), resetScroll: false,
   });
   let filters: ReportFilter[] = [];
@@ -187,7 +196,7 @@ function SitePage({ me, site, view, section, source }: { me: Me | null; site: Si
       me={me}
       teamId={site.teamId}
       onTeamChange={(team) => {
-        void navigate({ to: "/sites", search: { team } });
+        void navigate(teamSitesLocation(me?.teams.find(t => t.id === team)));
       }}
     >
       {view === "settings" && !site.canEdit ? (
@@ -221,17 +230,17 @@ function SitePage({ me, site, view, section, source }: { me: Me | null; site: Si
         />
       ) : (
         <>
-          <div className="mb-4 flex flex-col items-stretch justify-between gap-1 sm:mb-5 sm:flex-row sm:items-center sm:gap-2">
-            <div className="flex min-w-0 items-center justify-between gap-2 sm:justify-start sm:gap-5">
+          <div className="mb-4 flex min-w-0 items-center justify-between gap-1 sm:mb-5 sm:gap-2">
+            <div className="flex min-w-0 flex-1 items-center gap-1 sm:gap-5">
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Button
                     variant="ghost"
                     aria-label={m.choose_site_value_cc83ba({p0: site.domain})}
-                    className="-ml-2 h-9 min-w-0 gap-2 px-2 text-sm font-semibold sm:-ml-3 sm:max-w-64 sm:px-3 sm:text-base"
+                    className="-ml-1 h-9 min-w-0 max-w-full shrink gap-1 px-1 text-sm font-semibold sm:-ml-3 sm:max-w-64 sm:gap-2 sm:px-3 sm:text-base"
                   >
-                    <Globe className="size-4 text-muted-foreground" />
-                    <span className="truncate">{site.domain}</span>
+                    <Globe className="hidden size-4 text-muted-foreground min-[380px]:block" />
+                    <span className="truncate" title={site.domain}>{site.domain}</span>
                     <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
                   </Button>
                 </DropdownMenuTrigger>
@@ -242,9 +251,8 @@ function SitePage({ me, site, view, section, source }: { me: Me | null; site: Si
                     .map((s) => (
                       <DropdownMenuItem asChild key={s.id} className="evumi-menu-row" data-current={s.id===site.id}>
                         <Link
-                          to="/$domain"
+                          {...siteReportLocation(s)}
                           aria-current={s.id===site.id?"page":undefined}
-                          params={{ domain: siteRouteKey(s) }}
                           search={{}}
                         >
                           <Globe className="size-4" />
@@ -255,9 +263,9 @@ function SitePage({ me, site, view, section, source }: { me: Me | null; site: Si
                     ))}
                   <DropdownMenuSeparator />
                   <DropdownMenuItem asChild className="evumi-menu-row">
-                    <Link to="/sites">
+                    <Link {...backToSites}>
                       <ArrowLeft />
-                      {m.all_sites_70662a()} </Link>
+                      {team ? m.team_sites_label() : m.explore_sites_title()} </Link>
                   </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
@@ -267,7 +275,7 @@ function SitePage({ me, site, view, section, source }: { me: Me | null; site: Si
                   {m.demo_data_a646e0()} </span>
               ) : null}
             </div>
-            <div className="flex shrink-0 flex-wrap items-center justify-end gap-1">
+            <div className="flex shrink-0 items-center justify-end gap-0 sm:gap-1">
               {!["seo", "bots"].includes(view) && (
                 <FilterButton
                   includeImported={search.includeImported !== false}
@@ -301,8 +309,8 @@ function SitePage({ me, site, view, section, source }: { me: Me | null; site: Si
               )}
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
-                  <Button variant="ghost" size="36" className="gap-2 px-2.5" aria-label={m.switch_report_currently_value_b668c5({p0: view === 'overview' ? m.overview_b1ce57() : view === 'bots' ? m.bot_traffic_a5e738() : detailTitles[view as keyof typeof detailTitles] || m.overview_b1ce57()})}>
-                    <span>{view === 'overview' ? m.overview_b1ce57() : view === 'bots' ? m.bot_traffic_a5e738() : detailTitles[view as keyof typeof detailTitles] || m.overview_b1ce57()}</span>
+                  <Button variant="ghost" size="36" className="max-w-24 gap-1 px-1.5 min-[380px]:max-w-40 sm:max-w-none sm:gap-2 sm:px-2.5" aria-label={m.switch_report_currently_value_b668c5({p0: view === 'overview' ? m.overview_b1ce57() : view === 'bots' ? m.bot_traffic_a5e738() : detailTitles[view as keyof typeof detailTitles] || m.overview_b1ce57()})}>
+                    <span className="truncate">{view === 'overview' ? m.overview_b1ce57() : view === 'bots' ? m.bot_traffic_a5e738() : detailTitles[view as keyof typeof detailTitles] || m.overview_b1ce57()}</span>
                     <ChevronDown className="size-4 text-muted-foreground" />
                   </Button>
                 </DropdownMenuTrigger>
@@ -318,7 +326,7 @@ function SitePage({ me, site, view, section, source }: { me: Me | null; site: Si
                     {key:'bots', title:m.bot_traffic_a5e738(), icon:Bot},
                   ].filter(({key}) => canViewSection(site,key)).map(({key,title,icon:Icon}) => (
                     <DropdownMenuItem key={key} asChild className="grid min-h-11 grid-cols-[16px_minmax(0,1fr)_16px] items-center gap-2 rounded-sm px-2.5 py-1.5 font-normal sm:min-h-9 data-[current=true]:bg-muted data-[current=true]:font-medium" data-current={view===key}>
-                      <Link to={key==='overview'?"/$domain":"/$domain/$view"} params={{domain:siteRouteKey(site),view:key}} search={compactSiteSearch(search,key as SiteView)} aria-current={view===key?'page':undefined}>
+                      <Link {...siteReportLocation(site, key)} search={compactSiteSearch(search,key as SiteView)} aria-current={view===key?'page':undefined}>
                         <Icon className="size-4"/><span className="leading-5">{title}</span>{view===key?<Check className="size-4 text-primary"/>:<span/>}
                       </Link>
                     </DropdownMenuItem>
@@ -337,7 +345,7 @@ function SitePage({ me, site, view, section, source }: { me: Me | null; site: Si
                     <Link to="/$domain/settings/$section" params={{domain:siteRouteKey(site),section:'general'}} search={{}}><Settings2 className="size-4"/><span className="leading-5">{m.site_settings_f0cac3()}</span><span/></Link>
                   </DropdownMenuItem>}
                   <DropdownMenuItem asChild className="grid min-h-11 grid-cols-[16px_minmax(0,1fr)_16px] items-center gap-2 rounded-sm px-2.5 py-1.5 font-normal sm:min-h-9">
-                    <Link to="/sites"><ArrowLeft className="size-4"/><span className="leading-5">{m.back_to_sites_bb182f()}</span><span/></Link>
+                    <Link {...backToSites}><ArrowLeft className="size-4"/><span className="leading-5">{team ? m.back_to_sites_bb182f() : m.explore_sites_title()}</span><span/></Link>
                   </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
@@ -493,14 +501,19 @@ function Analytics({
       if (selection.period === "all")
         range.start = data.firstEvent ?? range.end - 86400000;
       if (data.seriesInterval) range.interval = data.seriesInterval;
-      const compare = comparisonRange(selection, range, site.timezone);
+      const compare = metricComparisonRange(selection, range, site.timezone);
       if (compare) compare.interval = range.interval;
+      let comparisonFailed = false;
       const previous = compare
         ? await api<Overview>(`/api/sites/${site.id}/report`, {
             report: "overview",
             includeImported,
             ...compare,
             filters,
+          }).catch((error) => {
+            if (error instanceof ApiError && [401,403].includes(error.status)) throw error;
+            comparisonFailed = true;
+            return undefined;
           })
         : undefined;
       if (previous?.seriesInterval && previous.seriesInterval !== range.interval) {
@@ -510,7 +523,7 @@ function Analytics({
           report: "overview", includeImported, ...range, filters,
         });
       }
-      return { ...data, range, previous, compare, refreshWindow: reportRefreshWindow(selection, now, site.timezone) };
+      return { ...data, range, previous, compare, comparisonFailed, refreshWindow: reportRefreshWindow(selection, now, site.timezone) };
     },
     refetchInterval: selection.period === "realtime" ? 5000 : 30000,
   });
@@ -544,7 +557,7 @@ function Analytics({
     },
     series = seriesPoints(data.series, data.range, site.timezone, empty),
     previousSeries =
-      data.previous && data.compare
+      selection.comparison && data.previous && data.compare
         ? seriesPoints(data.previous.series, data.compare, site.timezone, empty)
         : undefined;
   const scope: Scope = {
@@ -556,6 +569,7 @@ function Analytics({
     interval: data.range.interval,
     filters,
   };
+  const comparisonPeriod = data.compare ? `${new Date(data.compare.start).toLocaleString(getLocale(), { timeZone: site.timezone })} – ${new Date(data.compare.end).toLocaleString(getLocale(), { timeZone: site.timezone })} (${site.timezone})` : "";
   const metrics = [
     {
       id: "visitors",
@@ -604,46 +618,49 @@ function Analytics({
   return (
     <div className="grid min-w-0 grid-cols-1 gap-6">
       <Card className="gap-0 overflow-hidden py-0">
-        <div className="grid grid-cols-2 gap-y-4 px-2 pt-2 pb-6 lg:grid-cols-6">
-          {metrics.map((m, i) => (
+        <div className="flex min-w-0 overflow-x-auto overscroll-x-contain px-2 pt-2 pb-4">
+          {metrics.map((item, i) => (
             <div
-              key={m.id}
-              className={`${i % 2 === 1 ? "border-l" : "lg:border-l"} ${i === 0 ? "lg:border-l-0" : ""} border-border min-w-0 px-2`}
+              key={item.id}
+              className={`${i > 0 ? "border-l" : ""} min-w-[10.5rem] flex-1 border-border px-2`}
             >
               <Button
                 variant="ghost"
-                aria-pressed={metric === m.id}
-                className={`h-auto w-full min-w-0 flex-col items-start gap-1 rounded-md px-2 py-2 ${metric === m.id ? "bg-muted" : ""}`}
-                onClick={() => setMetric(m.id as typeof metric)}
+                aria-pressed={metric === item.id}
+                className={`h-auto w-full min-w-0 flex-col items-start gap-1 rounded-md px-2 py-2 ${metric === item.id ? "bg-muted" : ""}`}
+                onClick={() => setMetric(item.id as typeof metric)}
               >
                 <span className="whitespace-nowrap text-xs font-medium text-muted-foreground">
-                  {m.label}
+                  {item.label}
                 </span>
-                <strong title={["visitors","visits","pageviews"].includes(m.id)?formatExactNumber(data[m.id as "visitors"|"visits"|"pageviews"]):undefined} aria-label={["visitors","visits","pageviews"].includes(m.id)?formatExactNumber(data[m.id as "visitors"|"visits"|"pageviews"]):undefined} className="text-xl leading-7 font-semibold tabular-nums sm:text-2xl">
-                  {m.value}
+                <span className="flex w-full items-baseline gap-2 whitespace-nowrap">
+                <strong title={["visitors","visits","pageviews"].includes(item.id)?formatExactNumber(data[item.id as "visitors"|"visits"|"pageviews"]):undefined} aria-label={["visitors","visits","pageviews"].includes(item.id)?formatExactNumber(data[item.id as "visitors"|"visits"|"pageviews"]):undefined} className="text-xl leading-7 font-semibold tabular-nums sm:text-2xl">
+                  {item.value}
                 </strong>
-                {data.previous && (
+                {data.compare && (
                   <MetricChange
                     current={
-                      m.id === "viewsPerVisit"
+                      item.id === "viewsPerVisit"
                         ? data.visits && data.pageviews !== null
                           ? data.pageviews / data.visits
                           : null
-                        : (data[m.id as keyof Overview] as number | null)
+                        : (data[item.id as keyof Overview] as number | null)
                     }
                     previous={
-                      m.id === "viewsPerVisit"
-                        ? data.previous.visits &&
+                      item.id === "viewsPerVisit"
+                        ? data.previous?.visits &&
                           data.previous.pageviews !== null
                           ? data.previous.pageviews / data.previous.visits
                           : null
-                        : (data.previous[m.id as keyof Overview] as
+                        : (data.previous?.[item.id as keyof Overview] as
                             | number
                             | null)
                     }
-                    reverse={m.id === "bounceRate"}
+                    reverse={item.id === "bounceRate"}
+                    description={data.previous ? m.metric_comparison_period({ period: comparisonPeriod, value: item.id === "viewsPerVisit" ? (data.previous.visits && data.previous.pageviews !== null ? (data.previous.pageviews / data.previous.visits).toFixed(2) : "—") : item.id === "visitDuration" ? (data.previous.visitDuration === null ? "—" : formatDuration(data.previous.visitDuration)) : item.id === "bounceRate" ? (data.previous.bounceRate === null ? "—" : `${data.previous.bounceRate.toFixed(1)}%`) : formatExactNumber(data.previous[item.id as "visitors" | "visits" | "pageviews"]) }) : m.metric_comparison_unavailable()}
                   />
                 )}
+                </span>
               </Button>
             </div>
           ))}
@@ -656,9 +673,10 @@ function Analytics({
           metric={metric}
           timezone={site.timezone}
           interval={data.range.interval}
-          comparing={!!data.previous}
+          comparing={!!selection.comparison && !!data.previous}
         />
         <div className="px-4 pb-2">
+          {data.comparisonFailed && <p role="status" className="mt-2 text-xs text-muted-foreground">{m.metric_comparison_unavailable()}</p>}
           {(data.seriesInterval || data.previous?.seriesInterval) && (
             <p className="mt-3 px-2 text-xs text-muted-foreground">{m.includes_daily_historical_aggregates_trends_800e45()}</p>
           )}
@@ -670,7 +688,7 @@ function Analytics({
             />
           )}
         </div>
-        {data.compare && (
+        {selection.comparison && data.previous && data.compare && (
           <p className="px-5 pb-4 text-xs text-muted-foreground">
             {m.compare_bc4b2d()}{" "}
             {new Date(data.compare.start).toLocaleDateString(getLocale(), {
@@ -784,7 +802,7 @@ function Conversions({
   onFilter: (d: ReportDimension, value: string, missing?: boolean) => void;
 }) {
   const search = useSearch({ strict: false }) as SiteSearch;
-  const navigate = useNavigate({ from: "/$domain" });
+  const navigate = useNavigate();
   const [expanded, setExpanded] = useState(false);
   const properties = usePropertyKeys(scope);
   const property = properties.data?.includes(search.property || "")
@@ -799,7 +817,7 @@ function Conversions({
         <Tabs
           value={panel}
           onValueChange={(panel) => {
-            void navigate({ search: () => ({ ...search, panel }), resetScroll: false });
+            void navigate({ ...siteReportLocation(scope.site), search: compactSiteSearch({ ...search, panel }), resetScroll: false });
           }}
         >
           <div className="mb-2 flex items-start gap-2 border-b border-border">
@@ -825,7 +843,8 @@ function Conversions({
                       key={key}
                       onSelect={() => {
                         void navigate({
-                          search: () => ({ ...search, panel: "properties", property: key }),
+                          ...siteReportLocation(scope.site),
+                          search: compactSiteSearch({ ...search, panel: "properties", property: key }),
                           resetScroll: false,
                         });
                       }}
@@ -1043,30 +1062,5 @@ function Goals({
         label={m.goal_data_sources_e0c85d()}
       />
     </>
-  );
-}
-
-function MetricChange({
-  current,
-  previous,
-  reverse,
-}: {
-  current: number | null;
-  previous: number | null;
-  reverse: boolean;
-}) {
-  if (current === null || previous === null || previous === 0)
-    return (
-      <span className="text-xs text-muted-foreground">
-        {previous === 0 && current ? m.no_comparable_data_63a962() : "—"}
-      </span>
-    );
-  const change = ((current - previous) / previous) * 100;
-  return (
-    <span
-      className={`text-xs tabular-nums ${change === 0 ? "text-muted-foreground" : change > 0 !== reverse ? "text-success" : "text-destructive"}`}
-    >
-      {change > 0 ? "↑" : change < 0 ? "↓" : "→"} {Math.abs(change).toFixed(1)}%
-    </span>
   );
 }

@@ -24,6 +24,7 @@ export function accountModule(services: ServerServices) {
       const teams = db.teams(user.id);
       return { teams, isAdmin:isInstanceAdmin(db,user.id), sites: teams.flatMap((team) => db.sites(user.id, team.id)) };
     })
+    .get("/teams/by-slug/:slug", ({user, params}) => db.teamBySlug(user.id, params.slug))
     .post("/teams", async ({ request, body }) => {
       const input = object(body);
       const team = await auth.api.createOrganization({

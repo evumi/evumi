@@ -629,7 +629,7 @@ test("public reports are anonymous read-only, private reports require membership
     expect(publish.status).toBe(200);
     const visible = await (await f.request("/api/site-access/modules.test")).json();
     expect(visible).toMatchObject({ id: f.site.id, isPublic: true, canEdit: false, canManage: false });
-    expect(Object.keys(visible).sort()).toEqual(["id", "name", "domain", "teamId", "timezone", "createdAt", "isPublic", "isDemo", "canEdit", "canManage", "publicAccess", "publicSettings", "routeKey", "publicPath"].sort());
+    expect(Object.keys(visible).sort()).toEqual(["id", "name", "domain", "teamId", "timezone", "createdAt", "isPublic", "isListed", "isDemo", "canEdit", "canManage", "publicAccess", "publicSettings", "routeKey", "publicPath"].sort());
     for (const token of ["", cookie]) {
       const response = await read(token);
       expect(response.status).toBe(200);
@@ -646,6 +646,43 @@ test("public reports are anonymous read-only, private reports require membership
     expect((await read()).status).toBe(401);
     expect((await read(cookie)).status).toBe(404);
     expect(await (await f.request("/api/public/sites")).json()).toEqual([]);
+  } finally { await f.close(); }
+});
+
+test("Explore lists only explicitly published sites for everyone and team URLs remain membership-bound", async () => {
+  const f = await fixture();
+  try {
+    const outsider = await f.request("/api/auth/sign-up/email", f.json({name:"Outside",email:"directory@example.test",password:crypto.randomUUID()}));
+    const cookie = outsider.headers.getSetCookie().map(v=>v.split(";")[0]).join("; ");
+    const who = (await outsider.json()).user;
+    const owner = f.db.sqlite.query<{user_id:string},[string]>("SELECT user_id FROM memberships WHERE team_id=? AND role='owner'").get(f.team.id)!.user_id;
+    const privateSite = f.db.createSite(owner,f.team.id,"private-directory.test","UTC");
+    const listedSite = f.db.createSite(owner,f.team.id,"listed-directory.test","UTC");
+    f.db.setSiteVisibility(owner,f.site.id,true);
+    const policy=defaultPublicSettings();policy.hideName=true;policy.hidePaths=true;policy.sections.events=false;
+    const published=f.db.setSiteVisibility(owner,listedSite.id,true,policy,true);
+    for (const headers of [new Headers(), new Headers({cookie})]) {
+      const sites=await (await f.request("/api/public/sites",{headers})).json();
+      expect(sites.map((s:{id:string})=>s.id)).toEqual([listedSite.id]);
+      expect(sites[0]).toMatchObject({domain:"***",publicAccess:true,canManage:false,publicPath:published.publicPath});
+      expect(JSON.stringify(sites)).not.toContain("listed-directory.test");
+      expect((await f.request("/api/share-access/"+published.publicPath!.split("/")[1],{headers})).status).toBe(200);
+      expect((await f.request(`/api/sites/${privateSite.id}/overview`,{headers})).ok).toBe(false);
+    }
+    const slug=f.db.teams(owner)[0]!.slug;
+    expect((await f.request(`/api/teams/by-slug/${slug}`)).status).toBe(401);
+    expect((await f.request(`/api/teams/by-slug/${slug}`,{headers:{cookie}})).status).toBe(404);
+    expect((await f.call(`/api/teams/by-slug/${slug}`)).status).toBe(200);
+    const workspace=await (await f.request("/api/workspace",{headers:{cookie}})).json();
+    expect(workspace.sites).toEqual([]);
+    f.db.sqlite.query("INSERT INTO memberships(team_id,user_id,role) VALUES (?,?,'guest')").run(f.team.id,who.id);
+    f.db.sqlite.query("INSERT INTO site_grants VALUES (?,?,'viewer')").run(privateSite.id,who.id);
+    const guest=await (await f.request("/api/workspace",{headers:{cookie}})).json();
+    expect(guest.sites.map((s:{id:string})=>s.id)).toEqual([privateSite.id]);
+    expect((await f.request(`/api/sites/${listedSite.id}/settings/visibility`,{...f.json({isPublic:true,isListed:true}),method:"PUT",headers:{...f.json({}).headers,cookie}})).ok).toBe(false);
+    f.db.setSiteVisibility(owner,listedSite.id,false);
+    expect(await (await f.request("/api/public/sites")).json()).toEqual([]);
+    expect((await f.request("/api/share-access/"+published.publicPath!.split("/")[1])).status).toBe(401);
   } finally { await f.close(); }
 });
 
@@ -681,7 +718,7 @@ test("Better Auth organization roles authorize sites, protect the roster and cle
     expect((await guest(`/api/sites/${f.site.id}/goals`, { name: "Allowed", kind: "event", value: "Signup" })).status).toBe(200);
     expect((await f.call(people + "/" + user.id, { method: "DELETE" })).status).toBe(200);
     expect((await guest(`/api/sites/${f.site.id}/overview`)).status).toBe(404);
-    const newOrg = await f.call("/api/auth/organization/create", f.json({ name: "Another team", slug: "another-team" }));
+    const newOrg = await f.call("/api/auth/organization/create", f.json({ name: "Another team", slug: "new123" }));
     expect(newOrg.status).toBe(200);
     const org = await newOrg.json();
     expect((await f.call("/api/sites", f.json({ teamId: org.id, domain: "second-org.test", timezone: "UTC" }))).status).toBe(200);
@@ -785,13 +822,13 @@ test('public settings mask identity and paths, enforce all report entry points, 
     const update=await f.call(base+'/settings/visibility',{...f.json({isPublic:true,publicSettings:policy}),method:'PUT'});
     expect(update.status).toBe(200);
     const updated=await update.json();
-    expect(updated.publicPath).toMatch(/^share-[a-f0-9]{32}$/);
+    expect(updated.publicPath).toMatch(/^share\/[a-z0-9]{6}$/);
     const outsider=await f.request('/api/auth/sign-up/email',f.json({name:'Outside',email:'outside@test.example',password:crypto.randomUUID()}));
     const user=(await outsider.json()).user;
     const cookie=outsider.headers.getSetCookie().map(v=>v.split(';')[0]).join('; ');
     const read=(input:object,token='')=>f.request(base+'/report',{...f.json({start:0,end:100000,...input}),headers:{...f.json({}).headers,cookie:token}});
     for(const token of ['',cookie]) {
-      const access=await (await f.request('/api/site-access/'+updated.publicPath,{headers:{cookie:token}})).json();
+      const access=await (await f.request('/api/share-access/'+updated.publicPath.split('/')[1],{headers:{cookie:token}})).json();
       expect(access).toMatchObject({domain:'***',name:'***',teamId:'public',routeKey:updated.publicPath,publicAccess:true,canEdit:false});
       expect(JSON.stringify(access)).not.toContain('modules.test');
       expect((await f.request('/api/site-access/modules.test',{headers:{cookie:token}})).status).toBe(200);
@@ -822,7 +859,7 @@ test('public settings mask identity and paths, enforce all report entry points, 
     expect(JSON.stringify(await (await f.request(base+'/overview?start=1&end=100000')).json())).not.toContain('/private-path');
     // Same logged-in outsider becomes a granted viewer: no edit rights, but full data.
     expect((await f.call(base+'/settings/people',f.json({email:user.email,role:'viewer'}))).status).toBe(200);
-    const granted=await (await f.request('/api/site-access/'+updated.publicPath,{headers:{cookie}})).json();
+    const granted=await (await f.request('/api/share-access/'+updated.publicPath.split('/')[1],{headers:{cookie}})).json();
     expect(granted).toMatchObject({domain:'modules.test',publicAccess:false,canEdit:false});
     expect((await (await read({report:'overview'},cookie)).json()).pages[0].name).toBe('/private-path');
     expect((await f.request(base+'/settings/visibility',{...f.json({isPublic:false}),method:'PUT',headers:{...f.json({}).headers,cookie}})).status).toBe(403);
@@ -836,7 +873,7 @@ test('public settings mask identity and paths, enforce all report entry points, 
     expect(f.queries.at(-1)?.body.definition).toEqual(definition);
     // Turning sharing off revokes both the old and anonymous URLs immediately.
     expect((await f.call(base+'/settings/visibility',{...f.json({isPublic:false}),method:'PUT'})).status).toBe(200);
-    expect((await f.request('/api/site-access/'+updated.publicPath)).status).toBe(401);
+    expect((await f.request('/api/share-access/'+updated.publicPath.split('/')[1])).status).toBe(401);
     expect((await read({report:'overview'})).status).toBe(401);
     expect((await f.call(base+'/settings/visibility',{...f.json({isPublic:true,publicSettings:policy}),method:'PUT'})).status).toBe(200);
     expect((await (await f.request('/api/site-access/modules.test')).json()).publicPath).toBe(updated.publicPath);
