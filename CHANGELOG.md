@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.23] - 2026-10-21
+
+- Keep realtime globe location markers compact (6–11 CSS pixels), with bounded growth based on visitor counts. Preserve geographic detail as traffic increases and keep marker size stable when zooming.
+- Improve dense-location selection with a larger invisible hover target, nearest-point matching, subtle outlines and a compact highlight drawn above neighbouring markers. Apply the same presentation to city and country views.
+- Include the Cloudflare gateway forwarding safeguards and sanitized delivery diagnostics added after 0.1.22, plus direct SDK import guidance for integrations. Existing gateway deployments must be updated separately when needed.
+- Align application and tracker artifacts at 0.1.23; tracker collection behavior is unchanged from 0.1.22. This application upgrade does not require restarting the analytics writer or rewriting historical data.
+
 ## [0.1.22] - 2026-10-20
 
 - Open the current team's site directory automatically after sign-in, including authorized private and unlisted sites. Keep the existing domain report routes and provide an explicit switch between `/:teamSlug/sites` and the public Explore directory.

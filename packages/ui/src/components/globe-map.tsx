@@ -42,7 +42,7 @@ function themeColors(element: HTMLElement) {
 
 /**
  * Cloudflare-style dotted globe. Drag to rotate, pinch/Ctrl+wheel/buttons to zoom; the list beside
- * it turns the globe to a location. Bubble area follows visitors; positions are approximate.
+ * it turns the globe to a location. Compact markers grow slowly with visitors; positions are approximate.
  */
 export function GlobeMap({ locations, onSelect }: { locations: GlobeLocation[]; onSelect?: (location: GlobeLocation) => void }) {
 	const wrap = useRef<HTMLDivElement>(null), canvas = useRef<HTMLCanvasElement>(null);
@@ -80,12 +80,13 @@ export function GlobeMap({ locations, onSelect }: { locations: GlobeLocation[]; 
 		return geoOrthographic().rotate([-v.lon, -v.lat]).translate([size / 2, size / 2]).scale((size / 2 - 12) * v.zoom).clipAngle(90);
 	};
 	const bubbles = () => {
-		const max = Math.max(1, ...sorted.map((l) => l.visitors)), center = unit(view.current.lon, view.current.lat), p = projection();
+		const center = unit(view.current.lon, view.current.lat), p = projection();
 		return sorted.flatMap((location) => {
 			const u = unit(location.longitude, location.latitude);
 			if (u[0] * center[0] + u[1] * center[1] + u[2] * center[2] <= 0.02) return [];
 			const xy = p([location.longitude, location.latitude]);
-			return xy ? [{ location, x: xy[0], y: xy[1], r: 3 + 14 * Math.sqrt(location.visitors / max) }] : [];
+			// CSS-pixel radius stays compact at every zoom, even for the busiest location.
+			return xy ? [{ location, x: xy[0], y: xy[1], r: Math.min(5.5, 3 + 0.4 * Math.log2(location.visitors)) }] : [];
 		});
 	};
 
@@ -121,20 +122,26 @@ export function GlobeMap({ locations, onSelect }: { locations: GlobeLocation[]; 
 				context.fillRect(xy[0] - dot / 2, xy[1] - dot / 2, dot, dot);
 			}
 			context.globalAlpha = 1;
-			for (const b of bubbles()) {
-				context.globalAlpha = 0.85;
+			const markers = bubbles();
+			for (const b of markers) {
+				context.globalAlpha = 0.8;
 				context.fillStyle = colors.bubble;
 				context.beginPath();
 				context.arc(b.x, b.y, b.r, 0, 2 * Math.PI);
 				context.fill();
-				if (b.location.key === activeRef.current) {
-					context.globalAlpha = 1;
-					context.strokeStyle = colors.ring;
-					context.lineWidth = 2;
-					context.beginPath();
-					context.arc(b.x, b.y, b.r + 3, 0, 2 * Math.PI);
-					context.stroke();
-				}
+				context.globalAlpha = 1;
+				context.strokeStyle = colors.center;
+				context.lineWidth = 1;
+				context.stroke();
+			}
+			// Draw the active ring last so nearby points cannot cover it.
+			const highlighted = markers.find((b) => b.location.key === activeRef.current);
+			if (highlighted) {
+				context.strokeStyle = colors.ring;
+				context.lineWidth = 1.25;
+				context.beginPath();
+				context.arc(highlighted.x, highlighted.y, highlighted.r + 2, 0, 2 * Math.PI);
+				context.stroke();
 			}
 			context.globalAlpha = 1;
 		};
@@ -191,7 +198,13 @@ export function GlobeMap({ locations, onSelect }: { locations: GlobeLocation[]; 
 		const previous = pointers.current.get(e.pointerId);
 		if (!previous) {
 			const rect = e.currentTarget.getBoundingClientRect(), x = e.clientX - rect.left, y = e.clientY - rect.top;
-			const hit = bubbles().reverse().find((b) => (b.x - x) ** 2 + (b.y - y) ** 2 <= (b.r + 3) ** 2);
+			// Keep small points easy to reach without letting one mask its neighbours.
+			let nearestDistance = 10 ** 2;
+			let hit: ReturnType<typeof bubbles>[number] | undefined;
+			for (const b of bubbles()) {
+				const distance = (b.x - x) ** 2 + (b.y - y) ** 2;
+				if (distance <= nearestDistance) { hit = b; nearestDistance = distance; }
+			}
 			setTip(hit ? { x, y, location: hit.location } : null);
 			setActive(hit?.location.key ?? null);
 			if (hit) pause();
