@@ -117,13 +117,15 @@ export class OrderedIngestQueue<T extends QueueEvent = Receipt> {
   async status() {
     await this.queue.waitUntilReady();
     const keys = orderKeys(this.queue);
-    const [counts, pending, headId, paused] = await Promise.all([
+    const [counts, pending, headId, paused, progress] = await Promise.all([
       this.queue.getJobCounts('wait', 'active', 'delayed', 'failed'),
       this.connection.llen(keys.pending), this.connection.lindex(keys.pending, 0), this.queue.isPaused(),
+      this.connection.hmget(this.queue.toKey('meta'), 'evumiLastCommittedBatch', 'evumiLastCommittedAt'),
     ]);
     const head = headId ? await this.queue.getJob(headId) : undefined;
     return { wait: counts.wait || 0, active: counts.active || 0, delayed: counts.delayed || 0, failed: counts.failed || 0,
-      pending, headId, headState: head?.data?.id ? await head.getState() : headId ? 'missing' : null, paused };
+      pending, headId, headState: head?.data?.id ? await head.getState() : headId ? 'missing' : null, paused,
+      processingProgress: { lastCommittedBatch: progress[0], lastCommittedAt: progress[1] ? Number(progress[1]) : null, observedAt: Date.now() } };
   }
   async health() {
     const status = await this.status();
@@ -165,3 +167,4 @@ export { Ga4Queue, ga4Worker, type Ga4Job } from './ga4';
 
 export { IngestQueue, ingestWorker } from './teams';
 export { BotQueue, botWorker } from './bots';
+export { NotificationQueue } from './notifications';

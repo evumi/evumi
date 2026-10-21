@@ -10,7 +10,7 @@ import { teamSlugError } from '@evumi/shared';
 import { localizeError } from '@evumi/i18n';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, Trash2, Settings2, Users, Plug } from 'lucide-react';
+import { ArrowLeft, Trash2, Settings2, Users, Plug, Bell, Bot } from 'lucide-react';
 import { authClient } from '@evumi/auth/client';
 import { Button } from '@evumi/ui/components/button';
 import { Input } from '@evumi/ui/components/input';
@@ -26,8 +26,9 @@ import type { Me } from '../../lib/session';
 import { Feedback, SettingsSection, SaveButton, message, unwrap } from './settings-shared';
 import { TeamGoogle } from './team-google';
 import { TeamInvitations } from './team-invitations';
+import { TeamNotifications, TeamAgents } from './team-notifications';
 
-export type TeamSettingsSection = 'general' | 'members' | 'integrations';
+export type TeamSettingsSection = 'general' | 'members' | 'integrations' | 'notifications' | 'agents';
 export function TeamSettingsPage({me,teamId,section='general'}:{me:Me;teamId:string;section?:TeamSettingsSection}) {
   const navigate=useNavigate(),team=me.teams.find(t=>t.id===teamId);
   return <AppFrame me={me} teamId={teamId} onTeamChange={id=>void navigate(section==='general'?{to:'/teams/$teamId/settings',params:{teamId:id}}:{to:'/teams/$teamId/settings/$section',params:{teamId:id,section}})}>
@@ -35,9 +36,9 @@ export function TeamSettingsPage({me,teamId,section='general'}:{me:Me;teamId:str
     <div className="my-6 flex items-center gap-3 border-b border-border pb-6">{team&&<TeamAvatar name={team.name} logo={team.logo} large/>}<div className="min-w-0"><h1 className="break-words text-2xl font-semibold tracking-tight">{m.team_settings_d44e0d()}</h1>{team&&<p className="mt-1 break-all text-sm text-muted-foreground">{team.name}</p>}</div></div>
     {!team||!['owner','admin'].includes(team.role)?<EmptyState title={m.team_administrator_access_required_c4598d()}>{m.only_this_team_s_owners_7f8208()}</EmptyState>:<div key={team.id} className="team-settings-layout">
       <nav aria-label={m.team_settings_d44e0d()} className="team-settings-nav">
-        {[{id:'general',label:m.general_f3f905(),icon:Settings2},{id:'members',label:m.members_and_invitations(),icon:Users},{id:'integrations',label:m.integrations_4115d6(),icon:Plug}].map(({id,label,icon:Icon})=><Button key={id} asChild variant="ghost" className="team-settings-link"><Link to={id==='general'?'/teams/$teamId/settings':'/teams/$teamId/settings/$section'} params={{teamId,...(id==='general'?{}:{section:id})}} activeOptions={{exact:true}} aria-current={section===id?'page':undefined}><Icon className="size-4"/><span className={id==='members'?'hidden md:inline':undefined}>{label}</span>{id==='members'&&<span className="md:hidden">{m.members_nav()}</span>}</Link></Button>)}
+        {[{id:'general',label:m.general_f3f905(),icon:Settings2},{id:'members',label:m.members_and_invitations(),icon:Users},{id:'integrations',label:m.integrations_4115d6(),icon:Plug},{id:'notifications',label:m.notifications_title(),icon:Bell},{id:'agents',label:m.notification_agents(),icon:Bot}].map(({id,label,icon:Icon})=><Button key={id} asChild variant="ghost" className="team-settings-link"><Link to={id==='general'?'/teams/$teamId/settings':'/teams/$teamId/settings/$section'} params={{teamId,...(id==='general'?{}:{section:id})}} search={{}} activeOptions={{exact:true}} aria-current={section===id?'page':undefined}><Icon className="size-4"/><span className={id==='members'?'hidden md:inline':undefined}>{label}</span>{id==='members'&&<span className="md:hidden">{m.members_nav()}</span>}</Link></Button>)}
       </nav>
-      <div className="min-w-0 space-y-6">{section==='general'?<TeamDetails team={team}/>:section==='members'?<><TeamMembers me={me} team={team}/><TeamInvitations team={team}/></>:<TeamGoogle teamId={team.id}/>}</div>
+      <div className="min-w-0 space-y-6">{section==='general'?<TeamDetails team={team}/>:section==='members'?<><TeamMembers me={me} team={team}/><TeamInvitations team={team}/></>:section==='notifications'?<TeamNotifications teamId={team.id} sites={me.sites.filter(s=>s.teamId===team.id)}/>:section==='agents'?<TeamAgents teamId={team.id}/>:<TeamGoogle teamId={team.id}/>}</div>
     </div>}
   </AppFrame>;
 }

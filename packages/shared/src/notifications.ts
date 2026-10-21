@@ -1,0 +1,444 @@
+import {
+  HttpError,
+  object,
+  string,
+  validTimezone,
+  validStatsQuery,
+  statsFilterHasDimension,
+  type StatsMetric,
+  type StatsFilter,
+} from "./index";
+
+export const notificationScopes = [
+  "notifications:read",
+  "notifications:write",
+  "notifications:send",
+  "notifications:credentials:write",
+] as const;
+export type NotificationScope = (typeof notificationScopes)[number];
+export const notificationProviders = [
+  "telegram",
+  "feishu",
+  "bark",
+  "webhook",
+] as const;
+export type NotificationProvider = (typeof notificationProviders)[number];
+export type ProviderField = {
+  key: string;
+  label: string;
+  type: "string" | "integer";
+  required: boolean;
+  secret: boolean;
+  default?: string;
+  pattern?: string;
+  min?: number;
+  maxLength?: number;
+};
+export const notificationProviderDescriptors: {
+  id: NotificationProvider;
+  name: string;
+  fields: ProviderField[];
+}[] = [
+  {
+    id: "telegram",
+    name: "Telegram",
+    fields: [
+      {
+        key: "token",
+        label: "Bot token",
+        type: "string",
+        required: true,
+        secret: true,
+        pattern: "^[0-9]+:[A-Za-z0-9_-]+$",
+        maxLength: 256,
+      },
+      {
+        key: "chatId",
+        label: "Chat ID",
+        type: "string",
+        required: true,
+        secret: false,
+        pattern: "^-?[0-9]+$|^@[A-Za-z0-9_]{5,}$",
+        maxLength: 128,
+      },
+      {
+        key: "threadId",
+        label: "Topic ID",
+        type: "integer",
+        required: false,
+        secret: false,
+        min: 1,
+      },
+    ],
+  },
+  {
+    id: "feishu",
+    name: "Feishu",
+    fields: [
+      {
+        key: "url",
+        label: "Bot webhook URL",
+        type: "string",
+        required: true,
+        secret: true,
+        maxLength: 2048,
+      },
+      {
+        key: "signingSecret",
+        label: "Signing secret",
+        type: "string",
+        required: false,
+        secret: true,
+        maxLength: 256,
+      },
+    ],
+  },
+  {
+    id: "bark",
+    name: "Bark",
+    fields: [
+      {
+        key: "serverUrl",
+        label: "Server URL",
+        type: "string",
+        required: true,
+        secret: true,
+        default: "https://api.day.app",
+        maxLength: 2048,
+      },
+      {
+        key: "deviceKey",
+        label: "Device key",
+        type: "string",
+        required: true,
+        secret: true,
+        maxLength: 256,
+      },
+      {
+        key: "group",
+        label: "Group",
+        type: "string",
+        required: false,
+        secret: false,
+        maxLength: 100,
+      },
+    ],
+  },
+  {
+    id: "webhook",
+    name: "Webhook",
+    fields: [
+      {
+        key: "url",
+        label: "HTTPS endpoint",
+        type: "string",
+        required: true,
+        secret: true,
+        maxLength: 2048,
+      },
+      {
+        key: "signingSecret",
+        label: "Standard Webhooks signing key (whsec_ + base64)",
+        type: "string",
+        required: true,
+        secret: true,
+        maxLength: 256,
+      },
+      {
+        key: "bearerToken",
+        label: "Bearer credential",
+        type: "string",
+        required: false,
+        secret: true,
+        maxLength: 4096,
+      },
+    ],
+  },
+];
+export type ProviderParameters = Record<string, string | number>;
+export function validNotificationProvider(
+  value: unknown,
+): NotificationProvider {
+  if (!notificationProviders.includes(value as NotificationProvider))
+    throw new HttpError(400, "Choose a supported notification provider");
+  return value as NotificationProvider;
+}
+export function validProviderParameters(
+  provider: NotificationProvider,
+  value: unknown,
+  partial = false,
+): ProviderParameters {
+  const raw = object(value),
+    descriptor = notificationProviderDescriptors.find(
+      (p) => p.id === provider,
+    )!;
+  const result: ProviderParameters = {};
+  if (Object.keys(raw).some((k) => !descriptor.fields.some((f) => f.key === k)))
+    throw new HttpError(400, "Unknown provider parameter");
+  for (const field of descriptor.fields) {
+    const input = raw[field.key] ?? (partial ? undefined : field.default);
+    if (input === undefined || input === "") {
+      if (field.required && !partial)
+        throw new HttpError(400, `${field.key}: required`);
+      continue;
+    }
+    if (field.type === "integer") {
+      if (!Number.isSafeInteger(input) || Number(input) < (field.min ?? 0))
+        throw new HttpError(400, `${field.key}: invalid integer`);
+      result[field.key] = Number(input);
+    } else {
+      if (
+        typeof input !== "string" ||
+        input.length > (field.maxLength ?? 2048) ||
+        /[\r\n\x00]/.test(input) ||
+        (field.pattern && !new RegExp(field.pattern).test(input))
+      )
+        throw new HttpError(400, `${field.key}: invalid value`);
+      result[field.key] = input;
+    }
+  }
+  for (const field of ["url", "serverUrl"])
+    if (result[field]) {
+      let url: URL;
+      try {
+        url = new URL(String(result[field]));
+      } catch {
+        throw new HttpError(400, `${field}: use an HTTPS URL`);
+      }
+      if (
+        url.protocol !== "https:" ||
+        url.username ||
+        url.password ||
+        url.hash ||
+        (url.port && url.port !== "443")
+      )
+        throw new HttpError(
+          400,
+          `${field}: use HTTPS on port 443 without user info or fragment`,
+        );
+      if (
+        provider === "feishu" &&
+        (url.hostname !== "open.feishu.cn" ||
+          !/^\/open-apis\/bot\/v2\/hook\/[a-zA-Z0-9-]+$/.test(url.pathname) ||
+          url.search)
+      )
+        throw new HttpError(400, "url: use a Feishu custom bot webhook");
+      if (field === "serverUrl" && (url.search || url.pathname !== "/"))
+        throw new HttpError(400, "serverUrl: use an HTTPS origin");
+    }
+  if (
+    result.signingSecret &&
+    provider === "webhook" &&
+    !/^whsec_[A-Za-z0-9+/]{43}=$/.test(String(result.signingSecret))
+  )
+    throw new HttpError(
+      400,
+      "signingSecret: use whsec_ followed by a base64-encoded 32-byte key",
+    );
+  return result;
+}
+export const notificationDefaults = {
+  evaluationMs: 300000,
+  consecutive: 2,
+  cooldownMinutes: 30,
+  maxAttempts: 6,
+  teamPerMinute: 30,
+  channelPerMinute: 10,
+  testsPerFiveMinutes: 3,
+  metadataDays: 90,
+  payloadDays: 7,
+};
+export type NotificationRuleConfig = {
+  kind: "daily" | "weekly" | "threshold" | "change" | "event";
+  siteIds: string[];
+  channelIds: string[];
+  timezone: string;
+  language: "en" | "zh";
+  hour: number;
+  minute: number;
+  weekday: number;
+  metrics: StatsMetric[];
+  filters: StatsFilter[];
+  goals: string[];
+  includeSeo: boolean;
+  metric: StatsMetric;
+  operator: "above" | "below";
+  threshold: number;
+  windowMinutes: number;
+  minVisitors: number;
+  consecutive: number;
+  cooldownMinutes: number;
+  recovery: boolean;
+};
+export function notificationIds(
+  value: unknown,
+  name: string,
+  max = 20,
+): string[] {
+  if (
+    !Array.isArray(value) ||
+    value.length < 1 ||
+    value.length > max ||
+    value.some((v) => typeof v !== "string" || !v || v.length > 200) ||
+    new Set(value).size !== value.length
+  )
+    throw new HttpError(400, `${name}: select 1–${max} unique identifiers`);
+  return value as string[];
+}
+export function validNotificationRule(value: unknown): NotificationRuleConfig {
+  const raw = object(value);
+  const num = (
+    key: string,
+    fallback: number,
+    min: number,
+    max: number,
+    integer = true,
+  ) => {
+    const n = raw[key] ?? fallback;
+    if (
+      typeof n !== "number" ||
+      !Number.isFinite(n) ||
+      (integer && !Number.isInteger(n)) ||
+      n < min ||
+      n > max
+    )
+      throw new HttpError(400, `${key}: invalid number`);
+    return n;
+  };
+  const bool = (key: string) => {
+    if (raw[key] !== undefined && typeof raw[key] !== "boolean")
+      throw new HttpError(400, `${key}: expected boolean`);
+    return raw[key] === true;
+  };
+  if (
+    !["daily", "weekly", "threshold", "change", "event"].includes(
+      String(raw.kind),
+    )
+  )
+    throw new HttpError(400, "kind: invalid rule type");
+  const timezone = validTimezone(raw.timezone ?? "UTC");
+  const language = raw.language ?? "en";
+  if (language !== "en" && language !== "zh")
+    throw new HttpError(400, "language: choose en or zh");
+  const metrics = raw.metrics ?? [
+    "visitors",
+    "visits",
+    "pageviews",
+    "bounce_rate",
+    "visit_duration",
+  ];
+  if (!Array.isArray(metrics) || !metrics.length)
+    throw new HttpError(400, "metrics: select at least one metric");
+  const metric = raw.metric ?? (raw.kind === "event" ? "events" : "visitors");
+  const goals =
+    raw.goals === undefined || (Array.isArray(raw.goals) && !raw.goals.length)
+      ? []
+      : notificationIds(raw.goals, "goals", 10);
+  const filters = raw.filters ?? [];
+  if (!Array.isArray(filters))
+    throw new HttpError(400, "filters: expected an array");
+  const query = validStatsQuery({
+    site_id: "validation",
+    metrics: [...new Set([...metrics, metric, "visitors"])],
+    filters: goals.length
+      ? [...filters, ["is", "event:goal", ["validation"]]]
+      : filters,
+    date_range: "day",
+  });
+  if (
+    ![
+      "visitors",
+      "visits",
+      "pageviews",
+      "events",
+      "bounce_rate",
+      "visit_duration",
+      "views_per_visit",
+    ].includes(String(metric))
+  )
+    throw new HttpError(400, "metric: unsupported alert metric");
+  if (
+    raw.operator !== undefined &&
+    !["above", "below"].includes(String(raw.operator))
+  )
+    throw new HttpError(400, "operator: choose above or below");
+  if (goals.length && (!Array.isArray(raw.siteIds) || raw.siteIds.length !== 1))
+    throw new HttpError(400, "Saved goal IDs require a single-site rule");
+  if (
+    raw.kind === "event" &&
+    !query.filters.some(
+      (f) =>
+        statsFilterHasDimension(f, "event:name") ||
+        statsFilterHasDimension(f, "event:goal"),
+    ) &&
+    !goals.length
+  )
+    throw new HttpError(400, "Event alerts require an event filter or a goal");
+  return {
+    kind: raw.kind as NotificationRuleConfig["kind"],
+    siteIds: notificationIds(raw.siteIds, "siteIds", 10),
+    channelIds: notificationIds(raw.channelIds, "channelIds", 10),
+    timezone,
+    language,
+    hour: num("hour", 9, 0, 23),
+    minute: num("minute", 0, 0, 59),
+    weekday: num("weekday", 1, 0, 6),
+    metrics: metrics as StatsMetric[],
+    filters: goals.length ? query.filters.slice(0, -1) : query.filters,
+    goals,
+    includeSeo: bool("includeSeo"),
+    metric: metric as StatsMetric,
+    operator: raw.operator === "below" ? "below" : "above",
+    threshold: num("threshold", 1, -1e12, 1e12, false),
+    windowMinutes: num("windowMinutes", 60, 5, 1440),
+    minVisitors: num("minVisitors", 10, 0, 1e9),
+    consecutive: num("consecutive", 2, 1, 12),
+    cooldownMinutes: num("cooldownMinutes", 30, 5, 10080),
+    recovery: bool("recovery"),
+  };
+}
+export type NotificationChannel = {
+  id: string;
+  teamId: string;
+  name: string;
+  provider: NotificationProvider;
+  parameters: ProviderParameters;
+  credentialId: string;
+  siteIds: string[];
+  status: "active" | "paused" | "archived";
+  version: number;
+  createdAt: number;
+  updatedAt: number;
+  lastDelivery?: number | null;
+};
+export type NotificationRule = {
+  id: string;
+  teamId: string;
+  name: string;
+  config: NotificationRuleConfig;
+  status: "draft" | "active" | "paused" | "archived";
+  version: number;
+  userId: string;
+  grantId: string | null;
+  authorizationRevoked?: boolean;
+  nextRunAt: number | null;
+  lastState: string | null;
+  createdAt: number;
+  updatedAt: number;
+};
+export type NotificationDeliveryState =
+  | "queued"
+  | "sending"
+  | "accepted"
+  | "retrying"
+  | "failed"
+  | "skipped"
+  | "ambiguous";
+export type NotificationMessage = {
+  schemaVersion: 1;
+  title: string;
+  text: string;
+  reportUrl: string;
+  data: unknown;
+  observedAt: number;
+};

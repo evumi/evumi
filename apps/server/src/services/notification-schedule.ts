@@ -1,0 +1,62 @@
+import {
+  statsDate,
+  statsDayStart,
+  shiftStatsDate,
+  type NotificationRuleConfig,
+} from "@evumi/shared";
+
+/** One occurrence per local date. Skipped local times move forward; repeated times use the first occurrence. */
+export function nextNotificationOccurrence(
+  config: NotificationRuleConfig,
+  after: number,
+) {
+  if (!["daily", "weekly"].includes(config.kind))
+    return Math.floor(after / 300000) * 300000 + 300000;
+  const date = statsDate(after, config.timezone);
+  const format = new Intl.DateTimeFormat("en-GB", {
+    timeZone: config.timezone,
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  });
+  for (let d = 0; d < 9; d++) {
+    const target = shiftStatsDate(date, d);
+    if (
+      config.kind === "weekly" &&
+      new Date(target + "T12:00:00Z").getUTCDay() !== config.weekday
+    )
+      continue;
+    const start = statsDayStart(target, config.timezone),
+      end = statsDayStart(shiftStatsDate(target, 1), config.timezone),
+      minute = config.hour * 60 + config.minute;
+    for (let at = start; at < end; at += 60000) {
+      const parts = format.formatToParts(at),
+        wall =
+          Number(parts.find((p) => p.type === "hour")!.value) * 60 +
+          Number(parts.find((p) => p.type === "minute")!.value);
+      if (wall >= minute) {
+        if (at > after) return at;
+        break;
+      }
+    }
+  }
+  throw new Error("Unable to resolve notification schedule");
+}
+export function notificationWindow(
+  config: NotificationRuleConfig,
+  timezone: string,
+  at: number,
+) {
+  if (config.kind === "daily" || config.kind === "weekly") {
+    const date = statsDate(at, timezone);
+    return {
+      start: statsDayStart(
+        shiftStatsDate(date, config.kind === "weekly" ? -7 : -1),
+        timezone,
+      ),
+      end: statsDayStart(date, timezone),
+    };
+  }
+  const end = Math.floor(at / 300000) * 300000 - 120000;
+  return { start: end - config.windowMinutes * 60000, end };
+}

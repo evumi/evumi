@@ -69,7 +69,7 @@ export function DataTable<T>({
   });
   return (
     <div
-      className={`min-w-0 overflow-auto ${ranking ? "[--ui-table-row-border-width:0px]" : ""}`}
+      className={`relative min-w-0 overflow-auto ${ranking ? "[--ui-table-row-border-width:0px]" : ""}`}
     >
       <Table
         style={minWidth === undefined ? undefined : { minWidth }}

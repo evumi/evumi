@@ -1,6 +1,6 @@
 ---
 name: evumi-integration
-description: Integrate Evumi analytics into a project, verify collection and geographic reporting, or query authorized analytics, realtime activity and Search Console SEO through Evumi MCP with browser OAuth. Includes framework navigation, visitor identity, country/region/city interpretation and unknown-location diagnosis.
+description: Integrate Evumi analytics into a project, verify collection and geographic reporting, or query authorized analytics, realtime activity and Search Console SEO through Evumi MCP with browser OAuth. Also configure authorized Telegram, Feishu, Bark and Webhook notifications through MCP, including credentials, rules and delivery history.
 ---
 
 # Evumi integration and analytics
@@ -103,7 +103,7 @@ function onSignupSuccess() {
 }
 ```
 
-Use stable event names. To report conversions, create a matching goal or funnel in Evumi settings; the read-only MCP cannot create these definitions. Avoid email, names, access tokens and other identifying data in paths or properties. Use `:id` templates for IDs; do not group static routes such as `/products/new` into a dynamic detail route. Query strings are excluded by default; explicitly allow only needed public query parameters.
+Use stable event names. To report conversions, create a matching goal or funnel in Evumi settings; MCP cannot create saved goal or funnel definitions. Avoid email, names, access tokens and other identifying data in paths or properties. Use `:id` templates for IDs; do not group static routes such as `/products/new` into a dynamic detail route. Query strings are excluded by default; explicitly allow only needed public query parameters.
 
 - `identity: "cookieless"` is the default: daily site/IP/browser-derived identifiers, no persistent browser ID. Multiple tabs in the same browser normally share a visitor; different people on the same network with identical browser information can merge. Daily visitors are not stable person IDs.
 - `identity: "browser"` requires both the site's saved browser-ID mode and the SDK option. First-party IndexedDB shares an anonymous ID across tabs/reloads on the same origin. Clearing storage creates a new ID; unavailable storage falls back to cookieless. A browser profile is not a real person. IDs do not automatically cross different origins/devices.
@@ -242,4 +242,78 @@ For an authorized deployment diagnosis, check `GET <instance>/health/ready`: `ge
 
 Check the complete trusted proxy/CDN chain. Only enable `TRUST_PROXY` when direct origin access is blocked and the proxy overwrites forwarded headers with the real client address; trusting a forged header is not a fix. Neither the site timezone nor browser language is a location fallback. A successful 202 or `TRUST_PROXY=true` does not prove geographic persistence.
 
-Preserve old unknown records when no reliable evidence exists. With authorized dual-source data, an operator can preview a repair using the same site, unique event time/name/path matches and a consistent session sequence, then apply an audited, idempotent repair. Do not infer geography from coincident aggregate counts, overwrite known locations, change visitor identities, or issue writes through the read-only MCP.
+Preserve old unknown records when no reliable evidence exists. With authorized dual-source data, an operator can preview a repair using the same site, unique event time/name/path matches and a consistent session sequence, then apply an audited, idempotent repair. Do not infer geography from coincident aggregate counts, overwrite known locations, change visitor identities, or rewrite analytics data through MCP.
+
+## Flexible analytics and comparisons
+
+Call `get_analytics_capabilities` with `siteId` before building unfamiliar queries.
+`query_analytics` supports Stats v2 metrics, multiple dimensions, nested tuple
+filters, ordering and pagination. For Chinese Android WeChat visitors by page:
+
+```json
+{"siteId":"SITE_ID","date_range":"7d","metrics":["visitors","bounce_rate","visit_duration"],"dimensions":["event:page","visit:browser"],"filters":[["is","visit:country",["CN"]],["is","visit:os",["Android"]],["is","visit:browser",["WeChat"]]],"order_by":[["bounce_rate","desc"]],"include":{"imports":false},"pagination":{"limit":100,"offset":0}}
+```
+
+Use `list_dimension_values` for bounded candidates. Stats v2 date/timestamp ends
+are inclusive, unlike the half-open numeric `query_report` boundaries. Maximum
+1,000 rows/page, nine dimensions, 366 days and 1 MiB output. Follow
+`meta.pagination.nextOffset`; never silently present a partial page as all data.
+`compare_analytics` accepts the same query and optional `comparison: [start,end]`.
+It compares today's elapsed time or completed calendar days. Bounce changes use
+percentage points; zero baseline and missing groups have unavailable deltas.
+No time dimensions; query individual series separately. At most 1,000 groups in
+each comparison window. Use `query_funnel` with a temporary `definition` for ad
+hoc calculations without creating a saved funnel. Analytics data stays read-only.
+
+## Configure team notifications with MCP
+
+Use the site context's `teamId` and `teamNotificationsUrl` when supplied, then
+verify current access with `list_teams`. Notifications require current team
+Owner/Admin and explicit `notifications:read`, `notifications:write`,
+`notifications:credentials:write`, and `notifications:send` as needed. Real-data
+previews/sends also require `analytics:read` for every selected site. Existing
+read-only grants do not upgrade automatically; reconnect with explicit consent.
+Public dashboard access never grants management permission.
+
+1. Call `list_notification_providers` with `teamId` for actual schemas. TG means
+   Telegram. Telegram takes token/chatId/optional threadId; Feishu url/optional
+   signingSecret; Bark deviceKey/serverUrl/optional group; Webhook url/signingSecret/
+   optional bearerToken. Secrets are write-only. HTTPS port 443 and publicly
+   routable destinations only; no redirects or private endpoints.
+2. Ask for missing parameters only. The user may configure all fields through
+   MCP or enter secrets in the web UI and supply a credential reference. Mention
+   that pasted credentials may remain in the AI client's conversation. Never
+   echo them, put them in code, or include them in diagnostic output.
+3. Call `create_notification_channel` with teamId, name, provider, parameters,
+   siteIds, status `paused`, and a stable idempotencyKey. Inline credentials are
+   supported; `create_notification_credential` plus credentialId is optional.
+   Creating destinations requires an all-channel grant, not just an existing ID.
+4. Call `create_notification_rule` with name/config/status `draft` and its own
+   idempotencyKey. Config requires kind (daily/weekly/threshold/change/event),
+   siteIds/channelIds and timezone. Language is en or zh. Daily/weekly use hour/
+   minute and weekly weekday (0 Sunday). Alerts support metric/operator/threshold,
+   windowMinutes/minVisitors/consecutive/cooldownMinutes/recovery. Filters use
+   Stats v2 tuples. Event alerts need an event filter or a saved goal; saved goal
+   IDs require a single-site rule. Optional SEO uses delayed finalized data.
+5. Preview with `preview_notification`. Present actual report dates, sites and
+   destinations. Saving does not send. Only test, send, retry or enable when the
+   user requested it; OAuth send scope alone is not an instruction to send.
+   Use send_notification_test for a no-data test. Activate channels before a
+   real report. send_notification_report takes the unexpired previewId and an
+   idempotencyKey; update_notification_rule can explicitly enable a schedule.
+6. Fetch current versions before editing. Omitted fields are retained; config
+   replaces the full rule. Rotate secrets using rotate_notification_credential;
+   optional clear is explicit. Reuse request idempotency keys only for identical
+   retries. Changed versions invalidate previews and queued work.
+7. Inspect list/get_notification_deliveries. Queued is not accepted or delivered;
+   accepted only means provider acceptance. An ambiguous receipt requires the
+   user's explicit acceptance of possible duplicates before retry with
+   acceptDuplicateRisk:true. Never blindly resend after an uncertain receipt.
+
+Rules use durable server scheduling, independent of the AI client staying open.
+Revocation/expiry/membership loss stops future authorized work. Team settings →
+Agents and MCP revokes one team's grant; the existing site MCP revoke invalidates
+the global application connection. Grants expire after 30 days. An administrator
+may explicitly take ownership in the web UI. Keep notification payloads per site;
+never sum unique visitors across sites as deduplicated people. An unavailable
+source or ingestion backlog means evaluation deferred, not zero traffic.

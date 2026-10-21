@@ -18,12 +18,14 @@ import { importsModule } from "./imports";
 import { ceImportsModule } from "./ce-imports";
 import { statsModule } from "./stats";
 import { sitesApiModule } from "./sites-api";
+import { notificationsModule } from "./notifications";
 export function apiModule(services: ServerServices) {
   return new Elysia({ name: "evumi-api", prefix: API_PREFIX, aot: false })
     .get("/openapi.json", () => apiSpecification(packageInfo.version))
     .use(authModule(services))
     .use(ingestModule(services))
     .use(accountModule(services))
+    .use(notificationsModule(services))
     .use(adminModule(services))
     .use(visibilityModule(services))
     .use(apiKeysModule(services))

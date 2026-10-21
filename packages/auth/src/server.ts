@@ -1,4 +1,4 @@
-import { parseUserAvatar } from "@evumi/shared";
+import { parseUserAvatar, notificationScopes } from "@evumi/shared";
 import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { schema, type ControlDatabase } from "@evumi/db";
@@ -15,7 +15,7 @@ export {
   verifyOAuthQueryParams,
   oauthProviderAuthServerMetadata,
 } from "@better-auth/oauth-provider";
-export const MCP_SCOPES = ["analytics:read", "offline_access"];
+export const MCP_SCOPES = ["analytics:read", "offline_access", ...notificationScopes];
 /** Set only by the Evumi server from the socket or trusted proxy address. */
 export const AUTH_CLIENT_IP_HEADER = "x-evumi-client-ip";
 export function createAuth(
@@ -41,7 +41,8 @@ export function createAuth(
     disableJwtPlugin: true,
     allowDynamicClientRegistration: true,
     allowUnauthenticatedClientRegistration: true,
-    clientRegistrationDefaultScopes: MCP_SCOPES,
+    clientRegistrationDefaultScopes: ["analytics:read", "offline_access"],
+    clientRegistrationAllowedScopes: MCP_SCOPES,
     accessTokenExpiresIn: 3600,
     refreshTokenExpiresIn: 30 * 86400,
     refreshTokenReuseInterval: 0,

@@ -67,3 +67,15 @@ is not a full object-store backup.
 Validate public HTTPS, auth/session continuity, real JS assets, queue acceptance
 and eventual persistence separately. Use only a dedicated validation site for
 synthetic events and record continuous probe results across the switch.
+
+## Deploying without a registry login
+
+For an existing server without GHCR credentials, run the private repository's
+`Export published image` workflow with the released version. It downloads the
+release manifest, pulls the published Linux amd64 image by digest, verifies its
+version and source revision, and exports a one-day Actions artifact. No registry
+token is included. Download the artifact with repository access, verify
+`image.tar.gz.sha256`, and stream the archive to `docker load` on the server.
+Confirm the loaded image ID matches `image.json` before using the rolling deploy
+runner. This deploys the published image without rebuilding it or granting a
+long-lived package token.

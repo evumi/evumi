@@ -39,6 +39,7 @@
             "pages": [
               "guides/tracker",
               "guides/mcp",
+              "guides/notifications",
               "guides/google",
               "guides/deployment"
             ]

@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.1.26] - 2026-10-21
+
+- Add team notification settings for Telegram, Feishu, Bark and generic webhooks, with draft rules, previews, delivery history, schedules, alerts and recovery messages.
+- Expand MCP analytics and allow explicitly authorized AI clients to configure notification channels, credentials and rules through scoped, expiring team grants.
+- Protect credentials with encryption, enforce destination and site permissions, and deliver through a durable outbox with bounded retries and rate limits. Preserve revoked ownership during upgrades and OAuth client removal.
+- Retain confirmed drop-alert baselines across empty rolling windows and process restarts. Replay successful send requests after preview cleanup without duplicate delivery, while checking current authorization.
+- Refine notification dialogs, tables and menus using the shared interface components.
+- Align application and tracker artifacts at 0.1.26. This is an application-only upgrade with additive control-database migrations; tracker collection and the analytics writer are unchanged.
+
 ## [0.1.25] - 2026-10-21
 
 - Allow team URL identifiers containing 4–64 lowercase letters or numbers, with the same validation in the browser and API. Keep generated identifiers and public share identifiers at six characters.

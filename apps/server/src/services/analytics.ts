@@ -10,13 +10,15 @@ export function createAnalyticsClient(cfg: ServerConfig, transport: Transport = 
   fetch, now: Date.now, sleep: ms => new Promise(resolve => setTimeout(resolve, ms)),
 }) {
   let waiting = 0;
-  async function analytics(path: string, payload?: unknown) {
+  async function analytics(path: string, payload?: unknown, options: { signal?: AbortSignal; maxBytes?: number } = {}) {
+    if (options.signal?.aborted) throw new HttpError(408, "Query cancelled");
     let response: Response | undefined;
     const body = payload ? JSON.stringify(payload) : undefined;
     const deadline = transport.now() + 20000;
     let registered = false;
     try {
       for (let attempt = 0; !response; attempt++) {
+        if (options.signal?.aborted) throw new HttpError(408, "Query cancelled");
         const remaining = deadline - transport.now();
         if (remaining <= 0) throw new Error('Analytics deadline exceeded');
         try {
@@ -27,11 +29,12 @@ export function createAnalyticsClient(cfg: ServerConfig, transport: Transport = 
               "content-type": "application/json",
             },
             body,
-            signal: AbortSignal.timeout(remaining),
+            signal: options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(remaining)]) : AbortSignal.timeout(remaining),
           });
         } catch (error) {
           // Only replay read queries after connection loss during writer handover.
           // Never replay mutations or extend a query's existing 20-second deadline.
+          if (options.signal?.aborted) throw error;
           const code = (error as {code?: string}).code;
           if (!readRoutes.has(path) || !['ECONNREFUSED', 'ECONNRESET', 'EPIPE', 'ConnectionRefused', 'ConnectionClosed'].includes(code || '') || deadline - transport.now() <= 0) throw error;
           if (!registered) {
@@ -42,23 +45,41 @@ export function createAnalyticsClient(cfg: ServerConfig, transport: Transport = 
         }
       }
     } catch {
+      if (options.signal?.aborted) throw new HttpError(408, "Query cancelled");
       throw new HttpError(503, "Analytics service is unavailable");
     } finally {
       if (registered) waiting--;
     }
-    if (!response.ok) {
-      const error = (await response.json().catch(() => ({}))) as {
-        error?: string;
-      };
-      const exposed = [400, 404, 409, 413, 422].includes(response.status);
-      throw new HttpError(
-        exposed ? response.status : 503,
-        exposed
-          ? error.error || "Invalid analytics query"
-          : "Analytics query could not be completed",
-      );
+    try {
+      if (!response.ok) {
+        const error = (await response.json().catch(() => ({}))) as {
+          error?: string;
+        };
+        const exposed = [400, 404, 409, 413, 422].includes(response.status);
+        throw new HttpError(
+          exposed ? response.status : 503,
+          exposed
+            ? error.error || "Invalid analytics query"
+            : "Analytics query could not be completed",
+        );
+      }
+      if (!options.maxBytes) return await response.json();
+      const reader = response.body?.getReader();
+      if (!reader) throw new HttpError(503, "Analytics response is empty");
+      let size = 0;
+      const chunks: Uint8Array[] = [];
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        size += value.length;
+        if (size > options.maxBytes) { await reader.cancel(); throw new HttpError(413, "Analytics response exceeds the budget; request fewer rows or dimensions"); }
+        chunks.push(value);
+      }
+      return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    } catch (error) {
+      if (options.signal?.aborted) throw new HttpError(408, "Query cancelled");
+      throw error;
     }
-    return response.json();
   }
 
   return analytics;

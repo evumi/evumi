@@ -1,0 +1,165 @@
+import { test, expect } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { ControlDatabase } from "@evumi/db";
+import { AnalyticsStore } from "@evumi/analytics";
+import type { Receipt } from "@evumi/shared";
+import { AnalyticsQueryService } from "./analytics-query";
+
+test("MCP Stats adapter matches native multi-dimensional filters, ordering and pagination", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "evumi-mcp-stats-")),
+    db = new ControlDatabase(":memory:"),
+    store = await AnalyticsStore.open(directory);
+  try {
+    db.sqlite
+      .query("INSERT INTO user VALUES (?,?,?,1,NULL,0,0)")
+      .run("owner", "Owner", "owner@test.invalid");
+    const team = db.createTeam("owner", "Team"),
+      site = db.createSite("owner", team.id, "stats.test", "Asia/Shanghai");
+    const scope = { teamId: team.id, siteId: site.id, timezone: site.timezone },
+      at = Date.parse("2026-10-01T01:00:00Z");
+    const event = (
+      id: string,
+      t: number,
+      extra: Partial<Receipt> = {},
+    ): Receipt => ({
+      id,
+      sequence: String(t + 1),
+      receivedAt: at + t * 1000,
+      siteId: site.id,
+      teamId: team.id,
+      visitorId: id,
+      previousVisitorId: "previous-" + id,
+      name: "pageview",
+      hostname: site.domain,
+      pathname: "/landing",
+      referrer: "",
+      source: "",
+      props: {},
+      interactive: true,
+      scrollDepth: null,
+      engagementTime: 0,
+      trackerVersion: 1,
+      utmSource: "",
+      utmMedium: "",
+      utmCampaign: "",
+      utmContent: "",
+      utmTerm: "",
+      browser: "WeChat",
+      os: "Android",
+      device: "Mobile",
+      country: "CN",
+      revenue: null,
+      ...extra,
+    });
+    await store.ingest({
+      id: "mcp-stats",
+      teamId: team.id,
+      events: [
+        event("a", 0),
+        event("b", 10),
+        event("c", 20, { pathname: "/checkout" }),
+        event("other", 30, { country: "US" }),
+        event("before", 0, {
+          receivedAt: at - 86400000,
+          pathname: "/previous",
+        }),
+      ],
+    });
+    const queries = new AnalyticsQueryService(db, async (_path, raw: any) =>
+      store.statsQuery(scope, raw.query, raw.goals),
+    );
+    const input = {
+      metrics: ["visitors", "bounce_rate", "visit_duration"],
+      dimensions: ["event:page", "visit:browser"],
+      date_range: ["2026-10-01", "2026-10-01"],
+      filters: [
+        ["is", "visit:country", ["CN"]],
+        ["is", "visit:os", ["Android"]],
+      ],
+      order_by: [["visitors", "desc"]],
+      pagination: { limit: 1, offset: 0 },
+      include: { imports: false, total_rows: true },
+    };
+    const native = await store.statsQuery(scope, {
+        ...input,
+        site_id: site.id,
+      }),
+      mcp = await queries.query("owner", site.id, input);
+    expect(mcp.results).toEqual(native.results);
+    expect(mcp.results[0]?.metrics).toEqual([2, 100, 0]);
+    expect(mcp.meta.pagination).toEqual({
+      limit: 1,
+      offset: 0,
+      total: 2,
+      nextOffset: 1,
+    });
+    const compared = await queries.compare("owner", site.id, {
+      ...input,
+      pagination: { limit: 10 },
+    });
+    expect(compared.results.map((row) => row.dimensions[0])).toEqual([
+      "/landing",
+      "/checkout",
+      "/previous",
+    ]);
+    expect(compared.results[0]?.previous).toBeNull();
+    expect(compared.results[2]?.metrics).toEqual([null, null, null]);
+    await expect(
+      queries.query("owner", site.id, { ...input, dimensions: ["event:name"] }),
+    ).rejects.toThrow();
+    await expect(queries.query("outsider", site.id, input)).rejects.toThrow();
+    await expect(
+      queries.query("owner", site.id, {
+        ...input,
+        pagination: { limit: 1001 },
+      }),
+    ).rejects.toThrow("1000");
+  } finally {
+    await store.close();
+    db.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+test("analytics query concurrency is bounded and cancelled/failed calls release slots", async () => {
+  const db = new ControlDatabase(":memory:");
+  try {
+    db.sqlite
+      .query("INSERT INTO user VALUES (?,?,?,1,NULL,0,0)")
+      .run("owner", "Owner", "owner@test.invalid");
+    const team = db.createTeam("owner", "Team"),
+      site = db.createSite("owner", team.id, "budget.test", "UTC");
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const queries = new AnalyticsQueryService(db, async () => {
+      await gate;
+      return {
+        results: [{ dimensions: [], metrics: [1] }],
+        meta: { total_rows: 1 },
+      };
+    });
+    const input = { metrics: ["visitors"], date_range: "day" };
+    const pending = [
+      queries.query("owner", site.id, input),
+      queries.query("owner", site.id, input),
+    ];
+    await expect(queries.query("owner", site.id, input)).rejects.toThrow(
+      "budget",
+    );
+    release();
+    await Promise.all(pending);
+    const controller = new AbortController();
+    controller.abort();
+    await expect(
+      queries.query("owner", site.id, input, controller.signal),
+    ).rejects.toThrow("cancelled");
+    expect((await queries.query("owner", site.id, input)).results).toHaveLength(
+      1,
+    );
+  } finally {
+    db.close();
+  }
+});

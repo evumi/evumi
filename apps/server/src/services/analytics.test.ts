@@ -36,3 +36,26 @@ test('waiting retries are bounded and slots release after recovery',async()=>{
  recover=true;sleepers.forEach(r=>r());await Promise.all(pending);
  expect(await api('/overview',{})).toEqual({ok:true});
 });
+test('caller cancellation stays distinct from an unavailable service during fetch and body reads', async () => {
+  for (const phase of ['fetch', 'body'] as const) {
+    const controller = new AbortController();
+    const api = createAnalyticsClient(cfg, {
+      now: Date.now,
+      sleep: async () => {},
+      fetch: async () => {
+        if (phase === 'fetch') {
+          controller.abort();
+          throw new DOMException('cancelled', 'AbortError');
+        }
+        return new Response(new ReadableStream({
+          pull(stream) {
+            controller.abort();
+            stream.error(new DOMException('cancelled', 'AbortError'));
+          },
+        }));
+      },
+    });
+    await expect(api('/stats/query', {}, { signal: controller.signal, maxBytes: 1024 }))
+      .rejects.toMatchObject({ status: 408, message: 'Query cancelled' });
+  }
+});

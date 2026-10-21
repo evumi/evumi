@@ -1,5 +1,5 @@
 import { ControlDatabase } from "@evumi/db";
-import { IngestQueue, ImportQueue, Ga4Queue, BotQueue } from "@evumi/queue";
+import { IngestQueue, ImportQueue, Ga4Queue, BotQueue, NotificationQueue } from "@evumi/queue";
 import { CeImportService } from "./services/ce-imports";
 import { ImportService } from "./services/imports";
 import { GoogleIntegration } from "./services/google";
@@ -7,6 +7,8 @@ import { Ga4Imports } from "./services/ga4";
 import { createAnalyticsClient } from "./services/analytics";
 import { createAgentClassifier } from "./services/ua-classifier";
 import type { ServerConfig } from "./types";
+import { NotificationService } from "./services/notifications";
+import { NotificationEngine } from "./services/notification-engine";
 /** Owns process resources. Route factories remain side-effect free and testable. */
 export function createRuntime(config: ServerConfig) {
   const db = new ControlDatabase(config.sqlitePath);
@@ -31,6 +33,15 @@ export function createRuntime(config: ServerConfig) {
     Number(process.env.CE_IMPORT_SPOOL_BYTES || 8 * 1024 ** 3),
   );
   const analytics = createAnalyticsClient(config);
+  const notificationQueue=new NotificationQueue(config.redisUrl);
+  const notificationEngine=new NotificationEngine(new NotificationService(db),{appUrl:config.appUrl,analytics,google:ga4.google,queue});
+  let notificationTimer:ReturnType<typeof setInterval>|undefined;
+  let notificationSchedule: Promise<unknown> | undefined;
+  let notificationDispatch: Promise<unknown> | undefined;
+  const dispatchNotifications = () => {
+    if (!notificationSchedule) notificationSchedule = notificationEngine.schedule().catch(() => {}).finally(() => { notificationSchedule = undefined; });
+    if (!notificationDispatch) notificationDispatch = notificationEngine.dispatch(notificationQueue).catch(() => {}).finally(() => { notificationDispatch = undefined; });
+  };
   const classifier = createAgentClassifier();
   let timer: ReturnType<typeof setInterval> | undefined;
   let pending: Promise<unknown> | undefined;
@@ -46,17 +57,23 @@ export function createRuntime(config: ServerConfig) {
     });
   }
   return {
-    services: { config, db, queue, bots, ga4, imports, ceImports, classifier },
+    services: { config, db, queue, bots, ga4, imports, ceImports, classifier, notificationEngine },
     start() {
       if (timer) return;
       ga4.startWorker(config.redisUrl);
+      notificationQueue.start(id=>notificationEngine.deliver(id));
+      dispatchNotifications();
+      notificationTimer=setInterval(dispatchNotifications,2000);
       dispatch();
       timer = setInterval(dispatch, 2000);
     },
     async close() {
       clearInterval(timer);
+      clearInterval(notificationTimer);
       timer = undefined;
       await pending;
+      await Promise.allSettled([notificationSchedule, notificationDispatch]);
+      await notificationQueue.close();
       await ga4.close();
       await imports.close();
       await ceImports.close();

@@ -11,7 +11,7 @@ export class ApiError extends Error {
 export async function api<T>(
 	path: string,
 	body?: unknown,
-	method?: "GET" | "POST" | "PUT" | "DELETE",
+	method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
 ): Promise<T> {
 	const response = await fetch(path, {
 		credentials: "same-origin",

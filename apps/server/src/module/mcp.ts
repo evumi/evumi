@@ -1,5 +1,5 @@
 import { Elysia } from "elysia";
-import { oauthProviderAuthServerMetadata } from "@evumi/auth/server";
+import { oauthProviderAuthServerMetadata, MCP_SCOPES } from "@evumi/auth/server";
 import { McpService } from "../services/mcp";
 import { authPlugin } from "../plugins/auth";
 import { parseJsonBody } from "../middleware/json-body";
@@ -13,7 +13,7 @@ export function mcpModule(services: ServerServices) {
     resource: mcp.resource,
     resource_name: "Evumi",
     authorization_servers: [new URL("/api/auth", services.config.appUrl).href],
-    scopes_supported: ["analytics:read"],
+    scopes_supported: MCP_SCOPES.filter(s=>s!=="offline_access"),
     bearer_methods_supported: ["header"],
   });
   return new Elysia({ name: "evumi-mcp", aot: false })

@@ -5,6 +5,7 @@ import type { ImportService } from "./services/imports";
 import type { Ga4Imports } from "./services/ga4";
 import type { CeImportService } from "./services/ce-imports";
 import type { AgentClassifier } from "./services/ua-classifier";
+import type { NotificationEngine } from "./services/notification-engine";
 export type ServerConfig = ReturnType<typeof config>;
 export type ServerOptions = {
   config: ServerConfig;
@@ -16,4 +17,5 @@ export type ServerOptions = {
   imports?: ImportService;
   ga4?: Ga4Imports;
   ceImports?: CeImportService;
+  notificationEngine?: NotificationEngine;
 };

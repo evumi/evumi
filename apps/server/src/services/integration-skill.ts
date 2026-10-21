@@ -20,6 +20,8 @@ export function integrationSkill(
   const origin = new URL(appUrl).origin;
   const context = {
     siteId: site.id,
+    teamId: site.teamId,
+    teamNotificationsUrl: `${origin}/teams/${site.teamId}/settings/notifications`,
     domain: site.domain,
     timezone: site.timezone,
     sdkVersion: trackerPackage.version,

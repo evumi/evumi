@@ -249,3 +249,4 @@ export * from './api-reference';
 
 export * from './avatar';
 export * from './hours';
+export * from "./notifications";

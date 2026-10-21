@@ -1,13 +1,13 @@
 # MCP with browser OAuth
 
-Evumi exposes a read-only Streamable HTTP endpoint at `https://YOUR_EVUMI_HOST/api/mcp`. Add that URL to an OAuth-capable MCP client. Sign in through the browser, review the client and callback address, choose the permitted sites, and approve. No manually copied OpenPanel-style token is required.
+Evumi exposes a Streamable HTTP endpoint with read-only analytics and separately authorized notification management at `https://YOUR_EVUMI_HOST/api/mcp`. Add that URL to an OAuth-capable MCP client. Sign in through the browser, review the client and callback address, choose the permitted sites, and approve. No manually copied OpenPanel-style token is required.
 
 The implementation follows the Fluxship module/service split, using Better Auth's pinned MCP/OAuth provider and the official MCP SDK. OAuth uses authorization code + PKCE S256, dynamic public-client registration, one-hour opaque access tokens, optional rotating refresh tokens (30 days), signed authorization parameters and explicit consent. Tokens are hashed by the provider. Discovery is available at:
 
 - `/.well-known/oauth-protected-resource/api/mcp`
 - `/.well-known/oauth-authorization-server/api/auth`
 
-Available tools: `list_sites`, `query_report`, `list_goals`, `list_funnels`, `query_funnel`, `query_realtime`, `get_seo_status`, `query_seo`. Queries use the existing authorized report service and bounded date ranges/row counts. Arbitrary SQL, writes, account credentials and Google tokens are not exposed.
+The original report tools remain available: `list_sites`, `query_report`, `list_goals`, `list_funnels`, `query_funnel`, `query_realtime`, `get_seo_status`, `query_seo`. Queries use the existing authorized report service and bounded date ranges/row counts. Arbitrary SQL, analytics writes, account credentials and Google tokens are not exposed. Notification mutations require separate scopes and team grants.
 
 A grant belongs to the signed-in user and OAuth client, with explicitly selected site IDs. Each tool rechecks current membership and site access. Removing access takes effect immediately. In site settings → MCP, revoke a connected application to invalidate its grant, access tokens, refresh tokens and remembered consent. Revocation applies to that application across the user's selected sites.
 
@@ -34,11 +34,59 @@ Analytics rows are bounded to 100 per page, offset up to 10000; SEO offset up to
 
 For working argument examples and geographic interpretation, use the self-contained [integration skill](../skills/evumi-integration/SKILL.md#query-data-with-mcp), also downloadable from site settings.
 
+## Flexible analytical queries
+
+Four additional tools expose the existing Stats v2 engine: `get_analytics_capabilities`,
+`list_dimension_values`, `query_analytics` and `compare_analytics`. They share the
+same validation, metric compatibility, imports handling and permissions as the
+HTTP query implementation. The eight original tools remain available;
+`query_report` also accepts breakdown `sort` / `direction`, and `query_funnel`
+accepts a saved ID or temporary validated `definition` without saving it.
+
+Example arguments for `query_analytics`:
+
+```json
+{
+  "siteId": "SITE_ID", "date_range": "7d",
+  "metrics": ["visitors", "bounce_rate", "visit_duration"],
+  "dimensions": ["event:page", "visit:browser"],
+  "filters": [["is", "visit:country", ["CN"]], ["is", "visit:os", ["Android"]], ["is", "visit:browser", ["WeChat"]]],
+  "order_by": [["bounce_rate", "desc"]],
+  "pagination": {"limit": 100, "offset": 0}, "include": {"imports": false}
+}
+```
+
+These tools use Stats v2 tuples, not `query_report`'s filter objects. Stats date
+and timestamp endpoints are inclusive; returned metadata exposes the resolved
+half-open range. Defaults are 100 rows, maximum 1,000 rows/page, nine dimensions,
+366 days, 1 MiB output, 20 seconds per analytics request, two concurrent queries
+per site and eight overall. Follow `meta.pagination.nextOffset`. Source, timezone,
+observation time and unavailable metrics accompany the result.
+
+`compare_analytics` uses the same arguments with an optional inclusive
+`comparison: [start, end]`. Today compares the same elapsed portion of the prior
+day; completed days use calendar boundaries across DST. Bounce-rate deltas are
+percentage points; a zero baseline or missing group produces no percentage.
+Groups match by dimension tuple, not row position. Each period is limited to
+1,000 groups; narrow filters when exceeded. Time dimensions are deliberately
+rejected by this tool: query each series with `query_analytics` instead. Results
+follow current-period ordering, followed by comparison-only groups.
+
+## Team notifications
+
+Twenty additional tools support complete AI setup and management of Telegram,
+Feishu, Bark and Webhook channels, including write-only credentials, rules,
+previews, explicit sends and sanitized history. See [Team notifications](notifications.md)
+for all scopes, provider fields, examples, recovery and deployment requirements.
+Existing OAuth grants remain read-only until the user explicitly grants the
+new scopes and team/site/channel access. Web UI setup is optional; AI can create
+channels from scratch through MCP. No tracker update is required.
+
 ## Protocol versions
 
 The same `/api/mcp` endpoint supports **2026-07-28** and existing 2025 clients. New clients can call `server/discover` and tools directly without `initialize`. Each modern request must include `MCP-Protocol-Version: 2026-07-28`, `Mcp-Method`, and, for `tools/call`, `Mcp-Name` matching the tool name. Its `params._meta` must contain `io.modelcontextprotocol/protocolVersion` and `io.modelcontextprotocol/clientCapabilities`. Completed results use `resultType: "complete"`. No MCP session ID is issued.
 
-The official TypeScript server SDK validates metadata, versions and matching HTTP headers; existing initialization-based clients retain their stateless JSON transport. GET/DELETE session operations are not supported. Subscription streams, background tasks and interactive elicitation are not advertised by this read-only analytics server. Browser clients still require an allowed origin; the CORS allowlist includes the new routing headers.
+The official TypeScript server SDK validates metadata, versions and matching HTTP headers; existing initialization-based clients retain their stateless JSON transport. GET/DELETE session operations are not supported. Subscription streams, background tasks and interactive elicitation are not advertised by this server. Browser clients still require an allowed origin; the CORS allowlist includes the new routing headers.
 
 OAuth and site permissions remain mandatory in both versions. Public sharing is **not** an MCP authorization grant: every tool call checks the approved sites and current membership. Do not treat a publicly visible site as an authorized MCP site.
 

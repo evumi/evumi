@@ -135,11 +135,14 @@ if redis.call('LINDEX', KEYS[1], 0) ~= ARGV[1] then return redis.error_reply('In
 redis.call('HSET', KEYS[3], 'mizuCommitted', '1')
 redis.call('LPOP', KEYS[1])
 redis.call('SREM', KEYS[2], ARGV[1])
+local clock = redis.call('TIME')
+redis.call('HSET', KEYS[4], 'evumiLastCommittedBatch', ARGV[1], 'evumiLastCommittedAt', clock[1] * 1000 + math.floor(clock[2] / 1000))
 return 1`,
-    3,
+    4,
     keys.pending,
     keys.members,
     queue.toKey(id),
+    queue.toKey('meta'),
     id,
   );
   if (result !== 1) throw new Error("Ingest commit acknowledgement failed");

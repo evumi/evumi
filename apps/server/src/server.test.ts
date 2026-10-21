@@ -231,10 +231,12 @@ test("integration skill is site scoped, follows saved configuration, and downloa
     const skill = await response.json(), config = context(skill.markdown);
     expect(config).toMatchObject({ siteId: f.site.id, domain: f.site.domain, timezone: "UTC", collectionEnabled: false, allowAllDomains: false, allowedDomains: [f.site.domain], mcpEndpoint: "http://localhost:8787/api/mcp", trackerOptions: { identity: "browser", apiHost: "http://localhost:8787", outboundLinks: true, fileDownloads: false } });
     expect(config.sdkPackage).toBe(`@evumi/tracker@${config.sdkVersion}`);
+    expect(config.teamId).toBe(f.site.teamId);
+    expect(config.teamNotificationsUrl).toBe(`http://localhost:8787/teams/${f.site.teamId}/settings/notifications`);
     expect(config.sdkRegistry).toBe("https://registry.npmjs.org");
     expect(config.sdkInstallUrl).toBe(`http://localhost:8787/sdk/evumi-tracker-${config.sdkVersion}.tgz`);
     expect(config.legacyScriptUrl).toBe("http://localhost:8787/js/script.outbound-links.js");
-    expect(Object.keys(config).sort()).toEqual(["siteId", "domain", "timezone", "sdkVersion", "sdkPackage", "sdkRegistry", "sdkInstallUrl", "eventEndpoint", "mcpEndpoint", "legacyScriptUrl", "trackerOptions", "collectionEnabled", "allowAllDomains", "allowedDomains", "crossDomain", "clientRevenue"].sort());
+    expect(Object.keys(config).sort()).toEqual(["siteId", "teamId", "teamNotificationsUrl", "domain", "timezone", "sdkVersion", "sdkPackage", "sdkRegistry", "sdkInstallUrl", "eventEndpoint", "mcpEndpoint", "legacyScriptUrl", "trackerOptions", "collectionEnabled", "allowAllDomains", "allowedDomains", "crossDomain", "clientRevenue"].sort());
     expect(skill.markdown).not.toContain("203.0.113.77");
     expect(skill.markdown).not.toContain("owner@example.test");
     expect(skill.markdown).not.toContain("EVUMI_CONTEXT_");

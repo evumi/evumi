@@ -15,6 +15,7 @@ import {
 } from "@evumi/shared";
 import * as schema from "./schema";
 import { migrateSiteDirectory, uniqueSlug } from "./slugs";
+import { notificationMigration, notificationOwnershipMigration } from "./notifications";
 export { uniqueSlug, validateTeamSlug } from "./slugs";
 export { schema };
 export * from "./settings";
@@ -144,6 +145,8 @@ ALTER TABLE sites ADD COLUMN public_slug TEXT;
 UPDATE sites SET public_slug='share-' || lower(hex(randomblob(16)));
 CREATE UNIQUE INDEX sites_public_slug ON sites(public_slug);`,
   migrateSiteDirectory,
+  notificationMigration,
+  notificationOwnershipMigration,
 ];
 
 export class ControlDatabase {

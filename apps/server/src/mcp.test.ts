@@ -7,7 +7,7 @@ import type { IngestQueue } from "@evumi/queue";
 import { version } from "../../../package.json";
 
 let fixtureNumber = 0;
-async function fixture(options: { network?: boolean; trustProxy?: boolean; getPeer?: (request: Request) => string | undefined } = {}) {
+async function fixture(options: { network?: boolean; scopes?: string; trustProxy?: boolean; getPeer?: (request: Request) => string | undefined } = {}) {
   const db = new ControlDatabase(":memory:");
   const origin = "http://localhost:8787";
   const config: ServerConfig = {
@@ -31,6 +31,7 @@ async function fixture(options: { network?: boolean; trustProxy?: boolean; getPe
       expect(request.headers.get("authorization")).toBe("Bearer " + config.internalSecret);
       const body = await request.json();
       analyticsRequests.push({ path: new URL(request.url).pathname, body });
+      if(new URL(request.url).pathname === "/stats/query")return Response.json({results:[{dimensions:[],metrics:body.query.metrics.map(()=>12)}],meta:{total_rows:1},query:body.query});
       if (new URL(request.url).pathname === "/properties") return Response.json(["plan"]);
       return Response.json({ visitors: body.end - body.start === 300000 ? 3 : 8, rows: [], hasMore: false });
     },
@@ -44,6 +45,7 @@ async function fixture(options: { network?: boolean; trustProxy?: boolean; getPe
     queue: {
       enqueue: async () => {},
       health: async () => {},
+      teamStatus:async()=>({legacy:{pending:0},partitions:[]}),
     } as unknown as IngestQueue,
   });
   if (options.network) app.listen({ hostname: "127.0.0.1", port: 0 });
@@ -84,6 +86,7 @@ async function fixture(options: { network?: boolean; trustProxy?: boolean; getPe
     "/api/auth/oauth2/register",
     json({
       client_name: "QA Analytics Client",
+      ...(options.scopes?{scope:options.scopes}:{}),
       redirect_uris: ["http://127.0.0.1:54321/callback"],
       application_type: "native",
       token_endpoint_auth_method: "none",
@@ -100,7 +103,7 @@ async function fixture(options: { network?: boolean; trustProxy?: boolean; getPe
     response_type: "code",
     client_id: client.client_id,
     redirect_uri: "http://127.0.0.1:54321/callback",
-    scope: "analytics:read offline_access",
+    scope: options.scopes??"analytics:read offline_access",
     state: "test-state",
     code_challenge: challenge,
     code_challenge_method: "S256",
@@ -143,6 +146,7 @@ async function fixture(options: { network?: boolean; trustProxy?: boolean; getPe
     token,
     rpc,
     site,
+    team,
     other,
     client,
     params,
@@ -249,7 +253,7 @@ for (const network of [false, true]) test(`MCP discovery, OAuth PKCE, consent, s
     expect(discover.error).toBeUndefined();
     expect(discover.result.resultType).toBe('complete');
     const modernTools = await (await modern('tools/list')).json();
-    expect(modernTools.result.tools).toHaveLength(8);
+    expect(modernTools.result.tools).toHaveLength(32);
     const modernSites = await (await modern('tools/call',{name:'list_sites',arguments:{}})).json();
     expect(modernSites.result.resultType).toBe('complete');
     expect(JSON.parse(modernSites.result.content[0].text).map((s:{id:string})=>s.id)).toEqual([f.site.id]);
@@ -288,7 +292,7 @@ for (const network of [false, true]) test(`MCP discovery, OAuth PKCE, consent, s
     });
     expect(malformed.status).toBe(400);
     const tools = await (await f.rpc(tokens.access_token, "tools/list")).json();
-    expect(tools.result.tools.map((tool: { name: string }) => tool.name).sort()).toEqual(["get_seo_status", "list_funnels", "list_goals", "list_sites", "query_funnel", "query_realtime", "query_report", "query_seo"]);
+    expect(tools.result.tools.map((tool: { name: string }) => tool.name).sort()).toEqual(expect.arrayContaining(["get_seo_status", "list_funnels", "list_goals", "list_sites", "query_funnel", "query_realtime", "query_report", "query_seo", "query_analytics", "compare_analytics", "list_dimension_values", "get_analytics_capabilities", "create_notification_channel", "send_notification_report"]));
     const sites = await (
       await f.rpc(tokens.access_token, "tools/call", {
         name: "list_sites",
@@ -517,3 +521,54 @@ test('OAuth login resumes the signed authorization request and live site permiss
   expect(denied.result.isError).toBe(true);
  }finally{f.db.close();}
 },20000);
+
+for(const modern of [false,true])test(`MCP notification setup and web round trips with explicit grants (${modern?'0728':'legacy'})`,async()=>{
+  const oldKey=process.env.TOKEN_ENCRYPTION_KEY;
+  process.env.TOKEN_ENCRYPTION_KEY=Buffer.alloc(32,7).toString("base64");
+  const f=await fixture({network:true,scopes:"analytics:read notifications:read notifications:write notifications:send notifications:credentials:write offline_access"});
+  try{
+    const query=await f.authorize();
+    const missing=await f.call("/api/mcp/consent",{oauth_query:query,accept:true,siteIds:[f.site.id]});
+    expect(missing.status).toBe(400);
+    const consent=await(await f.call("/api/mcp/consent",{oauth_query:query,accept:true,siteIds:[f.site.id],teams:[{teamId:f.team.id,channelIds:"*"}]})).json();
+    const code=new URL(consent.url||consent.redirect_uri).searchParams.get("code")!;
+    const tokens=await(await f.token({grant_type:"authorization_code",client_id:f.client.client_id,redirect_uri:f.params.get("redirect_uri")!,resource:f.origin+"/api/mcp",code,code_verifier:f.verifier})).json();
+    expect(tokens.access_token).toBeString();
+    const invoke=async(name:string,args:Record<string,unknown>)=>{
+      const response=modern?await f.request('/api/mcp',{method:'POST',headers:{authorization:'Bearer '+tokens.access_token,'content-type':'application/json',accept:'application/json, text/event-stream','MCP-Protocol-Version':'2026-07-28','Mcp-Method':'tools/call','Mcp-Name':name},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name,arguments:args,_meta:{'io.modelcontextprotocol/protocolVersion':'2026-07-28','io.modelcontextprotocol/clientCapabilities':{}}}})}):await f.rpc(tokens.access_token,'tools/call',{name,arguments:args});
+      const value=await response.json();return value.result;
+    };
+    const read=async(name:string,args:Record<string,unknown>)=>{const result=await invoke(name,args);if(result?.isError)throw new Error(name+': '+result.content?.[0]?.text);return JSON.parse(result.content[0].text);};
+    expect((await read('list_notification_providers',{teamId:f.team.id})).map((p:any)=>p.id)).toEqual(['telegram','feishu','bark','webhook']);
+    expect((await read('query_analytics',{siteId:f.site.id,metrics:['visitors'],date_range:'day'})).results[0].metrics).toEqual([12]);
+    expect((await invoke('query_analytics',{siteId:f.other.id,metrics:['visitors'],date_range:'day'})).isError).toBe(true);
+    const providers=[
+      {provider:'telegram',parameters:{token:'123:test_secret',chatId:'-1'}},
+      {provider:'feishu',parameters:{url:'https://open.feishu.cn/open-apis/bot/v2/hook/test-secret',signingSecret:'test_secret'}},
+      {provider:'bark',parameters:{deviceKey:'test_secret',group:'QA'}},
+      {provider:'webhook',parameters:{url:'https://example.test/test-secret',signingSecret:'whsec_'+Buffer.alloc(32,7).toString('base64')}},
+    ];
+    for(const provider of providers){
+      const args={teamId:f.team.id,name:provider.provider,siteIds:[f.site.id],status:'active',idempotencyKey:provider.provider,...provider};
+      const channel=await read('create_notification_channel',args);
+      expect((await read('create_notification_channel',args)).id).toBe(channel.id);
+      expect(JSON.stringify(channel)).not.toContain('test_secret');expect(JSON.stringify(channel)).not.toContain('test-secret');
+      expect((await invoke('create_notification_channel',{...args,name:'conflict'})).isError).toBe(true);
+      const web=await(await f.call(`/api/teams/${f.team.id}/notifications/channels/${channel.id}`,undefined,'GET')).json();
+      expect(web.id).toBe(channel.id);
+      expect((await f.call(`/api/teams/${f.team.id}/notifications/channels/${channel.id}`,{version:1,name:'Web edit'},'PATCH')).status).toBe(200);
+      expect((await read('get_notification_channel',{teamId:f.team.id,id:channel.id})).name).toBe('Web edit');
+      expect((await invoke('update_notification_channel',{teamId:f.team.id,id:channel.id,version:1,name:'stale'})).isError).toBe(true);
+      const secretPatch=provider.provider==='telegram'?{token:'456:rotated_secret'}:provider.provider==='feishu'?{signingSecret:'rotated_secret'}:provider.provider==='bark'?{deviceKey:'rotated_secret'}:{bearerToken:'rotated_secret'};
+      const rotated=await read('rotate_notification_credential',{teamId:f.team.id,id:channel.credentialId,version:1,parameters:secretPatch});expect(rotated.version).toBe(2);
+      const rule=await read('create_notification_rule',{teamId:f.team.id,idempotencyKey:'rule-'+channel.id,name:'Daily summary',config:{kind:'daily',siteIds:[f.site.id],channelIds:[channel.id]}});
+      const preview=await read('preview_notification',{teamId:f.team.id,ruleId:rule.id});expect(preview.message.text).toContain('12');
+      // This fixture never starts a provider worker. Tests exercise durable intent, not a live external send.
+      const sent=await read('send_notification_report',{teamId:f.team.id,previewId:preview.id,idempotencyKey:'send-'+rule.id});expect(sent.status).toBe('queued');
+      const history=await read('get_notification_delivery',{teamId:f.team.id,id:sent.deliveryIds[0]});expect(history.status).toBe('queued');expect(history.payload.data.sites[0].siteId).toBe(f.site.id);
+    }
+    const agents=await(await f.call(`/api/teams/${f.team.id}/mcp/grants?limit=1&sort=name`,undefined,'GET')).json();expect(agents.total).toBe(1);expect(agents.rows[0].sites[0].id).toBe(f.site.id);
+    expect((await f.call(`/api/teams/${f.team.id}/mcp/grants/${agents.rows[0].id}`,undefined,'DELETE')).status).toBe(200);
+    expect((await invoke('list_notification_channels',{teamId:f.team.id})).isError).toBe(true);
+  }finally{await f.stop();f.db.close();if(oldKey===undefined)delete process.env.TOKEN_ENCRYPTION_KEY;else process.env.TOKEN_ENCRYPTION_KEY=oldKey;}
+});

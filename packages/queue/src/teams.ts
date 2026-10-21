@@ -237,7 +237,7 @@ export class IngestQueue<T extends QueueEvent = Receipt> {
         lane.users--;
       }
     }
-    return { teamId, partitions };
+    return { teamId, partitions, legacy: await this.legacy.status() };
   }
   async status() {
     await this.ready();

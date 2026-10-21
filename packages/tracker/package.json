@@ -1,6 +1,6 @@
 {
   "name": "@evumi/tracker",
-  "version": "0.1.25",
+  "version": "0.1.26",
   "description": "Plausible-compatible analytics with shared route templates and framework adapters",
   "type": "module",
   "license": "MIT",
