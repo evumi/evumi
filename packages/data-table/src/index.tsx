@@ -9,6 +9,7 @@ import {
   useReactTable,
   type ColumnDef,
   type SortingState,
+  type OnChangeFn,
   type RowData,
 } from "@tanstack/react-table";
 import { useState } from "react";
@@ -36,6 +37,9 @@ export function DataTable<T>({
   ranking = false,
   minWidth,
   enableSorting = true,
+  sorting: controlledSorting,
+  onSortingChange,
+  manualSorting = false,
 }: {
   data: T[];
   columns: ColumnDef<T, any>[];
@@ -44,6 +48,9 @@ export function DataTable<T>({
   ranking?: boolean;
   minWidth?: number;
   enableSorting?: boolean;
+  sorting?: SortingState;
+  onSortingChange?: OnChangeFn<SortingState>;
+  manualSorting?: boolean;
 }) {
   const t=useDataTableTranslations();
   const [sorting, setSorting] = useState<SortingState>([]);
@@ -51,9 +58,12 @@ export function DataTable<T>({
     data,
     columns,
     enableSorting,
+    manualSorting,
+    enableMultiSort: !manualSorting,
+    enableSortingRemoval: !manualSorting,
     defaultColumn: { size: 96 },
-    state: { sorting },
-    onSortingChange: setSorting,
+    state: { sorting: controlledSorting ?? sorting },
+    onSortingChange: onSortingChange ?? setSorting,
     getCoreRowModel: getCoreRowModel(),
     getSortedRowModel: getSortedRowModel(),
   });

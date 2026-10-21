@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.24] - 2026-10-21
+
+- Add bounce rate and visit duration to compatible breakdown detail tables, including browsers, operating systems and devices. Keep event and property reports focused on their available metrics.
+- Sort names, visitors, bounce rates and visit durations on the server before pagination, with stable ordering across native and imported data. Compute session-weighted metrics and show unavailable imported values as missing rather than zero.
+- Preserve search, filtering and responsive table behavior; include exact metric values in CSV exports and prevent exports while results are changing.
+- Upgrade both the application and analytics service. No historical data rewrite is required. Application and tracker artifacts are aligned at 0.1.24; tracker collection behavior is unchanged.
+
 ## [0.1.23] - 2026-10-21
 
 - Keep realtime globe location markers compact (6–11 CSS pixels), with bounded growth based on visitor counts. Preserve geographic detail as traffic increases and keep marker size stable when zooming.

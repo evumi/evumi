@@ -21,6 +21,18 @@ export const dimensions = [
 	"event",
 ] as const;
 export type ReportDimension = (typeof dimensions)[number] | `prop:${string}` | "goal";
+export const breakdownSorts = ["name", "visitors", "bounceRate", "visitDuration"] as const;
+export type BreakdownOrder = { sort: (typeof breakdownSorts)[number]; direction: "asc" | "desc" };
+export function hasBreakdownSessionMetrics(dimension: ReportDimension) {
+	return dimension !== "event" && dimension !== "goal" && !dimension.startsWith("prop:");
+}
+export function validBreakdownOrder(dimension: ReportDimension, input: { sort?: unknown; direction?: unknown } = {}): BreakdownOrder {
+	const sort = input.sort ?? "visitors", direction = input.direction ?? "desc";
+	if (!breakdownSorts.includes(sort as BreakdownOrder["sort"]) || !["asc", "desc"].includes(direction as string) ||
+		(!hasBreakdownSessionMetrics(dimension) && ["bounceRate", "visitDuration"].includes(sort as string)))
+		throw new HttpError(400, "Invalid breakdown sort");
+	return { sort, direction } as BreakdownOrder;
+}
 export type ReportFilter = {
 	dimension: ReportDimension;
 	operator:
@@ -81,6 +93,9 @@ export type DimensionReport = {
 		visitors: number | null;
 		events: number | null;
 		pageviews: number | null;
+		/** Session-weighted metrics; null when imported history lacks the required counts. */
+		bounceRate?: number | null;
+		visitDuration?: number | null;
 		/** City rows only: most frequent country and approximate (0.1°) coordinates, when known. */
 		country?: string;
 		latitude?: number;

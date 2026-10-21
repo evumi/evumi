@@ -1,5 +1,5 @@
 import type { DuckDBConnection, DuckDBValue } from '@duckdb/node-api';
-import { hourBuckets } from '@evumi/shared';
+import { hourBuckets, hasBreakdownSessionMetrics, type BreakdownOrder } from '@evumi/shared';
 import type { DimensionReport, GoalDefinition, GoalReport, HistoryCoverage, HistoryExclusion, HistoryRange, Overview, ReportDimension, ReportRequest } from '@evumi/shared';
 import { goalJSON } from './goal-sql';
 import { field, filterSQL, reportScope, channelFallbackSQL, bounceEligibility } from './report-sql';
@@ -164,17 +164,23 @@ export class HistoryReports {
     const pages=await this.breakdown('page',20),sources=await this.breakdown('source',20),eventNames=await this.breakdown('event',20);
     return {visitors:total.visitors,visits:total.visits,pageviews:total.pageviews,events:total.events,bounceRate:total.bounce_visits===null||total.bounces===null?null:total.bounce_visits?100*total.bounces/total.bounce_visits:0,visitDuration:total.visits&&total.duration!==null?total.duration/total.visits:null,series,history:plan.history,firstEvent:firsts.length?Math.min(...firsts):null,watermark:safe(timing.last_at),rawOnly:!plan.files.length,pages:pages.rows,sources:sources.rows,eventNames:eventNames.rows,breakdownHistory:{pages:pages.history!,sources:sources.history!,eventNames:eventNames.history!}};
   }
-  async breakdown(dimension:ReportDimension,limit:number,search='',offset=0):Promise<DimensionReport> {
+  async breakdown(dimension:ReportDimension,limit:number,search='',offset=0,order:BreakdownOrder={sort:'visitors',direction:'desc'}):Promise<DimensionReport> {
     if(this.q.interval==='hour'||this.q.interval==='minute') {
       const daily=new HistoryReports(this.connection,this.db,{...this.q,interval:'day'});
-      if((await daily.plan(dimension)).files.length) return daily.breakdown(dimension,limit,search,offset);
+      if((await daily.plan(dimension)).files.length) return daily.breakdown(dimension,limit,search,offset,order);
     }
     const plan=await this.plan(dimension),{plan:denominator,total}=await this.totals(),query=await this.combined(plan,dimension);
-    const rows=await this.rows(`SELECT * FROM (${query.sql}) combined ${search?'WHERE contains(lower(group_key),lower(?))':''} ORDER BY CAST(visitors AS HUGEINT) DESC NULLS LAST,group_key NULLS LAST LIMIT ? OFFSET ?`,[...query.values,...(search?[search]:[]),limit+1,offset]);
+    // Compute ratios after combining native and imported counts; never average percentages.
+    const sortColumn={name:'group_key',visitors:'CAST(visitors AS HUGEINT)',bounceRate:'bounce_rate',visitDuration:'visit_duration'}[order.sort];
+    const rows=await this.rows(`SELECT *,100.0*CAST(bounces AS DOUBLE)/NULLIF(CAST(bounce_visits AS DOUBLE),0) bounce_rate,
+      CAST(duration AS DOUBLE)/NULLIF(CAST(visits AS DOUBLE),0) visit_duration
+      FROM (${query.sql}) combined ${search?'WHERE contains(lower(group_key),lower(?))':''}
+      ORDER BY ${sortColumn} ${order.direction} NULLS LAST,group_key ASC NULLS LAST LIMIT ? OFFSET ?`,[...query.values,...(search?[search]:[]),limit+1,offset]);
     const sameCoverage=coverageKey(plan.history.included)===coverageKey(denominator.history.included);
     plan.history.denominatorUnavailable=!sameCoverage;
     const page=rows.slice(0,limit),located=dimension==='city'?await this.cityLocations(page.map(r=>r.group_key).filter((c):c is string=>typeof c==='string')):new Map();
-    return {dimension,totalVisitors:sameCoverage?total.visitors:null,hasMore:rows.length>limit,history:plan.history,rows:page.map(r=>{const n=this.result(r,plan.history);return {name:r.group_key??'',missing:r.group_key===null,visitors:n.visitors,pageviews:n.pageviews,events:n.events,...located.get(r.group_key)};})};
+    return {dimension,totalVisitors:sameCoverage?total.visitors:null,hasMore:rows.length>limit,history:plan.history,rows:page.map(r=>{const n=this.result(r,plan.history);return {name:r.group_key??'',missing:r.group_key===null,visitors:n.visitors,pageviews:n.pageviews,events:n.events,
+      ...(hasBreakdownSessionMetrics(dimension)?{bounceRate:safe(r.bounce_rate),visitDuration:safe(r.visit_duration)}:{}),...located.get(r.group_key)};})};
   }
   /** Approximate (0.1°) location per city name: its most frequent country/coordinates among native events in range. */
   private async cityLocations(cities:string[]) {

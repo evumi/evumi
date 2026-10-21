@@ -346,6 +346,15 @@ test("origin and tenant checks survive module composition, including goals, sett
       (await f.call("/api/sites/not-owned/report", f.json(scope))).status,
     ).toBe(404);
     expect(f.queries).toHaveLength(before + 1);
+    const breakdown = { ...scope, report: "breakdown", dimension: "browser", search: "Chrome", offset: 100, limit: 100, sort: "visitDuration", direction: "asc" };
+    expect((await f.call(path + "/report", f.json(breakdown))).status).toBe(200);
+    expect(f.queries.at(-1)).toMatchObject({ path: "/breakdown", body: {
+      teamId: f.team.id, siteId: f.site.id, timezone: "UTC", search: "Chrome", offset: 100, limit: 100, sort: "visitDuration", direction: "asc",
+    } });
+    const queryCount = f.queries.length;
+    for (const invalid of [{ sort: "unknown" }, { direction: "sideways" }, { dimension: "event", sort: "bounceRate" }])
+      expect((await f.call(path + "/report", f.json({ ...breakdown, ...invalid }))).status).toBe(400);
+    expect(f.queries).toHaveLength(queryCount);
     const invalid = await f.call(path + "/goals", { ...f.json({}), body: "{" });
     expect(invalid.status).toBe(400);
     expect(await invalid.json()).toEqual({ error: "Invalid request" });

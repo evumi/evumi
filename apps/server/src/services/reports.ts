@@ -5,6 +5,7 @@ import {
   object,
   validateReport,
   validDimension,
+  validBreakdownOrder,
 } from "@evumi/shared";
 import type { AnalyticsClient } from "./analytics";
 export class ReportService {
@@ -69,6 +70,7 @@ export class ReportService {
       limit: input.limit ?? 9,
       search: input.search ?? "",
       offset: input.offset ?? 0,
+      ...validBreakdownOrder(validDimension(input.dimension), input),
     });
   }
   async overview(

@@ -26,6 +26,7 @@ import { readBundle, validSpec, type ImportSpec, type SourceFile } from "@evumi/
 import {
 	type GoalDefinition,
   validGoalDefinitions,
+  validBreakdownOrder,
 	type GoalReport,
 	type DimensionReport,
 	type ReportDimension,
@@ -350,6 +351,7 @@ export class AnalyticsStore {
 		limit = 9,
 		search = "",
     offset = 0,
+    order: { sort?: unknown; direction?: unknown } = {},
 	): Promise<DimensionReport> {
 		if (
 			!Number.isInteger(limit) ||
@@ -361,10 +363,11 @@ export class AnalyticsStore {
 			throw new HttpError(400, "Invalid search");
     if(!Number.isSafeInteger(offset)||offset<0||offset>100000)throw new HttpError(400,"Invalid report offset");
     field(dimension); // Validate even if the native query has no rows.
+    const ordering = validBreakdownOrder(dimension, order);
     return this.serial(async () => {
       const db = await this.catalog(q.teamId);
       const timer = setTimeout(() => this.connection.interrupt(), 15000);
-      try { return await new HistoryReports(this.connection, db, q).breakdown(dimension, limit, search, offset); }
+      try { return await new HistoryReports(this.connection, db, q).breakdown(dimension, limit, search, offset, ordering); }
       finally { clearTimeout(timer); }
     });
   }

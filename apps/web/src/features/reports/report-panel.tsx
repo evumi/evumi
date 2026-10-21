@@ -1,8 +1,9 @@
-import { canFilterDimension } from "@evumi/shared";
+import { canFilterDimension, hasBreakdownSessionMetrics, type BreakdownOrder } from "@evumi/shared";
 import { getLocale } from "@evumi/i18n";
 import * as m from "@evumi/i18n/messages";
 import { useReportTab } from "../../lib/use-report-tab";
 import { reportPageUrl } from "./page-url";
+import { reportCsv } from "./report-export";
 import { HistoryNote } from "./history-note";
 import { BrandIcon } from "./brand-icon";
 import { Input } from "@evumi/ui/components/input";
@@ -15,7 +16,7 @@ import {
 } from "@evumi/ui/components/dropdown-menu";
 import { ChevronDown } from "lucide-react";
 import { useState, type CSSProperties, type ReactNode } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { hashKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent } from "@evumi/ui/components/card";
 import { Button } from "@evumi/ui/components/button";
 import {
@@ -34,7 +35,7 @@ import {
 import { Skeleton } from "@evumi/ui/components/skeleton";
 import { WorldMap } from "@evumi/ui/components/world-map";
 import { ErrorState, formatNumber, formatExactNumber } from "@evumi/ui";
-import { DataTable } from "@evumi/data-table";
+import { DataTable, type SortingState } from "@evumi/data-table";
 import {
   ExternalLink,
   Maximize,
@@ -111,11 +112,15 @@ export function ReportRows({
   dimension,
   domain,
   onFilter,
+  order,
+  onOrderChange,
 }: {
   domain?: string;
   filterable?: boolean;
   data: DimensionReport;
   dimension: ReportDimension;
+  order?: BreakdownOrder;
+  onOrderChange?: (order: BreakdownOrder) => void;
   onFilter: (
     dimension: ReportDimension,
     value: string,
@@ -123,15 +128,25 @@ export function ReportRows({
   ) => void;
 }) {
   const max = Math.max(1, ...data.rows.map((r) => r.visitors ?? 0));
+  const sessionMetrics = !!order && hasBreakdownSessionMetrics(dimension);
+  const sorting: SortingState = order ? [{ id: order.sort, desc: order.direction === "desc" }] : [];
   return (
     <DataTable
       ranking
-      enableSorting={false}
+      enableSorting={!!order}
+      manualSorting
+      sorting={sorting}
+      onSortingChange={update => {
+        const next = (typeof update === "function" ? update(sorting) : update)[0];
+        if (next) onOrderChange?.({ sort: next.id as BreakdownOrder["sort"], direction: next.desc ? "desc" : "asc" });
+      }}
+      minWidth={sessionMetrics ? 600 : undefined}
       data={data.rows}
       label={dimensionLabel(dimension)}
       columns={[
         {
           accessorKey: "name",
+          sortDescFirst: false,
           header: dimensionLabel(dimension),
           cell: ({ row }) => {
             const label = row.original.missing ? m.not_set_2f5f1d() : displayName(row.original.name, dimension);
@@ -158,6 +173,7 @@ export function ReportRows({
         },
         {
           accessorKey: "visitors",
+          sortDescFirst: true,
           header: m.visitors_8b358d(),
           size: dimension.includes("page") ? 130 : 96,
           cell: ({ getValue, row }) => (
@@ -184,22 +200,36 @@ export function ReportRows({
             </span>
           ),
         },
+        ...(sessionMetrics ? [
+          {
+            accessorKey: "bounceRate",
+            header: m.bounce_rate_2ec91d(),
+            size: 130,
+            sortDescFirst: true,
+            cell: ({ getValue }: { getValue: () => unknown }) => {
+              const value = getValue() as number | null | undefined;
+              return value == null ? "—" : `${new Intl.NumberFormat(getLocale(), { maximumFractionDigits: 1 }).format(value)}%`;
+            },
+          },
+          {
+            accessorKey: "visitDuration",
+            header: m.visit_duration_a7d86f(),
+            size: 150,
+            sortDescFirst: true,
+            cell: ({ getValue }: { getValue: () => unknown }) => {
+              const value = getValue() as number | null | undefined;
+              if (value == null) return "—";
+              const seconds = Math.max(0, Math.round(value));
+              return seconds < 60 ? m.values_e9dc5d({ p0: seconds }) : m.valuem_values_ce597b({ p0: Math.floor(seconds / 60), p1: seconds % 60 });
+            },
+          },
+        ] : []),
       ]}
     />
   );
 }
 function exportRows(report: DimensionReport) {
-  const cell = (v: unknown) => {
-    let s = v == null ? "" : String(v);
-    if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
-    return '"' + s.replaceAll('"', '""') + '"';
-  };
-  const csv = [
-    ["name", "visitors", "pageviews", "events"],
-    ...report.rows.map((r) => [r.name, r.visitors, r.pageviews, r.events]),
-  ]
-    .map((r) => r.map(cell).join(","))
-    .join("\r\n");
+  const csv = reportCsv(report);
   const url = URL.createObjectURL(
     new Blob(["\ufeff", csv], { type: "text/csv;charset=utf-8" }),
   );
@@ -336,6 +366,7 @@ export function ReportPanel({
               {scope.site.domain} {m.current_dates_and_filters_1d07ab()} </DialogDescription>
           </DialogHeader>
           <ExpandedReport
+            key={`${scope.site.id}:${dimension}`}
             scope={scope}
             dimension={dimension}
             onFilter={(d, v, m) => {
@@ -360,10 +391,16 @@ export function ExpandedReport({
   const client = useQueryClient();
   const [search, setSearch] = useState(""),
     [offset, setOffset] = useState(0),
+    [order, setOrder] = useState<BreakdownOrder>({ sort: "visitors", direction: "desc" }),
     deferred = useDeferredValue(search),
     limit = 100;
+  const options = reportQueryOptions<DimensionReport>(client, scope, "report-expanded", [dimension, deferred, offset, order]);
+  // Retain rows during search, sort and pagination, but never across sites, dates or filters.
+  const context = hashKey(reportQueryOptions(client, scope, "report-expanded", [dimension]).queryKey.slice(0, 4));
   const query = useQuery({
-    ...reportQueryOptions<DimensionReport>(client, scope, "report-expanded", [dimension, deferred, offset]),
+    ...options,
+    meta: { reportContext: context },
+    placeholderData: (previous, previousQuery) => previousQuery?.meta?.reportContext === context ? previous : options.placeholderData(),
     queryFn: () =>
       api<DimensionReport>(`/api/sites/${scope.site.id}/report`, {
         ...scope,
@@ -371,6 +408,7 @@ export function ExpandedReport({
         refreshWindow: undefined,
         report: "breakdown",
         dimension,
+        ...order,
         search: deferred,
         offset,
         limit,
@@ -393,15 +431,15 @@ export function ExpandedReport({
         <Button
           variant="outline"
           size="sm"
-          disabled={!query.data?.rows.length}
+          disabled={!query.data?.rows.length || query.isFetching || search !== deferred}
           onClick={() => query.data && exportRows(query.data)}
         >
           <Download className="size-4" />
           {m.export_this_page_454631()} </Button>
       </div>
-      <div className="min-h-40 overflow-y-auto">
+      <div className="min-h-40 min-w-0 overflow-auto" aria-busy={query.isFetching || search !== deferred}>
         {query.error ? (
-          <ErrorState error={query.error} />
+          <ErrorState error={query.error} retry={() => void query.refetch()} />
         ) : query.isPending ? (
           <Skeleton className="h-64" />
         ) : (
@@ -409,6 +447,8 @@ export function ExpandedReport({
             domain={scope.site.publicAccess && scope.site.publicSettings?.hideName ? undefined : scope.site.domain} filterable={canFilterDimension(scope.site,dimension)}
             data={query.data}
             dimension={dimension}
+            order={order}
+            onOrderChange={next => { setOrder(next); setOffset(0); }}
             onFilter={onFilter}
           />
         )}
@@ -424,14 +464,14 @@ export function ExpandedReport({
           <Button
             variant="ghost"
             size="sm"
-            disabled={!offset || query.isPending}
+            disabled={!offset || query.isFetching || search !== deferred}
             onClick={() => setOffset((v) => Math.max(0, v - limit))}
           >
             {m.previous_c9b9ae()} </Button>
           <Button
             variant="ghost"
             size="sm"
-            disabled={!query.data?.hasMore || query.isPending}
+            disabled={!query.data?.hasMore || query.isFetching || search !== deferred}
             onClick={() => setOffset((v) => v + limit)}
           >
             {m.next_8a8542()} </Button>
