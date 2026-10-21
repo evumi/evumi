@@ -60,17 +60,21 @@ test('Oreo avatar settings persist through Better Auth and reject arbitrary imag
  }finally{f.db.close();}
 });
 
-test('team URL updates enforce six characters, membership, uniqueness and historical aliases',async()=>{
+test('team URL updates enforce minimum length, reserved names, membership, uniqueness and historical aliases',async()=>{
  const f=fixture();try{
   const owner=await f.signup('slug-owner@example.test'),outsider=await f.signup('slug-outsider@example.test');
   const team=f.db.teams(owner.user.id)[0]!,other=f.db.teams(outsider.user.id)[0]!;
   expect(team.slug).toMatch(/^[a-z0-9]{6}$/);
   const update=(slug:string,cookie=owner.cookie)=>f.request('/organization/update',{organizationId:team.id,data:{slug}},cookie);
   expect((await update('abc123',outsider.cookie)).ok).toBe(false);
-  for(const invalid of ['abc','ABC123','abcdefg',other.slug]) expect((await update(invalid)).ok).toBe(false);
+  for(const invalid of ['abc','ABC123','a'.repeat(65),'admin','super','root','system','settings',other.slug]) expect((await update(invalid)).ok).toBe(false);
+  expect((await (await update('admin')).json()).message).toBe('Please choose another team URL');
+  for(const valid of ['abcd','evumi','myteam2026','a'.repeat(64)]) expect((await update(valid)).status).toBe(200);
   expect((await update('abc123')).status).toBe(200);
   expect(f.db.teamBySlug(owner.user.id,team.slug)).toEqual({id:team.id,slug:'abc123'});
   expect((await f.request('/organization/update',{organizationId:other.id,data:{slug:team.slug}},outsider.cookie)).ok).toBe(false);
+  expect((await f.request('/organization/update',{organizationId:other.id,data:{slug:'evumi'}},outsider.cookie)).ok).toBe(false);
+  expect((await f.request('/organization/create',{name:'Reserved',slug:'super'},owner.cookie)).ok).toBe(false);
   expect((await update(team.slug)).status).toBe(200);
  }finally{f.db.close();}
 });

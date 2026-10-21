@@ -60,12 +60,35 @@ test("renamed team URLs remain reserved and cannot bypass membership", () => {
       expect(() => validateTeamSlug(db.sqlite,slug,second.id)).toThrow("already in use");
       expect(() => db.sqlite.query("UPDATE teams SET slug=? WHERE id=?").run(slug,second.id)).toThrow();
     }
-    for (const slug of ["abc", "ABC123", "../abc", "abcdé1", "abcdefg"])
+    for (const slug of ["abcd", "evumi", "myteam2026", "a".repeat(64)])
+      expect(validateTeamSlug(db.sqlite,slug,team.id)).toBe(slug);
+    for (const slug of ["abc", "ABC123", "../abc", "abcdé1", "a".repeat(65), "admin", "super", "root", "system", "public", "sites", "teams", "share", "settings", "login"])
       expect(() => validateTeamSlug(db.sqlite,slug,team.id)).toThrow();
     let calls=0;
     expect(uniqueSlug(db.sqlite,"team",() => ++calls===1 ? old : "new123")).toBe("new123");
     expect(calls).toBe(2);
+    let reservedCalls=0;
+    expect(uniqueSlug(db.sqlite,"team",() => ++reservedCalls===1 ? "system" : "safe12")).toBe("safe12");
   } finally { db.close(); }
+});
+
+test("custom team URLs survive database reopen and retain all previous redirects", () => {
+  const dir = mkdtempSync(join(tmpdir(), "evumi-custom-team-url-"));
+  const path = join(dir, "control.sqlite");
+  let db = new ControlDatabase(path);
+  try {
+    const {team} = owner(db);
+    const original = db.teams("owner")[0]!.slug;
+    for (const slug of ["four", "myteam2026", "a".repeat(64)]) {
+      validateTeamSlug(db.sqlite, slug, team.id);
+      db.sqlite.query("UPDATE teams SET slug=? WHERE id=?").run(slug,team.id);
+      db.close();
+      db = new ControlDatabase(path);
+      expect(db.teams("owner")[0]!.slug).toBe(slug);
+      expect(db.teamBySlug("owner", original)).toEqual({id:team.id,slug});
+      expect(db.teamBySlug("owner", "four")).toEqual({id:team.id,slug});
+    }
+  } finally { db.close(); rmSync(dir,{recursive:true,force:true}); }
 });
 
 test("Explore is an explicit opt-in; unpublishing preserves sharing, disabling sharing revokes both", () => {

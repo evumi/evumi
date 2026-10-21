@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { customAlphabet } from "nanoid";
-import { HttpError } from "@evumi/shared";
+import { HttpError, teamSlugError } from "@evumi/shared";
 
 const generate = customAlphabet("abcdefghijklmnopqrstuvwxyz0123456789", 6);
 export function uniqueSlug(db: Database, kind: "team" | "site", next = generate): string {
@@ -9,14 +9,15 @@ export function uniqueSlug(db: Database, kind: "team" | "site", next = generate)
     : db.query("SELECT 1 FROM sites WHERE public_slug=? UNION ALL SELECT 1 FROM site_share_aliases WHERE slug=?");
   for (let attempt = 0; attempt < 100; attempt++) {
     const slug = next();
+    if (kind === "team" && teamSlugError(slug)) continue;
     if (!query.get(slug, slug)) return slug;
   }
   throw new Error("Could not allocate a unique slug");
 }
 
 export function validateTeamSlug(db: Database, value: string, teamId?: string): string {
-  if (!/^[a-z0-9]{6}$/.test(value))
-    throw new HttpError(400, "Team URL must contain exactly 6 lowercase letters or numbers");
+  const error = teamSlugError(value);
+  if (error) throw new HttpError(400, error);
   const existing = db.query<{ teamId: string }, [string]>(
     "SELECT team_id teamId FROM team_slug_aliases WHERE slug=?",
   ).get(value);
@@ -35,7 +36,7 @@ export function migrateSiteDirectory(db: Database) {
     INSERT INTO site_share_aliases SELECT public_slug,id FROM sites WHERE public_slug IS NOT NULL;
   `);
   for (const { id, slug } of db.query<{id:string;slug:string|null},[]>("SELECT id,slug FROM teams").all()) {
-    const next = slug && /^[a-z0-9]{6}$/.test(slug) ? slug : uniqueSlug(db, "team");
+    const next = slug && !teamSlugError(slug) ? slug : uniqueSlug(db, "team");
     db.query("UPDATE teams SET slug=? WHERE id=?").run(next, id);
     db.query("INSERT OR IGNORE INTO team_slug_aliases VALUES (?,?)").run(next, id);
   }

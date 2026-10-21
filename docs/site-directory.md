@@ -31,7 +31,9 @@ Team routes require membership even when the URL is known.
 
 Team slugs and public share IDs are generated with Nano ID using six lowercase
 letters or digits. Team owners and administrators can edit the team slug in
-General settings. Format and uniqueness are checked on the server; database
+General settings using 4–64 lowercase letters or digits. Public share IDs
+remain six characters. Field errors appear inline, and unavailable identifiers
+receive a neutral request to choose another identifier. Format and uniqueness are checked on the server; database
 constraints protect against collisions. Historical team slugs remain reserved
 to their original team and redirect to its current URL.
 

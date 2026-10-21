@@ -1,5 +1,10 @@
 # Low-memory benchmark
 
+For the separate experimental single-process versus multi-process comparison,
+see [Analytics process comparison](processes/README.md). Its resource budget
+and workload differ from this low-memory benchmark; do not compare their
+numbers directly.
+
 These measurements cover the local-volume backend and an unreleased storage/queue update. They do not describe the published v0.1.0 image or R2 throughput.
 
 ## Resources and workload

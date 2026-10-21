@@ -1,0 +1,88 @@
+{
+  "date": "2026-10-18",
+  "purpose": "Local correctness and wiring verification, not a server capacity comparison",
+  "sourceRevision": "eabdaabfcf9c8c788967774bd87d2d3b1236f02f",
+  "imageId": "sha256:7f8d2f5b2a567c2d163cff6c2b3df49b77ce87f13cded69d773e0d583913f49b",
+  "host": {
+    "NCPU": 16,
+    "MemTotal": 16818663424,
+    "Architecture": "aarch64",
+    "KernelVersion": "7.0.14-orbstack-00380-ga7e0a2dc9535",
+    "OperatingSystem": "OrbStack",
+    "Driver": "overlayfs"
+  },
+  "imageArchitecture": "amd64",
+  "emulated": true,
+  "trials": [
+    {
+      "processes": 1,
+      "scenario": "balanced",
+      "seedEvents": 1600,
+      "acceptedEvents": 100,
+      "sitesReconciled": 16,
+      "restartPassed": true,
+      "resourceLimitsVerified": true,
+      "ooms": 0,
+      "unexpectedRestarts": 0
+    },
+    {
+      "processes": 2,
+      "scenario": "balanced",
+      "seedEvents": 1600,
+      "acceptedEvents": 100,
+      "sitesReconciled": 16,
+      "restartPassed": true,
+      "resourceLimitsVerified": true,
+      "ooms": 0,
+      "unexpectedRestarts": 0
+    },
+    {
+      "processes": 4,
+      "scenario": "balanced",
+      "seedEvents": 1600,
+      "acceptedEvents": 100,
+      "sitesReconciled": 16,
+      "restartPassed": true,
+      "resourceLimitsVerified": true,
+      "ooms": 0,
+      "unexpectedRestarts": 0
+    },
+    {
+      "processes": 1,
+      "scenario": "hot",
+      "seedEvents": 1600,
+      "acceptedEvents": 100,
+      "sitesReconciled": 16,
+      "restartPassed": true,
+      "resourceLimitsVerified": true,
+      "ooms": 0,
+      "unexpectedRestarts": 0
+    },
+    {
+      "processes": 2,
+      "scenario": "hot",
+      "seedEvents": 1600,
+      "acceptedEvents": 100,
+      "sitesReconciled": 16,
+      "restartPassed": true,
+      "resourceLimitsVerified": true,
+      "ooms": 0,
+      "unexpectedRestarts": 0
+    },
+    {
+      "processes": 4,
+      "scenario": "hot",
+      "seedEvents": 1600,
+      "acceptedEvents": 100,
+      "sitesReconciled": 16,
+      "restartPassed": true,
+      "resourceLimitsVerified": true,
+      "ooms": 0,
+      "unexpectedRestarts": 0
+    }
+  ],
+  "harnessSha256": {
+    "benchmarks/processes/workload.ts": "3e98dafbe9045ad6b15f7e7387c5adab9ae966586290f58d40edfb9e4bef31c5",
+    "scripts/benchmark-processes.py": "4ab23ad53501aa27a2cf9719f349483cf26c33b13086dd5a104d5709f7ae0672"
+  }
+}

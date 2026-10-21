@@ -5,7 +5,9 @@ import * as m from "@evumi/i18n/messages";
 import { DataTable, DataTablePagination } from '@evumi/data-table';
 import { Avatar, AvatarFallback } from '@evumi/ui/components/avatar';
 import {toast} from '@evumi/ui/components/sonner';
-import { useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { teamSlugError } from '@evumi/shared';
+import { localizeError } from '@evumi/i18n';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, Trash2, Settings2, Users, Plug } from 'lucide-react';
@@ -41,10 +43,51 @@ export function TeamSettingsPage({me,teamId,section='general'}:{me:Me;teamId:str
 }
 function TeamDetails({team}:{team:Me['teams'][number]}) {
   const [slug,setSlug]=useState(team.slug);
+  const [slugTouched,setSlugTouched]=useState(false),[slugServerError,setSlugServerError]=useState('');
+  const slugInput=useRef<HTMLInputElement>(null);
+  const slugIssue=teamSlugError(slug);
+  const slugError=slugServerError||(slugTouched&&slugIssue?localizeError(slugIssue):'');
   const [name,setName]=useState(team.name),[logo,setLogo]=useState(team.logo||''),[pending,setPending]=useState(false),[error,setError]=useState(''),[success,setSuccess]=useState('');
   const organizations=authClient.useListOrganizations(),client=useQueryClient();
-  async function submit(e:FormEvent) {e.preventDefault();if(pending)return;setPending(true);setError('');setSuccess('');try {unwrap(await authClient.organization.update({organizationId:team.id,data:{name:name.trim(),slug,logo:logo.trim()||null}}));await organizations.refetch();await client.invalidateQueries({queryKey:['workspace']});await client.invalidateQueries({queryKey:['team-route']});setName(name.trim());setLogo(logo.trim());setSuccess(m.team_settings_saved_5d9e6f());toast.success(m.team_settings_saved_5d9e6f());}catch(e){setError(message(e));toast.error(message(e));}finally{setPending(false);}}
-  return <SettingsSection title={m.general_f3f905()} description={m.the_name_and_logo_appear_5ab207()}><form onSubmit={submit} className="max-w-lg space-y-5"><div className="space-y-2"><Label htmlFor="team-name">{m.team_name_492fd0()}</Label><Input id="team-name" required maxLength={100} value={name} onChange={e=>setName(e.target.value)} disabled={pending}/></div><div className="space-y-2"><Label htmlFor="team-slug">{m.team_url_slug()}</Label><Input id="team-slug" required minLength={6} maxLength={6} pattern="[a-z0-9]{6}" autoCapitalize="none" autoCorrect="off" spellCheck={false} value={slug} onChange={e=>setSlug(e.target.value)} disabled={pending} aria-describedby="team-slug-help"/><p id="team-slug-help" className="text-xs leading-5 text-muted-foreground">{m.team_url_slug_help()}</p><p className="break-all text-xs text-muted-foreground">/{slug}/sites</p></div><div className="space-y-2"><Label htmlFor="team-logo">{m.team_logo_cc99a2()}</Label><div className="flex items-center gap-3"><TeamAvatar name={name||team.name} logo={logo} large/><Input id="team-logo" type="url" maxLength={2048} placeholder="https://example.com/logo.png" value={logo} onChange={e=>setLogo(e.target.value)} disabled={pending}/></div><p className="text-xs leading-5 text-muted-foreground">{m.use_an_https_image_url_e8e36a()}</p></div><Feedback error={error} success={success}/><SaveButton pending={pending} disabled={!name.trim()}>{m.save_settings_c85502()}</SaveButton></form></SettingsSection>;
+  useEffect(()=>{if(slugServerError&&!pending)slugInput.current?.focus();},[slugServerError,pending]);
+  async function submit(e:FormEvent) {
+    e.preventDefault();
+    if(pending)return;
+    setSlugTouched(true);setSlugServerError('');setError('');setSuccess('');
+    if(slugIssue){slugInput.current?.focus();return;}
+    setPending(true);
+    try {
+      const result=await authClient.organization.update({organizationId:team.id,data:{name:name.trim(),slug,logo:logo.trim()||null}});
+      if(result.error&&/slug|team url/i.test(result.error.message||'')){
+        const text=localizeError(result.error.message!);
+        setSlugServerError(text);toast.error(text);return;
+      }
+      unwrap(result);
+      await organizations.refetch();
+      await client.invalidateQueries({queryKey:['workspace']});
+      await client.invalidateQueries({queryKey:['team-route']});
+      setName(name.trim());setLogo(logo.trim());
+      setSuccess(m.team_settings_saved_5d9e6f());toast.success(m.team_settings_saved_5d9e6f());
+    }catch(e){setError(message(e));toast.error(message(e));}
+    finally{setPending(false);}
+  }
+  return <SettingsSection title={m.general_f3f905()} description={m.the_name_and_logo_appear_5ab207()}>
+    <form onSubmit={submit} className="max-w-lg space-y-5">
+      <div className="space-y-2"><Label htmlFor="team-name">{m.team_name_492fd0()}</Label><Input id="team-name" required maxLength={100} value={name} onChange={e=>setName(e.target.value)} disabled={pending}/></div>
+      <div className="space-y-2">
+        <Label htmlFor="team-slug">{m.team_url_slug()}</Label>
+        <Input ref={slugInput} id="team-slug" maxLength={64} autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false} value={slug}
+          onChange={e=>{setSlug(e.target.value);setSlugServerError('');setSuccess('');}}
+          onBlur={()=>setSlugTouched(true)} disabled={pending} aria-invalid={!!slugError}
+          aria-describedby={`team-slug-help${slugError?' team-slug-error':''}`}/>
+        {slugError&&<p id="team-slug-error" role="alert" className="text-sm font-medium leading-6 text-destructive">{slugError}</p>}
+        <p id="team-slug-help" className="text-sm leading-6 text-muted-foreground">{m.team_url_slug_help()}</p>
+        <p className="break-all text-sm text-foreground">/{slug}/sites</p>
+      </div>
+      <div className="space-y-2"><Label htmlFor="team-logo">{m.team_logo_cc99a2()}</Label><div className="flex items-center gap-3"><TeamAvatar name={name||team.name} logo={logo} large/><Input id="team-logo" type="url" maxLength={2048} placeholder="https://example.com/logo.png" value={logo} onChange={e=>setLogo(e.target.value)} disabled={pending}/></div><p className="text-xs leading-5 text-muted-foreground">{m.use_an_https_image_url_e8e36a()}</p></div>
+      <Feedback error={error} success={success}/><SaveButton pending={pending} disabled={!name.trim()}>{m.save_settings_c85502()}</SaveButton>
+    </form>
+  </SettingsSection>;
 }
 type Member={id:string;userId:string;role:string;user:{id:string;name:string;email:string;image?:string|null}};
 function TeamMembers({me,team}:{me:Me;team:Me['teams'][number]}) {

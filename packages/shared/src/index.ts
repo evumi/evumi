@@ -6,6 +6,7 @@ export * from "./funnels";
 export * from "./settings";
 export * from "./goals";
 export * from "./public-sharing";
+export * from "./team-slug";
 import type { PublicSettings } from "./public-sharing";
 import { validGoal } from "./goals";
 export type TeamRole = "owner" | "admin" | "editor" | "viewer" | "guest";

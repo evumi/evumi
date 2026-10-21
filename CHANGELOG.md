@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.25] - 2026-10-21
+
+- Allow team URL identifiers containing 4–64 lowercase letters or numbers, with the same validation in the browser and API. Keep generated identifiers and public share identifiers at six characters.
+- Preserve current and historical team URL uniqueness and redirects. Reject unavailable system identifiers with a neutral inline message, and keep field errors readable without browser validation bubbles.
+- Update Chinese and English guidance and errors to refer to URL identifiers consistently.
+- Include the isolated one/two/four-process analytics benchmark harness and its explicitly dated local smoke evidence. This is a test tool, not a production topology change or a new capacity result.
+- Align application and tracker artifacts at 0.1.25. No tracker collection changes, historical data rewrite or analytics process restart are required.
+
 ## [0.1.24] - 2026-10-21
 
 - Add bounce rate and visit duration to compatible breakdown detail tables, including browsers, operating systems and devices. Keep event and property reports focused on their available metrics.

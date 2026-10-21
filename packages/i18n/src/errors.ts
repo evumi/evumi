@@ -1,5 +1,10 @@
 import * as m from "./paraglide/messages.js";
 const translations: Record<string, () => string> = {
+  "Team URL must contain 4–64 lowercase letters or numbers": m.team_url_slug_invalid,
+  "Please choose another team URL": m.team_url_slug_reserved,
+  "This team URL is already in use": m.team_url_slug_taken,
+  "Team URL is already in use": m.team_url_slug_taken,
+  "Organization slug already taken": m.team_url_slug_taken,
   "Daily email limit reached for this recipient. Please try again after 00:00 UTC.": m.email_daily_limit_reached,
   "Daily email limit must be a whole number between 1 and 1000.": m.email_daily_limit_invalid,
   "Verification email could not be sent. Please try again.": m.email_delivery_failed,

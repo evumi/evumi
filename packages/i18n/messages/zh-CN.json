@@ -1226,7 +1226,7 @@
   "map_zoom_hint": "双指捏合或按住 Ctrl/⌘ 滚动缩放；放大后可拖动平移。",
   "explore_sites_title": "站点广场",
   "only_current_team": "只看当前组织",
-  "team_url_slug_help": "使用 6 位小写字母或数字，不能与其他团队重复。修改后旧团队链接会跳转到新地址。",
+  "team_url_slug_help": "使用至少 4 位小写字母或数字，最多 64 位，不能与其他团队重复。修改后旧团队链接会跳转到新地址。",
   "metric_percentage_points": "{value} 个百分点",
   "team_url_slug": "团队地址标识",
   "metric_comparison_increase": "上升 {value}",
@@ -1238,5 +1238,8 @@
   "team_sites_label": "团队站点",
   "publish_to_explore_help": "所有人，无论是否登录，都可以在广场找到该站点并查看允许公开的报表。关闭此项则仅通过链接分享。",
   "metric_comparison_period": "对比 {period}：{value}",
-  "metric_comparison_unavailable": "对比数据暂不可用。"
+  "metric_comparison_unavailable": "对比数据暂不可用。",
+  "team_url_slug_invalid": "请输入 4–64 位小写字母或数字。",
+  "team_url_slug_reserved": "请换一个标识。",
+  "team_url_slug_taken": "这个地址已被使用，请换一个标识。"
 }

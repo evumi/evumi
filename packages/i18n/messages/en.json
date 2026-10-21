@@ -1226,7 +1226,7 @@
   "map_zoom_hint": "Pinch, or hold Ctrl/⌘ and scroll, to zoom; drag to pan when zoomed.",
   "explore_sites_title": "Explore",
   "only_current_team": "Only current team",
-  "team_url_slug_help": "Exactly 6 lowercase letters or numbers. Must be unique. Previous team links will redirect to the new address.",
+  "team_url_slug_help": "Use 4–64 lowercase letters or numbers. The address must be unique. Previous team links will redirect to the new address.",
   "metric_percentage_points": "{value} pp",
   "team_url_slug": "Team URL",
   "metric_comparison_increase": "Increase of {value}",
@@ -1238,5 +1238,8 @@
   "team_sites_label": "Team sites",
   "publish_to_explore_help": "Anyone, signed in or not, can discover this site in Explore and view its permitted public reports. Leave this off to share by link only.",
   "metric_comparison_period": "Compared with {period}: {value}",
-  "metric_comparison_unavailable": "Comparison data is unavailable."
+  "metric_comparison_unavailable": "Comparison data is unavailable.",
+  "team_url_slug_invalid": "Use 4–64 lowercase letters or numbers.",
+  "team_url_slug_reserved": "Please choose another URL identifier.",
+  "team_url_slug_taken": "This address is already in use. Please choose another URL identifier."
 }
