@@ -28,7 +28,10 @@ remain unset until configured.
 
 Create a Telegram bot with BotFather and add it to the destination chat. For
 Feishu, use a custom group bot and copy its webhook and signing configuration.
-For Bark, copy the device key from the app. The server origin is stored with the
+For Bark, copy the push Key from the app's home-screen URL: the `YOUR_KEY` in
+`https://api.day.app/YOUR_KEY/message`. This is the `device_key` used for pushing;
+the **Device Token** in device information is used for device registration and
+must not be entered as a push Key. The server origin is stored with the
 credential; changing it requires re-entering the device key. Webhook signing keys
 use `whsec_`
 followed by a base64-encoded 32-byte secret. Only HTTPS port 443 is supported.
@@ -45,6 +48,15 @@ explicit clear control. Changing credentials invalidates older queued deliveries
 Channel tests contain no analytics data and can test a paused channel. A queued
 result means work was persisted, not that the provider accepted it. Check Delivery
 history for the outcome. `accepted` means provider acceptance, never read receipt.
+
+Bark's on-device history is separate from Evumi's delivery history. Evumi omits
+`isArchive` and `ttl`, so Bark follows the app's history-saving setting without
+an Evumi-imposed expiry. In manual requests, `isArchive: "1"` requests history
+storage, while `ttl: 600` deletes an archived message after ten minutes. Check
+the app's saving setting and selected group if a received message is missing.
+If saving is enabled but history still fails, Bark's
+[official FAQ](https://bark.day.app/#/faq) recommends restarting the device because
+its notification service extension may not have run.
 
 ## Rules, previews and schedules
 

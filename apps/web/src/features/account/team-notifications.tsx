@@ -72,6 +72,8 @@ function notificationError(code: string, status: string) {
   if (["local_rate_limited", "provider_rate_limited"].includes(code))
     return m.notification_error_rate_limit();
   if (code === "invalid_credentials") return m.notification_error_credentials();
+  if (code === "bark_device_key_unknown")
+    return m.notification_error_bark_device_key();
   if (["destination_blocked", "redirect_rejected"].includes(code))
     return m.notification_error_destination();
   if (code === "provider_unavailable")

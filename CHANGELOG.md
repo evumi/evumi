@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.28] - 2026-10-21
+
+- Clarify that Bark channels require the push Key from the app's home-screen URL, not the Device Token shown in device information.
+- Explain unrecognized Bark push keys with actionable Chinese and English errors without storing or exposing credentials echoed by the provider.
+- Document Bark history-saving settings and message expiry separately from delivery acceptance.
+- Align application and tracker artifacts at 0.1.28; tracker collection and analytics queries are unchanged.
+
 ## [0.1.27] - 2026-10-21
 
 - Fix notification HTTP bodies never being dispatched under Bun, while retaining public-IP destination pinning and original-host TLS verification.

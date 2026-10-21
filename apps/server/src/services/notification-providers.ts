@@ -344,6 +344,16 @@ export async function sendNotification(
     (typeof code === "number" && code >= 500 && code < 600)
   )
     return { status: "retrying", code: "provider_unavailable", retryAfterMs };
+  // Bark echoes the supplied key in this error. Return only a safe, actionable
+  // code; never retain the provider message or infer key validity from its length.
+  if (
+    provider === "bark" &&
+    response.status === 400 &&
+    code === 400 &&
+    typeof data?.message === "string" &&
+    data.message.startsWith("failed to get device token:")
+  )
+    return { status: "failed", code: "bark_device_key_unknown" };
   if (response.status < 200 || response.status >= 300)
     return {
       status: "failed",

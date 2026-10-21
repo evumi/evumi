@@ -378,3 +378,54 @@ test("Telegram official defaults remain compatible while endpoint changes requir
     f.db.close();
   }
 });
+
+test("Bark key lookup failures give actionable errors without exposing the echoed key", async () => {
+  const key = "private-fixture-push-key";
+  const message = {
+    schemaVersion: 1 as const,
+    title: "Test",
+    text: "Fixture",
+    reportUrl: "https://example.test",
+    observedAt: 0,
+    data: {},
+  };
+  const outcome = await sendNotification(
+    "bark",
+    { deviceKey: key },
+    message,
+    "fixture",
+    async (url, body) => {
+      expect(url).toBe("https://api.day.app/push");
+      expect(JSON.parse(body)).toMatchObject({ device_key: key });
+      expect(JSON.parse(body)).not.toHaveProperty("device_token");
+      return {
+        status: 400,
+        body: JSON.stringify({
+          code: 400,
+          message: `failed to get device token: failed to get [${key}] device token from database`,
+        }),
+      };
+    },
+  );
+  expect(outcome).toEqual({ status: "failed", code: "bark_device_key_unknown" });
+  expect(JSON.stringify(outcome)).not.toContain(key);
+  // Self-hosted servers may use arbitrary key formats; do not reject hex keys.
+  expect(
+    await sendNotification(
+      "bark",
+      { deviceKey: "a".repeat(64) },
+      message,
+      "fixture",
+      async () => ({ status: 200, body: '{"code":200}' }),
+    ),
+  ).toMatchObject({ status: "accepted" });
+  expect(
+    await sendNotification(
+      "bark",
+      { deviceKey: key },
+      message,
+      "fixture",
+      async () => ({ status: 400, body: '{"code":400,"message":"unrelated error"}' }),
+    ),
+  ).toEqual({ status: "failed", code: "provider_rejected" });
+});
