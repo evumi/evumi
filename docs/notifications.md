@@ -10,10 +10,17 @@ a schedule. The Agents and MCP section shows team grants and can revoke them.
 
 | Provider | Required | Optional |
 | --- | --- | --- |
-| Telegram (TG) | Bot token, numeric chat ID or public `@channel` | Positive topic/thread ID |
+| Telegram (TG) | Bot token, numeric chat ID or public `@channel` | HTTPS server override (defaults to `https://api.telegram.org`), positive topic/thread ID |
 | Feishu | Custom bot webhook at `https://open.feishu.cn/open-apis/bot/v2/hook/...` | Signing secret |
-| Bark | Device key and public HTTPS server origin; server defaults to `https://api.day.app` | Group |
+| Bark | Device key | HTTPS server override (defaults to `https://api.day.app`), group |
 | Webhook | Public HTTPS endpoint, Standard Webhooks signing key | Bearer credential |
+
+Telegram defaults to `https://api.telegram.org`; its prefilled server URL is editable
+under More options. Changing the endpoint requires re-entering the bot token.
+Feishu webhook URLs are unique to each bot and must be copied in full. Generic
+webhooks require your own receiver URL and signing key; neither has a shared
+default. Optional topic IDs, groups, Feishu signing secrets and Bearer credentials
+remain unset until configured.
 
 Create a Telegram bot with BotFather and add it to the destination chat. For
 Feishu, use a custom group bot and copy its webhook and signing configuration.
@@ -179,7 +186,9 @@ Slow report evaluation does not block the delivery dispatcher or ingest worker.
 | `skipped` | Expired report, changed configuration or revoked authorization |
 | `ambiguous` | Request may have been accepted but its receipt was lost |
 
-Defaults: six attempts, at most one hour for alerts/tests and 24 hours for
+Channel tests make one attempt per explicit request, with no automatic retries. An uncertain response stops delivery to avoid duplicates. Explicit retries retain the attempt count and require duplicate-risk confirmation for uncertain outcomes.
+
+Scheduled reports default to six attempts, at most one hour for alerts and 24 hours for
 summaries. Backoff includes jitter and provider Retry-After. Ambiguous receipts
 are not automatically resent. Manual retry requires explicit duplicate-risk
 acceptance and rechecks permissions, age and versions. Webhook receivers should

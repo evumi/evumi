@@ -63,6 +63,33 @@ const formatTime = (value: number | null) =>
         timeStyle: "short",
       }).format(value)
     : "—";
+function notificationError(code: string, status: string) {
+  if (status === "ambiguous") return m.notification_error_uncertain();
+  if (["delivery_timeout", "dns_timeout"].includes(code))
+    return m.notification_error_timeout();
+  if (["network_error", "dns_unavailable", "transport_failed"].includes(code))
+    return m.notification_error_network();
+  if (["local_rate_limited", "provider_rate_limited"].includes(code))
+    return m.notification_error_rate_limit();
+  if (code === "invalid_credentials") return m.notification_error_credentials();
+  if (["destination_blocked", "redirect_rejected"].includes(code))
+    return m.notification_error_destination();
+  if (code === "provider_unavailable")
+    return m.notification_error_unavailable();
+  if (code === "provider_rejected") return m.notification_error_rejected();
+  if (["report_expired", "attempts_exhausted"].includes(code))
+    return m.notification_error_expired();
+  if (
+    [
+      "authorization_revoked",
+      "channel_inactive",
+      "rule_changed",
+      "configuration_unavailable",
+    ].includes(code)
+  )
+    return m.notification_error_configuration();
+  return m.notification_error_unknown();
+}
 export function TeamNotifications({
   teamId,
   sites,
@@ -108,6 +135,21 @@ export function TeamNotifications({
       ),
     refetchInterval: state.tab === "deliveries" ? 5000 : false,
   });
+  const deliveryId =
+    dialogContent?.kind === "delivery" ? dialogContent.data.id : undefined;
+  const deliveryQuery = useQuery({
+    queryKey: ["notification-delivery", teamId, deliveryId],
+    queryFn: () => api<any>(`${base}/deliveries/${deliveryId}`),
+    enabled: dialog?.kind === "delivery" && !!deliveryId,
+    refetchInterval: (query) =>
+      dialog?.kind === "delivery" &&
+      ["queued", "sending", "retrying"].includes(
+        query.state.data?.status ?? dialog.data.status,
+      )
+        ? 2000
+        : false,
+  });
+  const delivery = deliveryQuery.data ?? dialogContent?.data;
   const channels = useQuery({
     queryKey: ["notification-channel-options", teamId],
     queryFn: async () => {
@@ -132,6 +174,9 @@ export function TeamNotifications({
     },
   });
   const refresh = async () => {
+    await client.invalidateQueries({
+      queryKey: ["notification-delivery", teamId],
+    });
     await client.invalidateQueries({ queryKey: ["notifications", teamId] });
     await client.invalidateQueries({
       queryKey: ["notification-channel-options", teamId],
@@ -745,47 +790,47 @@ export function TeamNotifications({
                     {m.notification_status()}
                   </dt>
                   <dd>
-                    <NotificationStatus status={dialogContent.data.status} />
+                    <NotificationStatus status={delivery.status} />
                   </dd>
                   <dt className="text-muted-foreground">
                     {m.notification_channels()}
                   </dt>
-                  <dd>{dialogContent.data.channelName}</dd>
+                  <dd>{delivery.channelName}</dd>
                   <dt className="text-muted-foreground">
                     {m.notification_attempts()}
                   </dt>
-                  <dd>{dialogContent.data.attempts}</dd>
+                  <dd>{delivery.attempts}</dd>
                   <dt className="text-muted-foreground">
                     {m.notification_time()}
                   </dt>
-                  <dd>{formatTime(dialogContent.data.createdAt)}</dd>
-                  {dialogContent.data.errorCode && (
+                  <dd>{formatTime(delivery.createdAt)}</dd>
+                  {delivery.errorCode && delivery.status !== "sending" && (
                     <>
                       <dt className="text-muted-foreground">
                         {m.notification_error()}
                       </dt>
                       <dd className="break-words">
-                        {dialogContent.data.errorCode}
+                        {notificationError(delivery.errorCode, delivery.status)}
                       </dd>
                     </>
                   )}
                 </dl>
-                {dialogContent.data.payload && (
+                {delivery.payload && (
                   <div className="rounded-md bg-muted/50 p-4">
                     <h3 className="mb-3 text-sm font-medium">
-                      {dialogContent.data.payload.title}
+                      {delivery.payload.title}
                     </h3>
                     <p className="whitespace-pre-wrap break-words text-sm leading-6">
-                      {dialogContent.data.payload.text}
+                      {delivery.payload.text}
                     </p>
                   </div>
                 )}
               </div>
               <div className="flex shrink-0 justify-end gap-2 border-t border-border px-6 py-4">
-                {dialogContent.data.payload && (
+                {delivery.payload && (
                   <Button asChild variant="outline">
                     <a
-                      href={dialogContent.data.payload.reportUrl}
+                      href={delivery.payload.reportUrl}
                       target="_blank"
                       rel="noreferrer"
                     >
@@ -1040,7 +1085,9 @@ export function TeamAgents({ teamId }: { teamId: string }) {
                   await client.invalidateQueries({
                     queryKey: ["team-mcp-grants", teamId],
                   });
-                  await client.invalidateQueries({ queryKey: ["notifications", teamId] });
+                  await client.invalidateQueries({
+                    queryKey: ["notifications", teamId],
+                  });
                 } catch (e) {
                   setError(message(e));
                   toast.error(message(e));

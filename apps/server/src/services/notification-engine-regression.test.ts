@@ -7,6 +7,10 @@ import { ControlDatabase } from "@evumi/db";
 import { notificationMigration } from "../../../../packages/db/src/notifications";
 import { NotificationService } from "./notifications";
 import { NotificationEngine } from "./notification-engine";
+import {
+  NotificationTransportError,
+  type ProviderResponse,
+} from "./notification-providers";
 
 function fixture(db = new ControlDatabase(":memory:")) {
   db.sqlite
@@ -23,6 +27,7 @@ function fixture(db = new ControlDatabase(":memory:")) {
     sends = 0,
     queryAdvance = 0,
     intakeReady = true;
+  const outcomes: (ProviderResponse | Error)[] = [];
   const series: (number | null)[] = [];
   const options = {
     appUrl: "https://evumi.test",
@@ -48,6 +53,9 @@ function fixture(db = new ControlDatabase(":memory:")) {
     google: {} as any,
     transport: async () => {
       sends++;
+      const outcome = outcomes.shift();
+      if (outcome instanceof Error) throw outcome;
+      if (outcome) return outcome;
       return { status: 200, body: '{"ok":true}' };
     },
   };
@@ -110,6 +118,7 @@ function fixture(db = new ControlDatabase(":memory:")) {
     state,
     grant,
     series,
+    outcomes,
     channel,
     get now() {
       return now;
@@ -566,3 +575,76 @@ for (const original of [true, false])
       rmSync(directory, { recursive: true, force: true });
     }
   });
+
+test("channel tests stop after one failed attempt; an explicit retry sends once and keeps its audit count", async () => {
+  const f = fixture();
+  try {
+    f.outcomes.push(new NotificationTransportError("network_error"));
+    const run = f.engine.test(f.actor, f.team.id, {
+      channelId: f.channel.id,
+      idempotencyKey: "test-once",
+    });
+    const id = run.deliveryIds[0]!;
+    await f.engine.deliver(id);
+    expect(f.service.delivery(f.actor, f.team.id, id)).toMatchObject({
+      status: "failed",
+      attempts: 1,
+    });
+    f.advance(60000);
+    await f.restart().deliver(id);
+    expect(f.sends).toBe(1);
+    f.engine.retry(f.actor, f.team.id, id, {
+      idempotencyKey: "explicit-retry",
+    });
+    await f.engine.deliver(id);
+    expect(f.service.delivery(f.actor, f.team.id, id)).toMatchObject({
+      status: "accepted",
+      attempts: 2,
+    });
+    expect(f.sends).toBe(2);
+  } finally {
+    f.db.close();
+  }
+});
+
+test("scheduled reports still retry transient failures, but uncertain receipts stop until confirmed", async () => {
+  const f = fixture();
+  try {
+    const rule = f.rule();
+    f.due(rule.id);
+    await f.engine.schedule();
+    const id = f.db.sqlite
+      .query<any, []>("SELECT id FROM notification_deliveries")
+      .get().id;
+    f.outcomes.push(new NotificationTransportError("network_error"));
+    await f.engine.deliver(id);
+    expect(f.service.delivery(f.actor, f.team.id, id)).toMatchObject({
+      status: "retrying",
+      attempts: 1,
+    });
+    f.advance(60000);
+    f.outcomes.push(new NotificationTransportError("delivery_timeout", true));
+    await f.restart().deliver(id);
+    expect(f.service.delivery(f.actor, f.team.id, id)).toMatchObject({
+      status: "ambiguous",
+      attempts: 2,
+    });
+    f.advance(60000);
+    await f.restart().deliver(id);
+    expect(f.sends).toBe(2);
+    expect(() =>
+      f.engine.retry(f.actor, f.team.id, id, { idempotencyKey: "unsafe" }),
+    ).toThrow("uncertain");
+    f.engine.retry(f.actor, f.team.id, id, {
+      idempotencyKey: "confirmed",
+      acceptDuplicateRisk: true,
+    });
+    await f.engine.deliver(id);
+    expect(f.service.delivery(f.actor, f.team.id, id)).toMatchObject({
+      status: "accepted",
+      attempts: 3,
+    });
+  } finally {
+    f.db.close();
+  }
+});

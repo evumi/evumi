@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.27] - 2026-10-21
+
+- Fix notification HTTP bodies never being dispatched under Bun, while retaining public-IP destination pinning and original-host TLS verification.
+- Send channel tests once per explicit request. Stop automatic retries when receipt is uncertain; explicit retries preserve attempt counts and require duplicate-risk acknowledgement.
+- Default Bark to its official server and place self-hosted URL overrides in optional settings. Display endpoint URLs as readable inputs while preserving encrypted credentials.
+- Refresh open delivery details and explain delivery failures in Chinese and English.
+- Align application and tracker artifacts at 0.1.27; tracker collection and analytics queries are unchanged.
+
 ## [0.1.26] - 2026-10-21
 
 - Add team notification settings for Telegram, Feishu, Bark and generic webhooks, with draft rules, previews, delivery history, schedules, alerts and recovery messages.

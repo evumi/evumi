@@ -231,9 +231,15 @@ export function ChannelForm({
     token: m.notification_bot_token(),
     chatId: m.notification_chat_id(),
     threadId: m.notification_topic(),
-    url: m.notification_url(),
+    url:
+      provider === "feishu"
+        ? m.notification_feishu_url()
+        : m.notification_url(),
     signingSecret: m.notification_signing(),
-    serverUrl: m.notification_server(),
+    serverUrl:
+      provider === "telegram"
+        ? m.notification_telegram_server()
+        : m.notification_server(),
     deviceKey: m.notification_device_key(),
     group: m.notification_group(),
     bearerToken: m.notification_bearer(),
@@ -259,7 +265,7 @@ export function ChannelForm({
     const values: ProviderParameters = {};
     for (const field of descriptor.fields) {
       const value =
-        parameters[field.key] ?? (!channel ? field.default : undefined);
+        parameters[field.key] || (!channel ? field.default : undefined);
       if (field.required && (!channel || !field.secret) && !value?.trim())
         errors[field.key] = m.notification_required();
       if (value && !clear.includes(field.key)) {
@@ -348,15 +354,19 @@ export function ChannelForm({
       <Input
         id={`channel-${field.key}`}
         type={
-          field.secret
-            ? "password"
-            : field.type === "integer"
-              ? "number"
-              : "text"
+          field.inputType === "url"
+            ? "url"
+            : field.secret
+              ? "password"
+              : field.type === "integer"
+                ? "number"
+                : "text"
         }
         min={field.min}
         maxLength={field.maxLength}
-        autoComplete={field.secret ? "new-password" : "off"}
+        autoComplete="off"
+        autoCapitalize="none"
+        spellCheck={false}
         value={parameters[field.key] ?? (!channel ? (field.default ?? "") : "")}
         onChange={(e) => {
           setParameters((p) => ({ ...p, [field.key]: e.target.value }));
@@ -364,7 +374,9 @@ export function ChannelForm({
           setFieldErrors((v) => ({ ...v, [field.key]: "" }));
         }}
         placeholder={
-          channel && field.secret ? m.notification_configured() : field.default
+          channel && field.secret
+            ? m.notification_configured()
+            : (field.placeholder ?? field.default)
         }
         aria-invalid={!!fieldErrors[field.key]}
         aria-describedby={
@@ -437,10 +449,16 @@ export function ChannelForm({
             <p className="text-xs leading-5 text-muted-foreground">
               {providerHelp[provider]}
             </p>
-            {channel && provider === "bark" && (
-              <p className="text-xs leading-5 text-muted-foreground">{m.notification_bark_rotation_help()}</p>
+            {channel && (provider === "bark" || provider === "telegram") && (
+              <p className="text-xs leading-5 text-muted-foreground">
+                {provider === "bark"
+                  ? m.notification_bark_rotation_help()
+                  : m.notification_telegram_rotation_help()}
+              </p>
             )}
-            {descriptor.fields.filter((f) => f.required).map(providerField)}
+            {descriptor.fields
+              .filter((f) => f.required && f.key !== "serverUrl")
+              .map(providerField)}
             <div className="grid gap-4 sm:grid-cols-[1fr_150px]">
               <div id="channel-siteIds" tabIndex={-1} className="min-w-0">
                 <NotificationChecks
@@ -474,7 +492,9 @@ export function ChannelForm({
                 />
               </NotificationField>
             </div>
-            {descriptor.fields.some((f) => !f.required) && (
+            {descriptor.fields.some(
+              (f) => !f.required || f.key === "serverUrl",
+            ) && (
               <details className="group" open={undefined}>
                 <summary className="flex cursor-pointer list-none items-center gap-1.5 text-sm text-muted-foreground [&::-webkit-details-marker]:hidden">
                   <ChevronDown className="size-4 transition-transform group-open:rotate-180" />
@@ -482,7 +502,7 @@ export function ChannelForm({
                 </summary>
                 <div className="mt-4 space-y-4">
                   {descriptor.fields
-                    .filter((f) => !f.required)
+                    .filter((f) => !f.required || f.key === "serverUrl")
                     .map(providerField)}
                 </div>
               </details>
@@ -840,7 +860,10 @@ export function RuleForm({
               disabled={pending}
               label={m.notification_channels()}
               options={channels
-                .filter((c) => c.status !== "archived" || config.channelIds.includes(c.id))
+                .filter(
+                  (c) =>
+                    c.status !== "archived" || config.channelIds.includes(c.id),
+                )
                 .map((c) => ({
                   id: c.id,
                   name: `${c.name} · ${notificationStatus()[c.status]}`,

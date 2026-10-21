@@ -2,7 +2,6 @@ import { request } from "node:https";
 import { lookup } from "node:dns/promises";
 import { BlockList, isIP } from "node:net";
 import { createHmac } from "node:crypto";
-import type { TLSSocket } from "node:tls";
 import {
   validProviderParameters,
   type NotificationProvider,
@@ -62,123 +61,137 @@ export type NotificationTransport = (
   headers: Record<string, string>,
 ) => Promise<ProviderResponse>;
 
-/** Pin the validated DNS answer to this TLS connection; do not follow redirects or use proxy env. */
-export const safeNotificationPost: NotificationTransport = async (
-  raw,
-  body,
-  headers,
-) => {
-  const url = new URL(raw),
-    host = url.hostname.replace(/^\[|\]$/g, "");
-  if (
-    url.protocol !== "https:" ||
-    url.username ||
-    url.password ||
-    url.hash ||
-    (url.port && url.port !== "443") ||
-    host === "localhost" ||
-    /\.(local|internal|localhost)$/.test(host)
-  )
-    throw new NotificationTransportError("destination_blocked");
-  if (Buffer.byteLength(body) > 65536)
-    throw new NotificationTransportError("payload_too_large");
-  let timeout: ReturnType<typeof setTimeout> | undefined;
-  const addresses = await Promise.race([
-    isIP(host)
-      ? Promise.resolve([{ address: host, family: isIP(host) }])
-      : lookup(host, { all: true, verbatim: true }),
-    new Promise<never>((_, reject) => {
-      timeout = setTimeout(
-        () => reject(new NotificationTransportError("dns_timeout")),
-        3000,
-      );
-    }),
-  ])
-    .catch(() => {
-      throw new NotificationTransportError("dns_unavailable");
-    })
-    .finally(() => clearTimeout(timeout));
-  if (
-    !addresses.length ||
-    addresses.some((a) => !publicNotificationAddress(a.address))
-  )
-    throw new NotificationTransportError("destination_blocked");
-  const target = addresses[0]!;
-  return new Promise((resolve, reject) => {
-    let written = false,
-      settled = false;
-    const fail = (code: string) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(deadline);
-      reject(new NotificationTransportError(code, written));
-    };
-    const req = request(
-      url,
-      {
-        method: "POST",
-        agent: false,
-        servername: isIP(host) ? undefined : host,
-        lookup: ((_name: unknown, options: any, callback: any) =>
-          options?.all
-            ? callback(null, [target])
-            : callback(null, target.address, target.family)) as any,
-        headers: {
-          "content-type": "application/json",
-          "content-length": String(Buffer.byteLength(body)),
-          ...headers,
-        },
-      },
-      (res) => {
-        let size = 0;
-        const chunks: Buffer[] = [];
-        res.on("data", (chunk: Buffer) => {
-          size += chunk.length;
-          if (size > 65536) {
-            fail("response_too_large");
-            res.destroy();
-            req.destroy();
-          } else chunks.push(chunk);
-        });
-        res.on("end", () => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(deadline);
-          resolve({
-            status: res.statusCode ?? 0,
-            body: Buffer.concat(chunks).toString(),
-            retryAfter:
-              typeof res.headers["retry-after"] === "string"
-                ? res.headers["retry-after"]
-                : undefined,
-          });
-        });
-        res.on("error", () => fail("response_lost"));
-      },
-    );
-    const deadline = setTimeout(() => {
-      fail("delivery_timeout");
-      req.destroy();
-    }, 10000);
-    req.on("socket", (socket) => {
-      (socket as TLSSocket).once("secureConnect", () => {
-        // Node may report an IPv4 peer as an IPv4-mapped IPv6 address.
-        const remote = socket.remoteAddress?.replace(/^::ffff:/i, "") || "";
-        if (
-          !publicNotificationAddress(remote) ||
-          remote.toLowerCase() !== target.address.toLowerCase()
-        ) {
-          fail("destination_changed");
-          req.destroy();
-          return;
-        }
-        written = true;
-        req.end(body);
-      });
-    });
-    req.on("error", () => fail("network_error"));
-  });
+type NotificationNetwork = {
+  resolve?: (host: string) => Promise<{ address: string; family: number }[]>;
+  request?: typeof request;
+  timeoutMs?: number;
 };
+
+/** Connect to a validated literal IP, with the original TLS identity and Host header. */
+export function createNotificationTransport(
+  network: NotificationNetwork = {},
+): NotificationTransport {
+  return async (raw, body, headers) => {
+    const url = new URL(raw),
+      host = url.hostname.replace(/^\[|\]$/g, "");
+    if (
+      url.protocol !== "https:" ||
+      url.username ||
+      url.password ||
+      url.hash ||
+      (url.port && url.port !== "443") ||
+      host === "localhost" ||
+      /\.(local|internal|localhost)$/.test(host)
+    )
+      throw new NotificationTransportError("destination_blocked");
+    if (Buffer.byteLength(body) > 65536)
+      throw new NotificationTransportError("payload_too_large");
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    const addresses = await Promise.race([
+      isIP(host)
+        ? Promise.resolve([{ address: host, family: isIP(host) }])
+        : (
+            network.resolve ??
+            ((host) => lookup(host, { all: true, verbatim: true }))
+          )(host),
+      new Promise<never>((_, reject) => {
+        timeout = setTimeout(
+          () => reject(new NotificationTransportError("dns_timeout")),
+          3000,
+        );
+      }),
+    ])
+      .catch(() => {
+        throw new NotificationTransportError("dns_unavailable");
+      })
+      .finally(() => clearTimeout(timeout));
+    if (
+      !addresses.length ||
+      addresses.some((a) => !publicNotificationAddress(a.address))
+    )
+      throw new NotificationTransportError("destination_blocked");
+    const target =
+      addresses.find((address) => address.family === 4) ?? addresses[0]!;
+    return new Promise((resolve, reject) => {
+      let written = false,
+        settled = false;
+      const fail = (code: string, uncertain = written) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(deadline);
+        reject(new NotificationTransportError(code, uncertain));
+      };
+      const req = (network.request ?? request)(
+        url,
+        {
+          method: "POST",
+          agent: false,
+          hostname: target.address,
+          family: target.family,
+          servername: isIP(host) ? undefined : host,
+          headers: {
+            ...headers,
+            host: url.host,
+            "content-type": "application/json",
+            "content-length": String(Buffer.byteLength(body)),
+          },
+        },
+        (res) => {
+          let size = 0;
+          const chunks: Buffer[] = [];
+          res.on("data", (chunk: Buffer) => {
+            size += chunk.length;
+            if (size > 65536) {
+              fail("response_too_large");
+              res.destroy();
+              req.destroy();
+            } else chunks.push(chunk);
+          });
+          res.on("end", () => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(deadline);
+            resolve({
+              status: res.statusCode ?? 0,
+              body: Buffer.concat(chunks).toString(),
+              retryAfter:
+                typeof res.headers["retry-after"] === "string"
+                  ? res.headers["retry-after"]
+                  : undefined,
+            });
+          });
+          res.on("error", () => fail("response_lost"));
+        },
+      );
+      const deadline = setTimeout(() => {
+        fail("delivery_timeout");
+        req.destroy();
+      }, network.timeoutMs ?? 10000);
+      req.on("error", (error: NodeJS.ErrnoException) => {
+        // These failures occur before an HTTP request can reach the recipient.
+        const beforeSend = [
+          "ECONNREFUSED",
+          "ENETUNREACH",
+          "EHOSTUNREACH",
+          "ENOTFOUND",
+          "ERR_TLS_CERT_ALTNAME_INVALID",
+          "CERT_HAS_EXPIRED",
+          "DEPTH_ZERO_SELF_SIGNED_CERT",
+          "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+          "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+        ].includes(error.code ?? "");
+        fail("network_error", !beforeSend && written);
+      });
+      // Bun's ClientRequest socket does not emit Node's secureConnect event.
+      // A literal, prevalidated destination prevents DNS rebinding; HTTPS still
+      // verifies the original hostname before transmitting credentials or a body.
+      // Once dispatched, treat an unproven outcome as uncertain rather than retry.
+      written = true;
+      req.end(body);
+    });
+  };
+}
+export const safeNotificationPost = createNotificationTransport();
 
 export type ProviderOutcome = {
   status: "accepted" | "failed" | "retrying" | "ambiguous";
@@ -221,7 +234,7 @@ export async function sendNotification(
     headers: Record<string, string> = {};
   const text = [message.title, message.text, message.reportUrl].join("\n");
   if (provider === "telegram") {
-    url = `https://api.telegram.org/bot${p.token}/sendMessage`;
+    url = `${new URL(String(p.serverUrl)).origin}/bot${p.token}/sendMessage`;
     payload = {
       chat_id: p.chatId,
       text: text.slice(0, 4000),

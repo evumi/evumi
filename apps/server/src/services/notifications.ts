@@ -191,7 +191,10 @@ export class NotificationService {
         );
     }
   }
-  credentialParameters(row: Credential, allowUnboundBark = false): ProviderParameters {
+  credentialParameters(
+    row: Credential,
+    allowUnboundBark = false,
+  ): ProviderParameters {
     try {
       const values = unseal<ProviderParameters>(
         row.ciphertext,
@@ -199,7 +202,13 @@ export class NotificationService {
         `notifications:${row.teamId}:${row.id}:${row.provider}`,
       );
       if (row.provider === "bark" && !values.serverUrl && !allowUnboundBark)
-        throw new HttpError(409, "Re-enter the Bark endpoint and device key to bind this credential");
+        throw new HttpError(
+          409,
+          "Re-enter the Bark endpoint and device key to bind this credential",
+        );
+      // Older Telegram credentials could only use the hard-coded official endpoint.
+      if (row.provider === "telegram" && !values.serverUrl)
+        values.serverUrl = "https://api.telegram.org";
       return values;
     } catch (error) {
       if (error instanceof HttpError) throw error;
@@ -215,8 +224,10 @@ export class NotificationService {
       .find((p) => p.id === provider)!
       .fields.filter((f) => f.secret);
     const values = validProviderParameters(provider, input, true);
-    if (provider === "bark" && !partial && !values.serverUrl)
-      values.serverUrl = "https://api.day.app";
+    if (!partial)
+      for (const field of fields)
+        if (field.default && !values[field.key])
+          values[field.key] = field.default;
     if (Object.keys(values).some((key) => !fields.some((f) => f.key === key)))
       throw new HttpError(
         400,
@@ -305,10 +316,29 @@ export class NotificationService {
     const patch = this.secretFields(row.provider, raw.parameters ?? {}, true),
       previous = this.credentialParameters(row, true),
       values = { ...previous, ...patch };
-    if (row.provider === "bark" &&
-        (!previous.serverUrl || (patch.serverUrl && new URL(String(patch.serverUrl)).origin !== new URL(String(previous.serverUrl)).origin)) &&
-        (!patch.serverUrl || !patch.deviceKey))
-      throw new HttpError(400, "Changing the Bark endpoint requires re-entering the device key");
+    if (
+      row.provider === "bark" &&
+      (!previous.serverUrl ||
+        (patch.serverUrl &&
+          new URL(String(patch.serverUrl)).origin !==
+            new URL(String(previous.serverUrl)).origin)) &&
+      (!patch.serverUrl || !patch.deviceKey)
+    )
+      throw new HttpError(
+        400,
+        "Changing the Bark endpoint requires re-entering the device key",
+      );
+    if (
+      row.provider === "telegram" &&
+      patch.serverUrl &&
+      new URL(String(patch.serverUrl)).origin !==
+        new URL(String(previous.serverUrl)).origin &&
+      !patch.token
+    )
+      throw new HttpError(
+        400,
+        "Changing the Telegram endpoint requires re-entering the bot token",
+      );
     if (raw.clear !== undefined) {
       const fields = notificationProviderDescriptors.find(
         (p) => p.id === row.provider,
@@ -571,7 +601,12 @@ export class NotificationService {
     return this.db.sqlite.transaction(() => {
       if (raw.credentialPatch !== undefined)
         this.rotateCredential(actor, teamId, credentialId, raw.credentialPatch);
-      if (status === "active" || raw.parameters !== undefined || raw.credentialId !== undefined || raw.credentialPatch !== undefined)
+      if (
+        status === "active" ||
+        raw.parameters !== undefined ||
+        raw.credentialId !== undefined ||
+        raw.credentialPatch !== undefined
+      )
         validProviderParameters(channel.provider, {
           ...parameters,
           ...this.credentialParameters(this.credential(teamId, credentialId)),
@@ -613,7 +648,9 @@ export class NotificationService {
     return {
       ...parseRule(row),
       authorizationRevoked: !!this.db.sqlite
-        .query("SELECT 1 FROM notification_revoked_ownership WHERE resource_id=?")
+        .query(
+          "SELECT 1 FROM notification_revoked_ownership WHERE resource_id=?",
+        )
         .get(id),
     };
   }
@@ -664,7 +701,10 @@ export class NotificationService {
       sites,
       channels,
     );
-    const stopping = existing && raw.config === undefined && ["paused", "archived"].includes(String(status));
+    const stopping =
+      existing &&
+      raw.config === undefined &&
+      ["paused", "archived"].includes(String(status));
     for (const channelId of stopping ? [] : config.channelIds) {
       const channel = this.channel(teamId, channelId);
       if (
@@ -689,11 +729,27 @@ export class NotificationService {
         403,
         "Schedule takeover requires the web administrator",
       );
-    if (existing && this.db.sqlite.query("SELECT 1 FROM notification_revoked_ownership WHERE resource_id=?").get(existing.id) && !(raw.takeOwnership && !actor.clientId) && !["paused", "archived"].includes(String(status)))
-      throw new HttpError(403, "Schedule takeover requires the web administrator");
+    if (
+      existing &&
+      this.db.sqlite
+        .query(
+          "SELECT 1 FROM notification_revoked_ownership WHERE resource_id=?",
+        )
+        .get(existing.id) &&
+      !(raw.takeOwnership && !actor.clientId) &&
+      !["paused", "archived"].includes(String(status))
+    )
+      throw new HttpError(
+        403,
+        "Schedule takeover requires the web administrator",
+      );
     const mutate = () => {
       if (existing && raw.takeOwnership && !actor.clientId)
-        this.db.sqlite.query("DELETE FROM notification_revoked_ownership WHERE resource_id=?").run(existing.id);
+        this.db.sqlite
+          .query(
+            "DELETE FROM notification_revoked_ownership WHERE resource_id=?",
+          )
+          .run(existing.id);
       const ruleId = id || crypto.randomUUID(),
         now = Date.now();
       if (existing) {
@@ -788,7 +844,9 @@ export class NotificationService {
     if (options.search) {
       const pattern = "%" + options.search.replace(/[\\%_]/g, "\\$&") + "%";
       if (kind === "deliveries") {
-        clauses.push("(t.id LIKE ? ESCAPE '\\' OR c.name LIKE ? ESCAPE '\\' OR nr.name LIKE ? ESCAPE '\\')");
+        clauses.push(
+          "(t.id LIKE ? ESCAPE '\\' OR c.name LIKE ? ESCAPE '\\' OR nr.name LIKE ? ESCAPE '\\')",
+        );
         params.push(pattern, pattern, pattern);
       } else {
         clauses.push(`${name} LIKE ? ESCAPE '\\'`);

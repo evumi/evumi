@@ -1,7 +1,8 @@
 import { test, expect } from "bun:test";
 import { ControlDatabase } from "@evumi/db";
-import { notificationScopes } from "@evumi/shared";
+import { notificationScopes, type ProviderParameters } from "@evumi/shared";
 import { NotificationService } from "./notifications";
+import { sendNotification } from "./notification-providers";
 import {
   saveConsentTeamGrants,
   revokeConnectionNotificationGrants,
@@ -285,5 +286,95 @@ test("delivery search matches channel and rule names and IDs", () => {
       ).toBe(1);
   } finally {
     f.db.sqlite.close();
+  }
+});
+
+test("Telegram official defaults remain compatible while endpoint changes require the token", async () => {
+  const f = fixture();
+  try {
+    const c = f.service.createChannel(f.web, f.team.id, {
+      name: "Telegram",
+      provider: "telegram",
+      parameters: { token: "123:old_secret", chatId: "-12345" },
+      siteIds: [f.site.id],
+      idempotencyKey: "telegram-default",
+    });
+    const credential = () => f.service.credential(f.team.id, c.credentialId);
+    expect(f.service.credentialParameters(credential()).serverUrl).toBe(
+      "https://api.telegram.org",
+    );
+    // Simulate a pre-upgrade credential; it was only ever sent to the official host.
+    f.db.sqlite
+      .query("UPDATE notification_credentials SET ciphertext=? WHERE id=?")
+      .run(
+        seal(
+          { token: "123:old_secret" },
+          key,
+          `notifications:${f.team.id}:${c.credentialId}:telegram`,
+        ),
+        c.credentialId,
+      );
+    expect(f.service.credentialParameters(credential()).serverUrl).toBe(
+      "https://api.telegram.org",
+    );
+    expect(() =>
+      f.service.rotateCredential(f.web, f.team.id, c.credentialId, {
+        version: 1,
+        parameters: { serverUrl: "https://notify.example" },
+      }),
+    ).toThrow("re-entering");
+    expect(() =>
+      f.service.updateChannel(f.web, f.team.id, c.id, {
+        version: 1,
+        parameters: { serverUrl: "https://notify.example" },
+      }),
+    ).toThrow();
+    f.service.rotateCredential(f.web, f.team.id, c.credentialId, {
+      version: 1,
+      parameters: {
+        serverUrl: "https://notify.example",
+        token: "123:new_secret",
+      },
+    });
+    expect(f.service.credentialParameters(credential())).toEqual({
+      serverUrl: "https://notify.example",
+      token: "123:new_secret",
+    });
+    expect(
+      f.service.getChannel(f.web, f.team.id, c.id).parameters.serverUrl,
+    ).toBeUndefined();
+    const endpoints: string[] = [];
+    for (const parameters of [
+      { token: "123:fixture", chatId: "-12345" },
+      {
+        token: "123:fixture",
+        chatId: "-12345",
+        serverUrl: "https://notify.example/",
+      },
+    ] as ProviderParameters[]) {
+      await sendNotification(
+        "telegram",
+        parameters,
+        {
+          schemaVersion: 1,
+          title: "Test",
+          text: "Fixture",
+          reportUrl: "https://example.test",
+          observedAt: 0,
+          data: {},
+        },
+        "fixture",
+        async (url) => {
+          endpoints.push(url);
+          return { status: 200, body: '{"ok":true}' };
+        },
+      );
+    }
+    expect(endpoints).toEqual([
+      "https://api.telegram.org/bot123:fixture/sendMessage",
+      "https://notify.example/bot123:fixture/sendMessage",
+    ]);
+  } finally {
+    f.db.close();
   }
 });

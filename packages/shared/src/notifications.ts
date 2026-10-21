@@ -27,9 +27,11 @@ export type ProviderField = {
   key: string;
   label: string;
   type: "string" | "integer";
+  inputType?: "url";
   required: boolean;
   secret: boolean;
   default?: string;
+  placeholder?: string;
   pattern?: string;
   min?: number;
   maxLength?: number;
@@ -43,6 +45,16 @@ export const notificationProviderDescriptors: {
     id: "telegram",
     name: "Telegram",
     fields: [
+      {
+        key: "serverUrl",
+        label: "Server URL",
+        type: "string",
+        inputType: "url",
+        required: true,
+        secret: true,
+        default: "https://api.telegram.org",
+        maxLength: 2048,
+      },
       {
         key: "token",
         label: "Bot token",
@@ -78,7 +90,9 @@ export const notificationProviderDescriptors: {
       {
         key: "url",
         label: "Bot webhook URL",
+        placeholder: "https://open.feishu.cn/open-apis/bot/v2/hook/…",
         type: "string",
+        inputType: "url",
         required: true,
         secret: true,
         maxLength: 2048,
@@ -101,6 +115,7 @@ export const notificationProviderDescriptors: {
         key: "serverUrl",
         label: "Server URL",
         type: "string",
+        inputType: "url",
         required: true,
         secret: true,
         default: "https://api.day.app",
@@ -131,7 +146,9 @@ export const notificationProviderDescriptors: {
       {
         key: "url",
         label: "HTTPS endpoint",
+        placeholder: "https://example.com/webhooks/evumi",
         type: "string",
+        inputType: "url",
         required: true,
         secret: true,
         maxLength: 2048,

@@ -798,7 +798,12 @@ export class NotificationEngine {
         ]),
       )();
       if (retryAt) {
-        finish("retrying", "local_rate_limited", null, retryAt);
+        finish(
+          run.status === "test" ? "failed" : "retrying",
+          "local_rate_limited",
+          null,
+          retryAt,
+        );
         return;
       }
       this.db.sqlite
@@ -817,7 +822,8 @@ export class NotificationEngine {
         this.options.transport,
         now,
       );
-      const exhausted = claimed.attempts + 1 >= this.limits.attempts;
+      const exhausted =
+        run.status === "test" || claimed.attempts + 1 >= this.limits.attempts;
       // Ambiguous receipts require explicit manual retry: never claim recipient delivery.
       const state =
         outcome.status === "retrying" && exhausted ? "failed" : outcome.status;
@@ -1065,7 +1071,10 @@ export class NotificationEngine {
             if (held) alertBaselines[r.siteId] = held;
             const baseline = held ?? {
               visitors: base?.previous?.[visitorIndex],
-              metric: typeof base?.previous?.[index] === "number" ? base.previous[index] : null,
+              metric:
+                typeof base?.previous?.[index] === "number"
+                  ? base.previous[index]
+                  : null,
               observedAt: at,
             };
             const sample =
@@ -1123,7 +1132,10 @@ export class NotificationEngine {
           alertBaselines,
         });
         if (!summary) {
-          report.message.data = { ...object(report.message.data), alertBaselines };
+          report.message.data = {
+            ...object(report.message.data),
+            alertBaselines,
+          };
           for (const r of report.reports) {
             const held = priorBaselines[r.siteId];
             if (!held) continue;
