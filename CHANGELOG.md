@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.2] - 2026-10-22
+
+- Give overview, current visitors, each dashboard ranking, properties, funnels, Explore, bot reports and detail cards dedicated statistics endpoints. Overview computes only its metrics and trend; current visitors always uses the server's current five-minute window.
+- Load cards with independent TanStack Query caches, loading, errors and retries. Fetch only active tabs, refresh historical cards together and prevent overlapping realtime polling. Separate SEO overview and each ranking query.
+- Expose dedicated MCP tools for the same cards. MCP clients must refresh tool discovery after upgrading: `query_report`, `query_realtime` and `query_seo` are replaced by named tools. Legacy HTTP report and combined SEO endpoints remain compatibility adapters.
+- Preserve site authorization, public-data masking, bounded paging and the single analytics-process ownership of DuckDB. Update OpenAPI and integration guidance.
+- Align application and tracker artifacts at 0.2.2; tracker collection and database schemas are unchanged. Upgrade both the application and analytics service for the new card query paths.
+
 ## [0.2.1] - 2026-10-22
 
 - Keep the public landing page accessible to signed-in visitors and show localized dashboard links in its navigation, hero and footer.
