@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.2.0] - 2026-10-22
+
+- Add a public bilingual (English / Simplified Chinese) marketing landing page at `/`; signed-in visitors still continue to `/sites`.
+- Include a live query console, AI/MCP terminal, product and pipeline demos, an API explorer, self-hosting and docs sections, and a dark footer with an animated wordmark; illustrative figures are fixed sample data.
+- Animate dot-matrix scenes, typing demos, scroll reveals and icons; pause off-screen and in hidden tabs, clean up on navigation, and respect reduced motion. Typed and rotating content reserves its height so the page never jumps.
+- Hide the landing navigation while scrolling down past the first screen and restore it on upward scroll.
+- Point landing links at concrete documentation guides; allow `EVUMI_DEV_API_URL` to override the development API proxy.
+- Align application and tracker artifacts at 0.2.0; tracker collection, the analytics writer and the control database are unchanged. Landing copy is kept as supplied and was not separately validated against production deployments.
+
 ## [0.1.29] - 2026-10-22
 
 - Add encrypted single-recipient email notification channels through the deployment's Resend configuration, with masked recipients and stable delivery idempotency.

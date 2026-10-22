@@ -1,0 +1,284 @@
+
+
+<a class="announce" href="/docs/guides/google"><b>新功能</b>：GA4 历史数据导入，只读授权，一键合并进现有报表<span>→</span></a>
+
+<div class="nav-shell">
+  <nav class="nav" id="nav" aria-label="主导航">
+    <a class="brand" href="#top"><img src="/brand/evumi-icon.png" alt="" width="30" height="30">Evumi <small>Analytics</small></a>
+    <div class="nav-links">
+      <a href="#product">产品</a><a href="#api">API</a><a href="#selfhost">自托管</a><a href="/docs">文档</a><a href="/sites">站点广场</a>
+    </div>
+    <div class="nav-cta"><span data-landing-language></span>
+      <a class="btn btn-line" href="/sites">看演示</a>
+      <a class="btn btn-dark" href="/login">免费开始</a>
+    </div>
+  </nav>
+</div>
+
+<main id="top">
+<div class="frame">
+
+<!-- HERO -->
+<section class="hero">
+  <canvas class="hero-dots l" data-dots="band-l" aria-hidden="true"></canvas>
+  <canvas class="hero-dots r" data-dots="band-r" aria-hidden="true"></canvas>
+  <div class="wrap hero-inner">
+    <span class="eyebrow"><i>v0.1.28</i>兼容 Plausible Stats API · 可自托管</span>
+    <h1><span class="word">看懂每一位</span><span class="word hl" style="animation-delay:.12s">访客</span><br><span class="word" style="animation-delay:.22s">不用追着他们跑</span></h1>
+    <p class="hero-sub">轻量、注重隐私的网站分析。访客、来源、页面、目标和漏斗一页看完，AI 客户端也能直接读。</p>
+    <div class="hero-ctas">
+      <a class="btn btn-dark" href="/login">免费开始</a>
+      <a class="btn btn-accent" href="#ai"><span class="ai-chips" aria-hidden="true"><span><img src="/icons/brands/claude.ico" alt="" width="14" height="14"></span><span><img src="/icons/brands/chatgpt.webp" alt="" width="14" height="14"></span><span><img src="/icons/brands/perplexity.png" alt="" width="14" height="14"></span></span>连接 AI 客户端</a>
+    </div>
+
+    <div class="console" id="console">
+      <canvas data-dots="frame" aria-hidden="true"></canvas>
+      <div class="console-card">
+        <div class="tabs" role="tablist" aria-label="示例查询">
+          <button class="tab" role="tab" aria-selected="true" data-q="0"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg>实时</button>
+          <button class="tab" role="tab" aria-selected="false" data-q="1"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 14 21 3M15 3h6v6M21 14v7H3V3h7"/></svg>来源</button>
+          <button class="tab" role="tab" aria-selected="false" data-q="2"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 4h16v16H4zM4 9h16"/></svg>页面</button>
+          <button class="tab" role="tab" aria-selected="false" data-q="3"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 4h18l-7 9v6l-4 2v-8z"/></svg>漏斗</button>
+          <button class="tab" role="tab" aria-selected="false" data-q="4"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>地图</button>
+        </div>
+        <div class="query">
+          <svg class="glob" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+          <div class="query-text" id="qtext" aria-live="polite"></div>
+          <button class="run" aria-label="运行查询" id="qrun"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>
+        </div>
+        <div class="answer" id="qans"></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<div class="rule"></div>
+<section style="padding-block:28px">
+  <div class="wrap">
+    <div class="proof">
+      <div class="proof-label"><span>流量从哪来，<b>一眼就知道</b>。来源、浏览器和应用内浏览器都会单独识别。</span></div>
+      <div class="marquee" aria-label="可识别的来源示例">
+        <div class="marquee-track" id="mtrack"></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- AI -->
+<div class="rule"></div>
+<section id="ai">
+  <div class="wrap split">
+    <div class="reveal">
+      <h2 class="h2">让你的 AI<br><span class="hl">直接读网站数据。</span></h2>
+      <p class="lede">用浏览器 OAuth 授权，自己决定 AI 客户端能读哪几个站点。它能回答"上周哪个页面带来的注册最多"，而你不用导出任何表格。</p>
+    </div>
+    <div class="framed reveal">
+      <div class="term">
+        <div class="term-bar">
+          <div class="lights"><i style="background:#ff5f57"></i><i style="background:#febc2e"></i><i style="background:#28c840"></i></div>
+          <div class="term-tabs" role="tablist" aria-label="接入方式">
+            <button class="term-tab" role="tab" aria-selected="true" data-t="0">Prompt</button>
+            <button class="term-tab" role="tab" aria-selected="false" data-t="1">MCP</button>
+            <button class="term-tab" role="tab" aria-selected="false" data-t="2">API</button>
+          </div>
+        </div>
+        <div class="term-body" id="tbody"></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- PRODUCTS -->
+<div class="rule"></div>
+<section id="product">
+  <div class="wrap">
+    <div class="grid2">
+      <article class="pcard reveal" id="product-realtime"><div class="card">
+        <div class="pcard-head"><h3>实时访客</h3><a class="btn btn-accent" href="/sites">看演示 <span class="arr">↗</span></a></div>
+        <p>此刻谁在站上、在看哪一页，几秒内刷新。不用等第二天的日报。</p>
+        <div class="chips"><span class="chip">当前访客</span><span class="chip">最新事件</span><span class="chip">时区自选</span></div>
+        <div class="viz"><canvas data-dots="live" aria-label="实时访客数字动画"></canvas></div>
+      </div></article>
+      <article class="pcard reveal" id="product-sources"><div class="card">
+        <div class="pcard-head"><h3>来源与渠道</h3><a class="btn btn-accent" href="/sites">看演示 <span class="arr">↗</span></a></div>
+        <p>搜索、社交、AI 助手和 Newsletter 分开统计，广告系列按 UTM 归类。</p>
+        <div class="chips"><span class="chip">渠道</span><span class="chip">来源</span><span class="chip">广告系列</span></div>
+        <div class="viz" id="viz-src"><canvas data-dots="sources" aria-label="来源柱状图动画"></canvas></div>
+      </div></article>
+      <article class="pcard reveal" id="product-goals"><div class="card">
+        <div class="pcard-head"><h3>目标与漏斗</h3><a class="btn btn-accent" href="/sites">看演示 <span class="arr">↗</span></a></div>
+        <p>把"访问价格页 → 注册 → 创建项目 → 购买订阅"排成一条线，看清每一步流失多少人。</p>
+        <div class="chips"><span class="chip">转化目标</span><span class="chip">自定义事件</span><span class="chip">属性</span></div>
+        <div class="viz" id="viz-funnel"><canvas data-dots="funnel" aria-label="漏斗动画"></canvas></div>
+      </div></article>
+      <article class="pcard reveal" id="product-map"><div class="card">
+        <div class="pcard-head"><h3>地图与设备</h3><a class="btn btn-accent" href="/sites">看演示 <span class="arr">↗</span></a></div>
+        <p>国家、地区、城市逐级下钻。微信、Instagram 这类应用内浏览器也单独列出。</p>
+        <div class="chips"><span class="chip">国家 / 地区 / 城市</span><span class="chip">浏览器</span><span class="chip">操作系统</span></div>
+        <div class="viz"><canvas data-dots="map" aria-label="访客地图动画"></canvas></div>
+      </div></article>
+    </div>
+    <div class="also">
+      <b>报表里还有</b>
+      <span class="chip">入口页面</span><span class="chip">出口页面</span><span class="chip">跳出率</span><span class="chip">访问时长</span><span class="chip">每次访问页数</span><span class="chip">Search Console</span><span class="chip">GA4 历史导入</span><span class="chip">团队通知</span><span class="chip">CSV 导出</span>
+    </div>
+  </div>
+</section>
+
+<!-- PIPELINE -->
+<div class="rule"></div>
+<section>
+  <div class="wrap">
+    <div class="reveal" style="margin-bottom:36px">
+      <h2 class="h2">每一次访问，<span class="hl">都落地。</span></h2>
+      <p class="lede">追踪脚本只管把事件发出去。排队、入库、聚合都在 Evumi 这边完成，数据库忙的时候事件也不会丢。</p>
+    </div>
+    <div class="pipe">
+      <div class="pcard stat"><div class="card">
+        <div class="stat-num"><span id="statn">1</span><small>行</small></div>
+        <p style="color:var(--muted)">脚本接入，不用改业务代码。</p>
+      </div></div>
+      <div class="pcard"><div class="card trace">
+        <div class="trace-box" id="trace">
+          <div class="trace-top"><span class="mono">example.com/pricing</span><span class="ok">pageview</span></div>
+          <ol class="steps">
+            <li class="step"><time>0 ms</time><span class="bullet"></span><span>浏览器发出事件</span><span class="tag">tracker</span></li>
+            <li class="step hollow"><time>12 ms</time><span class="bullet"></span><span>团队数据库正在写入</span><span class="tag">busy</span></li>
+            <li class="step"><time>14 ms</time><span class="bullet"></span><span>事件进入持久队列</span><span class="tag">已确认</span></li>
+            <li class="step"><time>0.8 s</time><span class="bullet"></span><span>写入团队数据库</span><span class="tag">DuckDB</span></li>
+          </ol>
+          <div class="trace-foot"><span>实时访客 +1，报表与 API 可查</span><span class="mono" style="color:var(--muted);font-size:12px">示例时间线</span></div>
+        </div>
+      </div></div>
+    </div>
+    <div class="grid3">
+      <div class="pcard feat reveal"><div class="card"><h3>控制面与数据分开</h3><p>站点、成员和密钥在控制面，事件写进各团队自己的分析库，互不影响。</p></div></div>
+      <div class="pcard feat reveal"><div class="card"><h3>持久事件队列</h3><p>事件先入队再入库。部署、重启或数据库繁忙时，访问记录不会凭空消失。</p></div></div>
+      <div class="pcard feat reveal"><div class="card"><h3>只读的 Google 集成</h3><p>Search Console 与 GA4 只申请只读权限，用哪个账号、哪个属性由你决定。</p></div></div>
+    </div>
+  </div>
+</section>
+
+<!-- API EXPLORER -->
+<div class="rule"></div>
+<section id="api">
+  <div class="wrap">
+    <div class="reveal" style="margin-bottom:36px">
+      <h2 class="h2">一套 API，<span class="hl">接住所有分析需求。</span></h2>
+      <p class="lede">文档里的接口是 Plausible Stats 与 Sites API 的受支持子集，原来的脚本和集成大多可以直接迁过来。</p>
+    </div>
+    <div class="explorer">
+      <div class="api-list" role="tablist" aria-label="API 能力" id="apilist"></div>
+      <div class="api-stage">
+        <canvas data-dots="stage" aria-hidden="true"></canvas>
+        <div class="code">
+          <div class="code-langs" role="tablist" aria-label="语言" id="langs"></div>
+          <pre id="codepre"></pre>
+          <div class="code-foot"><span id="codefoot"></span><button class="copy" id="copy">复制</button></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- USE CASES -->
+<div class="rule"></div>
+<section>
+  <div class="wrap">
+    <div class="reveal" style="margin-bottom:36px">
+      <h2 class="h2">用数据，<span class="hl">做下一步决定。</span></h2>
+      <p class="lede">报表要回答具体的问题：改价有没有用、哪篇文章在拉新、AI 搜索带来多少人。</p>
+    </div>
+    <div class="uc">
+      <article class="card reveal"><canvas data-dots="uc-price" aria-hidden="true"></canvas><h3>验证改价</h3><p>对比改价前后价格页的访问与"购买订阅"转化率。</p></article>
+      <article class="card reveal"><canvas data-dots="uc-content" aria-hidden="true"></canvas><h3>找出拉新的内容</h3><p>按入口页面排序，看哪些文章把陌生人带了进来。</p></article>
+      <article class="card reveal"><canvas data-dots="uc-ai" aria-hidden="true"></canvas><h3>追踪 AI 搜索流量</h3><p>ChatGPT、Perplexity 等来源单独统计，趋势一目了然。</p></article>
+      <article class="card reveal"><canvas data-dots="uc-alert" aria-hidden="true"></canvas><h3>流量异常提醒</h3><p>团队通知在流量突增或骤降时提醒你，不用天天盯盘。</p></article>
+    </div>
+  </div>
+</section>
+
+<!-- SELF HOST -->
+<div class="rule"></div>
+<section id="selfhost" style="padding-bottom:40px">
+  <div class="wrap trust-head reveal">
+    <h2 class="h2">数据放在<span class="hl">你说了算的地方。</span></h2>
+    <a class="btn btn-accent" href="/docs/guides/deployment">部署文档 <span class="arr">↗</span></a>
+  </div>
+</section>
+<div class="rule"></div>
+<section style="padding-top:40px">
+  <div class="wrap grid3" style="margin-top:0">
+    <article class="tcard reveal"><div class="card"><canvas data-dots="ico-box" aria-hidden="true"></canvas><h3>一条命令自托管</h3><p>Docker、Redis 加本地 DuckDB 就能跑起来，邮件走 Resend。</p><a class="btn btn-accent" href="/docs/guides/deployment">部署指南</a></div></article>
+    <article class="tcard reveal"><div class="card"><canvas data-dots="ico-cloud" aria-hidden="true"></canvas><h3>私有备份</h3><p>分析库定期备份到你自己的 R2 存储桶，迁移和恢复都不依赖我们。</p><a class="btn btn-accent" href="/docs/guides/deployment#storage-and-email">备份说明</a></div></article>
+    <article class="tcard reveal"><div class="card"><canvas data-dots="ico-key" aria-hidden="true"></canvas><h3>按需授权</h3><p>API 密钥按权限范围创建，AI 客户端只能读你勾选的站点。</p><a class="btn btn-accent" href="/docs/guides/authentication">权限说明</a></div></article>
+  </div>
+</section>
+
+</div>
+
+<!-- DOCS -->
+<section class="docs-wrap" id="docs">
+  <div class="wrap">
+    <h2 class="h2">从这里开始</h2>
+    <p class="lede">三篇文档，从第一次请求到部署自己的实例。</p>
+    <div class="dgrid">
+      <a class="dcard reveal" href="/docs/guides/quickstart"><canvas data-dots="doc-key" data-on="#5b5ef0" data-off="#e3e5fb" aria-hidden="true"></canvas><div><time>入门</time><h3>你的第一个请求</h3><p>创建带权限范围的 API 密钥，查询今天的访客数。</p></div></a>
+      <a class="dcard alt reveal" href="/docs/guides/mcp"><canvas data-dots="doc-ai" data-on="#ffffff" data-off="#7c7ff4" aria-hidden="true"></canvas><div><time>集成</time><h3>连接 AI 客户端与 MCP</h3><p>用浏览器 OAuth 授权，选择客户端可读的站点。</p></div></a>
+      <a class="dcard reveal" href="/docs/guides/deployment"><canvas data-dots="doc-ship" data-on="#5b5ef0" data-off="#e3e5fb" aria-hidden="true"></canvas><div><time>运维</time><h3>部署你自己的实例</h3><p>Docker、Redis、本地 DuckDB、私有 R2 备份与 Resend。</p></div></a>
+    </div>
+  </div>
+</section>
+
+<div class="frame">
+<section>
+  <div class="wrap">
+    <div class="cta reveal">
+      <div class="cta-in">
+        <canvas data-dots="cta" aria-hidden="true"></canvas>
+        <div class="cta-copy">
+          <h2>今天装上，<br>明天就有答案。</h2>
+          <p>一行脚本接入，访客、来源和转化立刻开始积累。</p>
+        </div>
+        <div class="cta-box"><div class="card">
+          <canvas data-dots="cta-num" aria-hidden="true"></canvas>
+          <b>先看演示站点</b>
+          <small>demo.evumi.test 的真实报表，无需注册。</small>
+          <a class="btn btn-accent" href="/sites" style="margin-top:8px">打开演示</a>
+          <a class="link" href="/docs">阅读文档 →</a>
+        </div></div>
+      </div>
+    </div>
+  </div>
+</section>
+</div>
+</main>
+
+<footer class="context-footer" id="footer">
+  <div class="context-footer-frame">
+    <div class="context-footer-content">
+      <div class="context-footer-intro">
+        <div>
+          <a class="brand" href="#top"><img src="/brand/evumi-icon.png" alt="" width="34" height="34">Evumi</a>
+          <p>轻量、注重隐私的网站分析。<br>看懂每一次访问，让数据始终属于你。</p>
+          <div class="context-footer-social"><a href="https://github.com/evumi/evumi" aria-label="Evumi on GitHub"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M9 19c-4.3 1.3-4.3-2.2-6-2.7m12 5v-3.5c0-1 .1-1.6-.5-2.2 3.3-.4 6.7-1.6 6.7-7.3a5.7 5.7 0 0 0-1.5-4c.2-.9.2-2.4-.2-3.3 0 0-1.3-.4-4.1 1.5a14 14 0 0 0-7 0C5.6.6 4.3 1 4.3 1c-.4.9-.4 2.4-.2 3.3a5.7 5.7 0 0 0-1.5 4c0 5.7 3.4 6.9 6.7 7.3-.5.5-.7 1.1-.7 2.2v3.5" transform="translate(1 1) scale(.9)"/></svg></a><span class="context-footer-social-divider"></span><span>为构建者而生</span></div>
+        </div>
+        <a class="context-footer-host" href="/docs/guides/deployment"><svg viewBox="0 0 40 44" fill="none" aria-hidden="true"><path d="M20 2 36 8v13c0 9-7 16-16 21C11 37 4 30 4 21V8L20 2Z" stroke="currentColor" stroke-width="1.3"/><path d="m13 21 5 5 10-11" stroke="currentColor" stroke-width="1.6"/></svg><span>自主部署<br><small>数据由你掌握</small></span></a>
+      </div>
+      <nav class="context-footer-columns" aria-label="页脚导航">
+        <div><h3>产品</h3><a href="#product-realtime">实时访客</a><a href="#product-sources">来源与渠道</a><a href="#product-goals">目标与漏斗</a><a href="#product-map">地图与设备</a><a href="/sites">站点广场</a><a href="#console">产品演示</a></div>
+        <div><h3>开发者</h3><a href="/docs">开发文档</a><a href="/docs/guides/quickstart">快速开始</a><a href="/docs/guides/tracker">集成与 SDK</a><a href="/docs/guides/mcp">MCP Server</a><a href="/docs/guides/queries">Statistics API</a><a href="https://github.com/evumi/evumi/releases">更新日志</a></div>
+        <div><h3>资源</h3><a href="/docs/guides/deployment">自主部署指南</a><a href="/docs/guides/google">Google 集成</a><a href="/docs/guides/notifications">团队通知</a><a href="/docs/guides/geography">地域数据说明</a><a href="/docs/guides/browsers">浏览器识别</a><a href="/docs/guides/authentication">认证与权限</a></div>
+        <div><h3>Evumi</h3><a href="https://github.com/evumi/evumi">GitHub</a><a href="https://github.com/evumi/evumi/issues">问题反馈</a><a href="/login">登录账户</a><a href="/docs/guides/privacy">隐私政策</a><a href="/docs/guides/terms">服务条款</a></div>
+      </nav>
+    </div>
+  </div>
+  <div class="context-footer-legal"><div class="context-footer-frame"><span>© 2026 Evumi</span><span class="context-footer-made">Built with <span aria-label="love">♥</span> for the web</span><nav aria-label="法律条款"><a href="/docs/guides/terms">服务条款</a><a href="/docs/guides/privacy">隐私政策</a></nav></div></div>
+  <div class="context-footer-wordmark" aria-label="Evumi"><canvas id="footer-wordmark" aria-hidden="true"></canvas><span class="context-footer-fallback" aria-hidden="true">evumi</span><a class="context-footer-connect" href="/docs/guides/mcp"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="m8 8 4-4a4 4 0 0 1 6 6l-4 4M16 16l-4 4a4 4 0 0 1-6-6l4-4m-1 5 6-6"/></svg>连接你的 AI 工具</a></div>
+</footer>
+
+
+
+
+
+

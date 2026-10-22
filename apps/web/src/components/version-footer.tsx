@@ -3,7 +3,9 @@ import * as m from "@evumi/i18n/messages";
 import metadata from "../../../../package.json";
 
 export function VersionFooter() {
-  const docs=useLocation({select:location=>location.pathname.startsWith("/docs")});
+  const pathname=useLocation({select:location=>location.pathname});
+  const docs=pathname.startsWith("/docs");
+  if(pathname === "/") return null;
   return (
     <footer className="mx-auto flex w-full max-w-6xl flex-wrap items-center justify-center gap-x-3 gap-y-1 px-4 pb-5 pt-2 text-xs text-muted-foreground sm:px-8">
       <a
