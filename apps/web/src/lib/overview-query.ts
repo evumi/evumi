@@ -7,12 +7,15 @@ import type { DateSelection, TimeRange } from "./report-range";
 
 export type OverviewCurrentData = OverviewCard & {
   range: TimeRange;
+  /** Report identity without its cutoff: the same date, filters and comparison mode. */
+  identity: string;
   /** Exact request and successful response version, including same-key refetches. */
   snapshot: string;
 };
 
-type OverviewComparisonData = {
-  snapshot: string;
+export type OverviewComparisonData = {
+  /** The current snapshot this comparison was computed against. */
+  current: OverviewCurrentData;
   compare: TimeRange;
   previous?: OverviewMetrics | OverviewCard;
   alignedCurrent?: OverviewCard;
@@ -46,7 +49,7 @@ export function overviewCurrentQueryOptions(
       const data = await request(`/api/sites/${scope.site.id}/reports/overview`, reportBody(scope));
       const range: TimeRange = { start: scope.start, end: scope.end, interval: data.seriesInterval ?? scope.interval ?? "day" };
       if (selection.period === "all") range.start = data.firstEvent ?? range.end - 86400000;
-      return { ...data, range, snapshot: hashKey([options.queryKey, ++responseVersion]) };
+      return { ...data, range, identity: hashKey(options.queryKey.slice(0, 4)), snapshot: hashKey([options.queryKey, ++responseVersion]) };
     },
   };
 }
@@ -61,13 +64,16 @@ export function overviewComparisonQueryOptions(
 ) {
   const comparison = current && metricComparisonRange(selection, current.range, scope.site.timezone);
   return {
-    queryKey: ["overview-comparison", scope.site.teamId, scope.site.id, current?.snapshot ?? null] as const,
+    queryKey: ["overview-comparison", scope.site.teamId, scope.site.id, current?.identity ?? null, current?.snapshot ?? null] as const,
     // Current data owns refresh/focus/reconnect. A new successful response always
     // creates a new comparison key; never requery an obsolete snapshot on focus.
     staleTime: Infinity,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
     refetchOnMount: false,
+    // A refresh of the same report keeps its last complete pair until the new
+    // comparison settles; overviewCardData then shows that pair, not a mix.
+    placeholderData: (previous?: OverviewComparisonData) => previous?.current.identity === current?.identity ? previous : undefined,
     // A retained current snapshot keeps its existing comparison, but must not start
     // a request with the new refresh's filters/cutoff until current data arrives.
     enabled: enabled && !!comparison,
@@ -87,10 +93,10 @@ export function overviewComparisonQueryOptions(
           if (!("series" in aligned)) throw new Error("Overview trend is unavailable");
           alignedCurrent = aligned;
         }
-        return { snapshot: current.snapshot, previous, compare, alignedCurrent, range, comparisonFailed: false };
+        return { current, previous, compare, alignedCurrent, range, comparisonFailed: false };
       } catch (error) {
         if (error instanceof ApiError && [401, 403].includes(error.status)) throw error;
-        return { snapshot: current.snapshot, compare, comparisonFailed: true };
+        return { current, compare, comparisonFailed: true };
       }
     },
   };
@@ -102,7 +108,10 @@ export function overviewCardData(
   selection: DateSelection,
   timezone: string,
 ): OverviewCardData {
-  const matching = comparison?.snapshot === current.snapshot ? comparison : undefined;
+  // First loads and new selections render current data alone. A refresh of the
+  // same report keeps the previous complete pair until its comparison settles.
+  const matching = comparison?.current.identity === current.identity ? comparison : undefined;
+  if (matching) current = matching.current;
   return {
     ...current,
     ...matching?.alignedCurrent,

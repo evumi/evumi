@@ -1,11 +1,17 @@
 # Changelog
 
-## [0.2.3] - 2026-10-22
+## [0.2.4] - 2026-10-22
+
+- Include the overview latency and query optimizations prepared for 0.2.3, whose release was cancelled before publication.
+- Keep the previous complete overview and comparison pair visible during same-report refreshes, preventing metric deltas and comparison curves from flashing empty. First loads and changed dates or filters still show current data immediately.
+- Align application and tracker artifacts at 0.2.4. Upgrade analytics before the application when upgrading from 0.2.2; collection formats and database schemas are unchanged.
+
+## [0.2.3] - 2026-10-22 (unreleased)
 
 - Render current overview metrics and trend immediately; load comparison values independently, so a slow previous period no longer blocks the first chart.
 - Add a lightweight metrics endpoint and MCP `query_metrics` tool for totals without another trend or whole-site timestamp scan. Align daily imported comparison curves only when chart comparison is enabled.
 - Reuse import metadata and calendar-day boundary calculations within each authorized analytics request, including rankings and goals. Preserve import revocation, timezone/DST and single-writer semantics.
-- Load explicitly selected properties without waiting for the property menu, and keep comparison results tied to the current response during refreshes.
+- Load explicitly selected properties without waiting for the property menu, and keep comparison results tied to the current response during refreshes. Automatic refreshes keep the previous complete metrics, deltas and comparison curve until the new comparison settles, instead of briefly clearing them.
 - Align application and tracker artifacts at 0.2.3. Upgrade analytics before the application for the new metrics route; collection formats and database schemas are unchanged.
 
 ## [0.2.2] - 2026-10-22

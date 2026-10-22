@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import type { OverviewCard, OverviewMetrics, Site } from "@evumi/shared";
 import { ApiError } from "./api";
-import { overviewCardData, overviewComparisonQueryOptions, overviewCurrentQueryOptions, type OverviewCurrentData } from "./overview-query";
+import { overviewCardData, overviewComparisonQueryOptions, overviewCurrentQueryOptions, type OverviewComparisonData, type OverviewCurrentData } from "./overview-query";
 import { reportRefreshWindow, siteReportQuery, type ReportScope } from "./report-query";
 import { reportRange, type DateSelection } from "./report-range";
 
@@ -39,7 +39,7 @@ test("current metrics and curve are ready while comparison remains pending and b
   await current.refetch();
   const snapshot = current.getCurrentResult().data!;
   let calls = 0;
-  const comparison = new QueryObserver(cache, overviewComparisonQueryOptions(scope, selection, snapshot, true, () => { calls++; return pending.promise; }));
+  const comparison = new QueryObserver<OverviewComparisonData>(cache, overviewComparisonQueryOptions(scope, selection, snapshot, true, () => { calls++; return pending.promise; }));
   const stopComparison = comparison.subscribe(() => {});
   expect(current.getCurrentResult()).toMatchObject({ isPending: false, isFetching: false });
   expect(comparison.getCurrentResult()).toMatchObject({ isPending: true, isFetching: true });
@@ -96,7 +96,7 @@ test("explicit comparison aligns imported daily curves after current data is alr
     requestedAlignment.resolve();
     return pending.promise;
   });
-  const comparison = new QueryObserver(cache, options);
+  const comparison = new QueryObserver<OverviewComparisonData>(cache, options);
   const stop = comparison.subscribe(() => {});
   const done = comparison.refetch();
   await requestedAlignment.promise;
@@ -108,7 +108,7 @@ test("explicit comparison aligns imported daily curves after current data is alr
   stop(); cache.clear();
 });
 
-test("refresh retains a matching snapshot and never pairs a new current cutoff with old comparison data", async () => {
+test("refresh keeps the previous complete pair and never pairs a new current cutoff with old comparison data", async () => {
   const cache = client();
   const historical = { ...scope, refreshAt: 1 };
   const first = await cache.fetchQuery(overviewCurrentQueryOptions(cache, historical, selection, async () => card));
@@ -120,7 +120,7 @@ test("refresh retains a matching snapshot and never pairs a new current cutoff w
   expect(next.getCurrentResult()).toMatchObject({ data: first, isPlaceholderData: true });
   let staleCalls = 0;
   const retainedOptions = overviewComparisonQueryOptions(refreshed, selection, next.getCurrentResult().data, !next.getCurrentResult().isPlaceholderData, async () => { staleCalls++; return card; });
-  const retained = new QueryObserver(cache, retainedOptions);
+  const retained = new QueryObserver<OverviewComparisonData>(cache, retainedOptions);
   const stopRetained = retained.subscribe(() => {});
   expect(retainedOptions.enabled).toBe(false);
   expect(retained.getCurrentResult().data).toEqual(compared);
@@ -130,10 +130,19 @@ test("refresh retains a matching snapshot and never pairs a new current cutoff w
   await done;
   const latest = next.getCurrentResult().data!;
   expect(latest.snapshot).not.toBe(first.snapshot);
-  expect(overviewCardData(latest, compared, selection, site.timezone)).toMatchObject({ visitors: 13, previous: undefined, comparisonFailed: false });
-  const latestOptions = overviewComparisonQueryOptions(refreshed, selection, latest);
+  // Deltas and the comparison curve must not blink out on every automatic refresh.
+  expect(overviewCardData(latest, compared, selection, site.timezone)).toMatchObject({ visitors: 12, previous: { visitors: 10 }, snapshot: first.snapshot });
+  const nextComparison = deferred<OverviewCard>();
+  const latestOptions = overviewComparisonQueryOptions(refreshed, selection, latest, true, () => nextComparison.promise);
   expect(latestOptions.queryKey).not.toEqual(retainedOptions.queryKey);
   expect(cache.getQueryData(latestOptions.queryKey)).toBeUndefined();
+  retained.setOptions(latestOptions);
+  expect(retained.getCurrentResult()).toMatchObject({ isPlaceholderData: true, isFetching: true });
+  expect(overviewCardData(latest, retained.getCurrentResult().data, selection, site.timezone)).toMatchObject({ visitors: 12, previous: { visitors: 10 } });
+  const settled = retained.refetch();
+  nextComparison.resolve({ ...card, visitors: 11 });
+  await settled;
+  expect(overviewCardData(latest, retained.getCurrentResult().data, selection, site.timezone)).toMatchObject({ visitors: 13, previous: { visitors: 11 }, snapshot: latest.snapshot });
   expect(staleCalls).toBe(0);
   stop(); stopRetained(); cache.clear();
 });
@@ -148,7 +157,7 @@ test("a same-key refetch gets a new response version so old aligned data cannot 
   const firstComparisonOptions = overviewComparisonQueryOptions(scope, selected, first, true, compareRequest);
   const compared = await cache.fetchQuery(firstComparisonOptions);
   expect(compared.alignedCurrent?.visitors).toBe(12);
-  const comparison = new QueryObserver(cache, firstComparisonOptions);
+  const comparison = new QueryObserver<OverviewComparisonData>(cache, firstComparisonOptions);
   const stopComparison = comparison.subscribe(() => {});
   const nextOptions = overviewCurrentQueryOptions(cache, scope, selected, () => pending.promise);
   expect(nextOptions.queryKey).toEqual(firstOptions.queryKey);
@@ -163,7 +172,8 @@ test("a same-key refetch gets a new response version so old aligned data cannot 
   await done;
   const latest = current.getCurrentResult().data!;
   expect(latest.snapshot).not.toBe(first.snapshot);
-  expect(overviewCardData(latest, compared, selected, site.timezone)).toMatchObject({ visitors: 13, previous: undefined, range: { interval: "hour" } });
+  // The retained aligned pair is shown whole, never as fresh metrics on an old daily curve.
+  expect(overviewCardData(latest, compared, selected, site.timezone)).toMatchObject({ visitors: 12, snapshot: first.snapshot, range: { interval: "day" } });
   comparison.setOptions(overviewComparisonQueryOptions(scope, selected, latest, true, compareRequest));
   await comparison.refetch();
   expect(comparisonCalls).toBe(4);
@@ -210,5 +220,17 @@ test("comparison identities follow site, timezone, filters, imports and date sel
   const selected: DateSelection = { ...selection, comparison: "previous_year" };
   const current = await cache.fetchQuery(overviewCurrentQueryOptions(cache, scope, selected, async () => card));
   expect(overviewComparisonQueryOptions(scope, selected, current).queryKey).not.toEqual(key);
+  cache.clear();
+});
+
+test("a different report never reuses a retained comparison pair", async () => {
+  const cache = client();
+  const first = await cache.fetchQuery(overviewCurrentQueryOptions(cache, scope, selection, async () => card));
+  const compared = await cache.fetchQuery(overviewComparisonQueryOptions(scope, selection, first, true, async () => ({ ...card, visitors: 10 })));
+  const filtered = { ...scope, filters: [{ dimension: "source" as const, operator: "is" as const, values: ["Google"] }] };
+  const current = await cache.fetchQuery(overviewCurrentQueryOptions(cache, filtered, selection, async () => ({ ...card, visitors: 3 })));
+  const options = overviewComparisonQueryOptions(filtered, selection, current, false);
+  expect(options.placeholderData(compared)).toBeUndefined();
+  expect(overviewCardData(current, compared, selection, site.timezone)).toMatchObject({ visitors: 3, previous: undefined });
   cache.clear();
 });
