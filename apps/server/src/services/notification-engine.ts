@@ -25,10 +25,17 @@ import {
 import {
   sendNotification,
   type NotificationTransport,
+  type ProviderOutcome,
 } from "./notification-providers";
+import { renderNotificationEmail } from "./notification-email";
+import {
+  authEmailConfig,
+  resendNotificationSender,
+  type NotificationEmailSender,
+} from "@evumi/auth/server";
 import type { GoogleIntegration } from "./google";
 import type { IngestQueue, NotificationQueue } from "@evumi/queue";
-import { siteGoals } from "@evumi/db";
+import { siteGoals, emailLimitSettings, checkEmailQuota, consumeEmailQuota } from "@evumi/db";
 
 export type NotificationEngineOptions = {
   appUrl: string;
@@ -36,6 +43,8 @@ export type NotificationEngineOptions = {
   queue: Pick<IngestQueue, "teamStatus">;
   google: Pick<GoogleIntegration, "report" | "reportStatus">;
   transport?: NotificationTransport;
+  /** Email destinations. Defaults to the deployment's Resend configuration; null disables. */
+  email?: NotificationEmailSender | null;
   now?: () => number;
 };
 type AlertBaseline = {
@@ -52,6 +61,7 @@ function setting(name: string, fallback: number, min: number, max: number) {
 export class NotificationEngine {
   private queries: AnalyticsQueryService;
   private now: () => number;
+  private email: NotificationEmailSender | null;
   private dispatching = false;
   private scheduling = false;
   private cleanupAt = 0;
@@ -67,6 +77,13 @@ export class NotificationEngine {
   ) {
     this.queries = new AnalyticsQueryService(service.db, options.analytics);
     this.now = options.now ?? Date.now;
+    const mail = authEmailConfig();
+    this.email =
+      options.email !== undefined
+        ? options.email
+        : mail
+          ? resendNotificationSender(mail)
+          : null;
   }
   private get db() {
     return this.service.db;
@@ -195,6 +212,29 @@ export class NotificationEngine {
           pagination: { limit: 5 },
         });
       }
+      let series: { label: string; visitors: number }[] | undefined;
+      if (
+        config.kind === "daily" || config.kind === "weekly"
+      ) {
+        const dimension = config.kind === "daily" ? "time:hour" : "time:day";
+        const trend = await this.queries.query(actor.userId, site.id, {
+          ...input,
+          metrics: ["visitors"],
+          dimensions: [dimension],
+          include: { imports: false, time_labels: true },
+          order_by: [[dimension, "asc"]],
+          pagination: { limit: 200 },
+        });
+        // Fill empty buckets from time labels; each bucket counts visitors on its own.
+        const counts = new Map(
+          trend.results.map((r) => [String(r.dimensions[0]), Number(r.metrics[0]) || 0]),
+        );
+        const labels = (trend.meta as { time_labels?: string[] }).time_labels;
+        series = (labels?.length ? labels : [...counts.keys()]).map((label) => ({
+          label,
+          visitors: counts.get(label) ?? 0,
+        }));
+      }
       let seo: { date: string; timezone: string; data: any } | undefined;
       if (config.includeSeo) {
         const status = this.options.google.reportStatus(actor.userId, site.id);
@@ -252,6 +292,7 @@ export class NotificationEngine {
         comparison,
         topSources,
         topPages,
+        ...(series ? { series } : {}),
         ...(seo ? { seo } : {}),
       });
     }
@@ -324,6 +365,12 @@ export class NotificationEngine {
       ).href,
       data: {
         sites: reports,
+        kind: config.kind,
+        template: config.template ?? "overview",
+        language: config.language,
+        metrics: config.metrics,
+        filters: config.filters,
+        goals: config.goals,
         deliveryTimezone: config.timezone,
         visitorAggregation: "per_site_not_deduplicated_across_sites",
         readiness: { before, after },
@@ -783,20 +830,57 @@ export class NotificationEngine {
         finish("failed", "attempts_exhausted");
         return;
       }
-      const retryAt = this.db.sqlite.transaction(() =>
-        this.rate([
-          {
-            bucket: `team:${run.team_id}`,
-            windowMs: 60000,
-            limit: this.limits.team,
-          },
-          {
-            bucket: `channel:${channel.id}`,
-            windowMs: 60000,
-            limit: this.limits.channel,
-          },
-        ]),
-      )();
+      const parameters = {
+          ...channel.parameters,
+          ...this.service.credentialParameters(credential),
+        },
+        payload = JSON.parse(run.payload);
+      // Reserve recipient, team-day and minute budgets together before any provider call.
+      // IMMEDIATE serializes policy reads and reservations across application processes.
+      const { retryAt, emailCode } = this.db.sqlite.transaction(() => {
+        const settings = channel.provider === "email" ? emailLimitSettings(this.db) : null;
+        if (settings?.teamEmailChannels === 0)
+          return { retryAt: null, emailCode: "email_channels_disabled" };
+        if (settings && !this.email)
+          return { retryAt: null, emailCode: "email_not_configured" };
+        // Minute indices let the existing cleanup retain daily budgets for ten days.
+        const emailDay = settings ? {
+          bucket: `email-day:${run.team_id}`,
+          window: Math.floor(now / 86400000) * 1440,
+        } : null;
+        if (emailDay && settings) {
+          const used = this.db.sqlite
+            .query<{ count: number }, [string, number]>(
+              "SELECT count FROM notification_rate_usage WHERE bucket=? AND window=?",
+            ).get(emailDay.bucket, emailDay.window)?.count ?? 0;
+          if (used >= settings.teamDailyNotificationEmails)
+            return { retryAt: null, emailCode: "team_email_daily_limit" };
+          try {
+            checkEmailQuota(this.db, String(parameters.email), now);
+          } catch (error) {
+            if (error instanceof HttpError && error.status === 429)
+              return { retryAt: null, emailCode: "recipient_email_daily_limit" };
+            throw error;
+          }
+        }
+        const retryAt = this.rate([
+          { bucket: `team:${run.team_id}`, windowMs: 60000, limit: this.limits.team },
+          { bucket: `channel:${channel.id}`, windowMs: 60000, limit: this.limits.channel },
+        ]);
+        if (!retryAt && emailDay) {
+          consumeEmailQuota(this.db, String(parameters.email), now);
+          this.db.sqlite
+            .query(
+              "INSERT INTO notification_rate_usage VALUES (?,?,1) ON CONFLICT(bucket,window) DO UPDATE SET count=count+1",
+            ).run(emailDay.bucket, emailDay.window);
+        }
+        return { retryAt, emailCode: null };
+      }).immediate();
+      if (emailCode) {
+        // Do not postpone a report to another day just to bypass a daily quota.
+        finish(emailCode === "email_not_configured" ? "failed" : "skipped", emailCode);
+        return;
+      }
       if (retryAt) {
         finish(
           run.status === "test" ? "failed" : "retrying",
@@ -811,17 +895,17 @@ export class NotificationEngine {
           "UPDATE notification_deliveries SET attempts=attempts+1 WHERE id=?",
         )
         .run(id);
-      const outcome = await sendNotification(
-        channel.provider,
-        {
-          ...channel.parameters,
-          ...this.service.credentialParameters(credential),
-        },
-        JSON.parse(run.payload),
-        id,
-        this.options.transport,
-        now,
-      );
+      const outcome =
+        channel.provider === "email"
+          ? await this.sendEmail(String(parameters.email), payload, id, now)
+          : await sendNotification(
+              channel.provider,
+              parameters,
+              payload,
+              id,
+              this.options.transport,
+              now,
+            );
       const exhausted =
         run.status === "test" || claimed.attempts + 1 >= this.limits.attempts;
       // Ambiguous receipts require explicit manual retry: never claim recipient delivery.
@@ -848,6 +932,29 @@ export class NotificationEngine {
           : "configuration_unavailable",
       );
     }
+  }
+  private async sendEmail(
+    to: string,
+    message: NotificationMessage,
+    id: string,
+    now: number,
+  ): Promise<ProviderOutcome> {
+    if (!this.email) return { status: "failed", code: "email_not_configured" };
+    const result = await this.email({
+      to,
+      ...renderNotificationEmail(message),
+      idempotencyKey: `evumi-delivery-${id}`,
+    });
+    return result.status === "accepted"
+      ? {
+          status: "accepted",
+          receipt: {
+            provider: "email",
+            acceptedAt: now,
+            ...(result.messageId ? { messageId: result.messageId } : {}),
+          },
+        }
+      : result;
   }
   async dispatch(queue: Pick<NotificationQueue, "enqueue">) {
     if (this.dispatching) return;
@@ -896,6 +1003,7 @@ export class NotificationEngine {
             .run(now - 90 * 86400000);
           this.db.sqlite
             .query(
+              // email-day windows are minute indices, so the ten-day minute bound keeps them long enough.
               "DELETE FROM notification_rate_usage WHERE (bucket LIKE 'test:%' AND window<?) OR (bucket NOT LIKE 'test:%' AND window<?)",
             )
             .run(

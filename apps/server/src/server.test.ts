@@ -745,7 +745,7 @@ test('admin metadata requires explicit platform role and OpenAPI stays public wi
   expect((await f.call('/api/admin/email',{...f.json({enabled:false,dailyLimit:50}),method:'PUT'})).status).toBe(403);
   const me=await (await f.call('/api/me')).json();
   f.db.sqlite.query('INSERT INTO instance_admins VALUES (?,?)').run(me.user.id,Date.now());
-  expect(await (await f.call('/api/admin/email')).json()).toEqual({enabled:true,dailyLimit:3,resetTimezone:'UTC'});
+  expect(await (await f.call('/api/admin/email')).json()).toEqual({enabled:true,dailyLimit:3,resetTimezone:'UTC',teamEmailChannels:3,teamDailyNotificationEmails:20});
   const saved=await f.call('/api/admin/email',{...f.json({enabled:true,dailyLimit:5}),method:'PUT'});
   expect(saved.status).toBe(200);expect((await saved.json()).dailyLimit).toBe(5);
   expect((await f.call('/api/admin/email',{...f.json({enabled:true,dailyLimit:0}),method:'PUT'})).status).toBe(400);

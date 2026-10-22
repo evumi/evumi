@@ -84,3 +84,44 @@ export function emailPlugin(allowSignup: boolean, send: OtpSender, db: ControlDa
     }),
   }] } };
 }
+
+export type NotificationEmail = { to: string; subject: string; text: string; html: string; idempotencyKey: string; attachments?: { filename: string; content: Buffer; contentType: string; contentId: string }[] };
+export type NotificationEmailOutcome =
+  | { status: "accepted"; messageId?: string }
+  | { status: "failed" | "retrying"; code: string };
+export type NotificationEmailSender = (email: NotificationEmail) => Promise<NotificationEmailOutcome>;
+const retryableEmailErrors: Record<string, string> = {
+  rate_limit_exceeded: "provider_rate_limited",
+  concurrent_idempotent_requests: "provider_rate_limited",
+  application_error: "provider_unavailable",
+  internal_server_error: "provider_unavailable",
+};
+const configurationEmailErrors = ["missing_api_key", "restricted_api_key", "invalid_api_key", "invalid_from_address", "invalid_access", "invalid_region"];
+/**
+ * Notification mail through the deployment's Resend account. The delivery id is the
+ * idempotency key, so a timeout or lost response can be retried without a duplicate.
+ * Provider messages may echo recipients; only stable codes leave this function.
+ */
+export function resendNotificationSender(config: AuthEmail, timeoutMs = 15000): NotificationEmailSender {
+  const resend = new Resend(config.apiKey);
+  return async ({ to, subject, text, html, idempotencyKey, attachments }) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const result = await Promise.race([
+        resend.emails.send({ from: config.from, to, subject, text, html, ...(attachments?.length ? { attachments: attachments.map(a => ({ ...a, content: a.content.toString("base64") })) } : {}) }, { idempotencyKey }),
+        new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("timeout")), timeoutMs); }),
+      ]);
+      if (!result.error) return { status: "accepted", ...(result.data?.id ? { messageId: result.data.id } : {}) };
+      const name = result.error.name;
+      if (retryableEmailErrors[name]) return { status: "retrying", code: retryableEmailErrors[name] };
+      if (name === "daily_quota_exceeded" || name === "monthly_quota_exceeded") return { status: "failed", code: "provider_quota_exceeded" };
+      if (configurationEmailErrors.includes(name)) return { status: "failed", code: "email_configuration_invalid" };
+      if ((result.error.statusCode ?? 0) >= 500) return { status: "retrying", code: "provider_unavailable" };
+      return { status: "failed", code: "provider_rejected" };
+    } catch (error) {
+      return { status: "retrying", code: error instanceof Error && error.message === "timeout" ? "delivery_timeout" : "network_error" };
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+}

@@ -15,7 +15,7 @@ import {
 } from "@evumi/shared";
 import * as schema from "./schema";
 import { migrateSiteDirectory, uniqueSlug } from "./slugs";
-import { notificationMigration, notificationOwnershipMigration } from "./notifications";
+import { notificationMigration, notificationOwnershipMigration, notificationEmailMigration } from "./notifications";
 export { uniqueSlug, validateTeamSlug } from "./slugs";
 export { schema };
 export * from "./settings";
@@ -147,6 +147,7 @@ CREATE UNIQUE INDEX sites_public_slug ON sites(public_slug);`,
   migrateSiteDirectory,
   notificationMigration,
   notificationOwnershipMigration,
+  notificationEmailMigration,
 ];
 
 export class ControlDatabase {

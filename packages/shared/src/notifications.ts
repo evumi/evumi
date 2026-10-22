@@ -21,13 +21,14 @@ export const notificationProviders = [
   "feishu",
   "bark",
   "webhook",
+  "email",
 ] as const;
 export type NotificationProvider = (typeof notificationProviders)[number];
 export type ProviderField = {
   key: string;
   label: string;
   type: "string" | "integer";
-  inputType?: "url";
+  inputType?: "url" | "email";
   required: boolean;
   secret: boolean;
   default?: string;
@@ -171,6 +172,25 @@ export const notificationProviderDescriptors: {
       },
     ],
   },
+  {
+    id: "email",
+    name: "Email",
+    fields: [
+      {
+        // Sealed like other destinations: a recipient address is personal data.
+        key: "email",
+        label: "Recipient email",
+        type: "string",
+        inputType: "email",
+        required: true,
+        secret: true,
+        placeholder: "team@example.com",
+        // A single bare mailbox, never a provider-parsed recipient list/display name.
+        pattern: "^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+$",
+        maxLength: 254,
+      },
+    ],
+  },
 ];
 export type ProviderParameters = Record<string, string | number>;
 export function validNotificationProvider(
@@ -265,8 +285,17 @@ export const notificationDefaults = {
   metadataDays: 90,
   payloadDays: 7,
 };
+export const notificationReportTemplates = [
+  "overview",
+  "trend",
+  "sites",
+] as const;
+export type NotificationReportTemplate =
+  (typeof notificationReportTemplates)[number];
 export type NotificationRuleConfig = {
   kind: "daily" | "weekly" | "threshold" | "change" | "event";
+  /** Summary layout. Stored rules from before templates read as overview. */
+  template: NotificationReportTemplate;
   siteIds: string[];
   channelIds: string[];
   timezone: string;
@@ -333,16 +362,20 @@ export function validNotificationRule(value: unknown): NotificationRuleConfig {
     )
   )
     throw new HttpError(400, "kind: invalid rule type");
+  const template = raw.template ?? "overview";
+  if (!notificationReportTemplates.includes(template as NotificationReportTemplate))
+    throw new HttpError(400, "template: choose overview, trend or sites");
   const timezone = validTimezone(raw.timezone ?? "UTC");
   const language = raw.language ?? "en";
   if (language !== "en" && language !== "zh")
     throw new HttpError(400, "language: choose en or zh");
   const metrics = raw.metrics ?? [
     "visitors",
-    "visits",
     "pageviews",
-    "bounce_rate",
+    "visits",
+    "views_per_visit",
     "visit_duration",
+    "bounce_rate",
   ];
   if (!Array.isArray(metrics) || !metrics.length)
     throw new HttpError(400, "metrics: select at least one metric");
@@ -393,6 +426,7 @@ export function validNotificationRule(value: unknown): NotificationRuleConfig {
     throw new HttpError(400, "Event alerts require an event filter or a goal");
   return {
     kind: raw.kind as NotificationRuleConfig["kind"],
+    template: template as NotificationReportTemplate,
     siteIds: notificationIds(raw.siteIds, "siteIds", 10),
     channelIds: notificationIds(raw.channelIds, "channelIds", 10),
     timezone,

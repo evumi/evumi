@@ -9,6 +9,11 @@ const translations: Record<string, () => string> = {
   "Daily email limit must be a whole number between 1 and 1000.": m.email_daily_limit_invalid,
   "Verification email could not be sent. Please try again.": m.email_delivery_failed,
   "Invitation email could not be sent. Please retry or copy the invitation link.": m.invitation_delivery_failed,
+  "Email delivery is not configured on this deployment (RESEND_API_KEY and EMAIL_FROM)": m.notification_email_unconfigured,
+  "This team has reached its email channel limit; archive one first": m.notification_email_channel_limit,
+  "Email channels are disabled by the instance administrator": m.notification_email_channels_disabled,
+  "Email channels per team must be a whole number between 0 and 100.": m.admin_email_team_channels_invalid,
+  "Notification emails per team per day must be a whole number between 0 and 10000.": m.admin_email_team_daily_invalid,
 
   "请选择一个有效的团队角色": m.error_b7bab2564a,
   "Choose a valid team role.": m.error_b7bab2564a,

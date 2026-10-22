@@ -64,6 +64,11 @@ const formatTime = (value: number | null) =>
       }).format(value)
     : "—";
 function notificationError(code: string, status: string) {
+  if (code === "email_channels_disabled") return m.notification_error_email_disabled();
+  if (code === "recipient_email_daily_limit") return m.notification_error_email_recipient_limit();
+  if (code === "team_email_daily_limit") return m.notification_error_email_team_limit();
+  if (["email_not_configured", "email_configuration_invalid"].includes(code)) return m.notification_error_email_config();
+  if (code === "provider_quota_exceeded") return m.notification_error_email_provider_quota();
   if (status === "ambiguous") return m.notification_error_uncertain();
   if (["delivery_timeout", "dns_timeout"].includes(code))
     return m.notification_error_timeout();
@@ -527,9 +532,10 @@ export function TeamNotifications({
       title={m.notifications_title()}
       description={m.notifications_description()}
     >
-      <div className="space-y-5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
+      <div data-ui-density="compact" className="space-y-4 sm:space-y-5">
+        <div className="flex items-center justify-between gap-3">
           <Tabs
+            className="min-w-0"
             value={state.tab}
             onValueChange={(tab) => {
               setError("");
@@ -543,7 +549,7 @@ export function TeamNotifications({
               });
             }}
           >
-            <TabsList className="max-w-full overflow-x-auto">
+            <TabsList className="max-w-full justify-start overflow-x-auto [scrollbar-width:none]">
               {Object.entries(tabLabels).map(([key, label]) => (
                 <TabsTrigger key={key} value={key} className="shrink-0">
                   {label}
@@ -553,6 +559,13 @@ export function TeamNotifications({
           </Tabs>
           {state.tab !== "deliveries" && (
             <Button
+              // Narrow screens keep the action beside the tabs as an icon button.
+              className="max-sm:size-9 max-sm:p-0"
+              aria-label={
+                state.tab === "channels"
+                  ? m.notification_add_channel()
+                  : m.notification_add_rule()
+              }
               onClick={(event) => {
                 focusReturn.current = event.currentTarget;
                 openDialog({
@@ -561,14 +574,16 @@ export function TeamNotifications({
               }}
             >
               <Plus className="size-4" />
-              {state.tab === "channels"
-                ? m.notification_add_channel()
-                : m.notification_add_rule()}
+              <span className="max-sm:sr-only">
+                {state.tab === "channels"
+                  ? m.notification_add_channel()
+                  : m.notification_add_rule()}
+              </span>
             </Button>
           )}
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative w-full min-w-0 sm:w-72">
+        <div className="flex items-center gap-2">
+          <div className="relative min-w-0 flex-1 sm:w-72 sm:flex-none">
             <Search
               className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
               aria-hidden
@@ -583,7 +598,7 @@ export function TeamNotifications({
               className="pl-9"
             />
           </div>
-          <div className="w-40 min-w-0">
+          <div className="w-32 shrink-0 sm:w-40">
             <NotificationSelect
               value={state.status || "all"}
               options={[
@@ -668,13 +683,14 @@ export function TeamNotifications({
         }}
       >
         <DialogContent
+          data-ui-density="compact"
           className={`flex max-h-[90dvh] flex-col gap-0 overflow-hidden p-0 ${dialogContent?.kind === "rule" ? "sm:max-w-[640px]" : "sm:max-w-[560px]"}`}
           onCloseAutoFocus={(event) => {
             event.preventDefault();
             focusReturn.current?.focus();
           }}
         >
-          <DialogHeader className="shrink-0 gap-1.5 px-6 pb-4 pt-6">
+          <DialogHeader className="shrink-0 gap-1.5 px-4 pb-3 pt-4 sm:px-6 sm:pb-4 sm:pt-6">
             <DialogTitle>
               {dialogContent?.kind === "channel"
                 ? dialogContent.data
@@ -856,6 +872,7 @@ export function TeamNotifications({
         }}
       >
         <DialogContent
+          data-ui-density="compact"
           className="gap-0 overflow-hidden p-0 sm:max-w-[420px]"
           onCloseAutoFocus={(event) => {
             event.preventDefault();

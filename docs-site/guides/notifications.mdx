@@ -18,6 +18,7 @@ a schedule. The Agents and MCP section shows team grants and can revoke them.
 | Feishu | Custom bot webhook at `https://open.feishu.cn/open-apis/bot/v2/hook/...` | Signing secret |
 | Bark | Device key | HTTPS server override (defaults to `https://api.day.app`), group |
 | Webhook | Public HTTPS endpoint, Standard Webhooks signing key | Bearer credential |
+| Email | Recipient address | — (uses the deployment's `RESEND_API_KEY` and `EMAIL_FROM`) |
 
 Telegram defaults to `https://api.telegram.org`; its prefilled server URL is editable
 under More options. Changing the endpoint requires re-entering the bot token.
@@ -37,6 +38,18 @@ use `whsec_`
 followed by a base64-encoded 32-byte secret. Only HTTPS port 443 is supported.
 Private network, loopback, metadata and reserved destinations are blocked;
 redirects are not followed. There is no team-controlled private-network override.
+
+Email channels require the deployment's `RESEND_API_KEY` and `EMAIL_FROM`.
+Each channel has one encrypted recipient, shown masked (`o***@example.com`).
+Instance administrators control email channels per team (default 3; archived
+channels do not count). Lowering the cap blocks creation/reactivation beyond it;
+setting 0 also stops existing channels from sending, including tests.
+An additional per-team daily cap defaults to 20 send attempts, including tests
+and retries, resetting at 00:00 UTC. Notification emails also consume the shared
+per-recipient allowance used by sign-in, verification and invitation mail.
+Disabled or exhausted deliveries are skipped before calling Resend and do not
+consume more quota. Each delivery uses a stable Resend idempotency key within
+the report's bounded lifetime. Quotas count attempts rather than read receipts.
 
 Select the sites whose reports may use the channel. A rule's sites must be a
 subset of every selected channel's sites. Credentials are encrypted with
@@ -64,6 +77,18 @@ its notification service extension may not have run.
   timezone. Weekly summaries cover the previous seven completed days. Each site
   has its own values, comparisons and top sources/pages; unique visitors are
   never summed as deduplicated people across sites.
+- Daily and weekly reports use the three layouts from the standalone design
+  preview: **Overview** pairs a lead metric with a line chart and supporting
+  metrics below; **Trend summary** puts the larger line chart first, followed by
+  metrics and source/page rankings; **Multiple sites** shows each site's identity,
+  metrics and small line chart independently. New reports default to all six
+  overview metrics; existing selections remain unchanged.
+  Every template queries real hourly (daily) or daily (weekly) visitor buckets.
+  Buckets are never added up as period unique visitors. Charts are generated as
+  inline PNG attachments referenced by content ID, with no public image hosting
+  or external chart service. Email includes readable HTML and plain text; clients
+  that block images still show metrics. Links open existing dashboards/settings.
+  Rules saved before templates existed use Overview.
 - Threshold alerts compare an absolute metric with an above/below threshold.
   Change alerts compare the same metric with the preceding equal window.
   Bounce-rate change is measured in percentage points. A zero baseline has no
@@ -216,11 +241,14 @@ delivery metadata and audit history expire after 90 days. Expired preview rows
 and old rate buckets are cleaned up hourly. The
 instance can tune `NOTIFICATIONS_TEAM_PER_MINUTE` (default 30),
 `NOTIFICATIONS_CHANNEL_PER_MINUTE` (10), `NOTIFICATIONS_TESTS_PER_FIVE_MINUTES`
-(3), and `NOTIFICATIONS_MAX_ATTEMPTS` (6). Existing email daily limits are separate.
+(3), and `NOTIFICATIONS_MAX_ATTEMPTS` (6). Both the shared per-recipient quota and the team notification quota apply.
 
 ## Deployment and validation boundary
 
-The additive SQLite migration runs when ControlDatabase opens. Back up SQLite
+The additive SQLite migration runs when ControlDatabase opens. The email
+migration rebuilds `notification_credentials` in one transaction to accept the
+`email` provider; existing credentials, channel references and ciphertext are
+copied unchanged. Back up SQLite
 and preserve `TOKEN_ENCRYPTION_KEY` before rollout; changing the key without
 re-encryption makes saved credentials unusable. Keep app and analytics versions
 compatible and start the app runtime for scheduling/delivery. Stopping it stops
@@ -229,7 +257,7 @@ rules first, stop new workers, and retain the migrated database; do not drop
 notification tables or restore an old backup over newer control-plane changes.
 
 Automated provider tests use fixtures and do not contact real Telegram, Feishu,
-Bark or Webhook destinations. A production release still requires authorized
+Bark, Webhook or Resend destinations. A production release still requires authorized
 provider smoke tests and workload-specific measurements of ingest latency,
 query latency, memory and queue backlog. A successful web build or PR is not
 proof of deployment or actual delivery to a user's device.

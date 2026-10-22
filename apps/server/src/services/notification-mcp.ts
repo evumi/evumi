@@ -3,6 +3,7 @@ import { z } from "zod";
 import {
   notificationProviderDescriptors,
   notificationProviders,
+  notificationReportTemplates,
   statsMetrics,
 } from "@evumi/shared";
 import type { NotificationEngine } from "./notification-engine";
@@ -115,7 +116,7 @@ export function registerNotificationTools(
     "create_notification_channel",
     {
       description:
-        "Create a channel from scratch with provider parameters (including secrets) or a credentialId plus public parameters. Requires write and credentials:write with an all-channel grant; active additionally requires send. Default paused; saving does not send.",
+        "Create a channel from scratch with provider parameters (including secrets) or a credentialId plus public parameters. Requires write and credentials:write with an all-channel grant; active additionally requires send. Default paused; saving does not send. Email channels need the deployment's email configuration and count toward the instance's per-team email channel limit.",
       inputSchema: {
         ...team,
         ...idem,
@@ -199,6 +200,12 @@ export function registerNotificationTools(
   );
   const config = z.object({
     kind: z.enum(["daily", "weekly", "threshold", "change", "event"]),
+    template: z
+      .enum(notificationReportTemplates)
+      .optional()
+      .describe(
+        "Daily/weekly report layout: overview, trend (adds visitors by hour/day, sources and pages) or sites. Email renders it; other channels receive text and a report link.",
+      ),
     siteIds: z.array(z.string()).min(1).max(10),
     channelIds: z.array(z.string()).min(1).max(10),
     timezone: z.string().default("UTC"),

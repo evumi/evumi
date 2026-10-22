@@ -531,7 +531,11 @@ for (const original of [true, false])
         >("SELECT name FROM sqlite_master WHERE type='table' AND (name LIKE 'notification_%' OR name='team_mcp_grants')")
         .all())
         raw.exec(`DROP TABLE ${name}`);
-      raw.query("DELETE FROM schema_migrations WHERE version=?").run(latest);
+      // Replay the ownership and email migrations on top of the earlier notification schema.
+      raw.query("DELETE FROM schema_migrations WHERE version>=?").run(latest - 1);
+      raw.exec(
+        "ALTER TABLE email_delivery_settings DROP COLUMN team_email_channels; ALTER TABLE email_delivery_settings DROP COLUMN team_daily_notification_emails",
+      );
       const prior = original
         ? notificationMigration
             .replaceAll(" ON DELETE SET NULL", "")
@@ -547,13 +551,17 @@ for (const original of [true, false])
         : notificationMigration;
       raw.exec(prior);
       raw.exec(
-        "INSERT INTO user VALUES ('owner','Owner','owner@test.invalid',1,NULL,0,0); INSERT INTO teams(id,name,created_at,slug) VALUES ('team','Team',0,'team'); INSERT INTO oauthClient(id,clientId,redirectUris) VALUES ('client','client','[]'); INSERT INTO team_mcp_grants(id,team_id,user_id,client_id,site_ids,channel_ids,scopes,authorized_at,expires_at) VALUES ('grant','team','owner','client','[]','\"*\"','[]',0,9999999999999); INSERT INTO notification_rules(id,team_id,name,config,status,user_id,grant_id,created_at,updated_at) VALUES ('rule','team','Report','{}','draft','owner','grant',0,0); INSERT INTO notification_runs VALUES ('run','team','rule',1,'occurrence','[]','owner','grant','evaluated',NULL,NULL,0,0)",
+        "INSERT INTO user VALUES ('owner','Owner','owner@test.invalid',1,NULL,0,0); INSERT INTO teams(id,name,created_at,slug) VALUES ('team','Team',0,'team'); INSERT INTO oauthClient(id,clientId,redirectUris) VALUES ('client','client','[]'); INSERT INTO team_mcp_grants(id,team_id,user_id,client_id,site_ids,channel_ids,scopes,authorized_at,expires_at) VALUES ('grant','team','owner','client','[]','\"*\"','[]',0,9999999999999); INSERT INTO notification_rules(id,team_id,name,config,status,user_id,grant_id,created_at,updated_at) VALUES ('rule','team','Report','{}','draft','owner','grant',0,0); INSERT INTO notification_runs VALUES ('run','team','rule',1,'occurrence','[]','owner','grant','evaluated',NULL,NULL,0,0); INSERT INTO notification_credentials VALUES ('cred','team','bark','sealed',1,'owner',0,0); INSERT INTO notification_channels VALUES ('chan','team','Phone','bark','cred','{}','[]','active',1,0,0)",
       );
       raw.close();
       db = new ControlDatabase(path);
       expect(
         db.sqlite.query("SELECT * FROM notification_runs").all(),
       ).toHaveLength(1);
+      expect(
+        db.sqlite.query("SELECT credential_id FROM notification_channels").get(),
+      ).toEqual({ credential_id: "cred" });
+      expect(db.sqlite.query("PRAGMA foreign_key_check").all()).toEqual([]);
       db.sqlite.query("DELETE FROM oauthClient WHERE clientId='client'").run();
       expect(
         db.sqlite

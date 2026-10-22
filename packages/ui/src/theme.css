@@ -289,3 +289,14 @@
 .evumi-menu-row > span:not([data-slot="avatar"]) { min-width: 0; }
 .evumi-menu-row[aria-current="page"], .evumi-menu-row[aria-current="true"], .evumi-menu-row[data-current="true"] { background: var(--muted-surface); font-weight: 500; }
 @media (pointer: coarse) { [data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"], .evumi-menu-row { min-height: 44px; } }
+
+/* Compact settings retain consistent proportions on narrow touch screens. */
+[data-ui-density="compact"] { --ui-field-min-height: 2.5rem; }
+[data-ui-density="compact"] [data-ui-button] { min-height: 36px; }
+[data-ui-density="compact"] [data-ui-button-size^="icon"] { min-width: 36px; }
+[data-ui-density="compact"] [data-slot="input"],
+[data-ui-density="compact"] [data-slot="select-trigger"] { min-height: 40px; }
+[data-ui-density="compact"][data-slot="dialog-content"] > [data-slot="dialog-close"] { background: transparent; }
+
+[data-ui-density="compact"] [data-slot="tabs-list"] { height: 32px; padding: 3px; border-radius: 6px; }
+[data-ui-density="compact"] [data-slot="tabs-trigger"] { height: 26px; padding-top: 0; padding-bottom: 0; }

@@ -175,9 +175,10 @@ export function NotificationFormFooter({
   children?: ReactNode;
 }) {
   return (
-    <div className="flex shrink-0 items-center justify-end gap-2 border-t border-border px-6 py-4">
+    <div className="flex shrink-0 items-center justify-end gap-2 border-t border-border px-4 py-3 sm:px-6 sm:py-4">
       {children}
       <Button
+        size="36"
         disabled={pending}
         type="button"
         variant="outline"
@@ -185,7 +186,7 @@ export function NotificationFormFooter({
       >
         {m.notification_cancel()}
       </Button>
-      <Button disabled={pending} type="submit">
+      <Button size="36" disabled={pending} type="submit">
         {pending ? m.notification_saving() : m.notification_save()}
       </Button>
     </div>
@@ -243,6 +244,7 @@ export function ChannelForm({
     deviceKey: m.notification_device_key(),
     group: m.notification_group(),
     bearerToken: m.notification_bearer(),
+    email: m.notification_recipient_email(),
   };
   useEffect(() => {
     onPending(pending);
@@ -254,6 +256,7 @@ export function ChannelForm({
     feishu: m.notification_feishu_help(),
     bark: m.notification_bark_help(),
     webhook: m.notification_webhook_help(),
+    email: m.notification_email_help(),
   };
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -356,7 +359,9 @@ export function ChannelForm({
         type={
           field.inputType === "url"
             ? "url"
-            : field.secret
+            : field.inputType === "email"
+              ? "email"
+              : field.secret
               ? "password"
               : field.type === "integer"
                 ? "number"
@@ -413,21 +418,25 @@ export function ChannelForm({
           setFieldErrors({});
         }}
       >
-        <div className="overflow-y-auto px-6 py-5">
+        <div className="overflow-y-auto px-4 py-4 sm:px-6 sm:py-5">
           {" "}
-          <TabsList aria-label={m.notification_provider()} className="w-full">
+          {/* Five providers do not fit 320px: scroll inside the track, never overflow it. */}
+          <TabsList
+            aria-label={m.notification_provider()}
+            className="w-full justify-start overflow-x-auto [scrollbar-width:none]"
+          >
             {notificationProviderDescriptors.map((p) => (
               <TabsTrigger
                 key={p.id}
-                className="px-1.5 text-xs sm:px-2 sm:text-sm"
+                className="min-w-max flex-1 basis-0 px-2 text-xs sm:text-sm"
                 value={p.id}
                 disabled={pending || (!!channel && provider !== p.id)}
               >
-                {p.name}
+                {p.id === "email" ? m.notification_provider_email() : p.id === "feishu" ? m.notification_provider_feishu() : p.name}
               </TabsTrigger>
             ))}
           </TabsList>
-          <TabsContent value={provider} className="mt-5 space-y-5">
+          <TabsContent value={provider} className="mt-4 space-y-4 sm:mt-5 sm:space-y-5">
             <NotificationField label={m.notification_name()} id="channel-name">
               <Input
                 id="channel-name"
@@ -685,7 +694,7 @@ export function RuleForm({
         onValueChange={(value) => setStep(value as typeof step)}
         className="min-h-0 flex-1 gap-0"
       >
-        <div className="shrink-0 px-6 pb-1">
+        <div className="shrink-0 px-4 pb-1 sm:px-6">
           <TabsList aria-label={m.notification_rules()}>
             <TabsTrigger value="report">
               {m.notification_report_content()}
@@ -695,7 +704,7 @@ export function RuleForm({
             </TabsTrigger>
           </TabsList>
         </div>
-        <div className="overflow-y-auto px-6 py-5">
+        <div className="overflow-y-auto px-4 py-4 sm:px-6 sm:py-5">
           <TabsContent
             value="report"
             forceMount
@@ -902,6 +911,36 @@ export function RuleForm({
             </div>
             {!alert ? (
               <div className="grid gap-4 sm:grid-cols-2">
+                <div className="min-w-0 space-y-2 sm:col-span-2">
+                  <NotificationField
+                    label={m.notification_template()}
+                    id="rule-template"
+                  >
+                    <NotificationSelect
+                      id="rule-template"
+                      value={config.template}
+                      disabled={pending}
+                      options={[
+                        {
+                          value: "overview",
+                          label: m.notification_template_overview(),
+                        },
+                        {
+                          value: "trend",
+                          label: m.notification_template_trend(),
+                        },
+                        {
+                          value: "sites",
+                          label: m.notification_template_sites(),
+                        },
+                      ]}
+                      onChange={(v) => patch("template", v)}
+                    />
+                  </NotificationField>
+                  <p className="text-xs leading-5 text-muted-foreground">
+                    {m.notification_template_hint()}
+                  </p>
+                </div>
                 <NotificationField label={m.notification_hour()} id="rule-hour">
                   <Input
                     disabled={pending}

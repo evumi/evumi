@@ -14,7 +14,8 @@ import {
   type NotificationProvider,
   type NotificationScope,
 } from "@evumi/shared";
-import type { ControlDatabase } from "@evumi/db";
+import { emailLimitSettings, type ControlDatabase } from "@evumi/db";
+import { authEmailConfig } from "@evumi/auth/server";
 import {
   authorizeNotification,
   type NotificationActor,
@@ -55,6 +56,7 @@ export class NotificationService {
     readonly db: ControlDatabase,
     private encryptionKey: () => string | undefined = () =>
       process.env.TOKEN_ENCRYPTION_KEY,
+    private emailAvailable: () => boolean = () => !!authEmailConfig(),
   ) {}
   private key() {
     const raw = this.encryptionKey(),
@@ -412,6 +414,10 @@ export class NotificationService {
       .get(channel.teamId, channel.id);
     const parameters = { ...channel.parameters };
     if (channel.provider === "bark") delete parameters.serverUrl;
+    const recipient =
+      channel.provider === "email"
+        ? String(this.credentialParameters(credential).email ?? "")
+        : "";
     return {
       ...channel,
       parameters,
@@ -422,10 +428,25 @@ export class NotificationService {
       destination:
         channel.provider === "telegram"
           ? String(channel.parameters.chatId)
-          : channel.provider === "bark"
-            ? "Configured HTTPS endpoint"
+          : channel.provider === "email"
+            ? maskEmail(recipient)
             : "Configured HTTPS endpoint",
     };
+  }
+  private checkEmailChannelLimit(teamId: string, existingId?: string) {
+    const limit = emailLimitSettings(this.db).teamEmailChannels;
+    const used = this.db.sqlite
+      .query<{ count: number }, [string, string]>(
+        "SELECT count(*) count FROM notification_channels WHERE team_id=? AND provider='email' AND status<>'archived' AND id<>?",
+      )
+      .get(teamId, existingId ?? "")!.count;
+    if (used >= limit)
+      throw new HttpError(
+        409,
+        limit
+          ? "This team has reached its email channel limit; archive one first"
+          : "Email channels are disabled by the instance administrator",
+      );
   }
   createChannel(actor: NotificationActor, teamId: string, input: unknown) {
     const raw = object(input),
@@ -450,6 +471,11 @@ export class NotificationService {
       throw new HttpError(400, "Invalid channel status");
     const name = string(raw.name, "name", 100),
       supplied = validProviderParameters(provider, raw.parameters ?? {}, true);
+    if (provider === "email" && !this.emailAvailable())
+      throw new HttpError(
+        503,
+        "Email delivery is not configured on this deployment (RESEND_API_KEY and EMAIL_FROM)",
+      );
     return this.idempotent(
       actor,
       teamId,
@@ -457,6 +483,8 @@ export class NotificationService {
       raw.idempotencyKey,
       raw,
       () => {
+        // Check inside the transaction, including when reusing a credential.
+        if (provider === "email") this.checkEmailChannelLimit(teamId);
         let credentialId: string;
         const fields = notificationProviderDescriptors.find(
           (p) => p.id === provider,
@@ -599,6 +627,14 @@ export class NotificationService {
     if (credential.provider !== channel.provider)
       throw new HttpError(400, "Credential provider mismatch");
     return this.db.sqlite.transaction(() => {
+      if (channel.provider === "email" && status === "active") {
+        this.checkEmailChannelLimit(teamId, id);
+        if (!this.emailAvailable())
+          throw new HttpError(
+            503,
+            "Email delivery is not configured on this deployment (RESEND_API_KEY and EMAIL_FROM)",
+          );
+      }
       if (raw.credentialPatch !== undefined)
         this.rotateCredential(actor, teamId, credentialId, raw.credentialPatch);
       if (
@@ -972,4 +1008,11 @@ export class NotificationService {
         : {}),
     };
   }
+}
+
+/** Show enough of a recipient to recognize it without exposing the full address. */
+export function maskEmail(email: string) {
+  const at = email.lastIndexOf("@");
+  if (at < 1) return "Email recipient";
+  return `${email[0]}***${email.slice(at)}`;
 }

@@ -103,3 +103,24 @@ CREATE TRIGGER notification_run_deleted AFTER DELETE ON notification_runs BEGIN
  DELETE FROM notification_revoked_ownership WHERE resource_id=OLD.id;
 END;
 `;
+
+/**
+ * Accept email destinations and bound their cost per team. SQLite cannot alter a
+ * CHECK, so rebuild credentials inside the migration transaction. Deferred FK
+ * checks let channels keep referencing the rebuilt table by name.
+ */
+export const notificationEmailMigration = `
+PRAGMA defer_foreign_keys = ON;
+CREATE TABLE notification_credentials_copy AS SELECT * FROM notification_credentials;
+DROP TABLE notification_credentials;
+CREATE TABLE notification_credentials (
+ id TEXT PRIMARY KEY, team_id TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+ provider TEXT NOT NULL CHECK(provider IN ('telegram','feishu','bark','webhook','email')), ciphertext TEXT NOT NULL,
+ version INTEGER NOT NULL DEFAULT 1, created_by TEXT NOT NULL REFERENCES user(id), created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+);
+INSERT INTO notification_credentials(id,team_id,provider,ciphertext,version,created_by,created_at,updated_at)
+ SELECT id,team_id,provider,ciphertext,version,created_by,created_at,updated_at FROM notification_credentials_copy;
+DROP TABLE notification_credentials_copy;
+ALTER TABLE email_delivery_settings ADD COLUMN team_email_channels INTEGER NOT NULL DEFAULT 3 CHECK(team_email_channels BETWEEN 0 AND 100);
+ALTER TABLE email_delivery_settings ADD COLUMN team_daily_notification_emails INTEGER NOT NULL DEFAULT 20 CHECK(team_daily_notification_emails BETWEEN 0 AND 10000);
+`;

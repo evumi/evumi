@@ -10,7 +10,7 @@ import { organizationPlugin } from "./organization";
 import { organizationReadGuard } from "./organization-guard";
 import { defaultTeamName } from './default-team-name';
 import { authEmailConfig, resendOtpSender, resendInvitationSender, emailPlugin, limitEmailDelivery, type OtpSender, type InvitationSender } from "./email";
-export { authEmailConfig } from "./email";
+export { authEmailConfig, resendNotificationSender, type NotificationEmail, type NotificationEmailOutcome, type NotificationEmailSender } from "./email";
 export {
   verifyOAuthQueryParams,
   oauthProviderAuthServerMetadata,

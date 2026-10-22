@@ -3,24 +3,38 @@ import { HttpError } from '@evumi/shared';
 import type { ControlDatabase } from './index';
 import { isInstanceAdmin } from './admin';
 
-export type EmailLimitSettings = { enabled: boolean; dailyLimit: number; resetTimezone: 'UTC' };
+export type EmailLimitSettings = {
+  enabled: boolean; dailyLimit: number; resetTimezone: 'UTC';
+  /** Non-archived email notification channels each team may keep; 0 disables email channels. */
+  teamEmailChannels: number;
+  /** Notification emails each team may send per UTC day, across all its email channels. */
+  teamDailyNotificationEmails: number;
+};
 export const EMAIL_DAILY_LIMIT_MESSAGE = 'Daily email limit reached for this recipient. Please try again after 00:00 UTC.';
 export function emailLimitSettings(db: ControlDatabase): EmailLimitSettings {
-  const row = db.sqlite.query<{enabled:number; dailyLimit:number},[]>(
-    'SELECT enabled,daily_limit dailyLimit FROM email_delivery_settings WHERE id=1').get()!;
-  return { enabled: !!row.enabled, dailyLimit: row.dailyLimit, resetTimezone: 'UTC' };
+  const row = db.sqlite.query<{enabled:number; dailyLimit:number; teamEmailChannels:number; teamDailyNotificationEmails:number},[]>(
+    'SELECT enabled,daily_limit dailyLimit,team_email_channels teamEmailChannels,team_daily_notification_emails teamDailyNotificationEmails FROM email_delivery_settings WHERE id=1').get()!;
+  return { enabled: !!row.enabled, dailyLimit: row.dailyLimit, resetTimezone: 'UTC',
+    teamEmailChannels: row.teamEmailChannels, teamDailyNotificationEmails: row.teamDailyNotificationEmails };
 }
 export function adminEmailLimitSettings(db: ControlDatabase, userId: string) {
   if (!isInstanceAdmin(db, userId)) throw new HttpError(403, '需要平台管理员权限');
   return emailLimitSettings(db);
 }
 export function saveEmailLimitSettings(db: ControlDatabase, userId: string, input: unknown) {
-  adminEmailLimitSettings(db, userId);
+  const current = adminEmailLimitSettings(db, userId);
   const value = input as Partial<EmailLimitSettings> | null;
   if (!value || typeof value.enabled !== 'boolean' || !Number.isInteger(value.dailyLimit) || value.dailyLimit! < 1 || value.dailyLimit! > 1000)
     throw new HttpError(400, 'Daily email limit must be a whole number between 1 and 1000.');
-  db.sqlite.query('UPDATE email_delivery_settings SET enabled=?,daily_limit=?,updated_at=? WHERE id=1')
-    .run(Number(value.enabled), value.dailyLimit!, Date.now());
+  // Notification limits are optional so older clients keep the current values.
+  const channels = value.teamEmailChannels ?? current.teamEmailChannels,
+    daily = value.teamDailyNotificationEmails ?? current.teamDailyNotificationEmails;
+  if (!Number.isInteger(channels) || channels < 0 || channels > 100)
+    throw new HttpError(400, 'Email channels per team must be a whole number between 0 and 100.');
+  if (!Number.isInteger(daily) || daily < 0 || daily > 10000)
+    throw new HttpError(400, 'Notification emails per team per day must be a whole number between 0 and 10000.');
+  db.sqlite.query('UPDATE email_delivery_settings SET enabled=?,daily_limit=?,team_email_channels=?,team_daily_notification_emails=?,updated_at=? WHERE id=1')
+    .run(Number(value.enabled), value.dailyLimit!, channels, daily, Date.now());
   return emailLimitSettings(db);
 }
 function recipientKey(email: string) {
