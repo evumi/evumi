@@ -103,7 +103,7 @@ design approval.
 ## Implementation after design selection
 
 Use one validated report snapshot for the image, plain-text notification and
-report page, as Fluxship already does for its native cards and text. Render
+report page. Render
 values from analytics; do not use an image-generation model to invent charts.
 Default periods cover completed days in each site's timezone; comparisons use
 an equally scoped preceding period and preserve unavailable values.
@@ -142,4 +142,3 @@ chosen template should be discoverable through the existing scoped MCP tools.
 
 - [Bark image parameter](https://bark.day.app/#/params)
 - [Telegram sendPhoto](https://core.telegram.org/bots/api#sendphoto)
-- Fluxship: `packages/notification/src/daily-report.ts` and provider adapters.

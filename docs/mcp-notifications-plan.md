@@ -71,10 +71,9 @@ Relevant existing code:
 - [Table query state](../apps/web/src/lib/table-query.ts)
 - [Encrypted credentials](../apps/server/src/services/sealed-credentials.ts)
 
-Fluxship is a reference for provider registration, scoped Agent grants,
-write-only credentials, rule previews and delivery history. Adapt those
-concepts to Evumi teams; do not copy its global administrator scope or modify
-the reference repository. Bark requires a new provider adapter.
+Provider registration, scoped Agent grants, write-only credentials, rule
+previews and delivery history use Evumi's team permissions. Bark requires
+a dedicated provider adapter.
 
 ## 3. Analytics query contract
 

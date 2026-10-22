@@ -1,8 +1,8 @@
 # MCP with browser OAuth
 
-Evumi exposes a Streamable HTTP endpoint with read-only analytics and separately authorized notification management at `https://YOUR_EVUMI_HOST/api/mcp`. Add that URL to an OAuth-capable MCP client. Sign in through the browser, review the client and callback address, choose the permitted sites, and approve. No manually copied OpenPanel-style token is required.
+Evumi exposes a Streamable HTTP endpoint with read-only analytics and separately authorized notification management at `https://YOUR_EVUMI_HOST/api/mcp`. Add that URL to an OAuth-capable MCP client. Sign in through the browser, review the client and callback address, choose the permitted sites, and approve. No manually copied token is required.
 
-The implementation follows the Fluxship module/service split, using Better Auth's pinned MCP/OAuth provider and the official MCP SDK. OAuth uses authorization code + PKCE S256, dynamic public-client registration, one-hour opaque access tokens, optional rotating refresh tokens (30 days), signed authorization parameters and explicit consent. Tokens are hashed by the provider. Discovery is available at:
+The implementation separates transport modules from query services and uses Better Auth's pinned MCP/OAuth provider with the official MCP SDK. OAuth uses authorization code + PKCE S256, dynamic public-client registration, one-hour opaque access tokens, optional rotating refresh tokens (30 days), signed authorization parameters and explicit consent. Tokens are hashed by the provider. Discovery is available at:
 
 - `/.well-known/oauth-protected-resource/api/mcp`
 - `/.well-known/oauth-authorization-server/api/auth`

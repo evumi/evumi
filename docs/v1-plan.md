@@ -4,7 +4,7 @@
 
 **首版目标：替换现有 Plausible，迁入历史数据，继续使用原版 Plausible JS，并提供完整的可配置转化漏斗。** 首版必须交付 Plausible 数据迁移、Google OAuth 授权导入 GA4、日常分析与管理能力；下文各阶段都是同一个 V1 的内部里程碑，不把导入和漏斗放到后续版本。
 
-工程以本地 meme 为基底，采用 Bun workspace、TypeScript、TanStack Start、Elysia、Better Auth 和 Drizzle。配置数据存 SQLite，分析数据按团队存 DuckDB，异步任务使用 BullMQ 与 Redis，使用 Docker 部署。UI 按已整理的 [Evumi UI skill](evumi-design-system/SKILL.md) 实施。
+工程采用 Bun workspace、TypeScript、TanStack Start、Elysia、Better Auth 和 Drizzle。配置数据存 SQLite，分析数据按团队存 DuckDB，异步任务使用 BullMQ 与 Redis，使用 Docker 部署。UI 按 [Evumi UI skill](../.agents/skills/evumi-design-system/SKILL.md) 实施。
 
 本稿保留首版实施方案；实际已实现功能、验证结果与缺口以 `docs/progress.md` 为准。文中容量和性能数字仍是待验证目标，不能视为生产验收结果。
 
@@ -12,7 +12,7 @@
 
 用户当前实例按“最新版”处理。本次通过 GitHub Release API 核对，Plausible 最新稳定 CE 为 **v3.2.1**。代码协议以该 tag 固定；产品功能同时对照 2026-10-14 可见的官方文档，将新版漏斗、收入分析和路径探索纳入 V1。实施启动时记录源实例实际镜像 digest、数据库迁移版本、JS 文件与配置，防止 `latest` 标签变化造成口径漂移。[P1][P2]
 
-“可替换”包含四层：追踪协议可接替、历史数据可迁入、报表和管理能力可接替、切换可验证且能回退。用户已明确改为完全对齐 https://plausible.io/plausible.io 在线演示页的界面和产品行为；CE 中没有的功能也在首版实现。meme 继续提供工程架构与基础 UI 组件。
+“可替换”包含四层：追踪协议可接替、历史数据可迁入、报表和管理能力可接替、切换可验证且能回退。产品验收覆盖 https://plausible.io/plausible.io 在线演示页的界面和产品行为；CE 中没有的功能也在首版实现。基础 UI 组件由工作区共享包统一管理。
 
 ### 首版功能对齐清单
 
@@ -92,7 +92,7 @@ evumi/
   .agents/skills/evumi-design-system/
 ```
 
-保留 meme 的分层与工作区约定；替换 D1/Worker 绑定，不把整套博客业务迁入。Bun 使用与 `@duckdb/node-api` 的 native binding 兼容性在阶段 0 验证；若有阻碍，可只把 analytics 入口运行于 Node LTS，仍保持 TypeScript 与同一 workspace。
+工作区按应用入口、共享包与部署配置分层。Bun 使用与 `@duckdb/node-api` 的 native binding 兼容性在阶段 0 验证；若有阻碍，可只把 analytics 入口运行于 Node LTS，仍保持 TypeScript 与同一 workspace。
 
 ## 3. 团队隔离与存储
 
@@ -337,9 +337,9 @@ flowchart TB
 
 ## 10. UI 与交互
 
-沿用 Fluxship skill 的组件职责与验证方法，复用 meme 的共享 UI 组件实现；视觉与页面组织以 Plausible 为准。使用系统 sans 字体、灰白背景、indigo 主要动作、6px 小圆角。普通卡片无阴影、无外描边；首页为团队站点列表，统计页使用顶栏。数据图表使用少量稳定颜色，图形不承担未经计算的数据含义。
+组件职责、交互与验证方法由 Evumi UI skill 统一定义，基础控件由共享 UI 包提供；视觉与页面组织以 Plausible 为验收基线。使用系统 sans 字体、灰白背景、indigo 主要动作、6px 小圆角。普通卡片无阴影、无外描边；首页为团队站点列表，统计页使用顶栏。数据图表使用少量稳定颜色，图形不承担未经计算的数据含义。
 
-TanStack Charts 统一绘图；TanStack Table 保留行为、重做字号行距和对齐。表格用 12px 表头、14px 正文、右对齐等宽数字，去掉旧表头的过小字号和全大写字距。组件按依赖闭包精简，只在 Evumi 中清理；不改动原 meme/Fluxship 项目。[U1]
+TanStack Charts 统一绘图；TanStack Table 保留行为、重做字号行距和对齐。表格用 12px 表头、14px 正文、右对齐等宽数字，去掉旧表头的过小字号和全大写字距。组件按依赖闭包精简，只保留 Evumi 使用的控件。[U1]
 
 核心导航：概览、页面/来源、事件/属性、Goals、Funnels、Explore、导入导出、团队与设置。导入中心能查看来源覆盖、任务、授权状态和对账结果。漏斗空态保留“新建转化漏斗”入口，创建页同时展示步骤与结果预览，不使用截图中无信息的大色块。
 
@@ -459,9 +459,6 @@ V1 只有同时满足以下条件，才可称为“可替换 Plausible”：
 - [S4 Redis 持久化](https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/)
 - [U1 TanStack Charts](https://tanstack.com/charts/latest/docs/overview)
 
-本地工程依据：`packages/ui`；UI 规则依据：`.agents/skills/evumi-design-system/`。Umami 用于参考事件/会话分层，Matomo 用于参考历史归档与后台报表任务，不迁入各自全量运行时。
-
-
 ## 实施中的 UI 修正 · 2026-10-14
 
-用户明确要求首页入口与 Plausible 一致，废止前文固定侧栏工作台建议。路由为登录 → `/sites` 团队站点列表 → `/:domain` 统计页；首页不自动选站点。页面布局和密度对照 Plausible，基础组件直接复用 meme 当前 UI package，主题 token 按 Plausible 统一调整。用户进一步要求先修改 skill，普通卡片无阴影、无外描边，hover 不加阴影或位移。当前手写控件、独立卡片边框和额外装饰需要替换；图表继续使用 TanStack Charts。
+首页入口按产品验收基线调整，废止前文固定侧栏工作台建议。路由为登录 → `/sites` 团队站点列表 → `/:domain` 统计页；首页不自动选站点。页面布局和密度对照 Plausible，基础组件使用共享 UI 包，主题 token 统一管理。规则调整先更新 Evumi UI skill；普通卡片无阴影、无外描边，hover 不加阴影或位移。当前手写控件、独立卡片边框和额外装饰需要替换；图表继续使用 TanStack Charts。

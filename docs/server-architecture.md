@@ -1,6 +1,6 @@
 # Server architecture
 
-The application uses Elysia modules, following the structure of the Fluxship API. Public URLs and response contracts are kept stable when moving handlers between files.
+The application groups HTTP routes into Elysia modules and keeps business services separate from runtime resource management. Public URLs and response contracts are kept stable when moving handlers between files.
 
 ## Entry points and ownership
 

@@ -4,11 +4,11 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-Lightweight, self-hosted web analytics built on DuckDB. Evumi accepts Plausible events, isolates analytics by team, and combines a familiar dashboard with funnels, journeys, realtime activity, and detailed reports.
+Evumi is a lightweight, self-hosted web analytics platform built on DuckDB, with traffic reports, realtime visitors, conversion funnels, and journey exploration. It accepts Plausible events and isolates analytics by team.
 
 Built with Bun workspaces, Elysia, TanStack Start, SQLite, BullMQ, and DuckDB. The application does not require PostgreSQL or ClickHouse.
 
-**Under development.** Production replacement of Plausible is not yet validated. See the [implementation plan](docs/v1-plan.md) and [verification log](docs/progress.md) for completed work and remaining gaps; these detailed documents are currently in Chinese.
+**Under active development.** Self-hosted releases are available; full V1 functionality and production acceptance remain in progress. See the [implementation plan](docs/v1-plan.md) and [verification log](docs/progress.md) for completed work and remaining gaps; these detailed documents are currently in Chinese.
 
 ## Features
 
@@ -24,7 +24,7 @@ Built with Bun workspaces, Elysia, TanStack Start, SQLite, BullMQ, and DuckDB. T
 - One tracker SDK with React, Next.js, TanStack Router/Start, Vue, and Electron entry points. Dynamic routes such as `/users/:id` share one report path.
 - Docker deployment with an existing Redis instance or an optional Compose-managed Redis. SQLite can use an existing local file or mounted directory.
 
-The repository is private at [evumi/evumi](https://github.com/evumi/evumi). The SDK is `@evumi/tracker`; [publishing and authenticated installation](docs/publishing.md) use GitHub Packages, not npmjs.org.
+The repository is private at [evumi/evumi](https://github.com/evumi/evumi). Install the SDK from public npm with `npm install @evumi/tracker`; a private GitHub Packages mirror and instance-hosted archive are also available. See [publishing and installation](docs/publishing.md).
 
 ## Releases
 
@@ -48,7 +48,7 @@ Each team has a separate durable ingestion queue and DuckDB database. Bounded wo
 
 Only the analytics process opens DuckDB files. It serializes database operations and applies shared memory and attachment limits. The app checks site access before forwarding reports. Imports use a shared staging directory and explicit preview/publish steps.
 
-The server follows the Fluxship module structure:
+The server separates HTTP routes, business services, and runtime resources:
 
 ```text
 apps/server/src/

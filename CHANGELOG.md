@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.1] - 2026-10-22
+
+- Keep the public landing page accessible to signed-in visitors and show localized dashboard links in its navigation, hero and footer.
+- Preserve existing team routing after login and keep landing animations running when the session updates.
+- Fit the signed-in navigation and language switcher on narrow mobile screens.
+- Refresh English and Chinese project documentation to describe Evumi directly and clarify historical verification and deployment records.
+- Align application and tracker artifacts at 0.2.1; analytics, collection, queues and database schemas are unchanged.
+
 ## [0.2.0] - 2026-10-22
 
 - Add a public bilingual (English / Simplified Chinese) marketing landing page at `/`; signed-in visitors still continue to `/sites`.

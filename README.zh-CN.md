@@ -2,9 +2,11 @@
 
 [English](README.md) · **简体中文**
 
-基于 DuckDB 的轻量网站分析，沿用 meme 的 Bun workspace / Elysia / TanStack Start 架构。兼容 Plausible 事件上报，按团队隔离数据，使用 SQLite 管理账户与配置、BullMQ 管理后台任务。
+Evumi 是基于 DuckDB 的轻量、自托管网站分析工具，支持流量统计、实时访客、转化漏斗、路径探索与详细报表。兼容 Plausible 事件上报，按团队隔离数据。
 
-**开发中，尚不能替换生产 Plausible。** 完整范围见 [实施计划](docs/v1-plan.md)，实际进度及验收缺口见 [进度记录](docs/progress.md)。
+采用 Bun workspace、Elysia 和 TanStack Start，使用 SQLite 管理账户与配置、BullMQ 和 Redis 管理后台任务、DuckDB 存储与查询分析数据。部署无需 PostgreSQL 或 ClickHouse。
+
+**持续开发中。** 已提供自托管版本，完整 V1 的功能与生产验收仍在推进。完整范围见 [实施计划](docs/v1-plan.md)，已实现功能、验证结果与待办见 [进度记录](docs/progress.md)。
 
 产品与 GitHub 组织统一为 **Evumi**，私有仓库 [`evumi/evumi`](https://github.com/evumi/evumi)；SDK 为 `@evumi/tracker`。发布、安装和旧开发版升级见 [GitHub 发布说明](docs/publishing.md)。
 
@@ -18,7 +20,7 @@
 
 ## 服务端结构
 
-参考 Fluxship，以 Elysia 模块组织服务端：`index.ts` 启停进程，`server.ts` 组装插件，`module/` 按业务注册路由，`services/` 处理业务与外部服务，`plugins/` 提供会话鉴权，`middleware/` 统一来源校验和错误响应。模块导入不会启动后台任务；`runtime.ts` 统一管理数据库、队列、worker 和关闭流程。具体边界见 [服务端架构](docs/server-architecture.md)。
+服务端按业务划分 Elysia 模块：`index.ts` 启停进程，`server.ts` 组装插件，`module/` 按业务注册路由，`services/` 处理业务与外部服务，`plugins/` 提供会话鉴权，`middleware/` 统一来源校验和错误响应。模块导入不会启动后台任务；`runtime.ts` 统一管理数据库、队列、worker 和关闭流程。具体边界见 [服务端架构](docs/server-architecture.md)。
 
 ## 本地开发
 
