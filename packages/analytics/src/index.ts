@@ -34,6 +34,7 @@ import {
 	type IngestBatch,
 	type Overview,
 	type OverviewCard,
+	type OverviewMetrics,
 	type Receipt,
 	type ReportRequest,
 } from "@evumi/shared";
@@ -342,6 +343,15 @@ export class AnalyticsStore {
       const db = await this.catalog(q.teamId);
       const timer = setTimeout(() => this.connection.interrupt(), 15000);
       try { return await new HistoryReports(this.connection, db, q).overviewCard(); }
+      finally { clearTimeout(timer); }
+    });
+  }
+
+  async overviewTotals(q: ReportRequest): Promise<OverviewMetrics> {
+    return this.serial(async () => {
+      const db = await this.catalog(q.teamId);
+      const timer = setTimeout(() => this.connection.interrupt(), 15000);
+      try { return await new HistoryReports(this.connection, db, q).overviewTotals(); }
       finally { clearTimeout(timer); }
     });
   }

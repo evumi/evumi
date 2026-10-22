@@ -149,6 +149,7 @@ Discover the connected server's tool names and schemas; clients may prefix names
 | --- | --- |
 | `list_sites` | `{}` — accessible site IDs, domains and reporting timezones |
 | `query_overview` | `siteId`, `start`, `end`, optional `interval`, `includeImported`, `filters` — metrics and trend only |
+| `query_metrics` | Same range and filter fields as `query_overview` — totals and history coverage only; use for metric comparisons without calculating a trend or all-time event bounds |
 | `query_sources`, `query_channels`, `query_utm_source`, `query_utm_medium`, `query_utm_campaign`, `query_utm_content`, `query_utm_term` | One acquisition ranking; common range/filter/search/pagination/sort fields |
 | `query_pages`, `query_entry_pages`, `query_exit_pages`, `query_hostnames` | One page ranking |
 | `query_countries`, `query_regions`, `query_cities` | One geographic ranking |

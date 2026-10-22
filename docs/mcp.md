@@ -19,7 +19,8 @@ The local tests exercise both in-process requests and real HTTP on the pinned Bu
 
 Resolve the site ID and reporting timezone with `list_sites` first. All tools check both the OAuth-selected sites and current membership before accessing data.
 
-- `query_overview` reads metrics/trend only; `query_sources`, `query_channels`, the five `query_utm_*` tools, `query_pages`, `query_entry_pages`, `query_exit_pages`, `query_hostnames`, `query_countries`, `query_regions`, `query_cities`, `query_browsers`, `query_operating_systems`, `query_devices`, and `query_events` each read one ranking.
+- `query_overview` reads metrics/trend only; `query_metrics` reads totals and history coverage without calculating a trend or all-time event bounds. Use `query_metrics` for metric-only comparisons.
+- `query_sources`, `query_channels`, the five `query_utm_*` tools, `query_pages`, `query_entry_pages`, `query_exit_pages`, `query_hostnames`, `query_countries`, `query_regions`, `query_cities`, `query_browsers`, `query_operating_systems`, `query_devices`, and `query_events` each read one ranking.
 - `query_goals`, `list_report_properties`, and `query_property_values` read conversions, property keys, and values for a literal `property` key respectively. `list_goals` returns saved goal definitions.
 - `query_pages_details`, `query_events_details`, `query_sessions_details`, `query_session_timeline`, `query_explore`, and `query_bots` each read their named resource.
 - `query_funnel` reads saved or temporary funnel results. Resolve definitions through `list_funnels`. Imported aggregates cannot supply funnels or journeys.

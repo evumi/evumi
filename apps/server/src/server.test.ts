@@ -373,9 +373,12 @@ test("card report routes fix the resource and tenant, and dispatch exactly one b
     const scope = { start: end - 3600000, end, filters, teamId: "forged-team", siteId: "forged-site", timezone: "Asia/Tokyo", report: "bots", dimension: "event" };
     expect((await f.request(base + "/reports/overview", f.json(scope))).status).toBe(401);
     expect((await f.call("/api/sites/not-owned/reports/overview", f.json(scope))).status).toBe(404);
+    expect((await f.request(base + "/reports/metrics", f.json(scope))).status).toBe(401);
+    expect((await f.call("/api/sites/not-owned/reports/metrics", f.json(scope))).status).toBe(404);
     expect(f.queries).toHaveLength(0);
     const cards = [
       ["/reports/overview", "/overview-card", {}],
+      ["/reports/metrics", "/overview-totals", {}],
       ["/reports/goals", "/goals", {}],
       ["/reports/properties", "/properties", {}],
       ["/reports/property-values", "/breakdown", { property: "plan" }],
@@ -442,12 +445,17 @@ test("card report routes reject invalid bounds and forged goal definitions befor
       filters: [{ dimension: "goal", operator: "is", values: ["forged"] }],
       goalDefinitions: [{ id: "forged", name: "Forged", kind: "event", value: "Signup" }],
     }))).status).toBe(404);
+    expect((await f.call(base + "/reports/metrics", f.json({ ...scope, end: scope.start }))).status).toBe(400);
+    expect((await f.call(base + "/reports/metrics", f.json({ ...scope,
+      filters: [{ dimension: "goal", operator: "is", values: ["forged"] }],
+      goalDefinitions: [{ id: "forged", name: "Forged", kind: "event", value: "Signup" }],
+    }))).status).toBe(404);
     expect(f.queries).toHaveLength(0);
   } finally { await f.close(); }
 });
 
 test("card APIs retain public restrictions and mask paths without trusting body selectors", async () => {
-  const f = await fixture((path, body) => path === "/overview-card" ? { visitors: 12, series: [] } : {
+  const f = await fixture((path, body) => path === "/overview-totals" ? { visitors: 12, history: { source: "https://modules.test/private-path" } } : path === "/overview-card" ? { visitors: 12, series: [] } : {
     rows: [{ name: body.dimension === "hostname" ? "modules.test" : "/private-path", visitors: 5 }],
   });
   try {
@@ -457,6 +465,9 @@ test("card APIs retain public restrictions and mask paths without trusting body 
     expect((await f.call(base + "/settings/visibility", { ...f.json({ isPublic: true, publicSettings: policy }), method: "PUT" })).status).toBe(200);
     const read = (path: string, extra: object = {}) => f.request(base + path, f.json({ ...scope, ...extra }));
     expect((await read("/reports/overview")).status).toBe(200);
+    const metrics = await read("/reports/metrics", { report: "bots", teamId: "forged" });
+    expect(metrics.status).toBe(200);
+    expect(await metrics.json()).toEqual({ visitors: 12, history: { source: "***" } });
     const pages = await (await read("/reports/pages", { report: "overview", dimension: "source" })).json();
     expect(pages.rows[0].name).toBe("***");
     const before = f.queries.length;
@@ -467,11 +478,13 @@ test("card APIs retain public restrictions and mask paths without trusting body 
       ["/reports/pages", { search: "private" }],
       ["/reports/pages/details", { options: { kind: "events", search: "private" } }],
       ["/reports/overview", { filters: [{ dimension: "source", operator: "is", values: ["hidden"] }] }],
+      ["/reports/metrics", { filters: [{ dimension: "source", operator: "is", values: ["hidden"] }] }],
     ] as const) expect((await read(path, extra)).status).toBe(403);
     expect(f.queries).toHaveLength(before);
     expect((await f.call(base + "/reports/sources", f.json(scope))).status).toBe(200);
     expect((await f.call(base + "/settings/visibility", { ...f.json({ isPublic: false }), method: "PUT" })).status).toBe(200);
     expect((await read("/reports/overview")).status).toBe(401);
+    expect((await read("/reports/metrics")).status).toBe(401);
   } finally { await f.close(); }
 });
 

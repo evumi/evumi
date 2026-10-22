@@ -293,7 +293,7 @@ for (const network of [false, true]) test(`MCP discovery, OAuth PKCE, consent, s
     });
     expect(malformed.status).toBe(400);
     const tools = await (await f.rpc(tokens.access_token, "tools/list")).json();
-    expect(tools.result.tools.map((tool: { name: string }) => tool.name).sort()).toEqual(expect.arrayContaining(["get_seo_status", "list_funnels", "list_goals", "list_sites", "query_funnel", "query_current_visitors", "query_realtime_overview", "query_overview", "query_sources", "query_pages", "query_goals", "list_report_properties", "query_seo_overview", "query_seo_countries", "query_analytics", "compare_analytics", "list_dimension_values", "get_analytics_capabilities", "create_notification_channel", "send_notification_report"]));
+    expect(tools.result.tools.map((tool: { name: string }) => tool.name).sort()).toEqual(expect.arrayContaining(["get_seo_status", "list_funnels", "list_goals", "list_sites", "query_funnel", "query_current_visitors", "query_realtime_overview", "query_overview", "query_metrics", "query_sources", "query_pages", "query_goals", "list_report_properties", "query_seo_overview", "query_seo_countries", "query_analytics", "compare_analytics", "list_dimension_values", "get_analytics_capabilities", "create_notification_channel", "send_notification_report"]));
     const sites = await (
       await f.rpc(tokens.access_token, "tools/call", {
         name: "list_sites",
@@ -334,6 +334,7 @@ for (const network of [false, true]) test(`MCP discovery, OAuth PKCE, consent, s
       expect(f.analyticsRequests.at(-1)).toMatchObject({ path: "/overview-card", body: { ...range, teamId: f.site.teamId, timezone: "UTC", interval: "hour", includeImported: false, filters } });
       expect(f.analyticsRequests.at(-1)!.body.goalDefinitions).toBeUndefined();
       const cases: [string, Record<string, unknown>, string, Record<string, unknown>][] = [
+        ["query_metrics", { interval: "hour", includeImported: false, filters, report: "breakdown", dimension: "source" }, "/overview-totals", { interval: "hour", includeImported: false, filters }],
         ["query_sessions_details", { sort: "startedAt", limit: 10, offset: 20 }, "/details", { options: {kind: "sessions", sort: "startedAt", limit: 10, offset: 20} }],
         ["query_session_timeline", { sessionId: "session-1" }, "/session-timeline", {sessionId: "session-1"}],
         ["query_explore", {journey: { direction: "forward", path: [{ kind: "page", value: "/" }] }}, "/explore", {}],
@@ -359,9 +360,11 @@ for (const network of [false, true]) test(`MCP discovery, OAuth PKCE, consent, s
         ["query_overview", { filters: [{ dimension: "country", operator: "is", values: [] }] }],
         ["query_overview", { filters: [{ dimension: "country", operator: "sql", values: ["CN"] }] }],
         ["query_overview", { end: range.start - 1 }], ["query_overview", { end: range.start + 367 * 86400000 }],
+        ["query_metrics", { end: range.start - 1 }], ["query_metrics", { end: range.start + 367 * 86400000 }],
+        ["query_metrics", { filters: [{ dimension: "country", operator: "is", values: [] }] }],
         ["query_pages", {limit:101}], ["query_sources", {offset:-1}], ["query_property_values", {}],
         ["query_funnel", {siteId:f.other.id,funnelId:funnel.id}],
-        ...["query_overview","query_goals","query_sources","query_pages","query_countries","query_devices","query_sessions_details","list_report_properties","query_bots"].map(name=>[name,{siteId:f.other.id}]),
+        ...["query_overview","query_metrics","query_goals","query_sources","query_pages","query_countries","query_devices","query_sessions_details","list_report_properties","query_bots"].map(name=>[name,{siteId:f.other.id}]),
       ] as [string, Record<string,unknown>][]) expect((await invoke(name, { ...range, ...args })).isError, name).toBe(true);
       expect(f.analyticsRequests).toHaveLength(count);
       const current = JSON.parse((await invoke("query_current_visitors", {siteId:f.site.id,filters})).content[0].text);

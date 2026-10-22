@@ -32,6 +32,8 @@ test('dashboard API reference distinguishes session/public cards from Bearer API
  expect(spec.paths['/api/sites/{id}/seo'].post.deprecated).toBe(true);
  expect(body('/reports/current-visitors').required).toEqual([]);
  expect(body('/reports/current-visitors').properties.start).toBeUndefined();
+ expect(body('/reports/metrics')).toEqual(body('/reports/overview'));
+ expect(spec.paths['/api/sites/{id}/reports/metrics'].post.description).toContain('without calculating a time series');
  expect(body('/reports/property-values').required).toContain('property');
  expect(body('/reports/countries').properties.limit.maximum).toBe(250);
  expect(body('/reports/pages/details').properties.limit.default).toBe(25);

@@ -18,6 +18,7 @@ export function reportsModule({ auth, db, analytics }: ServerServices) {
     )
     .get("/summary", ({ readerId, params, set }) => { set.headers["cache-control"] = "private, no-store"; return reports.summary(readerId, params.id, true); })
     .post("/reports/overview", ({ readerId, params, body }) => reports.overviewCard(readerId, params.id, body, true))
+    .post("/reports/metrics", ({ readerId, params, body }) => reports.overviewMetrics(readerId, params.id, body, true))
     .post("/reports/current-visitors", ({ readerId, params, body }) => reports.currentVisitors(readerId, params.id, body, true))
     .post("/reports/goals", ({ readerId, params, body }) => reports.goals(readerId, params.id, body, true))
     .post("/reports/properties", ({ readerId, params, body }) => reports.properties(readerId, params.id, body, true))

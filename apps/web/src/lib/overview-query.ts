@@ -1,0 +1,114 @@
+import { hashKey, type QueryClient } from "@tanstack/react-query";
+import type { OverviewCard, OverviewMetrics } from "@evumi/shared";
+import { api, ApiError } from "./api";
+import { metricComparisonRange } from "./metric-comparison";
+import { reportBody, reportQueryOptions, type ReportScope } from "./report-query";
+import type { DateSelection, TimeRange } from "./report-range";
+
+export type OverviewCurrentData = OverviewCard & {
+  range: TimeRange;
+  /** Exact request and successful response version, including same-key refetches. */
+  snapshot: string;
+};
+
+type OverviewComparisonData = {
+  snapshot: string;
+  compare: TimeRange;
+  previous?: OverviewMetrics | OverviewCard;
+  alignedCurrent?: OverviewCard;
+  range?: TimeRange;
+  comparisonFailed: boolean;
+};
+
+export type OverviewCardData = OverviewCurrentData & {
+  previous: OverviewMetrics | OverviewCard | undefined;
+  compare: TimeRange | undefined;
+  comparisonFailed: boolean;
+};
+
+type OverviewRequest = (path: string, body: ReturnType<typeof reportBody>) => Promise<OverviewCard>;
+const requestOverview: OverviewRequest = (path, body) => api<OverviewCard>(path, body);
+type ComparisonRequest = (path: string, body: ReturnType<typeof reportBody>) => Promise<OverviewMetrics | OverviewCard>;
+const requestComparison: ComparisonRequest = (path, body) => api<OverviewMetrics | OverviewCard>(path, body);
+let responseVersion = 0;
+
+/** Publish the current metrics and curve as soon as their own request completes. */
+export function overviewCurrentQueryOptions(
+  client: QueryClient,
+  scope: ReportScope,
+  selection: DateSelection,
+  request: OverviewRequest = requestOverview,
+) {
+  const options = reportQueryOptions<OverviewCurrentData>(client, scope, "overview-card", [selection]);
+  return {
+    ...options,
+    queryFn: async (): Promise<OverviewCurrentData> => {
+      const data = await request(`/api/sites/${scope.site.id}/reports/overview`, reportBody(scope));
+      const range: TimeRange = { start: scope.start, end: scope.end, interval: data.seriesInterval ?? scope.interval ?? "day" };
+      if (selection.period === "all") range.start = data.firstEvent ?? range.end - 86400000;
+      return { ...data, range, snapshot: hashKey([options.queryKey, ++responseVersion]) };
+    },
+  };
+}
+
+/** Comparison work never gates the current card or borrows a different cutoff's result. */
+export function overviewComparisonQueryOptions(
+  scope: ReportScope,
+  selection: DateSelection,
+  current: OverviewCurrentData | undefined,
+  enabled = true,
+  request: ComparisonRequest = requestComparison,
+) {
+  const comparison = current && metricComparisonRange(selection, current.range, scope.site.timezone);
+  return {
+    queryKey: ["overview-comparison", scope.site.teamId, scope.site.id, current?.snapshot ?? null] as const,
+    // Current data owns refresh/focus/reconnect. A new successful response always
+    // creates a new comparison key; never requery an obsolete snapshot on focus.
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    refetchOnMount: false,
+    // A retained current snapshot keeps its existing comparison, but must not start
+    // a request with the new refresh's filters/cutoff until current data arrives.
+    enabled: enabled && !!comparison,
+    queryFn: async (): Promise<OverviewComparisonData> => {
+      if (!current || !comparison) throw new Error("No overview comparison range");
+      let compare = { ...comparison, interval: current.range.interval };
+      try {
+        const previous = await request(`/api/sites/${scope.site.id}/reports/${selection.comparison ? "overview" : "metrics"}`, reportBody({ ...scope, ...compare }));
+        let alignedCurrent: OverviewCard | undefined;
+        let range: TimeRange | undefined;
+        if ("seriesInterval" in previous && previous.seriesInterval) compare = { ...compare, interval: previous.seriesInterval };
+        // Only two visible curves need matching buckets. Default metric deltas
+        // must not requery or coarsen an otherwise valid current hourly curve.
+        if (selection.comparison && compare.interval !== current.range.interval) {
+          range = { ...current.range, interval: compare.interval };
+          const aligned = await request(`/api/sites/${scope.site.id}/reports/overview`, reportBody({ ...scope, ...range }));
+          if (!("series" in aligned)) throw new Error("Overview trend is unavailable");
+          alignedCurrent = aligned;
+        }
+        return { snapshot: current.snapshot, previous, compare, alignedCurrent, range, comparisonFailed: false };
+      } catch (error) {
+        if (error instanceof ApiError && [401, 403].includes(error.status)) throw error;
+        return { snapshot: current.snapshot, compare, comparisonFailed: true };
+      }
+    },
+  };
+}
+
+export function overviewCardData(
+  current: OverviewCurrentData,
+  comparison: OverviewComparisonData | undefined,
+  selection: DateSelection,
+  timezone: string,
+): OverviewCardData {
+  const matching = comparison?.snapshot === current.snapshot ? comparison : undefined;
+  return {
+    ...current,
+    ...matching?.alignedCurrent,
+    range: matching?.range ?? current.range,
+    previous: matching?.previous,
+    compare: matching?.compare ?? metricComparisonRange(selection, current.range, timezone),
+    comparisonFailed: matching?.comparisonFailed ?? false,
+  };
+}

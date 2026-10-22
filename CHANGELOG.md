@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.3] - 2026-10-22
+
+- Render current overview metrics and trend immediately; load comparison values independently, so a slow previous period no longer blocks the first chart.
+- Add a lightweight metrics endpoint and MCP `query_metrics` tool for totals without another trend or whole-site timestamp scan. Align daily imported comparison curves only when chart comparison is enabled.
+- Reuse import metadata and calendar-day boundary calculations within each authorized analytics request, including rankings and goals. Preserve import revocation, timezone/DST and single-writer semantics.
+- Load explicitly selected properties without waiting for the property menu, and keep comparison results tied to the current response during refreshes.
+- Align application and tracker artifacts at 0.2.3. Upgrade analytics before the application for the new metrics route; collection formats and database schemas are unchanged.
+
 ## [0.2.2] - 2026-10-22
 
 - Give overview, current visitors, each dashboard ranking, properties, funnels, Explore, bot reports and detail cards dedicated statistics endpoints. Overview computes only its metrics and trend; current visitors always uses the server's current five-minute window.

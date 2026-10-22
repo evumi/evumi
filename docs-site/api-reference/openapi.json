@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Evumi Stats & Sites API",
-    "version": "0.2.2",
+    "version": "0.2.3",
     "description": "Team-scoped Bearer API for server-side scripts. MCP uses separate OAuth authorization. This reference documents implemented endpoints and does not promise complete Plausible compatibility. Dashboard card endpoints are separately documented with session/public access, not Stats/Sites Bearer authentication. MCP exposes dedicated card tools through its separate OAuth transport."
   },
   "servers": [
@@ -1500,6 +1500,66 @@
         ],
         "summary": "Overview metrics and trend",
         "description": "Returns only this card's data. The URL fixes the resource; report, dimension and kind selectors cannot change it. Site access and public-section restrictions are checked before querying. Team, site and timezone come from the authorized site, never the request body.",
+        "security": [
+          {
+            "dashboardSession": []
+          },
+          {}
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Internal site ID, not its domain. Read it from the authorized dashboard site response."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DashboardReportScope"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "This card's result only. Empty results, unavailable metrics and history coverage remain explicit."
+          },
+          "400": {
+            "description": "Invalid range, filters, pagination, sorting or JSON"
+          },
+          "401": {
+            "description": "A dashboard session is required for this private site"
+          },
+          "403": {
+            "description": "Section, filter or search is not public or not permitted"
+          },
+          "404": {
+            "description": "Site or resource is outside authorized scope"
+          },
+          "422": {
+            "description": "Too many time buckets or an unsupported query"
+          },
+          "503": {
+            "description": "Analytics service temporarily unavailable"
+          }
+        }
+      }
+    },
+    "/api/sites/{id}/reports/metrics": {
+      "post": {
+        "operationId": "post_api_sites_id_reports_metrics",
+        "tags": [
+          "Dashboard reports"
+        ],
+        "summary": "Overview metric totals",
+        "description": "Returns only this card's data. The URL fixes the resource; report, dimension and kind selectors cannot change it. Site access and public-section restrictions are checked before querying. Team, site and timezone come from the authorized site, never the request body. Returns visitors, visits, pageviews, events, bounceRate and visitDuration with history coverage and rawOnly. Use for metric comparisons without calculating a time series, firstEvent or watermark. Imported-data and unavailable-metric semantics match the overview card.",
         "security": [
           {
             "dashboardSession": []

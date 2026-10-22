@@ -54,6 +54,45 @@ test('overview card preserves imported weighted metrics, filters, daily fallback
  expect(hourly.bounceRate).toBeCloseTo(700/30,8);
  expect(hourly.series.map(row=>row.date)).toEqual(['2024-03-10','2024-03-11']);
 });
+test('metric totals match overview semantics without trend or full-history queries',async()=>{
+ const s=await setup({visitors:`date,${counts}\n2024-03-10,10,12,20,3,180\n2024-03-11,15,18,30,4,360\n`,sources:`date,source,${counts}\n2024-03-10,Google,4,5,8,1,20\n2024-03-11,Google,6,8,10,2,80\n`},'America/New_York','20240310_20240311');
+ const dst={...q,timezone:'America/New_York',start:Date.parse('2024-03-10T05:00:00Z'),end:Date.parse('2024-03-12T04:00:00Z')};
+ const connection=(s as unknown as {connection:DuckDBConnection}).connection;
+ const reads=spyOn(connection,'runAndReadAll');
+ try {
+   for(const scope of [dst,{...dst,interval:'hour' as const},{...dst,interval:'minute' as const},{...dst,interval:'month' as const},{...dst,start:dst.start+1},{...dst,filters:[{dimension:'source' as const,operator:'is' as const,values:['Google']}]},{...dst,includeImported:false},{...dst,siteId:'other'},{...dst,timezone:'UTC'}]) {
+     const {series,firstEvent,watermark,seriesInterval,...expected}=await s.overviewCard(scope);
+     reads.mockClear();
+     expect(await s.overviewTotals(scope)).toEqual(expected);
+     expect(reads.mock.calls.length).toBeLessThanOrEqual(3);
+     expect(reads.mock.calls.some(([sql])=>sql.includes('min(received_at)')||sql.includes('ORDER BY group_key'))).toBe(false);
+   }
+   expect(await s.overviewTotals({...dst,interval:'hour'})).toMatchObject({visitors:25,visits:30,pageviews:50,rawOnly:false,bounceRate:700/30,visitDuration:18});
+   await s.revokeImport(q.teamId,q.siteId,'history');
+   expect(await s.overviewTotals({...dst,interval:'hour'})).toMatchObject({visitors:0,visits:0,pageviews:0,rawOnly:true});
+ } finally { reads.mockRestore(); }
+});
+test('a report reuses import metadata and calendar bounds across derived scopes only within that request',async()=>{
+ const s=await setup({visitors:`date,${counts}\n2024-01-01,25,30,50,7,540\n`,sources:`date,source,${counts}\n2024-01-01,Google,25,30,50,7,540\n`});
+ const connection=(s as unknown as {connection:DuckDBConnection}).connection;
+ const reads=spyOn(connection,'runAndReadAll');
+ try {
+   const scopes=[q,{...q,interval:'hour' as const},{...q,start:Date.UTC(2024,0,3),interval:'hour' as const},{...q,includeImported:false,interval:'hour' as const}];
+   for(const scope of scopes) {
+     reads.mockClear();
+     await s.overviewCard(scope);
+     expect(reads.mock.calls.filter(([sql])=>sql.includes('SELECT m.id,m.source'))).toHaveLength(1);
+     expect(reads.mock.calls.filter(([sql])=>sql.startsWith('WITH local AS')).length).toBeLessThanOrEqual(1);
+     expect(reads.mock.calls.length).toBeLessThanOrEqual(5);
+   }
+   for(const run of [()=>s.breakdown({...q,interval:'hour'},'source'),()=>s.goals({...q,interval:'hour'},[{id:'signup',name:'Signup',kind:'event',value:'Signup'}])]) {
+     reads.mockClear();
+     await run();
+     expect(reads.mock.calls.filter(([sql])=>sql.includes('SELECT m.id,m.source'))).toHaveLength(1);
+     expect(reads.mock.calls.filter(([sql])=>sql.startsWith('WITH local AS'))).toHaveLength(1);
+   }
+ } finally { reads.mockRestore(); }
+});
 test('current visitors uses one native-only five-minute query with filters and tenant boundaries',async()=>{
  const s=await setup({visitors:`date,${counts}\n2024-01-01,100,120,200,30,1800\n`});
  const t=Date.UTC(2024,0,3,12),end=t+300000;

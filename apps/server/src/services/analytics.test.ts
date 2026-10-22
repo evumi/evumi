@@ -16,7 +16,7 @@ test('read-only report survives writer handover with identical query',async()=>{
   expect(h.calls()).toBe(4); expect(new Set(h.bodies).size).toBe(1);
 });
 test('independent overview and current-visitor cards retain bounded handover retries', async () => {
-  for (const path of ['/overview-card', '/current-visitors']) {
+  for (const path of ['/overview-card', '/overview-totals', '/current-visitors']) {
     const h = harness((_p, attempt) => attempt < 3 ? disconnected() : Response.json({ value: 42 }));
     expect(await h.api(path, { siteId: 'a', start: 100, end: 200 })).toEqual({ value: 42 });
     expect(h.calls()).toBe(3);

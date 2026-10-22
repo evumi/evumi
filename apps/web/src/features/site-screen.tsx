@@ -12,7 +12,7 @@ import { SiteSettings } from "../features/settings/site-settings";
 import { Funnels } from "../features/reports/funnels";
 import { Explore } from "../features/reports/explore";
 import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router";
-import { compactSiteSearch, type SiteSearch } from "../lib/site-search";
+import { compactSiteSearch, selectedReportProperty, type SiteSearch } from "../lib/site-search";
 import { importLocation, siteReportLocation, type SiteView } from "../lib/site-routes";
 import { QueryClient, QueryClientProvider, useMutation, useQuery, useQueryClient, useIsFetching } from "@tanstack/react-query";
 import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
@@ -113,7 +113,7 @@ import {
   seriesPoints,
   type DateSelection,
 } from "../lib/report-range";
-import { metricComparisonRange } from "../lib/metric-comparison";
+import { overviewCardData, overviewComparisonQueryOptions, overviewCurrentQueryOptions, type OverviewCardData } from "../lib/overview-query";
 import { MetricChange } from "./reports/metric-change";
 import { DatePicker } from "../features/reports/date-picker";
 import { AuthGate, AppFrame } from "../components/app-frame";
@@ -155,15 +155,19 @@ function SitePage({ me, site, view, section, source }: { me: Me | null; site: Si
   const navigate = useNavigate();
   const { domain, publicSiteId } = useParams({strict:false}) as {domain?:string;publicSiteId?:string};
   const currentRoute = publicSiteId ? `share/${publicSiteId}` : domain;
+  const needsPublicRedirect = site.publicAccess && currentRoute !== siteRouteKey(site);
   const team = me?.teams.find(t => t.id === site.teamId);
   const backToSites = team ? teamSitesLocation(team) : exploreSitesLocation();
   useEffect(() => {
     if (me && team) rememberDirectory(me.user.id, team.id, !!directoryPreference(me.user.id).explore);
   }, [me?.user.id, team?.id]);
   useEffect(() => {
-    if (!site.publicAccess || currentRoute === siteRouteKey(site)) return;
+    if (!needsPublicRedirect) return;
     void navigate({...siteReportLocation(site, view),search:compactSiteSearch(search,view),replace:true});
-  }, [site.publicAccess, site.routeKey, currentRoute, view, navigate]);
+  }, [needsPublicRedirect, site.routeKey, currentRoute, view, navigate]);
+  // The canonical page owns the report requests; mounting them before this
+  // redirect would issue another full batch when the public cache remounts.
+  if (needsPublicRedirect) return <AppFrame me={me}><Skeleton className="h-96" /></AppFrame>;
   const updateSearch = (next: Partial<SiteSearch>) => navigate({
     ...siteReportLocation(site, view),
     search: compactSiteSearch(next, view), resetScroll: false,
@@ -493,48 +497,15 @@ function Analytics({
     site, ...reportRange(selection, now, site.timezone), includeImported, filters, refreshAt: now,
     refreshWindow: reportRefreshWindow(selection, now, site.timezone),
   };
-  const query = useQuery({
-    ...reportQueryOptions<OverviewCardData>(client, scope, "overview-card", [selection]),
-    queryFn: async () => {
-      const range = reportRange(selection, now, site.timezone);
-      let data = await api<OverviewCard>(`/api/sites/${site.id}/reports/overview`, {
-        includeImported,
-        ...range,
-        filters,
-      });
-      if (selection.period === "all")
-        range.start = data.firstEvent ?? range.end - 86400000;
-      if (data.seriesInterval) range.interval = data.seriesInterval;
-      const compare = metricComparisonRange(selection, range, site.timezone);
-      if (compare) compare.interval = range.interval;
-      let comparisonFailed = false;
-      const previous = compare
-        ? await api<OverviewCard>(`/api/sites/${site.id}/reports/overview`, {
-            includeImported,
-            ...compare,
-            filters,
-          }).catch((error) => {
-            if (error instanceof ApiError && [401,403].includes(error.status)) throw error;
-            comparisonFailed = true;
-            return undefined;
-          })
-        : undefined;
-      if (previous?.seriesInterval && previous.seriesInterval !== range.interval) {
-        range.interval = previous.seriesInterval;
-        compare!.interval = previous.seriesInterval;
-        data = await api<OverviewCard>(`/api/sites/${site.id}/reports/overview`, {
-          includeImported, ...range, filters,
-        });
-      }
-      return { ...data, range, previous, compare, comparisonFailed, refreshWindow: reportRefreshWindow(selection, now, site.timezone) };
-    },
-  });
-  const data = query.data;
+  const query = useQuery(overviewCurrentQueryOptions(client, scope, selection));
+  const comparison = useQuery(overviewComparisonQueryOptions(scope, selection, query.data, !query.isPlaceholderData));
+  const data = query.data && overviewCardData(query.data, comparison.data, selection, site.timezone);
+  const error = query.error || comparison.error;
   return (
     <div className="grid min-w-0 grid-cols-1 gap-6">
-      {query.isPending ? <Skeleton className="h-96 w-full" /> : query.error ? (
-        <ErrorState error={query.error} retry={() => void query.refetch()} />
-      ) : <OverviewChart data={query.data} selection={selection} site={site} metric={metric} setMetric={setMetric} />}
+      {error ? <ErrorState error={error} retry={() => void (query.error ? query.refetch() : comparison.refetch())} />
+        : !data ? <Skeleton className="h-96 w-full" />
+        : <OverviewChart data={data} selection={selection} site={site} metric={metric} setMetric={setMetric} />}
       <div className="grid min-w-0 grid-cols-1 items-stretch gap-6 md:grid-cols-2">
         {canViewSection(site,"sources") && <ReportPanel
           scope={scope}
@@ -611,15 +582,9 @@ function Analytics({
     </div>
   );
 }
-type OverviewCardData = OverviewCard & {
-  range: ReturnType<typeof reportRange>;
-  previous: OverviewCard | undefined;
-  compare: ReturnType<typeof metricComparisonRange>;
-  comparisonFailed: boolean;
-  refreshWindow: string;
-};
 type OverviewMetric = "visitors" | "visits" | "pageviews" | "viewsPerVisit" | "bounceRate" | "visitDuration";
 function OverviewChart({ data, selection, site, metric, setMetric }: { data: OverviewCardData; selection: DateSelection; site: Site; metric: OverviewMetric; setMetric: (metric: OverviewMetric) => void }) {
+  const previousChart = data.previous && "series" in data.previous ? data.previous : undefined;
   const empty = {
       visitors: 0,
       pageviews: 0,
@@ -630,8 +595,8 @@ function OverviewChart({ data, selection, site, metric, setMetric }: { data: Ove
     },
     series = seriesPoints(data.series, data.range, site.timezone, empty),
     previousSeries =
-      selection.comparison && data.previous && data.compare
-        ? seriesPoints(data.previous.series, data.compare, site.timezone, empty)
+      selection.comparison && previousChart && data.compare
+        ? seriesPoints(previousChart.series, data.compare, site.timezone, empty)
         : undefined;
   const comparisonPeriod = data.compare ? `${new Date(data.compare.start).toLocaleString(getLocale(), { timeZone: site.timezone })} – ${new Date(data.compare.end).toLocaleString(getLocale(), { timeZone: site.timezone })} (${site.timezone})` : "";
   const metrics = [
@@ -715,12 +680,12 @@ function OverviewChart({ data, selection, site, metric, setMetric }: { data: Ove
                           data.previous.pageviews !== null
                           ? data.previous.pageviews / data.previous.visits
                           : null
-                        : (data.previous?.[item.id as keyof OverviewCard] as
+                        : (data.previous?.[item.id as Exclude<OverviewMetric, "viewsPerVisit">] as
                             | number
                             | null)
                     }
                     reverse={item.id === "bounceRate"}
-                    description={data.previous ? m.metric_comparison_period({ period: comparisonPeriod, value: item.id === "viewsPerVisit" ? (data.previous.visits && data.previous.pageviews !== null ? (data.previous.pageviews / data.previous.visits).toFixed(2) : "—") : item.id === "visitDuration" ? (data.previous.visitDuration === null ? "—" : formatDuration(data.previous.visitDuration)) : item.id === "bounceRate" ? (data.previous.bounceRate === null ? "—" : `${data.previous.bounceRate.toFixed(1)}%`) : formatExactNumber(data.previous[item.id as "visitors" | "visits" | "pageviews"]) }) : m.metric_comparison_unavailable()}
+                    description={data.previous ? m.metric_comparison_period({ period: comparisonPeriod, value: item.id === "viewsPerVisit" ? (data.previous.visits && data.previous.pageviews !== null ? (data.previous.pageviews / data.previous.visits).toFixed(2) : "—") : item.id === "visitDuration" ? (data.previous.visitDuration === null ? "—" : formatDuration(data.previous.visitDuration)) : item.id === "bounceRate" ? (data.previous.bounceRate === null ? "—" : `${data.previous.bounceRate.toFixed(1)}%`) : formatExactNumber(data.previous[item.id as "visitors" | "visits" | "pageviews"]) }) : data.comparisonFailed ? m.metric_comparison_unavailable() : m.loading_21bd73()}
                   />
                 )}
                 </span>
@@ -736,11 +701,11 @@ function OverviewChart({ data, selection, site, metric, setMetric }: { data: Ove
           metric={metric}
           timezone={site.timezone}
           interval={data.range.interval}
-          comparing={!!selection.comparison && !!data.previous}
+          comparing={!!selection.comparison && !!previousChart}
         />
         <div className="px-4 pb-2">
           {data.comparisonFailed && <p role="status" className="mt-2 text-xs text-muted-foreground">{m.metric_comparison_unavailable()}</p>}
-          {(data.seriesInterval || data.previous?.seriesInterval) && (
+          {(data.seriesInterval || previousChart?.seriesInterval) && (
             <p className="mt-3 px-2 text-xs text-muted-foreground">{m.includes_daily_historical_aggregates_trends_800e45()}</p>
           )}
           <HistoryNote history={data.history} label={m.overview_data_sources_81abe7()} />
@@ -784,9 +749,7 @@ function Conversions({
   const panel = panels.includes(search.panel || '') ? search.panel! : panels[0];
   const [propertyMenu, setPropertyMenu] = useState(false);
   const properties = usePropertyKeys(scope, panel === "properties" || propertyMenu);
-  const property = properties.data?.includes(search.property || "")
-    ? search.property
-    : properties.data?.[0];
+  const property = selectedReportProperty(scope.site, search.property, properties.data);
   if (!panel) return null;
   return (
     <Card className="gap-0 py-0">

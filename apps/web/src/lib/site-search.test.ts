@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, defaultStringifySearch } from "@tanstack/react-router";
-import { compactSiteSearch, validateSiteSearch } from "./site-search";
+import { compactSiteSearch, selectedReportProperty, validateSiteSearch } from "./site-search";
+import { defaultPublicSettings, type Site } from "@evumi/shared";
 import { reportRange } from "./report-range";
 
 const validate = (s: Record<string, unknown>) => validateSiteSearch(s, ["general", "imports", "hostnames", "integrations"]);
@@ -55,4 +56,15 @@ test("invalid and empty values cannot create redirect loops or non-default filte
     expect(defaultStringifySearch(clean)).toBe("");
     expect(compactSiteSearch(validate(clean))).toEqual(clean);
   }
+});
+
+test("an explicit property loads before its menu keys without bypassing public visibility", () => {
+  const member = { id: "site" } as Site;
+  expect(selectedReportProperty(member, "plan", undefined)).toBe("plan");
+  expect(selectedReportProperty(member, "plan", ["other"])).toBe("plan");
+  expect(selectedReportProperty(member, undefined, undefined)).toBeUndefined();
+  expect(selectedReportProperty(member, undefined, ["plan"])).toBe("plan");
+  const settings = defaultPublicSettings();
+  const hidden = { ...member, publicAccess: true, publicSettings: { ...settings, sections: { ...settings.sections, properties: false } } };
+  expect(selectedReportProperty(hidden, "plan", ["plan"])).toBeUndefined();
 });

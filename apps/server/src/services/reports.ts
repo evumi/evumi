@@ -44,6 +44,12 @@ export class ReportService {
     return read("/overview-card", scope);
   }
 
+  /** Metric comparisons do not need a time series or all-time event bounds. */
+  overviewMetrics(userId: string | null, siteId: string, body: unknown, allowPublic = false) {
+    const { scope, read } = this.prepare(userId, siteId, { ...object(body), report: "overview" }, allowPublic);
+    return read("/overview-totals", scope);
+  }
+
   /** "Current" is the server's clock; clients choose filters only, never the window. */
   currentVisitors(userId: string | null, siteId: string, body: unknown, allowPublic = false, end = Date.now()) {
     const { scope, read } = this.prepare(userId, siteId, {

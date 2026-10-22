@@ -21,11 +21,12 @@ export function PropertyReport({ scope, name, onFilter }: {
   name?: string;
   onFilter: (d: ReportDimension, value: string, missing?: boolean) => void;
 }) {
-  const keys = usePropertyKeys(scope);
+  const keys = usePropertyKeys(scope, !name);
+  // An explicit property can load its values while the menu discovers other keys.
+  if (name) return <PropertyValues key={name} scope={scope} name={name} onFilter={onFilter} />;
   if (keys.isPending) return <Skeleton className="h-48" />;
   if (keys.error) return <ErrorState error={keys.error} />;
-  if (!name) return <EmptyState title={m.no_custom_properties_yet_99bf6d()}>{m.properties_attached_to_events_appear_94e1b4()}</EmptyState>;
-  return <PropertyValues key={name} scope={scope} name={name} onFilter={onFilter} />;
+  return <EmptyState title={m.no_custom_properties_yet_99bf6d()}>{m.properties_attached_to_events_appear_94e1b4()}</EmptyState>;
 }
 function PropertyValues({
 	scope,

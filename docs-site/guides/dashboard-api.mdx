@@ -18,6 +18,7 @@ All endpoints below use `POST` with JSON. A failure or retry affects the request
 | Card | Endpoint after `/api/sites/{id}` |
 | --- | --- |
 | Six overview metrics and trend | `/reports/overview` |
+| Overview totals for metric comparisons | `/reports/metrics` |
 | Current visitors over five minutes | `/reports/current-visitors` |
 | Sources and channels | `/reports/sources`, `/reports/channels` |
 | UTM rankings | `/reports/utm-source`, `/reports/utm-medium`, `/reports/utm-campaign`, `/reports/utm-content`, `/reports/utm-term` |
@@ -32,6 +33,8 @@ All endpoints below use `POST` with JSON. A failure or retry affects the request
 | Retained bot traffic | `/reports/bots` |
 
 The overview returns metrics, trend buckets and coverage/timing metadata. It does not compute or return page, source or event rankings. Those cards request their own endpoints. Current visitors uses a separate native-event count and does not load the daily site summary or overview chart.
+
+Metric-only comparisons use `/reports/metrics`, which returns totals and history coverage without calculating trend buckets, `firstEvent` or `watermark`. The dashboard displays the current period as soon as it arrives; previous-period metrics and an optional comparison curve load independently.
 
 ## Dates, filters and pagination
 
@@ -56,7 +59,7 @@ Rankings support `limit` 1–100 (countries up to 250), `offset` 0–100000, and
 
 Property values require a literal `property` key without the `prop:` prefix. A session timeline requires `sessionId`. Goal filters use saved goal IDs and operator `is`; discover definitions through the existing goals endpoint or MCP `list_goals`, not as a dimension ranking. Bot reports use their own `search` field and do not accept analytics filters.
 
-Current visitors accepts `{}` or optional filters and an `end` cutoff. Its start is always five minutes earlier and imported data is excluded. Realtime cards use a shared thirty-minute scope with `includeImported: false`; each card still issues its own request.
+Current visitors accepts `{}` or optional filters. Its range is the five minutes before the server's current time; client cutoffs are ignored and imported data is excluded. Realtime cards use a shared thirty-minute scope with `includeImported: false`; each card still issues its own request.
 
 ## Search Console cards
 

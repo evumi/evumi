@@ -146,6 +146,8 @@ export type Overview = {
 };
 /** Metrics and trend for the overview card, without unrelated rankings. */
 export type OverviewCard = Omit<Overview, 'pages' | 'sources' | 'eventNames' | 'breakdownHistory'>;
+/** Metric comparisons do not need trends or the site's full-history timestamps. */
+export type OverviewMetrics = Pick<OverviewCard, 'visitors' | 'visits' | 'pageviews' | 'events' | 'bounceRate' | 'visitDuration' | 'history' | 'rawOnly'>;
 export class HttpError extends Error {
 	constructor(
 		public status: number,

@@ -1,6 +1,6 @@
 import type { DuckDBConnection, DuckDBValue } from '@duckdb/node-api';
 import { hourBuckets, hasBreakdownSessionMetrics, type BreakdownOrder } from '@evumi/shared';
-import type { DimensionReport, GoalDefinition, GoalReport, HistoryCoverage, HistoryExclusion, HistoryRange, Overview, OverviewCard, ReportDimension, ReportRequest } from '@evumi/shared';
+import type { DimensionReport, GoalDefinition, GoalReport, HistoryCoverage, HistoryExclusion, HistoryRange, Overview, OverviewCard, OverviewMetrics, ReportDimension, ReportRequest } from '@evumi/shared';
 import { goalJSON } from './goal-sql';
 import { field, filterSQL, reportScope, channelFallbackSQL, bounceEligibility } from './report-sql';
 
@@ -8,6 +8,9 @@ type Row = Record<string, any>;
 type File = HistoryRange & { filename: string; columns: string[]; first: string; until: string };
 type Plan = { table: string; files: File[]; history: HistoryCoverage };
 type SQL = { sql: string; values: DuckDBValue[] };
+// A single authorized report may derive daily/entrance/goal scopes. Their site,
+// time range and timezone are unchanged, so reuse these reads until it returns.
+type ReportMetadata = { files?:Promise<Row[]>; bounds?:Promise<Row> };
 const metricNames = ['visitors','visits','pageviews','events','bounces','duration','bounce_visits'] as const;
 type Metric = typeof metricNames[number];
 const columns: Record<string,string> = { source:'source',page:'page',hostname:'hostname',entry_page:'entry_page',exit_page:'exit_page',event:'name',browser:'browser',os:'operating_system',device:'device',country:'country',region:'region',city:'city_name',utm_source:'utm_source',utm_medium:'utm_medium',utm_campaign:'utm_campaign',utm_content:'utm_content',utm_term:'utm_term','prop:url':'link_url','prop:path':'path' };
@@ -37,18 +40,25 @@ function coverageKey(ranges:HistoryRange[]):string {
 
 /** Called only while AnalyticsStore holds its serial gate. No second DuckDB connection. */
 export class HistoryReports {
-  private metadata?:Promise<Row[]>;
   private totalResult?: Promise<{plan: Plan; total: Record<Metric,number|null>}>;
-  constructor(private connection:DuckDBConnection,private db:string,private q:ReportRequest) {}
+  constructor(private connection:DuckDBConnection,private db:string,private q:ReportRequest,private metadata:ReportMetadata={}) {}
+  private derived(changes:Partial<Pick<ReportRequest,'interval'|'filters'>>) {
+    return new HistoryReports(this.connection,this.db,{...this.q,...changes},this.metadata);
+  }
   private async rows(sql:string,values:DuckDBValue[]=[]):Promise<Row[]> {
     return (await this.connection.runAndReadAll(sql,values)).getRowObjectsJson() as Row[];
   }
   private files() {
-    return this.metadata ??= this.rows(`SELECT m.id,m.source,m.timezone,f.filename,f.dataset,f.columns_json,
+    return this.metadata.files ??= this.rows(`SELECT m.id,m.source,m.timezone,f.filename,f.dataset,f.columns_json,
       epoch_ms(timezone(m.timezone,CAST(f.start_date AS TIMESTAMP))) start_at,
       epoch_ms(timezone(m.timezone,CAST(f.end_date AS TIMESTAMP)+INTERVAL '1 day')) end_at
       FROM ${this.db}.import_manifests m JOIN ${this.db}.import_files f ON f.import_id=m.id
       WHERE m.site_id=? AND m.state='published' ORDER BY start_at,m.id,f.filename`,[this.q.siteId]);
+  }
+  private wholeDays() {
+    const q=this.q;
+    // Whole source calendar days only, including 23/25-hour DST days.
+    return this.metadata.bounds ??= this.rows(`WITH local AS (SELECT timezone(?,to_timestamp(?/1000.0)) a,timezone(?,to_timestamp(?/1000.0)) b), days AS (SELECT CAST(CAST(a AS DATE)+CASE WHEN a=CAST(CAST(a AS DATE) AS TIMESTAMP) THEN 0 ELSE 1 END AS DATE) first_day,CAST(b AS DATE) until_day FROM local) SELECT first_day::VARCHAR first_day,until_day::VARCHAR until_day,epoch_ms(timezone(?,CAST(first_day AS TIMESTAMP))) start_at,epoch_ms(timezone(?,CAST(until_day AS TIMESTAMP))) end_at FROM days`,[q.timezone,BigInt(q.start),q.timezone,BigInt(q.end),q.timezone,q.timezone]).then(rows=>rows[0]!);
   }
   private historyFilters() {
     return (this.q.filters||[]).map(f=>{
@@ -79,8 +89,7 @@ export class HistoryReports {
       return {table,files,history};
     }
     if(!all.length)return {table,files,history};
-    // Whole source calendar days only, including 23/25-hour DST days.
-    const bounds=(await this.rows(`WITH local AS (SELECT timezone(?,to_timestamp(?/1000.0)) a,timezone(?,to_timestamp(?/1000.0)) b), days AS (SELECT CAST(CAST(a AS DATE)+CASE WHEN a=CAST(CAST(a AS DATE) AS TIMESTAMP) THEN 0 ELSE 1 END AS DATE) first_day,CAST(b AS DATE) until_day FROM local) SELECT first_day::VARCHAR first_day,until_day::VARCHAR until_day,epoch_ms(timezone(?,CAST(first_day AS TIMESTAMP))) start_at,epoch_ms(timezone(?,CAST(until_day AS TIMESTAMP))) end_at FROM days`,[q.timezone,BigInt(q.start),q.timezone,BigInt(q.end),q.timezone,q.timezone]))[0]!;
+    const bounds=await this.wholeDays();
     const targetFiles=all.filter(f=>f.dataset===table);
     // Warn about uncovered parts even if this import contains the target table for other days.
     for(const id of new Set(all.map(f=>f.id))) {
@@ -151,7 +160,7 @@ export class HistoryReports {
     // Daily exports have no hourly distribution. Keep their totals and report the
     // actual chart resolution, instead of silently excluding the entire day.
     if(this.q.interval==='hour'||this.q.interval==='minute') {
-      const daily=new HistoryReports(this.connection,this.db,{...this.q,interval:'day'});
+      const daily=this.derived({interval:'day'});
       if((await daily.plan()).files.length) return daily;
     }
     return this;
@@ -160,6 +169,14 @@ export class HistoryReports {
   async overviewCard():Promise<OverviewCard> {
     const reports=await this.overviewResolution(),card=await reports.overviewMetrics();
     return reports===this?card:{...card,seriesInterval:'day'};
+  }
+  /** Changes against a previous period need totals, not another chart or site scan. */
+  async overviewTotals():Promise<OverviewMetrics> {
+    const reports=await this.overviewResolution(),{plan,total}=await reports.totals();
+    return reports.metricTotals(total,plan);
+  }
+  private metricTotals(total:Record<Metric,number|null>,plan:Plan):OverviewMetrics {
+    return {visitors:total.visitors,visits:total.visits,pageviews:total.pageviews,events:total.events,bounceRate:total.bounce_visits===null||total.bounces===null?null:total.bounce_visits?100*total.bounces/total.bounce_visits:0,visitDuration:total.visits&&total.duration!==null?total.duration/total.visits:null,history:plan.history,rawOnly:!plan.files.length};
   }
   /** Compatibility report for consumers that still need all three rankings. */
   async overview():Promise<Overview> {
@@ -175,11 +192,11 @@ export class HistoryReports {
     });
     const timing=(await this.rows(`SELECT min(received_at) FILTER(WHERE name!='engagement') first_at,max(received_at) last_at FROM ${this.db}.events WHERE site_id=?${q.includeImported===false?" AND source_id='native'":''}`,[q.siteId]))[0]!;
     const firsts=[safe(timing.first_at),...(q.includeImported===false?[]:(await this.files()).filter(f=>f.timezone===q.timezone).map(f=>Number(f.start_at)))].filter((n):n is number=>n!==null);
-    return {visitors:total.visitors,visits:total.visits,pageviews:total.pageviews,events:total.events,bounceRate:total.bounce_visits===null||total.bounces===null?null:total.bounce_visits?100*total.bounces/total.bounce_visits:0,visitDuration:total.visits&&total.duration!==null?total.duration/total.visits:null,series,history:plan.history,firstEvent:firsts.length?Math.min(...firsts):null,watermark:safe(timing.last_at),rawOnly:!plan.files.length};
+    return {...this.metricTotals(total,plan),series,firstEvent:firsts.length?Math.min(...firsts):null,watermark:safe(timing.last_at)};
   }
   async breakdown(dimension:ReportDimension,limit:number,search='',offset=0,order:BreakdownOrder={sort:'visitors',direction:'desc'}):Promise<DimensionReport> {
     if(this.q.interval==='hour'||this.q.interval==='minute') {
-      const daily=new HistoryReports(this.connection,this.db,{...this.q,interval:'day'});
+      const daily=this.derived({interval:'day'});
       if((await daily.plan(dimension)).files.length) return daily.breakdown(dimension,limit,search,offset,order);
     }
     const plan=await this.plan(dimension),{plan:denominator,total}=await this.totals(),query=await this.combined(plan,dimension);
@@ -217,7 +234,7 @@ export class HistoryReports {
     let query:SQL={sql:`SELECT ${keys},${metricNames.map(k=>`${sum(k)} ${k}`).join(',')},NULL::DOUBLE scroll_depth,NULL::DOUBLE time_on_page FROM (${raw}) h GROUP BY ${keys}`,values:[fileJSON,q.timezone,q.timezone,...filters.values,...(scaffold?[q.timezone,q.timezone]:[])]};
     // Page totals and entrances are independent datasets. Never use page visits as the bounce divisor.
     if(plan.table==='imported_pages'&&(ordinary.includes('page')||q.filters?.some(f=>f.dimension==='page'))) {
-      const entrances=new HistoryReports(this.connection,this.db,{...q,filters:q.filters?.map(f=>f.dimension==='page'?{...f,dimension:'entry_page'}:f)});
+      const entrances=this.derived({filters:q.filters?.map(f=>f.dimension==='page'?{...f,dimension:'entry_page'}:f)});
       const entry=await entrances.statsContribution(dimensions.map(d=>d==='page'?'entry_page':d),interval,normalizeSource);
       const key=(ranges:HistoryRange[])=>JSON.stringify([...new Set(ranges.map(r=>r.importId))].sort().map(id=>[id,coverageKey(ranges.filter(r=>r.importId===id))]));
       if(entry.query&&key(plan.history.included)===key(entry.history.included)) {
@@ -235,7 +252,7 @@ export class HistoryReports {
   }
   async goals(definitions:GoalDefinition[]):Promise<GoalReport[]> {
     if(this.q.interval==='hour'||this.q.interval==='minute') {
-      const daily=new HistoryReports(this.connection,this.db,{...this.q,interval:'day'});
+      const daily=this.derived({interval:'day'});
       if((await daily.plan()).files.length) return daily.goals(definitions);
     }
     const denominator=await this.plan(),totalSQL=await this.combined(denominator,'all'),total=this.result((await this.rows(totalSQL.sql,totalSQL.values))[0],denominator.history);
@@ -252,7 +269,7 @@ export class HistoryReports {
       if(plan.files.length) { const sql=(await this.statsContribution([dimension])).query!; rows=await this.rows(`SELECT d0 group_key,${sum('visitors')}::VARCHAR visitors,${sum(kind==='page'?'pageviews':'events')}::VARCHAR events FROM (${sql.sql}) h GROUP BY d0`,sql.values); }
       imported.set(kind,{rows,history:plan.history});
     }
-    const excluded=await new HistoryReports(this.connection,this.db,{...this.q,filters:[...(this.q.filters||[]),{dimension:'goal',operator:'is',values:['coverage-only']}]}).plan();
+    const excluded=await this.derived({filters:[...(this.q.filters||[]),{dimension:'goal',operator:'is',values:['coverage-only']}]}).plan();
     const add=(a:number|null,b:number|null)=>a===null||b===null?null:safe(BigInt(a)+BigInt(b));
     return definitions.map(g=>{
       // Daily exports cannot reconstruct distinct visitors across paths, property combinations or scroll observations.

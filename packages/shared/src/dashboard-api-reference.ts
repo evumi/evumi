@@ -3,6 +3,7 @@ import { dimensions } from "./reports";
 
 export const dashboardReportEndpoints: readonly (readonly [string, string])[] = [
   ["/reports/overview", "Overview metrics and trend"],
+  ["/reports/metrics", "Overview metric totals"],
   ["/reports/current-visitors", "Current visitors"],
   ...Object.entries(breakdownCardPaths).map(([dimension, path]) => [path, `${dimension.replaceAll("_", " ")} ranking`] as const),
   ["/reports/goals", "Goal conversions"],
@@ -78,6 +79,7 @@ export function addDashboardSpecification<T extends { info: { description: strin
       schema = objectSchema({ filters: reportFilters }, []);
       description += " Counts distinct native visitors over the five minutes before the server's current time, without loading daily totals or chart data. Client time ranges are ignored.";
     }
+    if (suffix === "/reports/metrics") description += " Returns visitors, visits, pageviews, events, bounceRate and visitDuration with history coverage and rawOnly. Use for metric comparisons without calculating a time series, firstEvent or watermark. Imported-data and unavailable-metric semantics match the overview card.";
     if (suffix === "/reports/sessions/timeline") schema = objectSchema({ ...scope, sessionId: { type: "string", minLength: 1, maxLength: 200 } }, ["start", "end", "sessionId"]);
     if (suffix === "/reports/explore") schema = objectSchema({ ...scope, journey: objectSchema({
       direction: { enum: ["forward", "backward"] }, path: { type: "array", maxItems: 7, items: objectSchema({ kind: { enum: ["page", "event"] }, value: { type: "string", minLength: 1, maxLength: 2000 } }, ["kind", "value"]) },

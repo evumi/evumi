@@ -1,4 +1,4 @@
-import { validFilters } from "@evumi/shared";
+import { canFilterDimension, validFilters, type Site } from "@evumi/shared";
 import { periods, type DateSelection, type Period } from "./report-range";
 
 const views = ["overview", "settings", "pages", "events", "sessions", "realtime", "bots", "seo"] as const;
@@ -14,6 +14,12 @@ export type SiteSearch = DateSelection & {
   includeImported?: false;
   filters?: string;
 };
+
+/** Explicit property links can load their values while the menu's keys are pending. */
+export function selectedReportProperty(site: Site, selected: string | undefined, keys: string[] | undefined) {
+  if (selected && canFilterDimension(site, `prop:${selected}`)) return selected;
+  return keys?.find(key => canFilterDimension(site, `prop:${key}`));
+}
 
 /** Only explicit report state belongs in links. Legacy days is read, never emitted. */
 export function validateSiteSearch(s: Record<string, unknown>, settingSections: readonly string[]): SiteSearch {

@@ -2,7 +2,7 @@ import { HttpError } from "@evumi/shared";
 import type { ServerConfig } from "../types";
 export type AnalyticsClient = ReturnType<typeof createAnalyticsClient>;
 const readRoutes = new Set([
-  '/stats/query', '/stats/v1', '/bots', '/overview', '/overview-card', '/current-visitors', '/breakdown',
+  '/stats/query', '/stats/v1', '/bots', '/overview', '/overview-card', '/overview-totals', '/current-visitors', '/breakdown',
   '/goals', '/properties', '/funnel', '/explore', '/details', '/session-timeline', '/summary',
 ]);
 type Transport = { fetch: (input: string | URL | Request, init?: RequestInit) => Promise<Response>; now: () => number; sleep: (ms: number) => Promise<void> };

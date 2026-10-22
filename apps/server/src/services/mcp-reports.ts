@@ -38,6 +38,8 @@ export function registerReportTools(server: McpServer, reports: ReportService, u
   }
   register("query_overview", "Read only overview metrics and trend. No page, source or event rankings. Imported daily data can coarsen the returned series interval.", scope,
     args => reports.overviewCard(userId, args.siteId, args));
+  register("query_metrics", "Read overview totals only, including history coverage. Use for metric comparisons when no trend is needed; does not calculate a time series or all-time event bounds.", scope,
+    args => reports.overviewMetrics(userId, args.siteId, args));
   for (const [dimension, path] of Object.entries(breakdownCardPaths)) {
     const name = "query_" + path.slice("/reports/".length).replaceAll("-", "_");
     register(name, `Read the ${dimension} ranking only, with filters, search, sorting and pagination. Use separate tools for other cards.`, { ...scope, ...paging,
