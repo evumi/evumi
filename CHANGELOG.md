@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.1.29] - 2026-10-22
+
+- Add encrypted single-recipient email notification channels through the deployment's Resend configuration, with masked recipients and stable delivery idempotency.
+- Deliver daily and weekly reports using overview, trend and multiple-site templates, real hourly/daily visitor data, inline PNG charts, and HTML/plain-text email.
+- Let instance administrators limit email channels and daily notification attempts per team; preserve the shared recipient quota and existing credentials during migration.
+- Align web and MCP report configuration, improve mobile notification settings, and translate email and Feishu labels.
+- Align application and tracker artifacts at 0.1.29; tracker collection and the analytics writer are unchanged. Back up the control database and preserve the encryption key before upgrading the application.
+- Automated and browser preview checks do not establish real email delivery or Gmail/Outlook compatibility; those remain separate validation steps.
+
 ## [0.1.28] - 2026-10-21
 
 - Clarify that Bark channels require the push Key from the app's home-screen URL, not the Device Token shown in device information.
