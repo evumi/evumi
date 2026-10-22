@@ -3,6 +3,8 @@ node_modules
 **/dist
 **/.output
 **/.tanstack
+packages/i18n/src/paraglide
+packages/tracker-assets/public
 .git
 .env
 .env.*

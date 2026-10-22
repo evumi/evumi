@@ -1,0 +1,76 @@
+name: Docker images
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: docker-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  assets:
+    name: Build portable assets once
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.14
+      - run: bun install --frozen-lockfile
+      - run: bun run check
+      - run: bun run build
+      - run: bun run sdk:verify
+      - run: bun scripts/docker-build-context.ts
+      - name: Archive the exact named context
+        run: tar -cf docker-build-context.tar -C .release/docker-build .
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: docker-build-context
+          path: docker-build-context.tar
+          retention-days: 1
+          if-no-files-found: error
+  image:
+    name: Build and run linux/${{ matrix.arch }}
+    needs: assets
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: docker-build-context
+          path: .release
+      - name: Restore the shared portable assets
+        run: |
+          mkdir -p .release/docker-build
+          tar -xf .release/docker-build-context.tar -C .release/docker-build
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - name: Build image without publishing
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          build-contexts: |
+            build=.release/docker-build
+          platforms: linux/${{ matrix.arch }}
+          load: true
+          push: false
+          tags: evumi:ci-${{ matrix.arch }}
+          cache-from: type=gha,scope=evumi-image-linux-${{ matrix.arch }}
+          cache-to: type=gha,scope=evumi-image-linux-${{ matrix.arch }},mode=max
+      - name: Verify native runtime and compiled assets
+        run: docker run --rm --platform linux/${{ matrix.arch }} -e EXPECTED_ARCH=${{ matrix.arch }} evumi:ci-${{ matrix.arch }} bun run scripts/docker-smoke.ts

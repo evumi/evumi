@@ -45,6 +45,8 @@ jobs:
       - run: bun run test
       - run: bun run build
       - run: bun run sdk:verify
+      - name: Prepare verified Docker build assets
+        run: bun scripts/docker-build-context.ts
       - name: Prepare draft release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -70,6 +72,10 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
+          # Override the Dockerfile's build stage; runtime dependencies are still
+          # installed separately for each target architecture inside Docker.
+          build-contexts: |
+            build=.release/docker-build
           push: true
           platforms: linux/amd64,linux/arm64
           tags: ghcr.io/evumi/evumi:${{ steps.release.outputs.version }}
@@ -77,8 +83,11 @@ jobs:
             org.opencontainers.image.source=https://github.com/evumi/evumi
             org.opencontainers.image.version=${{ steps.release.outputs.version }}
             org.opencontainers.image.revision=${{ github.sha }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          # Main-branch image checks warm caches that tag workflows can restore.
+          # GitHub does not allow one release tag to restore another tag's cache.
+          cache-from: |
+            type=gha,scope=evumi-image-linux-amd64
+            type=gha,scope=evumi-image-linux-arm64
       - name: Publish and verify GitHub tracker package
         env:
           NODE_AUTH_TOKEN: ${{ github.token }}
