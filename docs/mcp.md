@@ -7,7 +7,7 @@ The implementation separates transport modules from query services and uses Bett
 - `/.well-known/oauth-protected-resource/api/mcp`
 - `/.well-known/oauth-authorization-server/api/auth`
 
-The original report tools remain available: `list_sites`, `query_report`, `list_goals`, `list_funnels`, `query_funnel`, `query_realtime`, `get_seo_status`, `query_seo`. Queries use the existing authorized report service and bounded date ranges/row counts. Arbitrary SQL, analytics writes, account credentials and Google tokens are not exposed. Notification mutations require separate scopes and team grants.
+Reports have separate tools per card: `query_overview`, named rankings, goals/properties, detail tables, current visitors, realtime overview/activity, and SEO overview/rankings. Refresh discovery after upgrading: `query_report`, `query_realtime` and `query_seo` are replaced. The legacy HTTP report routes remain compatibility adapters. Queries use the existing authorized report service and bounded date ranges/row counts. Arbitrary SQL, analytics writes, account credentials and Google tokens are not exposed. Notification mutations require separate scopes and team grants.
 
 A grant belongs to the signed-in user and OAuth client, with explicitly selected site IDs. Each tool rechecks current membership and site access. Removing access takes effect immediately. In site settings → MCP, revoke a connected application to invalidate its grant, access tokens, refresh tokens and remembered consent. Revocation applies to that application across the user's selected sites.
 
@@ -19,18 +19,22 @@ The local tests exercise both in-process requests and real HTTP on the pinned Bu
 
 Resolve the site ID and reporting timezone with `list_sites` first. All tools check both the OAuth-selected sites and current membership before accessing data.
 
-- `query_report`: overview/trends, breakdowns, goals, property keys, page/event/session details, session timelines, journeys (`explore`) and retained bot traffic. Use UTC epoch milliseconds for the inclusive `start` and exclusive `end`, at most 366 days. `interval` accepts minute/hour/day/month with at most 5000 buckets. `includeImported` defaults to true; coverage metadata explains exclusions.
-- `query_funnel`: saved funnel results, optionally filtered. Resolve definitions through `list_funnels`. Imported aggregates cannot supply funnels or individual journeys.
-- `query_realtime`: recent activity, overview and country/source/page breakdowns for 5 or 30 minutes (default 30). `currentVisitors` always uses five minutes. Explicit boundaries and observation time are returned; imports are excluded.
-- `get_seo_status`: Search Console connection/property status. `query_seo`: finalized search summary, daily trend and paginated query/page/country/device/search-appearance rows. A site must already be connected to Google.
+- `query_overview` reads metrics/trend only; `query_sources`, `query_channels`, the five `query_utm_*` tools, `query_pages`, `query_entry_pages`, `query_exit_pages`, `query_hostnames`, `query_countries`, `query_regions`, `query_cities`, `query_browsers`, `query_operating_systems`, `query_devices`, and `query_events` each read one ranking.
+- `query_goals`, `list_report_properties`, and `query_property_values` read conversions, property keys, and values for a literal `property` key respectively. `list_goals` returns saved goal definitions.
+- `query_pages_details`, `query_events_details`, `query_sessions_details`, `query_session_timeline`, `query_explore`, and `query_bots` each read their named resource.
+- `query_funnel` reads saved or temporary funnel results. Resolve definitions through `list_funnels`. Imported aggregates cannot supply funnels or journeys.
+- `query_current_visitors` counts five-minute native visitors. `query_realtime_overview` returns only metrics/trend for 5 or 30 minutes (default 30), with observation time and boundaries. Use those boundaries with `query_realtime_activity` and any desired ranking tool (`includeImported: false`).
+- `get_seo_status` checks connection status. `query_seo_overview` returns only summary/trend; `query_seo_queries`, `query_seo_pages`, `query_seo_countries`, `query_seo_devices`, `query_seo_search_appearance` each read one ranking. Google must already be connected.
+
+Analytics card queries use UTC epoch milliseconds for inclusive `start` and exclusive `end`, at most 366 days. `interval` accepts minute/hour/day/month with at most 5000 buckets. `includeImported` defaults to true outside realtime; coverage metadata explains exclusions.
 
 Analytics filters use `{ dimension, operator, values }`, up to 12 AND conditions and 20 values per condition. Operators are `is`, `is_not`, `contains`, `does_not_contain`, `is_set`, `is_not_set`. Goal filters require saved IDs and `is`; custom properties use `prop:<key>`. Countries use ISO alpha-2, such as `CN`. Bot reports use their own search/limit/offset and reject analytics filters.
 
-Details require `options.kind` (`pages`, `events`, `sessions`, `realtime`); sorting and pagination belong inside `options`. Session timelines require a `sessionId` from session details. Explore requires `journey` with forward/backward direction and at most seven page/event points. Discover the current tool schemas for allowed sort fields.
+The detail tool name fixes its kind; sorting and pagination use top-level fields. Session timelines require a `sessionId` from session details. Explore requires `journey` with forward/backward direction and at most seven page/event points. Discover the current tool schemas for allowed sort fields.
 
 SEO uses inclusive `YYYY-MM-DD` dates in `America/Los_Angeles`, a maximum span of 500 days, ISO alpha-3 country codes such as `CHN`, and uppercase device names. Its filters use `{ dimension, operator, expression }`; supported operators are equals/notEquals/contains/notContains/includingRegex/excludingRegex (RE2). Search type defaults to web; image/video/news/discover/googleNews are also accepted. All filters retain the site's hostname restriction, including for domain-wide Google properties. Search Console may lag and omit anonymized or lower-volume rows; it is not a raw event export.
 
-Analytics rows are bounded to 100 per page, offset up to 10000; SEO offset up to 25000. Realtime offset applies only to its activity list; use `query_report` with the returned boundaries to paginate its breakdowns. Do not add unique counts across pages or date windows. A permission, connection or query error must not be presented as zero.
+Analytics rows are bounded to 100 per page, offset up to 10000; SEO offset up to 25000. Each ranking and activity tool has its own pagination; reuse identical boundaries across cards. Do not add unique counts across pages or date windows. A permission, connection or query error must not be presented as zero.
 
 For working argument examples and geographic interpretation, use the self-contained [integration skill](../skills/evumi-integration/SKILL.md#query-data-with-mcp), also downloadable from site settings.
 
@@ -39,8 +43,8 @@ For working argument examples and geographic interpretation, use the self-contai
 Four additional tools expose the existing Stats v2 engine: `get_analytics_capabilities`,
 `list_dimension_values`, `query_analytics` and `compare_analytics`. They share the
 same validation, metric compatibility, imports handling and permissions as the
-HTTP query implementation. The eight original tools remain available;
-`query_report` also accepts breakdown `sort` / `direction`, and `query_funnel`
+HTTP query implementation. They query only the requested metrics and dimensions.
+Each named ranking accepts `sort` / `direction`, and `query_funnel`
 accepts a saved ID or temporary validated `definition` without saving it.
 
 Example arguments for `query_analytics`:
@@ -56,7 +60,7 @@ Example arguments for `query_analytics`:
 }
 ```
 
-These tools use Stats v2 tuples, not `query_report`'s filter objects. Stats date
+These tools use Stats v2 tuples, not the card tools' filter objects. Stats date
 and timestamp endpoints are inclusive; returned metadata exposes the resolved
 half-open range. Defaults are 100 rows, maximum 1,000 rows/page, nine dimensions,
 366 days, 1 MiB output, 20 seconds per analytics request, two concurrent queries

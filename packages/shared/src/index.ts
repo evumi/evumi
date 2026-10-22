@@ -144,6 +144,8 @@ export type Overview = {
 	watermark: number | null;
 	rawOnly: boolean;
 };
+/** Metrics and trend for the overview card, without unrelated rankings. */
+export type OverviewCard = Omit<Overview, 'pages' | 'sources' | 'eventNames' | 'breakdownHistory'>;
 export class HttpError extends Error {
 	constructor(
 		public status: number,
@@ -246,6 +248,7 @@ export function validGoalDefinitions(value:unknown):GoalDefinition[] {
 export * from './stats';
 export * from './stats-v1';
 export * from './api-reference';
+export * from './report-cards';
 
 export * from './avatar';
 export * from './hours';

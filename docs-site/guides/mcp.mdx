@@ -16,11 +16,22 @@ For repo use, see `skills/evumi-integration/SKILL.md` and its linked references.
 | Tool | Reads |
 | --- | --- |
 | `list_sites` | Authorized site IDs, domains and timezones |
-| `query_report` | Overview/trends, breakdowns, goals, properties, page/event/session details, session timelines, journeys and retained bot traffic |
+| `query_overview` | Overview metrics and trend only |
+| `query_sources` / `query_channels` / `query_utm_*` | One acquisition ranking |
+| `query_pages` / `query_entry_pages` / `query_exit_pages` / `query_hostnames` | One page ranking |
+| `query_countries` / `query_regions` / `query_cities` | One geographic ranking |
+| `query_browsers` / `query_operating_systems` / `query_devices` | One device ranking |
+| `query_events` / `query_goals` | Event ranking or goal conversions |
+| `list_report_properties` / `query_property_values` | Property keys or values of one literal `property` key |
+| `query_pages_details` / `query_events_details` / `query_sessions_details` | One paginated detail table |
+| `query_session_timeline` / `query_explore` / `query_bots` | One timeline, journey expansion or bot table |
 | `list_goals` | Conversion goal IDs and definitions |
 | `list_funnels` / `query_funnel` | Saved definitions and filtered conversion results |
-| `query_realtime` | Current visitors, recent activity and country/source/page breakdowns |
-| `get_seo_status` / `query_seo` | Search Console connection status, summary, daily trend and filtered search rows |
+| `query_current_visitors` / `query_realtime_overview` / `query_realtime_activity` | Independent current count, minute metrics/trend, or activity list |
+| `get_seo_status` / `query_seo_overview` | Connection status, or summary and daily trend |
+| `query_seo_queries` / `query_seo_pages` / `query_seo_countries` / `query_seo_devices` / `query_seo_search_appearance` | One Search Console ranking |
+
+Each tool queries only its own card. The old `query_report`, `query_realtime` and `query_seo` tools have been replaced; refresh tool discovery after upgrading. Tool names fix the resource, so no `report` or `dimension` selector is required. Detail sorting/pagination use top-level fields. The legacy HTTP `/report` and `/seo` endpoints remain available for existing HTTP consumers.
 
 Analytics dates are UTC epoch milliseconds with an inclusive start and exclusive end, at most 366 days. Resolve calendar dates in the site's timezone. Use `interval` for minute/hour/day/month trends and `includeImported: false` for native-only comparisons. Coverage metadata identifies imported metrics that cannot be combined.
 
@@ -32,18 +43,17 @@ Analytics filters use `dimension`, `operator` and `values`, with up to 12 AND fi
 
 Operators are `is`, `is_not`, `contains`, `does_not_contain`, `is_set` and `is_not_set`. Goal filters use saved goal IDs; custom properties use `prop:<key>`. Bot reports have separate search/limit/offset support and do not accept analytics filters.
 
-`query_realtime` accepts a 5- or 30-minute window (default 30). Its `currentVisitors` field always covers five minutes; other results use the requested window. Explicit observation time and boundaries are returned. Activity pagination does not change the visitor total.
+`query_current_visitors` always counts the last five minutes. `query_realtime_overview` accepts a 5- or 30-minute window (default 30) and returns metrics/trend with explicit observation time and boundaries. Pass those boundaries to `query_realtime_activity` and any desired ranking tool; use `includeImported: false` on rankings. These are independent requests; activity pagination does not change the visitor total.
 
 ## Search Console
 
-Connect Google and select a Search Console property in site settings first. `query_seo` accepts inclusive `YYYY-MM-DD` dates in **America/Los_Angeles**, up to a 500-day span. Search types include web, image, video, news, discover and googleNews. Dimensions include query, page, country, device and searchAppearance.
+Connect Google and select a Search Console property in site settings first. `query_seo_overview` and the individual SEO ranking tools accept inclusive `YYYY-MM-DD` dates in **America/Los_Angeles**, up to a 500-day span. Search types include web, image, video, news, discover and googleNews. Select the matching ranking tool for queries, pages, countries, devices or search appearance. The example below is for `query_seo_queries`.
 
 ```json
 {
   "siteId": "ID_FROM_LIST_SITES",
   "startDate": "2026-10-01",
   "endDate": "2026-10-14",
-  "dimension": "query",
   "type": "web",
   "limit": 50,
   "offset": 0,
@@ -71,8 +81,9 @@ See the [official 2026-07-28 changelog](https://modelcontextprotocol.io/specific
 Four additional tools expose the existing Stats v2 engine: `get_analytics_capabilities`,
 `list_dimension_values`, `query_analytics` and `compare_analytics`. They share the
 same validation, metric compatibility, imports handling and permissions as the
-HTTP query implementation. The eight original tools remain available;
-`query_report` also accepts breakdown `sort` / `direction`, and `query_funnel`
+HTTP query implementation. These flexible tools query only the requested metrics
+and dimensions; they do not assemble dashboard cards. Individual ranking tools accept
+`sort` / `direction`, and `query_funnel`
 accepts a saved ID or temporary validated `definition` without saving it.
 
 Example arguments for `query_analytics`:
@@ -88,7 +99,7 @@ Example arguments for `query_analytics`:
 }
 ```
 
-These tools use Stats v2 tuples, not `query_report`'s filter objects. Stats date
+These tools use Stats v2 tuples, not the card tools' filter objects. Stats date
 and timestamp endpoints are inclusive; returned metadata exposes the resolved
 half-open range. Defaults are 100 rows, maximum 1,000 rows/page, nine dimensions,
 366 days, 1 MiB output, 20 seconds per analytics request, two concurrent queries

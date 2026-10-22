@@ -32,6 +32,7 @@ async function fixture(options: { network?: boolean; scopes?: string; trustProxy
       const body = await request.json();
       analyticsRequests.push({ path: new URL(request.url).pathname, body });
       if(new URL(request.url).pathname === "/stats/query")return Response.json({results:[{dimensions:[],metrics:body.query.metrics.map(()=>12)}],meta:{total_rows:1},query:body.query});
+      if (new URL(request.url).pathname === "/current-visitors") return Response.json({ currentVisitors: 3 });
       if (new URL(request.url).pathname === "/properties") return Response.json(["plan"]);
       return Response.json({ visitors: body.end - body.start === 300000 ? 3 : 8, rows: [], hasMore: false });
     },
@@ -253,7 +254,7 @@ for (const network of [false, true]) test(`MCP discovery, OAuth PKCE, consent, s
     expect(discover.error).toBeUndefined();
     expect(discover.result.resultType).toBe('complete');
     const modernTools = await (await modern('tools/list')).json();
-    expect(modernTools.result.tools).toHaveLength(32);
+    expect(modernTools.result.tools.length).toBeGreaterThan(32);
     const modernSites = await (await modern('tools/call',{name:'list_sites',arguments:{}})).json();
     expect(modernSites.result.resultType).toBe('complete');
     expect(JSON.parse(modernSites.result.content[0].text).map((s:{id:string})=>s.id)).toEqual([f.site.id]);
@@ -292,7 +293,7 @@ for (const network of [false, true]) test(`MCP discovery, OAuth PKCE, consent, s
     });
     expect(malformed.status).toBe(400);
     const tools = await (await f.rpc(tokens.access_token, "tools/list")).json();
-    expect(tools.result.tools.map((tool: { name: string }) => tool.name).sort()).toEqual(expect.arrayContaining(["get_seo_status", "list_funnels", "list_goals", "list_sites", "query_funnel", "query_realtime", "query_report", "query_seo", "query_analytics", "compare_analytics", "list_dimension_values", "get_analytics_capabilities", "create_notification_channel", "send_notification_report"]));
+    expect(tools.result.tools.map((tool: { name: string }) => tool.name).sort()).toEqual(expect.arrayContaining(["get_seo_status", "list_funnels", "list_goals", "list_sites", "query_funnel", "query_current_visitors", "query_realtime_overview", "query_overview", "query_sources", "query_pages", "query_goals", "list_report_properties", "query_seo_overview", "query_seo_countries", "query_analytics", "compare_analytics", "list_dimension_values", "get_analytics_capabilities", "create_notification_channel", "send_notification_report"]));
     const sites = await (
       await f.rpc(tokens.access_token, "tools/call", {
         name: "list_sites",
@@ -314,80 +315,84 @@ for (const network of [false, true]) test(`MCP discovery, OAuth PKCE, consent, s
     const seoStatus = await invoke("get_seo_status", { siteId: f.site.id });
     expect(JSON.parse(seoStatus.content[0].text)).toMatchObject({ connected: false, property: null });
     const seoQuery = { startDate: "2026-10-01", endDate: "2026-10-14", dimension: "country", filters: [{ dimension: "device", operator: "equals", expression: "MOBILE" }] };
-    expect((await invoke("query_seo", { siteId: f.site.id, ...seoQuery })).isError).toBe(true);
-    for (const name of ["query_realtime", "get_seo_status", "query_seo"])
-      expect((await invoke(name, { siteId: f.other.id, ...(name === "query_seo" ? seoQuery : {}) })).isError).toBe(true);
+    expect((await invoke("query_seo_countries", { siteId: f.site.id, ...seoQuery })).isError).toBe(true);
+    for (const name of ["query_current_visitors", "get_seo_status", "query_seo_countries"])
+      expect((await invoke(name, { siteId: f.other.id, ...(name === "query_seo_countries" ? seoQuery : {}) })).isError).toBe(true);
+    const toolNames = tools.result.tools.map((tool: {name: string}) => tool.name);
+    for (const removed of ["query_report", "query_realtime", "query_seo"]) expect(toolNames).not.toContain(removed);
+    expect(modernTools.result.tools.map((tool: {name: string}) => tool.name).sort()).toEqual([...toolNames].sort());
+    const overviewTool = tools.result.tools.find((tool: {name: string}) => tool.name === "query_overview");
+    expect(overviewTool.inputSchema.properties.report).toBeUndefined();
+    expect(overviewTool.inputSchema.properties.dimension).toBeUndefined();
     if (network) {
       expect(f.analyticsRequests).toHaveLength(0);
       const range = { siteId: f.site.id, start: 1791936000000, end: 1792022400000 };
       const filters = [{ dimension: "country", operator: "is", values: ["CN"] }];
-      const overview = await invoke("query_report", { ...range, report: "overview", interval: "hour", includeImported: false, filters, teamId: "forged", goalDefinitions: [{ id: "forged" }] });
+      const overview = await invoke("query_overview", { ...range, interval: "hour", includeImported: false, filters, teamId: "forged", goalDefinitions: [{ id: "forged" }] });
       expect(overview.isError).toBeUndefined();
-      expect(f.analyticsRequests.at(-1)).toMatchObject({ path: "/overview", body: { ...range, teamId: f.site.teamId, timezone: "UTC", interval: "hour", includeImported: false, filters } });
+      expect(f.analyticsRequests).toHaveLength(1);
+      expect(f.analyticsRequests.at(-1)).toMatchObject({ path: "/overview-card", body: { ...range, teamId: f.site.teamId, timezone: "UTC", interval: "hour", includeImported: false, filters } });
       expect(f.analyticsRequests.at(-1)!.body.goalDefinitions).toBeUndefined();
-      for (const input of [
-        { report: "details", options: { kind: "sessions", sort: "startedAt", limit: 10, offset: 20 } },
-        { report: "session-timeline", sessionId: "session-1" },
-        { report: "explore", journey: { direction: "forward", path: [{ kind: "page", value: "/" }] } },
-        { report: "bots", search: "Googlebot", offset: 1, limit: 1 },
-      ]) {
-        expect((await invoke("query_report", { ...range, ...input })).isError).toBeUndefined();
-        const { report, ...forwarded } = input;
-        expect(f.analyticsRequests.at(-1)).toMatchObject({ path: "/" + report, body: { siteId: f.site.id, ...forwarded } });
+      const cases: [string, Record<string, unknown>, string, Record<string, unknown>][] = [
+        ["query_sessions_details", { sort: "startedAt", limit: 10, offset: 20 }, "/details", { options: {kind: "sessions", sort: "startedAt", limit: 10, offset: 20} }],
+        ["query_session_timeline", { sessionId: "session-1" }, "/session-timeline", {sessionId: "session-1"}],
+        ["query_explore", {journey: { direction: "forward", path: [{ kind: "page", value: "/" }] }}, "/explore", {}],
+        ["query_bots", {search: "Googlebot", offset: 1, limit: 1}, "/bots", {search: "Googlebot", offset: 1, limit: 1}],
+        ["query_sources", {limit: 3, filters, dimension: "page", report: "overview"}, "/breakdown", {dimension: "source", limit: 3, filters}],
+        ["query_pages", {sort: "bounceRate", direction: "asc", offset: 10}, "/breakdown", {dimension: "page", sort: "bounceRate", direction: "asc", offset: 10}],
+        ["query_property_values", {property: "plan"}, "/breakdown", {dimension: "prop:plan"}],
+        ["query_goals", {}, "/goals", {}],
+        ["list_report_properties", {}, "/properties", {}],
+      ];
+      for (const [name, args, path, body] of cases) {
+        const count = f.analyticsRequests.length;
+        expect((await invoke(name, { ...range, ...args })).isError, name).toBeUndefined();
+        expect(f.analyticsRequests).toHaveLength(count + 1);
+        expect(f.analyticsRequests.at(-1)).toMatchObject({path, body: {siteId:f.site.id, teamId:f.site.teamId, ...body}});
       }
       const funnel = f.db.saveFunnel(f.owner.id, f.site.id, { name: "Signup", definition: { mode: "sequential", counting: "sessions", windowMinutes: 0, steps: ["Start", "Done"].map(value => ({ name: value, kind: "event", value, match: "exact" })) } });
       expect((await invoke("query_funnel", { ...range, funnelId: funnel.id, filters })).isError).toBeUndefined();
       expect(f.analyticsRequests.at(-1)).toMatchObject({ path: "/funnel", body: { definition: funnel.definition, filters, includeImported: false } });
-      expect((await invoke("query_funnel", { ...range, siteId: f.other.id, funnelId: funnel.id })).isError).toBe(true);
       const count = f.analyticsRequests.length;
-      for (const input of [
-        { report: "details" }, { report: "session-timeline" }, { report: "explore" },
-        { report: "overview", filters: [{ dimension: "country", operator: "is", values: [] }] },
-        { report: "overview", filters: [{ dimension: "country", operator: "sql", values: ["CN"] }] },
-        { report: "overview", end: range.start - 1 },
-        { report: "overview", end: range.start + 367 * 86400000 },
-        { report: "overview", siteId: f.other.id },
-        { report: "bots", filters },
-      ]) expect((await invoke("query_report", { ...range, ...input })).isError).toBe(true);
-      expect(f.analyticsRequests).toHaveLength(count);
-      const realtime = await invoke("query_realtime", { siteId: f.site.id, filters, windowMinutes: 30, limit: 10, offset: 20 });
-      expect(realtime.isError).toBeUndefined();
-      const live = JSON.parse(realtime.content[0].text);
-      expect(live.currentVisitors).toBe(3);
-      expect(live.overview.visitors).toBe(8);
-      expect(live.end - live.start).toBe(1800000);
-      expect(live.end - live.currentVisitorsStart).toBe(300000);
-      for (const entry of f.analyticsRequests.slice(count))
-        expect(entry.body).toMatchObject({ siteId: f.site.id, teamId: f.site.teamId, filters, includeImported: false, end: live.end });
-      expect(f.analyticsRequests.findLast(entry => entry.path === "/details")!.body.options).toEqual({ kind: "realtime", limit: 10, offset: 20 });
-      const five = JSON.parse((await invoke("query_realtime", { siteId: f.site.id, windowMinutes: 5 })).content[0].text);
-      expect(five.currentVisitors).toBe(five.overview.visitors);
-      // Exercise every read-only tool over the 0728 HTTP transport too.
       for (const [name, args] of [
-        ["list_sites", {}],
-        ["list_goals", { siteId: f.site.id }],
-        ["list_funnels", { siteId: f.site.id }],
-        ["get_seo_status", { siteId: f.site.id }],
-        ["query_funnel", { ...range, funnelId: funnel.id, filters }],
-        ["query_realtime", { siteId: f.site.id, filters, windowMinutes: 5, limit: 3 }],
-        ...["overview", "goals", "properties"].map(report => ["query_report", { ...range, report, filters }]),
-        ["query_report", { ...range, report: "breakdown", dimension: "page", filters, limit: 3 }],
-        ["query_report", { ...range, report: "details", options: { kind: "sessions", limit: 3 } }],
-        ["query_report", { ...range, report: "session-timeline", sessionId: "session-1" }],
-        ["query_report", { ...range, report: "explore", journey: { direction: "forward", path: [{ kind: "page", value: "/" }] } }],
-        ["query_report", { ...range, report: "bots", limit: 1, offset: 1 }],
-      ] as [string, Record<string, unknown>][]) {
-        const response = await modern("tools/call", { name, arguments: args });
+        ["query_session_timeline", {}], ["query_explore", {}],
+        ["query_overview", { filters: [{ dimension: "country", operator: "is", values: [] }] }],
+        ["query_overview", { filters: [{ dimension: "country", operator: "sql", values: ["CN"] }] }],
+        ["query_overview", { end: range.start - 1 }], ["query_overview", { end: range.start + 367 * 86400000 }],
+        ["query_pages", {limit:101}], ["query_sources", {offset:-1}], ["query_property_values", {}],
+        ["query_funnel", {siteId:f.other.id,funnelId:funnel.id}],
+        ...["query_overview","query_goals","query_sources","query_pages","query_countries","query_devices","query_sessions_details","list_report_properties","query_bots"].map(name=>[name,{siteId:f.other.id}]),
+      ] as [string, Record<string,unknown>][]) expect((await invoke(name, { ...range, ...args })).isError, name).toBe(true);
+      expect(f.analyticsRequests).toHaveLength(count);
+      const current = JSON.parse((await invoke("query_current_visitors", {siteId:f.site.id,filters})).content[0].text);
+      expect(current.currentVisitors).toBe(3);
+      expect(current.end-current.start).toBe(300000);
+      expect(f.analyticsRequests).toHaveLength(count+1);
+      expect(f.analyticsRequests.at(-1)).toMatchObject({path:"/current-visitors",body:{siteId:f.site.id,filters,includeImported:false,start:current.start,end:current.end}});
+      const live = JSON.parse((await invoke("query_realtime_overview", {siteId:f.site.id,filters,windowMinutes:30})).content[0].text);
+      expect(live.visitors).toBe(8);
+      expect(live.end-live.start).toBe(1800000);
+      expect(live.activity).toBeUndefined();
+      expect(f.analyticsRequests).toHaveLength(count+2);
+      expect(f.analyticsRequests.at(-1)).toMatchObject({path:"/overview-card",body:{includeImported:false,interval:"minute",filters}});
+      // Dedicated tool behavior is shared by both supported MCP transports.
+      for (const [name, args] of [
+        ["list_sites", {}], ["list_goals", {siteId:f.site.id}], ["list_funnels", {siteId:f.site.id}],
+        ["get_seo_status", {siteId:f.site.id}], ["query_funnel", {...range,funnelId:funnel.id,filters}],
+        ["query_current_visitors", {siteId:f.site.id,filters}], ["query_realtime_overview", {siteId:f.site.id,windowMinutes:5}],
+        ["query_overview", {...range,filters}], ["query_realtime_activity", {...range,limit:3}],
+        ...cases.map(([name,args])=>[name,{...range,...args}]),
+      ] as [string,Record<string,unknown>][]) {
+        const response = await modern("tools/call", {name,arguments:args});
         expect(response.status).toBe(200);
         const body = await response.json();
         expect(body.error).toBeUndefined();
         expect(body.result.resultType).toBe("complete");
-        expect(body.result.isError, `${name} ${args.report || ""}: ${JSON.stringify(body.result.content)}`).toBeUndefined();
-        expect(body.result.content[0].type).toBe("text");
-        expect(() => JSON.parse(body.result.content[0].text)).not.toThrow();
+        expect(body.result.isError, `${name}: ${JSON.stringify(body.result.content)}`).toBeUndefined();
+        expect(()=>JSON.parse(body.result.content[0].text)).not.toThrow();
       }
-      const modernSeo = await (await modern("tools/call", { name: "query_seo", arguments: { siteId: f.site.id, ...seoQuery } })).json();
-      expect(modernSeo.result).toMatchObject({ resultType: "complete", isError: true });
+      const modernSeo = await (await modern("tools/call", {name:"query_seo_countries",arguments:{siteId:f.site.id,...seoQuery}})).json();
+      expect(modernSeo.result).toMatchObject({resultType:"complete",isError:true});
       expect(modernSeo.result.content[0].text).toContain("Search Console");
     }
     const rotated = await (

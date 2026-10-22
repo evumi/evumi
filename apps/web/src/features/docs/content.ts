@@ -19,7 +19,11 @@ function schemaBody(schema:any):string {
 }
 for(const [path,methods] of Object.entries(spec.paths))for(const [method,operation] of Object.entries(methods) as [string,any][]){
  const request=operation.requestBody?.content?.['application/json'];
- const body=[`**${method.toUpperCase()}** \`${path}\``,operation.description,'## Authentication','Send `Authorization: Bearer $EVUMI_API_KEY` from your server. [Read the permission and rate-limit guide](/guides/authentication).'];
+ const dashboardSession=operation.security?.some((entry:Record<string,unknown>)=>'dashboardSession' in entry);
+ const authentication=dashboardSession
+   ? 'Uses your existing dashboard session. Anonymous access is available only for public sites and enabled sections. Stats/Sites API keys and MCP OAuth tokens cannot authenticate this route. [Read the dashboard API guide](/guides/dashboard-api).'
+   : 'Send `Authorization: Bearer $EVUMI_API_KEY` from your server. [Read the permission and rate-limit guide](/guides/authentication).';
+ const body=[`**${method.toUpperCase()}** \`${path}\``,operation.description,'## Authentication',authentication];
  if(operation.parameters?.length){body.push('## Parameters',['| Name | In | Required | Description |','| --- | --- | --- | --- |',...operation.parameters.map((p:any)=>`| \`${p.name}\` | ${p.in} | ${p.required?'Yes':'No'} | ${p.description||p.schema?.type||''} |`)].join('\n'));}
  if(request){body.push('## Request body',schemaBody(request.schema));for(const example of Object.values(request.examples||{}) as any[])body.push(`### ${example.summary}`,fence(example.value));}
  body.push('## Responses',['| Status | Meaning |','| --- | --- |',...Object.entries(operation.responses).map(([status,response]:[string,any])=>`| ${status} | ${response.description} |`)].join('\n'));

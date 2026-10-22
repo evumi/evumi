@@ -30,6 +30,7 @@
             "group": "Understand your data",
             "pages": [
               "guides/queries",
+              "guides/dashboard-api",
               "guides/geography",
               "guides/browsers"
             ]

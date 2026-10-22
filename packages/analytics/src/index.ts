@@ -33,6 +33,7 @@ import {
 	HttpError,
 	type IngestBatch,
 	type Overview,
+	type OverviewCard,
 	type Receipt,
 	type ReportRequest,
 } from "@evumi/shared";
@@ -333,6 +334,27 @@ export class AnalyticsStore {
         const result=await run(plan.query),comparison=plan.comparison?await run(plan.comparison):undefined;
         return formatStatsV1(plan,result,comparison);
       }finally{clearTimeout(timer);}
+    });
+  }
+
+  async overviewCard(q: ReportRequest): Promise<OverviewCard> {
+    return this.serial(async () => {
+      const db = await this.catalog(q.teamId);
+      const timer = setTimeout(() => this.connection.interrupt(), 15000);
+      try { return await new HistoryReports(this.connection, db, q).overviewCard(); }
+      finally { clearTimeout(timer); }
+    });
+  }
+
+  async currentVisitors(q: ReportRequest): Promise<{ currentVisitors: number }> {
+    return this.serial(async () => {
+      const db = await this.catalog(q.teamId);
+      const { from, values } = reportScope({ ...q, start: q.end - 300000, includeImported: false }, db);
+      const timer = setTimeout(() => this.connection.interrupt(), 15000);
+      try {
+        const counts = await this.rows(`SELECT count(DISTINCT e.visitor_id) AS visitors ${from}`, values);
+        return { currentVisitors: Number(counts[0]!.visitors) };
+      } finally { clearTimeout(timer); }
     });
   }
 

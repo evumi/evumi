@@ -1,3 +1,4 @@
+import { breakdownCard } from "@evumi/shared";
 import { canFilterDimension, hasBreakdownSessionMetrics, type BreakdownOrder } from "@evumi/shared";
 import { getLocale } from "@evumi/i18n";
 import * as m from "@evumi/i18n/messages";
@@ -52,7 +53,7 @@ import type {
   DimensionReport,
 } from "@evumi/shared";
 import { api } from "../../lib/api";
-import { reportQueryOptions, type ReportScope } from "../../lib/report-query";
+import { reportBody, reportQueryOptions, type ReportScope } from "../../lib/report-query";
 export type Scope = ReportScope;
 export const reportTabClass =
   "flex-none rounded-none border-b-2 border-transparent px-0 pt-1 pb-4 text-xs [--ui-tabs-trigger-bg-active:transparent] [--ui-tabs-trigger-shadow-active:none] data-[state=active]:border-foreground";
@@ -258,17 +259,12 @@ export function ReportPanel({
   const expandTrigger = useRef<HTMLButtonElement>(null);
   const [tab, setTab] = useReportTab(scope.site.id, tabs[0]!.id, tabs.map(t => t.id), initial || tabs[0]!.id);
   const [expanded, setExpanded] = useState(false);
-  const dimension = (tab === "map" ? "country" : tab) as ReportDimension;
+  const dimension = (tab === "map" ? "country" : tab) as ReportDimension, card = breakdownCard(dimension);
   const query = useQuery({
-    ...reportQueryOptions<DimensionReport>(client, scope, "report", [dimension, tab === "map" ? 250 : 9]),
+    ...reportQueryOptions<DimensionReport>(client, scope, card.path, [dimension, tab === "map" ? 250 : 9]),
     queryFn: () =>
-      api<DimensionReport>(`/api/sites/${scope.site.id}/report`, {
-        ...scope,
-        site: undefined,
-        refreshWindow: undefined,
-        report: "breakdown",
-        dimension,
-        limit: tab === "map" ? 250 : 9,
+      api<DimensionReport>(`/api/sites/${scope.site.id}${card.path}`, {
+        ...reportBody(scope), property: card.property, limit: tab === "map" ? 250 : 9,
       }),
   });
   const content = query.isPending ? (
@@ -393,21 +389,19 @@ export function ExpandedReport({
     [offset, setOffset] = useState(0),
     [order, setOrder] = useState<BreakdownOrder>({ sort: "visitors", direction: "desc" }),
     deferred = useDeferredValue(search),
-    limit = 100;
-  const options = reportQueryOptions<DimensionReport>(client, scope, "report-expanded", [dimension, deferred, offset, order]);
+    limit = 100,
+    card = breakdownCard(dimension);
+  const options = reportQueryOptions<DimensionReport>(client, scope, `${card.path}/expanded`, [dimension, deferred, offset, order]);
   // Retain rows during search, sort and pagination, but never across sites, dates or filters.
-  const context = hashKey(reportQueryOptions(client, scope, "report-expanded", [dimension]).queryKey.slice(0, 4));
+  const context = hashKey(reportQueryOptions(client, scope, `${card.path}/expanded`, [dimension]).queryKey.slice(0, 4));
   const query = useQuery({
     ...options,
     meta: { reportContext: context },
     placeholderData: (previous, previousQuery) => previousQuery?.meta?.reportContext === context ? previous : options.placeholderData(),
     queryFn: () =>
-      api<DimensionReport>(`/api/sites/${scope.site.id}/report`, {
-        ...scope,
-        site: undefined,
-        refreshWindow: undefined,
-        report: "breakdown",
-        dimension,
+      api<DimensionReport>(`/api/sites/${scope.site.id}${card.path}`, {
+        ...reportBody(scope),
+        property: card.property,
         ...order,
         search: deferred,
         offset,

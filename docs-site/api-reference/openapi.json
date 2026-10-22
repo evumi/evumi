@@ -3,7 +3,7 @@
   "info": {
     "title": "Evumi Stats & Sites API",
     "version": "0.2.1",
-    "description": "Team-scoped Bearer API for server-side scripts. MCP uses separate OAuth authorization. This reference documents implemented endpoints and does not promise complete Plausible compatibility."
+    "description": "Team-scoped Bearer API for server-side scripts. MCP uses separate OAuth authorization. This reference documents implemented endpoints and does not promise complete Plausible compatibility. Dashboard card endpoints are separately documented with session/public access, not Stats/Sites Bearer authentication. MCP exposes dedicated card tools through its separate OAuth transport."
   },
   "servers": [
     {
@@ -1491,6 +1491,2336 @@
           }
         }
       }
+    },
+    "/api/sites/{id}/reports/overview": {
+      "post": {
+        "operationId": "post_api_sites_id_reports_overview",
+        "tags": [
+          "Dashboard reports"
+        ],
+        "summary": "Overview metrics and trend",
+        "description": "Returns only this card's data. The URL fixes the resource; report, dimension and kind selectors cannot change it. Site access and public-section restrictions are checked before querying. Team, site and timezone come from the authorized site, never the request body.",
+        "security": [
+          {
+            "dashboardSession": []
+          },
+          {}
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Internal site ID, not its domain. Read it from the authorized dashboard site response."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DashboardReportScope"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "This card's result only. Empty results, unavailable metrics and history coverage remain explicit."
+          },
+          "400": {
+            "description": "Invalid range, filters, pagination, sorting or JSON"
+          },
+          "401": {
+            "description": "A dashboard session is required for this private site"
+          },
+          "403": {
+            "description": "Section, filter or search is not public or not permitted"
+          },
+          "404": {
+            "description": "Site or resource is outside authorized scope"
+          },
+          "422": {
+            "description": "Too many time buckets or an unsupported query"
+          },
+          "503": {
+            "description": "Analytics service temporarily unavailable"
+          }
+        }
+      }
+    },
+    "/api/sites/{id}/reports/current-visitors": {
+      "post": {
+        "operationId": "post_api_sites_id_reports_current_visitors",
+        "tags": [
+          "Dashboard reports"
+        ],
+        "summary": "Current visitors",
+        "description": "Returns only this card's data. The URL fixes the resource; report, dimension and kind selectors cannot change it. Site access and public-section restrictions are checked before querying. Team, site and timezone come from the authorized site, never the request body. Counts distinct native visitors over the five minutes before the server's current time, without loading daily totals or chart data. Client time ranges are ignored.",
+        "security": [
+          {
+            "dashboardSession": []
+          },
+          {}
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Internal site ID, not its domain. Read it from the authorized dashboard site response."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DashboardReportsCurrentVisitorsRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "This card's result only. Empty results, unavailable metrics and history coverage remain explicit."
+          },
+          "400": {
+            "description": "Invalid range, filters, pagination, sorting or JSON"
+          },
+          "401": {
+            "description": "A dashboard session is required for this private site"
+          },
+          "403": {
+            "description": "Section, filter or search is not public or not permitted"
+          },
+          "404": {
+            "description": "Site or resource is outside authorized scope"
+          },
+          "422": {
+            "description": "Too many time buckets or an unsupported query"
+          },
+          "503": {
+            "description": "Analytics service temporarily unavailable"
+          }
+        }
+      }
+    },
+    "/api/sites/{id}/reports/sources": {
+      "post": {
+        "operationId": "post_api_sites_id_reports_sources",
+        "tags": [
+          "Dashboard reports"
+        ],
+        "summary": "source ranking",
+        "description": "Returns only this card's data. The URL fixes the resource; report, dimension and kind selectors cannot change it. Site access and public-section restrictions are checked before querying. Team, site and timezone come from the authorized site, never the request body.",
+        "security": [
+          {
+            "dashboardSession": []
+          },
+          {}
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Internal site ID, not its domain. Read it from the authorized dashboard site response."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DashboardRankingRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "This card's result only. Empty results, unavailable metrics and history coverage remain explicit."
+          },
+          "400": {
+            "description": "Invalid range, filters, pagination, sorting or JSON"
+          },
+          "401": {
+            "description": "A dashboard session is required for this private site"
+          },
+          "403": {
+            "description": "Section, filter or search is not public or not permitted"
+          },
+          "404": {
+            "description": "Site or resource is outside authorized scope"
+          },
+          "422": {
+            "description": "Too many time buckets or an unsupported query"
+          },
+          "503": {
+            "description": "Analytics service temporarily unavailable"
+          }
+        }
+      }
+    },
+    "/api/sites/{id}/reports/channels": {
+      "post": {
+        "operationId": "post_api_sites_id_reports_channels",
+        "tags": [
+          "Dashboard reports"
+        ],
+        "summary": "channel ranking",
+        "description": "Returns only this card's data. The URL fixes the resource; report, dimension and kind selectors cannot change it. Site access and public-section restrictions are checked before querying. Team, site and timezone come from the authorized site, never the request body.",
+        "security": [
+          {
+            "dashboardSession": []
+          },
+          {}
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Internal site ID, not its domain. Read it from the authorized dashboard site response."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DashboardRankingRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "This card's result only. Empty results, unavailable metrics and history coverage remain explicit."
+          },
+          "400": {
+            "description": "Invalid range, filters, pagination, sorting or JSON"
+          },
+          "401": {
+            "description": "A dashboard session is required for this private site"
+          },
+          "403": {
+            "description": "Section, filter or search is not public or not permitted"
+          },
+          "404": {
+            "description": "Site or resource is outside authorized scope"
+          },
+          "422": {
+            "description": "Too many time buckets or an unsupported query"
+          },
+          "503": {
+            "description": "Analytics service temporarily unavailable"
+          }
+        }
+      }
+    },
+    "/api/sites/{id}/reports/utm-source": {
+      "post": {
+        "operationId": "post_api_sites_id_reports_utm_source",
+        "tags": [
+          "Dashboard reports"
+        ],
+        "summary": "utm source ranking",
+        "description": "Returns only this card's data. The URL fixes the resource; report, dimension and kind selectors cannot change it. Site access and public-section restrictions are checked before querying. Team, site and timezone come from the authorized site, never the request body.",
+        "security": [
+          {
+            "dashboardSession": []
+          },
+          {}
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Internal site ID, not its domain. Read it from the authorized dashboard site response."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DashboardRankingRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "This card's result only. Empty results, unavailable metrics and history coverage remain explicit."
+          },
+          "400": {
+            "description": "Invalid range, filters, pagination, sorting or JSON"
+          },
+          "401": {
+            "description": "A dashboard session is required for this private site"
+          },
+          "403": {
+            "description": "Section, filter or search is not public or not permitted"
+          },
+          "404": {
+            "description": "Site or resource is outside authorized scope"
+          },
+          "422": {
+            "description": "Too many time buckets or an unsupported query"
+          },
+          "503": {
+            "description": "Analytics service temporarily unavailable"
+          }
+        }
+      }
+    },
+    "/api/sites/{id}/reports/utm-medium": {
+      "post": {
+        "operationId": "post_api_sites_id_reports_utm_medium",
+        "tags": [
+          "Dashboard reports"
+        ],
+        "summary": "utm medium ranking",
+        "description": "Returns only this card's data. The URL fixes the resource; report, dimension and kind selectors cannot change it. Site access and public-section restrictions are checked before querying. Team, site and timezone come from the authorized site, never the request body.",
+        "security": [
+          {
+            "dashboardSession": []
+          },
+          {}
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Internal site ID, not its domain. Read it from the authorized dashboard site response."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DashboardRankingRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "This card's result only. Empty results, unavailable metrics and history coverage remain explicit."
+          },
+          "400": {
+            "description": "Invalid range, filters, pagination, sorting or JSON"
+          },
+          "401": {
+            "description": "A dashboard session is required for this private site"
+          },
+          "403": {
+            "description": "Section, filter or search is not public or not permitted"
+          },
+          "404": {
+            "description": "Site or resource is outside authorized scope"
+          },
+          "422": {
+            "description": "Too many time buckets or an unsupported query"
+          },
+          "503": {
+            "description": "Analytics service temporarily unavailable"
+          }
+        }
+      }
+    },
+    "/api/sites/{id}/reports/utm-campaign": {
+      "post": {
+        "operationId": "post_api_sites_id_reports_utm_campaign",
+        "tags": [
+          "Dashboard reports"
+        ],
+        "summary": "utm campaign ranking",
+        "description": "Returns only this card's data. The URL fixes the resource; report, dimension and kind selectors cannot change it. Site access and public-section restrictions are checked before querying. Team, site and timezone come from the authorized site, never the request body.",
+        "security": [
+          {
+            "dashboardSession": []
+          },
+          {}
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Internal site ID, not its domain. Read it from the authorized dashboard site response."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DashboardRankingRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "This card's result only. Empty results, unavailable metrics and history coverage remain explicit."
+          },
+          "400": {
+            "description": "Invalid range, filters, pagination, sorting or JSON"
+          },
+          "401": {
+            "description": "A dashboard session is required for this private site"
+          },
+          "403": {
+            "description": "Section, filter or search is not public or not permitted"
+          },
+          "404": {
+            "description": "Site or resource is outside authorized scope"
+          },
+          "422": {
+            "description": "Too many time buckets or an unsupported query"
+          },
+          "503": {
+            "description": "Analytics service temporarily unavailable"
+          }
+        }
+      }
+    },
+    "/api/sites/{id}/reports/utm-content": {
+      "post": {
+        "operationId": "post_api_sites_id_reports_utm_content",
+        "tags": [
+          "Dashboard reports"
+        ],
+        "summary": "utm content ranking",
+        "description": "Returns only this card's data. The URL fixes the resource; report, dimension and kind selectors cannot change it. Site access and public-section restrictions are checked before querying. Team, site and timezone come from the authorized site, never the request body.",
+        "security": [
+          {
+            "dashboardSession": []
+          },
+          {}
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Internal site ID, not its domain. Read it from the authorized dashboard site response."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DashboardRankingRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "This card's result only. Empty results, unavailable metrics and history coverage remain explicit."
+          },
+          "400": {
+            "description": "Invalid range, filters, pagination, sorting or JSON"
+          },
+          "401": {
+            "description": "A dashboard session is required for this private site"
+          },
+          "403": {
+            "description": "Section, filter or search is not public or not permitted"
+          },
+          "404": {
+            "description": "Site or resource is outside authorized scope"
+          },
+          "422": {
+            "description": "Too many time buckets or an unsupported query"
+          },
+          "503": {
+            "description": "Analytics service temporarily unavailable"
+          }
+        }
+      }
+    },
+    "/api/sites/{id}/reports/utm-term": {
+      "post": {
+        "operationId": "post_api_sites_id_reports_utm_term",
+        "tags": [
+          "Dashboard reports"
+        ],
+        "summary": "utm term ranking",
+        "description": "Returns only this card's data. The URL fixes the resource; report, dimension and kind selectors cannot change it. Site access and public-section restrictions are checked before querying. Team, site and timezone come from the authorized site, never the request body.",
+        "security": [
+          {
+            "dashboardSession": []
+          },
+          {}
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Internal site ID, not its domain. Read it from the authorized dashboard site response."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DashboardRankingRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "This card's result only. Empty results, unavailable metrics and history coverage remain explicit."
+          },
+          "400": {
+            "description": "Invalid range, filters, pagination, sorting or JSON"
+          },
+          "401": {
+            "description": "A dashboard session is required for this private site"
+          },
+          "403": {
+            "description": "Section, filter or search is not public or not permitted"
+          },
+          "404": {
+            "description": "Site or resource is outside authorized scope"
+          },
+          "422": {
+            "description": "Too many time buckets or an unsupported query"
+          },
+          "503": {
+            "description": "Analytics service temporarily unavailable"
+          }
+        }
+      }
+    },
+    "/api/sites/{id}/reports/pages": {
+      "post": {
+        "operationId": "post_api_sites_id_reports_pages",
+        "tags": [
+          "Dashboard reports"
+        ],
+        "summary": "page ranking",
+        "description": "Returns only this card's data. The URL fixes the resource; report, dimension and kind selectors cannot change it. Site access and public-section restrictions are checked before querying. Team, site and timezone come from the authorized site, never the request body.",
+        "security": [
+          {
+            "dashboardSession": []
+          },
+          {}
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Internal site ID, not its domain. Read it from the authorized dashboard site response."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DashboardRankingRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "This card's result only. Empty results, unavailable metrics and history coverage remain explicit."
+          },
+          "400": {
+            "description": "Invalid range, filters, pagination, sorting or JSON"
+          },
+          "401": {
+            "description": "A dashboard session is required for this private site"
+          },
+          "403": {
+            "description": "Section, filter or search is not public or not permitted"
+          },
+          "404": {
+            "description": "Site or resource is outside authorized scope"
+          },
+          "422": {
+            "description": "Too many time buckets or an unsupported query"
+          },
+          "503": {
+            "description": "Analytics service temporarily unavailable"
+          }
+        }
+      }
+    },
+    "/api/sites/{id}/reports/entry-pages": {
+      "post": {
+        "operationId": "post_api_sites_id_reports_entry_pages",
+        "tags": [
+          "Dashboard reports"
+        ],
+        "summary": "entry page ranking",
+        "description": "Returns only this card's data. The URL fixes the resource; report, dimension and kind selectors cannot change it. Site access and public-section restrictions are checked before querying. Team, site and timezone come from the authorized site, never the request body.",
+        "security": [
+          {
+            "dashboardSession": []
+          },
+          {}
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Internal site ID, not its domain. Read it from the authorized dashboard site response."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DashboardRankingRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "This card's result only. Empty results, unavailable metrics and history coverage remain explicit."
+          },
+          "400": {
+            "description": "Invalid range, filters, pagination, sorting or JSON"
+          },
+          "401": {
+            "description": "A dashboard session is required for this private site"
+          },
+          "403": {
+            "description": "Section, filter or search is not public or not permitted"
+          },
+          "404": {
+            "description": "Site or resource is outside authorized scope"
+          },
+          "422": {
+            "description": "Too many time buckets or an unsupported query"
+          },
+          "503": {
+            "description": "Analytics service temporarily unavailable"
+          }
+        }
+      }
+    },
+    "/api/sites/{id}/reports/exit-pages": {
+      "post": {
+        "operationId": "post_api_sites_id_reports_exit_pages",
+        "tags": [
+          "Dashboard reports"
+        ],
+        "summary": "exit page ranking",
+        "description": "Returns only this card's data. The URL fixes the resource; report, dimension and kind selectors cannot change it. Site access and public-section restrictions are checked before querying. Team, site and timezone come from the authorized site, never the request body.",
+        "security": [
+          {
+            "dashboardSession": []
+          },
+          {}
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Internal site ID, not its domain. Read it from the authorized dashboard site response."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DashboardRankingRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "This card's result only. Empty results, unavailable metrics and history coverage remain explicit."
+          },
+          "400": {
+            "description": "Invalid range, filters, pagination, sorting or JSON"
+          },
+          "401": {
+            "description": "A dashboard session is required for this private site"
+          },
+          "403": {
+            "description": "Section, filter or search is not public or not permitted"
+          },
+          "404": {
+            "description": "Site or resource is outside authorized scope"
+          },
+          "422": {
+            "description": "Too many time buckets or an unsupported query"
+          },
+          "503": {
+            "description": "Analytics service temporarily unavailable"
+          }
+        }
+      }
+    },
+    "/api/sites/{id}/reports/hostnames": {
+      "post": {
+        "operationId": "post_api_sites_id_reports_hostnames",
+        "tags": [
+          "Dashboard reports"
+        ],
+        "summary": "hostname ranking",
+        "description": "Returns only this card's data. The URL fixes the resource; report, dimension and kind selectors cannot change it. Site access and public-section restrictions are checked before querying. Team, site and timezone come from the authorized site, never the request body.",
+        "security": [
+          {
+            "dashboardSession": []
+          },
+          {}
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Internal site ID, not its domain. Read it from the authorized dashboard site response."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DashboardRankingRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "This card's result only. Empty results, unavailable metrics and history coverage remain explicit."
+          },
+          "400": {
+            "description": "Invalid range, filters, pagination, sorting or JSON"
+          },
+          "401": {
+            "description": "A dashboard session is required for this private site"
+          },
+          "403": {
+            "description": "Section, filter or search is not public or not permitted"
+          },
+          "404": {
+            "description": "Site or resource is outside authorized scope"
+          },
+          "422": {
+            "description": "Too many time buckets or an unsupported query"
+          },
+          "503": {
+            "description": "Analytics service temporarily unavailable"
+          }
+        }
+      }
+    },
+    "/api/sites/{id}/reports/browsers": {
+      "post": {
+        "operationId": "post_api_sites_id_reports_browsers",
+        "tags": [
+          "Dashboard reports"
+        ],
+        "summary": "browser ranking",
+        "description": "Returns only this card's data. The URL fixes the resource; report, dimension and kind selectors cannot change it. Site access and public-section restrictions are checked before querying. Team, site and timezone come from the authorized site, never the request body.",
+        "security": [
+          {
+            "dashboardSession": []
+          },
+          {}
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Internal site ID, not its domain. Read it from the authorized dashboard site response."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DashboardRankingRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "This card's result only. Empty results, unavailable metrics and history coverage remain explicit."
+          },
+          "400": {
+            "description": "Invalid range, filters, pagination, sorting or JSON"
+          },
+          "401": {
+            "description": "A dashboard session is required for this private site"
+          },
+          "403": {
+            "description": "Section, filter or search is not public or not permitted"
+          },
+          "404": {
+            "description": "Site or resource is outside authorized scope"
+          },
+          "422": {
+            "description": "Too many time buckets or an unsupported query"
+          },
+          "503": {
+            "description": "Analytics service temporarily unavailable"
+          }
+        }
+      }
+    },
+    "/api/sites/{id}/reports/operating-systems": {
+      "post": {
+        "operationId": "post_api_sites_id_reports_operating_systems",
+        "tags": [
+          "Dashboard reports"
+        ],
+        "summary": "os ranking",
+        "description": "Returns only this card's data. The URL fixes the resource; report, dimension and kind selectors cannot change it. Site access and public-section restrictions are checked before querying. Team, site and timezone come from the authorized site, never the request body.",
+        "security": [
+          {
+            "dashboardSession": []
+          },
+          {}
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Internal site ID, not its domain. Read it from the authorized dashboard site response."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DashboardRankingRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "This card's result only. Empty results, unavailable metrics and history coverage remain explicit."
+          },
+          "400": {
+            "description": "Invalid range, filters, pagination, sorting or JSON"
+          },
+          "401": {
+            "description": "A dashboard session is required for this private site"
+          },
+          "403": {
+            "description": "Section, filter or search is not public or not permitted"
+          },
+          "404": {
+            "description": "Site or resource is outside authorized scope"
+          },
+          "422": {
+            "description": "Too many time buckets or an unsupported query"
+          },
+          "503": {
+            "description": "Analytics service temporarily unavailable"
+          }
+        }
+      }
+    },
+    "/api/sites/{id}/reports/devices": {
+      "post": {
+        "operationId": "post_api_sites_id_reports_devices",
+        "tags": [
+          "Dashboard reports"
+        ],
+        "summary": "device ranking",
+        "description": "Returns only this card's data. The URL fixes the resource; report, dimension and kind selectors cannot change it. Site access and public-section restrictions are checked before querying. Team, site and timezone come from the authorized site, never the request body.",
+        "security": [
+          {
+            "dashboardSession": []
+          },
+          {}
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Internal site ID, not its domain. Read it from the authorized dashboard site response."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DashboardRankingRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "This card's result only. Empty results, unavailable metrics and history coverage remain explicit."
+          },
+          "400": {
+            "description": "Invalid range, filters, pagination, sorting or JSON"
+          },
+          "401": {
+            "description": "A dashboard session is required for this private site"
+          },
+          "403": {
+            "description": "Section, filter or search is not public or not permitted"
+          },
+          "404": {
+            "description": "Site or resource is outside authorized scope"
+          },
+          "422": {
+            "description": "Too many time buckets or an unsupported query"
+          },
+          "503": {
+            "description": "Analytics service temporarily unavailable"
+          }
+        }
+      }
+    },
+    "/api/sites/{id}/reports/countries": {
+      "post": {
+        "operationId": "post_api_sites_id_reports_countries",
+        "tags": [
+          "Dashboard reports"
+        ],
+        "summary": "country ranking",
+        "description": "Returns only this card's data. The URL fixes the resource; report, dimension and kind selectors cannot change it. Site access and public-section restrictions are checked before querying. Team, site and timezone come from the authorized site, never the request body.",
+        "security": [
+          {
+            "dashboardSession": []
+          },
+          {}
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Internal site ID, not its domain. Read it from the authorized dashboard site response."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DashboardReportsCountriesRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "This card's result only. Empty results, unavailable metrics and history coverage remain explicit."
+          },
+          "400": {
+            "description": "Invalid range, filters, pagination, sorting or JSON"
+          },
+          "401": {
+            "description": "A dashboard session is required for this private site"
+          },
+          "403": {
+            "description": "Section, filter or search is not public or not permitted"
+          },
+          "404": {
+            "description": "Site or resource is outside authorized scope"
+          },
+          "422": {
+            "description": "Too many time buckets or an unsupported query"
+          },
+          "503": {
+            "description": "Analytics service temporarily unavailable"
+          }
+        }
+      }
+    },
+    "/api/sites/{id}/reports/regions": {
+      "post": {
+        "operationId": "post_api_sites_id_reports_regions",
+        "tags": [
+          "Dashboard reports"
+        ],
+        "summary": "region ranking",
+        "description": "Returns only this card's data. The URL fixes the resource; report, dimension and kind selectors cannot change it. Site access and public-section restrictions are checked before querying. Team, site and timezone come from the authorized site, never the request body.",
+        "security": [
+          {
+            "dashboardSession": []
+          },
+          {}
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Internal site ID, not its domain. Read it from the authorized dashboard site response."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DashboardRankingRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "This card's result only. Empty results, unavailable metrics and history coverage remain explicit."
+          },
+          "400": {
+            "description": "Invalid range, filters, pagination, sorting or JSON"
+          },
+          "401": {
+            "description": "A dashboard session is required for this private site"
+          },
+          "403": {
+            "description": "Section, filter or search is not public or not permitted"
+          },
+          "404": {
+            "description": "Site or resource is outside authorized scope"
+          },
+          "422": {
+            "description": "Too many time buckets or an unsupported query"
+          },
+          "503": {
+            "description": "Analytics service temporarily unavailable"
+          }
+        }
+      }
+    },
+    "/api/sites/{id}/reports/cities": {
+      "post": {
+        "operationId": "post_api_sites_id_reports_cities",
+        "tags": [
+          "Dashboard reports"
+        ],
+        "summary": "city ranking",
+        "description": "Returns only this card's data. The URL fixes the resource; report, dimension and kind selectors cannot change it. Site access and public-section restrictions are checked before querying. Team, site and timezone come from the authorized site, never the request body.",
+        "security": [
+          {
+            "dashboardSession": []
+          },
+          {}
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Internal site ID, not its domain. Read it from the authorized dashboard site response."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DashboardRankingRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "This card's result only. Empty results, unavailable metrics and history coverage remain explicit."
+          },
+          "400": {
+            "description": "Invalid range, filters, pagination, sorting or JSON"
+          },
+          "401": {
+            "description": "A dashboard session is required for this private site"
+          },
+          "403": {
+            "description": "Section, filter or search is not public or not permitted"
+          },
+          "404": {
+            "description": "Site or resource is outside authorized scope"
+          },
+          "422": {
+            "description": "Too many time buckets or an unsupported query"
+          },
+          "503": {
+            "description": "Analytics service temporarily unavailable"
+          }
+        }
+      }
+    },
+    "/api/sites/{id}/reports/events": {
+      "post": {
+        "operationId": "post_api_sites_id_reports_events",
+        "tags": [
+          "Dashboard reports"
+        ],
+        "summary": "event ranking",
+        "description": "Returns only this card's data. The URL fixes the resource; report, dimension and kind selectors cannot change it. Site access and public-section restrictions are checked before querying. Team, site and timezone come from the authorized site, never the request body.",
+        "security": [
+          {
+            "dashboardSession": []
+          },
+          {}
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Internal site ID, not its domain. Read it from the authorized dashboard site response."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DashboardReportsEventsRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "This card's result only. Empty results, unavailable metrics and history coverage remain explicit."
+          },
+          "400": {
+            "description": "Invalid range, filters, pagination, sorting or JSON"
+          },
+          "401": {
+            "description": "A dashboard session is required for this private site"
+          },
+          "403": {
+            "description": "Section, filter or search is not public or not permitted"
+          },
+          "404": {
+            "description": "Site or resource is outside authorized scope"
+          },
+          "422": {
+            "description": "Too many time buckets or an unsupported query"
+          },
+          "503": {
+            "description": "Analytics service temporarily unavailable"
+          }
+        }
+      }
+    },
+    "/api/sites/{id}/reports/goals": {
+      "post": {
+        "operationId": "post_api_sites_id_reports_goals",
+        "tags": [
+          "Dashboard reports"
+        ],
+        "summary": "Goal conversions",
+        "description": "Returns only this card's data. The URL fixes the resource; report, dimension and kind selectors cannot change it. Site access and public-section restrictions are checked before querying. Team, site and timezone come from the authorized site, never the request body.",
+        "security": [
+          {
+            "dashboardSession": []
+          },
+          {}
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Internal site ID, not its domain. Read it from the authorized dashboard site response."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DashboardReportScope"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "This card's result only. Empty results, unavailable metrics and history coverage remain explicit."
+          },
+          "400": {
+            "description": "Invalid range, filters, pagination, sorting or JSON"
+          },
+          "401": {
+            "description": "A dashboard session is required for this private site"
+          },
+          "403": {
+            "description": "Section, filter or search is not public or not permitted"
+          },
+          "404": {
+            "description": "Site or resource is outside authorized scope"
+          },
+          "422": {
+            "description": "Too many time buckets or an unsupported query"
+          },
+          "503": {
+            "description": "Analytics service temporarily unavailable"
+          }
+        }
+      }
+    },
+    "/api/sites/{id}/reports/properties": {
+      "post": {
+        "operationId": "post_api_sites_id_reports_properties",
+        "tags": [
+          "Dashboard reports"
+        ],
+        "summary": "Available property keys",
+        "description": "Returns only this card's data. The URL fixes the resource; report, dimension and kind selectors cannot change it. Site access and public-section restrictions are checked before querying. Team, site and timezone come from the authorized site, never the request body.",
+        "security": [
+          {
+            "dashboardSession": []
+          },
+          {}
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Internal site ID, not its domain. Read it from the authorized dashboard site response."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DashboardReportScope"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "This card's result only. Empty results, unavailable metrics and history coverage remain explicit."
+          },
+          "400": {
+            "description": "Invalid range, filters, pagination, sorting or JSON"
+          },
+          "401": {
+            "description": "A dashboard session is required for this private site"
+          },
+          "403": {
+            "description": "Section, filter or search is not public or not permitted"
+          },
+          "404": {
+            "description": "Site or resource is outside authorized scope"
+          },
+          "422": {
+            "description": "Too many time buckets or an unsupported query"
+          },
+          "503": {
+            "description": "Analytics service temporarily unavailable"
+          }
+        }
+      }
+    },
+    "/api/sites/{id}/reports/property-values": {
+      "post": {
+        "operationId": "post_api_sites_id_reports_property_values",
+        "tags": [
+          "Dashboard reports"
+        ],
+        "summary": "Values of one property",
+        "description": "Returns only this card's data. The URL fixes the resource; report, dimension and kind selectors cannot change it. Site access and public-section restrictions are checked before querying. Team, site and timezone come from the authorized site, never the request body.",
+        "security": [
+          {
+            "dashboardSession": []
+          },
+          {}
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Internal site ID, not its domain. Read it from the authorized dashboard site response."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DashboardReportsPropertyValuesRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "This card's result only. Empty results, unavailable metrics and history coverage remain explicit."
+          },
+          "400": {
+            "description": "Invalid range, filters, pagination, sorting or JSON"
+          },
+          "401": {
+            "description": "A dashboard session is required for this private site"
+          },
+          "403": {
+            "description": "Section, filter or search is not public or not permitted"
+          },
+          "404": {
+            "description": "Site or resource is outside authorized scope"
+          },
+          "422": {
+            "description": "Too many time buckets or an unsupported query"
+          },
+          "503": {
+            "description": "Analytics service temporarily unavailable"
+          }
+        }
+      }
+    },
+    "/api/sites/{id}/reports/funnel": {
+      "post": {
+        "operationId": "post_api_sites_id_reports_funnel",
+        "tags": [
+          "Dashboard reports"
+        ],
+        "summary": "One funnel calculation",
+        "description": "Returns only this card's data. The URL fixes the resource; report, dimension and kind selectors cannot change it. Site access and public-section restrictions are checked before querying. Team, site and timezone come from the authorized site, never the request body.",
+        "security": [
+          {
+            "dashboardSession": []
+          },
+          {}
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Internal site ID, not its domain. Read it from the authorized dashboard site response."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DashboardReportsFunnelRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "This card's result only. Empty results, unavailable metrics and history coverage remain explicit."
+          },
+          "400": {
+            "description": "Invalid range, filters, pagination, sorting or JSON"
+          },
+          "401": {
+            "description": "A dashboard session is required for this private site"
+          },
+          "403": {
+            "description": "Section, filter or search is not public or not permitted"
+          },
+          "404": {
+            "description": "Site or resource is outside authorized scope"
+          },
+          "422": {
+            "description": "Too many time buckets or an unsupported query"
+          },
+          "503": {
+            "description": "Analytics service temporarily unavailable"
+          }
+        }
+      }
+    },
+    "/api/sites/{id}/reports/explore": {
+      "post": {
+        "operationId": "post_api_sites_id_reports_explore",
+        "tags": [
+          "Dashboard reports"
+        ],
+        "summary": "One journey expansion",
+        "description": "Returns only this card's data. The URL fixes the resource; report, dimension and kind selectors cannot change it. Site access and public-section restrictions are checked before querying. Team, site and timezone come from the authorized site, never the request body.",
+        "security": [
+          {
+            "dashboardSession": []
+          },
+          {}
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Internal site ID, not its domain. Read it from the authorized dashboard site response."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DashboardReportsExploreRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "This card's result only. Empty results, unavailable metrics and history coverage remain explicit."
+          },
+          "400": {
+            "description": "Invalid range, filters, pagination, sorting or JSON"
+          },
+          "401": {
+            "description": "A dashboard session is required for this private site"
+          },
+          "403": {
+            "description": "Section, filter or search is not public or not permitted"
+          },
+          "404": {
+            "description": "Site or resource is outside authorized scope"
+          },
+          "422": {
+            "description": "Too many time buckets or an unsupported query"
+          },
+          "503": {
+            "description": "Analytics service temporarily unavailable"
+          }
+        }
+      }
+    },
+    "/api/sites/{id}/reports/bots": {
+      "post": {
+        "operationId": "post_api_sites_id_reports_bots",
+        "tags": [
+          "Dashboard reports"
+        ],
+        "summary": "Retained bot traffic",
+        "description": "Returns only this card's data. The URL fixes the resource; report, dimension and kind selectors cannot change it. Site access and public-section restrictions are checked before querying. Team, site and timezone come from the authorized site, never the request body.",
+        "security": [
+          {
+            "dashboardSession": []
+          },
+          {}
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Internal site ID, not its domain. Read it from the authorized dashboard site response."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DashboardReportsBotsRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "This card's result only. Empty results, unavailable metrics and history coverage remain explicit."
+          },
+          "400": {
+            "description": "Invalid range, filters, pagination, sorting or JSON"
+          },
+          "401": {
+            "description": "A dashboard session is required for this private site"
+          },
+          "403": {
+            "description": "Section, filter or search is not public or not permitted"
+          },
+          "404": {
+            "description": "Site or resource is outside authorized scope"
+          },
+          "422": {
+            "description": "Too many time buckets or an unsupported query"
+          },
+          "503": {
+            "description": "Analytics service temporarily unavailable"
+          }
+        }
+      }
+    },
+    "/api/sites/{id}/reports/pages/details": {
+      "post": {
+        "operationId": "post_api_sites_id_reports_pages_details",
+        "tags": [
+          "Dashboard reports"
+        ],
+        "summary": "Page details",
+        "description": "Returns only this card's data. The URL fixes the resource; report, dimension and kind selectors cannot change it. Site access and public-section restrictions are checked before querying. Team, site and timezone come from the authorized site, never the request body.",
+        "security": [
+          {
+            "dashboardSession": []
+          },
+          {}
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Internal site ID, not its domain. Read it from the authorized dashboard site response."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DashboardReportsPagesDetailsRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "This card's result only. Empty results, unavailable metrics and history coverage remain explicit."
+          },
+          "400": {
+            "description": "Invalid range, filters, pagination, sorting or JSON"
+          },
+          "401": {
+            "description": "A dashboard session is required for this private site"
+          },
+          "403": {
+            "description": "Section, filter or search is not public or not permitted"
+          },
+          "404": {
+            "description": "Site or resource is outside authorized scope"
+          },
+          "422": {
+            "description": "Too many time buckets or an unsupported query"
+          },
+          "503": {
+            "description": "Analytics service temporarily unavailable"
+          }
+        }
+      }
+    },
+    "/api/sites/{id}/reports/events/details": {
+      "post": {
+        "operationId": "post_api_sites_id_reports_events_details",
+        "tags": [
+          "Dashboard reports"
+        ],
+        "summary": "Event details",
+        "description": "Returns only this card's data. The URL fixes the resource; report, dimension and kind selectors cannot change it. Site access and public-section restrictions are checked before querying. Team, site and timezone come from the authorized site, never the request body.",
+        "security": [
+          {
+            "dashboardSession": []
+          },
+          {}
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Internal site ID, not its domain. Read it from the authorized dashboard site response."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DashboardReportsEventsDetailsRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "This card's result only. Empty results, unavailable metrics and history coverage remain explicit."
+          },
+          "400": {
+            "description": "Invalid range, filters, pagination, sorting or JSON"
+          },
+          "401": {
+            "description": "A dashboard session is required for this private site"
+          },
+          "403": {
+            "description": "Section, filter or search is not public or not permitted"
+          },
+          "404": {
+            "description": "Site or resource is outside authorized scope"
+          },
+          "422": {
+            "description": "Too many time buckets or an unsupported query"
+          },
+          "503": {
+            "description": "Analytics service temporarily unavailable"
+          }
+        }
+      }
+    },
+    "/api/sites/{id}/reports/sessions/details": {
+      "post": {
+        "operationId": "post_api_sites_id_reports_sessions_details",
+        "tags": [
+          "Dashboard reports"
+        ],
+        "summary": "Session details",
+        "description": "Returns only this card's data. The URL fixes the resource; report, dimension and kind selectors cannot change it. Site access and public-section restrictions are checked before querying. Team, site and timezone come from the authorized site, never the request body.",
+        "security": [
+          {
+            "dashboardSession": []
+          },
+          {}
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Internal site ID, not its domain. Read it from the authorized dashboard site response."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DashboardReportsSessionsDetailsRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "This card's result only. Empty results, unavailable metrics and history coverage remain explicit."
+          },
+          "400": {
+            "description": "Invalid range, filters, pagination, sorting or JSON"
+          },
+          "401": {
+            "description": "A dashboard session is required for this private site"
+          },
+          "403": {
+            "description": "Section, filter or search is not public or not permitted"
+          },
+          "404": {
+            "description": "Site or resource is outside authorized scope"
+          },
+          "422": {
+            "description": "Too many time buckets or an unsupported query"
+          },
+          "503": {
+            "description": "Analytics service temporarily unavailable"
+          }
+        }
+      }
+    },
+    "/api/sites/{id}/reports/realtime/activity": {
+      "post": {
+        "operationId": "post_api_sites_id_reports_realtime_activity",
+        "tags": [
+          "Dashboard reports"
+        ],
+        "summary": "Realtime activity",
+        "description": "Returns only this card's data. The URL fixes the resource; report, dimension and kind selectors cannot change it. Site access and public-section restrictions are checked before querying. Team, site and timezone come from the authorized site, never the request body.",
+        "security": [
+          {
+            "dashboardSession": []
+          },
+          {}
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Internal site ID, not its domain. Read it from the authorized dashboard site response."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DashboardReportsSessionsDetailsRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "This card's result only. Empty results, unavailable metrics and history coverage remain explicit."
+          },
+          "400": {
+            "description": "Invalid range, filters, pagination, sorting or JSON"
+          },
+          "401": {
+            "description": "A dashboard session is required for this private site"
+          },
+          "403": {
+            "description": "Section, filter or search is not public or not permitted"
+          },
+          "404": {
+            "description": "Site or resource is outside authorized scope"
+          },
+          "422": {
+            "description": "Too many time buckets or an unsupported query"
+          },
+          "503": {
+            "description": "Analytics service temporarily unavailable"
+          }
+        }
+      }
+    },
+    "/api/sites/{id}/reports/sessions/timeline": {
+      "post": {
+        "operationId": "post_api_sites_id_reports_sessions_timeline",
+        "tags": [
+          "Dashboard reports"
+        ],
+        "summary": "One session timeline",
+        "description": "Returns only this card's data. The URL fixes the resource; report, dimension and kind selectors cannot change it. Site access and public-section restrictions are checked before querying. Team, site and timezone come from the authorized site, never the request body.",
+        "security": [
+          {
+            "dashboardSession": []
+          },
+          {}
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Internal site ID, not its domain. Read it from the authorized dashboard site response."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DashboardReportsSessionsTimelineRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "This card's result only. Empty results, unavailable metrics and history coverage remain explicit."
+          },
+          "400": {
+            "description": "Invalid range, filters, pagination, sorting or JSON"
+          },
+          "401": {
+            "description": "A dashboard session is required for this private site"
+          },
+          "403": {
+            "description": "Section, filter or search is not public or not permitted"
+          },
+          "404": {
+            "description": "Site or resource is outside authorized scope"
+          },
+          "422": {
+            "description": "Too many time buckets or an unsupported query"
+          },
+          "503": {
+            "description": "Analytics service temporarily unavailable"
+          }
+        }
+      }
+    },
+    "/api/sites/{id}/seo/overview": {
+      "post": {
+        "operationId": "post_api_sites_id_seo_overview",
+        "tags": [
+          "Dashboard SEO"
+        ],
+        "summary": "Search Console metrics and trend",
+        "description": "Returns only this card's data. The URL fixes the resource; report, dimension and kind selectors cannot change it. Site access and public-section restrictions are checked before querying. Team, site and timezone come from the authorized site, never the request body. Requires a connected Search Console property. Google data may be delayed or incomplete; unavailable data is not zero. The authorized site's hostname restriction is always retained.",
+        "security": [
+          {
+            "dashboardSession": []
+          },
+          {}
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Internal site ID, not its domain. Read it from the authorized dashboard site response."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DashboardSeoOverviewRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "This card's result only. Empty results, unavailable metrics and history coverage remain explicit."
+          },
+          "400": {
+            "description": "Invalid range, filters, pagination, sorting or JSON"
+          },
+          "401": {
+            "description": "A dashboard session is required for this private site"
+          },
+          "403": {
+            "description": "Section, filter or search is not public or not permitted"
+          },
+          "404": {
+            "description": "Site or resource is outside authorized scope"
+          },
+          "422": {
+            "description": "Too many time buckets or an unsupported query"
+          },
+          "503": {
+            "description": "Analytics service temporarily unavailable"
+          }
+        }
+      }
+    },
+    "/api/sites/{id}/seo/queries": {
+      "post": {
+        "operationId": "post_api_sites_id_seo_queries",
+        "tags": [
+          "Dashboard SEO"
+        ],
+        "summary": "Search Console queries",
+        "description": "Returns only this card's data. The URL fixes the resource; report, dimension and kind selectors cannot change it. Site access and public-section restrictions are checked before querying. Team, site and timezone come from the authorized site, never the request body. Requires a connected Search Console property. Google data may be delayed or incomplete; unavailable data is not zero. The authorized site's hostname restriction is always retained.",
+        "security": [
+          {
+            "dashboardSession": []
+          },
+          {}
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Internal site ID, not its domain. Read it from the authorized dashboard site response."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DashboardSeoQueriesRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "This card's result only. Empty results, unavailable metrics and history coverage remain explicit."
+          },
+          "400": {
+            "description": "Invalid range, filters, pagination, sorting or JSON"
+          },
+          "401": {
+            "description": "A dashboard session is required for this private site"
+          },
+          "403": {
+            "description": "Section, filter or search is not public or not permitted"
+          },
+          "404": {
+            "description": "Site or resource is outside authorized scope"
+          },
+          "422": {
+            "description": "Too many time buckets or an unsupported query"
+          },
+          "503": {
+            "description": "Analytics service temporarily unavailable"
+          }
+        }
+      }
+    },
+    "/api/sites/{id}/seo/pages": {
+      "post": {
+        "operationId": "post_api_sites_id_seo_pages",
+        "tags": [
+          "Dashboard SEO"
+        ],
+        "summary": "Search Console pages",
+        "description": "Returns only this card's data. The URL fixes the resource; report, dimension and kind selectors cannot change it. Site access and public-section restrictions are checked before querying. Team, site and timezone come from the authorized site, never the request body. Requires a connected Search Console property. Google data may be delayed or incomplete; unavailable data is not zero. The authorized site's hostname restriction is always retained.",
+        "security": [
+          {
+            "dashboardSession": []
+          },
+          {}
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Internal site ID, not its domain. Read it from the authorized dashboard site response."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DashboardSeoQueriesRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "This card's result only. Empty results, unavailable metrics and history coverage remain explicit."
+          },
+          "400": {
+            "description": "Invalid range, filters, pagination, sorting or JSON"
+          },
+          "401": {
+            "description": "A dashboard session is required for this private site"
+          },
+          "403": {
+            "description": "Section, filter or search is not public or not permitted"
+          },
+          "404": {
+            "description": "Site or resource is outside authorized scope"
+          },
+          "422": {
+            "description": "Too many time buckets or an unsupported query"
+          },
+          "503": {
+            "description": "Analytics service temporarily unavailable"
+          }
+        }
+      }
+    },
+    "/api/sites/{id}/seo/countries": {
+      "post": {
+        "operationId": "post_api_sites_id_seo_countries",
+        "tags": [
+          "Dashboard SEO"
+        ],
+        "summary": "Search Console countries",
+        "description": "Returns only this card's data. The URL fixes the resource; report, dimension and kind selectors cannot change it. Site access and public-section restrictions are checked before querying. Team, site and timezone come from the authorized site, never the request body. Requires a connected Search Console property. Google data may be delayed or incomplete; unavailable data is not zero. The authorized site's hostname restriction is always retained.",
+        "security": [
+          {
+            "dashboardSession": []
+          },
+          {}
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Internal site ID, not its domain. Read it from the authorized dashboard site response."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DashboardSeoQueriesRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "This card's result only. Empty results, unavailable metrics and history coverage remain explicit."
+          },
+          "400": {
+            "description": "Invalid range, filters, pagination, sorting or JSON"
+          },
+          "401": {
+            "description": "A dashboard session is required for this private site"
+          },
+          "403": {
+            "description": "Section, filter or search is not public or not permitted"
+          },
+          "404": {
+            "description": "Site or resource is outside authorized scope"
+          },
+          "422": {
+            "description": "Too many time buckets or an unsupported query"
+          },
+          "503": {
+            "description": "Analytics service temporarily unavailable"
+          }
+        }
+      }
+    },
+    "/api/sites/{id}/seo/devices": {
+      "post": {
+        "operationId": "post_api_sites_id_seo_devices",
+        "tags": [
+          "Dashboard SEO"
+        ],
+        "summary": "Search Console devices",
+        "description": "Returns only this card's data. The URL fixes the resource; report, dimension and kind selectors cannot change it. Site access and public-section restrictions are checked before querying. Team, site and timezone come from the authorized site, never the request body. Requires a connected Search Console property. Google data may be delayed or incomplete; unavailable data is not zero. The authorized site's hostname restriction is always retained.",
+        "security": [
+          {
+            "dashboardSession": []
+          },
+          {}
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Internal site ID, not its domain. Read it from the authorized dashboard site response."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DashboardSeoQueriesRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "This card's result only. Empty results, unavailable metrics and history coverage remain explicit."
+          },
+          "400": {
+            "description": "Invalid range, filters, pagination, sorting or JSON"
+          },
+          "401": {
+            "description": "A dashboard session is required for this private site"
+          },
+          "403": {
+            "description": "Section, filter or search is not public or not permitted"
+          },
+          "404": {
+            "description": "Site or resource is outside authorized scope"
+          },
+          "422": {
+            "description": "Too many time buckets or an unsupported query"
+          },
+          "503": {
+            "description": "Analytics service temporarily unavailable"
+          }
+        }
+      }
+    },
+    "/api/sites/{id}/seo/search-appearance": {
+      "post": {
+        "operationId": "post_api_sites_id_seo_search_appearance",
+        "tags": [
+          "Dashboard SEO"
+        ],
+        "summary": "Search Console search appearance",
+        "description": "Returns only this card's data. The URL fixes the resource; report, dimension and kind selectors cannot change it. Site access and public-section restrictions are checked before querying. Team, site and timezone come from the authorized site, never the request body. Requires a connected Search Console property. Google data may be delayed or incomplete; unavailable data is not zero. The authorized site's hostname restriction is always retained.",
+        "security": [
+          {
+            "dashboardSession": []
+          },
+          {}
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Internal site ID, not its domain. Read it from the authorized dashboard site response."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DashboardSeoQueriesRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "This card's result only. Empty results, unavailable metrics and history coverage remain explicit."
+          },
+          "400": {
+            "description": "Invalid range, filters, pagination, sorting or JSON"
+          },
+          "401": {
+            "description": "A dashboard session is required for this private site"
+          },
+          "403": {
+            "description": "Section, filter or search is not public or not permitted"
+          },
+          "404": {
+            "description": "Site or resource is outside authorized scope"
+          },
+          "422": {
+            "description": "Too many time buckets or an unsupported query"
+          },
+          "503": {
+            "description": "Analytics service temporarily unavailable"
+          }
+        }
+      }
+    },
+    "/api/sites/{id}/report": {
+      "post": {
+        "operationId": "post_api_sites_id_report",
+        "tags": [
+          "Legacy dashboard"
+        ],
+        "deprecated": true,
+        "summary": "Legacy report dispatcher",
+        "description": "Compatibility endpoint for existing dashboard clients only. New dashboard clients and MCP tools use the dedicated card operations. Do not build new integrations on this dispatcher.",
+        "security": [
+          {
+            "dashboardSession": []
+          },
+          {}
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "description": "Existing legacy request contract."
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Legacy response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Dashboard session required"
+          },
+          "403": {
+            "description": "Not permitted"
+          },
+          "404": {
+            "description": "Not found or outside authorized scope"
+          }
+        }
+      }
+    },
+    "/api/sites/{id}/seo": {
+      "post": {
+        "operationId": "post_api_sites_id_seo",
+        "tags": [
+          "Legacy dashboard"
+        ],
+        "deprecated": true,
+        "summary": "Legacy combined SEO report",
+        "description": "Compatibility endpoint for existing dashboard clients only. New dashboard clients and MCP tools use the dedicated card operations. Do not build new integrations on this dispatcher.",
+        "security": [
+          {
+            "dashboardSession": []
+          },
+          {}
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "description": "Existing legacy request contract."
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Legacy response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Dashboard session required"
+          },
+          "403": {
+            "description": "Not permitted"
+          },
+          "404": {
+            "description": "Not found or outside authorized scope"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -1499,6 +3829,12 @@
         "type": "http",
         "scheme": "bearer",
         "description": "Authorization: Bearer evumi_…"
+      },
+      "dashboardSession": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "mizu.session_token",
+        "description": "Existing Better Auth dashboard session (HTTPS deployments may use the __Secure- cookie prefix). Public sites allow anonymous reads only for enabled sections. Stats/Sites Bearer API keys and MCP OAuth tokens do not authenticate these dashboard routes."
       }
     },
     "schemas": {
@@ -1676,6 +4012,1671 @@
             "additionalProperties": false
           }
         }
+      },
+      "DashboardReportScope": {
+        "type": "object",
+        "required": [
+          "start",
+          "end"
+        ],
+        "properties": {
+          "start": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Inclusive UTC epoch milliseconds. Derive calendar boundaries using the site's timezone."
+          },
+          "end": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Exclusive UTC epoch milliseconds, later than start. Dashboard ranges support at most 100 years."
+          },
+          "interval": {
+            "enum": [
+              "minute",
+              "hour",
+              "day",
+              "month"
+            ],
+            "description": "At most 5000 buckets. Compatible daily imports can coarsen the overview series to day."
+          },
+          "includeImported": {
+            "type": "boolean",
+            "default": true,
+            "description": "Include compatible imported aggregates where supported. Details and journeys require raw events; current visitors and realtime UI exclude imports."
+          },
+          "filters": {
+            "type": "array",
+            "maxItems": 12,
+            "description": "AND filters; values within one filter are alternatives. Goals use saved IDs with operator is. Country codes use ISO alpha-2.",
+            "items": {
+              "type": "object",
+              "required": [
+                "dimension",
+                "operator",
+                "values"
+              ],
+              "properties": {
+                "dimension": {
+                  "anyOf": [
+                    {
+                      "enum": [
+                        "source",
+                        "channel",
+                        "utm_source",
+                        "utm_medium",
+                        "utm_campaign",
+                        "utm_content",
+                        "utm_term",
+                        "page",
+                        "entry_page",
+                        "exit_page",
+                        "hostname",
+                        "browser",
+                        "os",
+                        "device",
+                        "country",
+                        "region",
+                        "city",
+                        "event",
+                        "goal"
+                      ]
+                    },
+                    {
+                      "type": "string",
+                      "pattern": "^prop:.+",
+                      "maxLength": 205
+                    }
+                  ]
+                },
+                "operator": {
+                  "enum": [
+                    "is",
+                    "is_not",
+                    "contains",
+                    "does_not_contain",
+                    "is_set",
+                    "is_not_set"
+                  ]
+                },
+                "values": {
+                  "type": "array",
+                  "maxItems": 20,
+                  "items": {
+                    "type": "string",
+                    "maxLength": 2000
+                  }
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "DashboardReportsCurrentVisitorsRequest": {
+        "type": "object",
+        "required": [],
+        "properties": {
+          "filters": {
+            "type": "array",
+            "maxItems": 12,
+            "description": "AND filters; values within one filter are alternatives. Goals use saved IDs with operator is. Country codes use ISO alpha-2.",
+            "items": {
+              "type": "object",
+              "required": [
+                "dimension",
+                "operator",
+                "values"
+              ],
+              "properties": {
+                "dimension": {
+                  "anyOf": [
+                    {
+                      "enum": [
+                        "source",
+                        "channel",
+                        "utm_source",
+                        "utm_medium",
+                        "utm_campaign",
+                        "utm_content",
+                        "utm_term",
+                        "page",
+                        "entry_page",
+                        "exit_page",
+                        "hostname",
+                        "browser",
+                        "os",
+                        "device",
+                        "country",
+                        "region",
+                        "city",
+                        "event",
+                        "goal"
+                      ]
+                    },
+                    {
+                      "type": "string",
+                      "pattern": "^prop:.+",
+                      "maxLength": 205
+                    }
+                  ]
+                },
+                "operator": {
+                  "enum": [
+                    "is",
+                    "is_not",
+                    "contains",
+                    "does_not_contain",
+                    "is_set",
+                    "is_not_set"
+                  ]
+                },
+                "values": {
+                  "type": "array",
+                  "maxItems": 20,
+                  "items": {
+                    "type": "string",
+                    "maxLength": 2000
+                  }
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "DashboardRankingRequest": {
+        "type": "object",
+        "required": [
+          "start",
+          "end"
+        ],
+        "properties": {
+          "start": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Inclusive UTC epoch milliseconds. Derive calendar boundaries using the site's timezone."
+          },
+          "end": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Exclusive UTC epoch milliseconds, later than start. Dashboard ranges support at most 100 years."
+          },
+          "interval": {
+            "enum": [
+              "minute",
+              "hour",
+              "day",
+              "month"
+            ],
+            "description": "At most 5000 buckets. Compatible daily imports can coarsen the overview series to day."
+          },
+          "includeImported": {
+            "type": "boolean",
+            "default": true,
+            "description": "Include compatible imported aggregates where supported. Details and journeys require raw events; current visitors and realtime UI exclude imports."
+          },
+          "filters": {
+            "type": "array",
+            "maxItems": 12,
+            "description": "AND filters; values within one filter are alternatives. Goals use saved IDs with operator is. Country codes use ISO alpha-2.",
+            "items": {
+              "type": "object",
+              "required": [
+                "dimension",
+                "operator",
+                "values"
+              ],
+              "properties": {
+                "dimension": {
+                  "anyOf": [
+                    {
+                      "enum": [
+                        "source",
+                        "channel",
+                        "utm_source",
+                        "utm_medium",
+                        "utm_campaign",
+                        "utm_content",
+                        "utm_term",
+                        "page",
+                        "entry_page",
+                        "exit_page",
+                        "hostname",
+                        "browser",
+                        "os",
+                        "device",
+                        "country",
+                        "region",
+                        "city",
+                        "event",
+                        "goal"
+                      ]
+                    },
+                    {
+                      "type": "string",
+                      "pattern": "^prop:.+",
+                      "maxLength": 205
+                    }
+                  ]
+                },
+                "operator": {
+                  "enum": [
+                    "is",
+                    "is_not",
+                    "contains",
+                    "does_not_contain",
+                    "is_set",
+                    "is_not_set"
+                  ]
+                },
+                "values": {
+                  "type": "array",
+                  "maxItems": 20,
+                  "items": {
+                    "type": "string",
+                    "maxLength": 2000
+                  }
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 9
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100000,
+            "default": 0
+          },
+          "search": {
+            "type": "string",
+            "maxLength": 2000,
+            "default": ""
+          },
+          "sort": {
+            "enum": [
+              "name",
+              "visitors",
+              "bounceRate",
+              "visitDuration"
+            ],
+            "default": "visitors"
+          },
+          "direction": {
+            "enum": [
+              "asc",
+              "desc"
+            ],
+            "default": "desc"
+          }
+        },
+        "additionalProperties": false
+      },
+      "DashboardReportsCountriesRequest": {
+        "type": "object",
+        "required": [
+          "start",
+          "end"
+        ],
+        "properties": {
+          "start": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Inclusive UTC epoch milliseconds. Derive calendar boundaries using the site's timezone."
+          },
+          "end": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Exclusive UTC epoch milliseconds, later than start. Dashboard ranges support at most 100 years."
+          },
+          "interval": {
+            "enum": [
+              "minute",
+              "hour",
+              "day",
+              "month"
+            ],
+            "description": "At most 5000 buckets. Compatible daily imports can coarsen the overview series to day."
+          },
+          "includeImported": {
+            "type": "boolean",
+            "default": true,
+            "description": "Include compatible imported aggregates where supported. Details and journeys require raw events; current visitors and realtime UI exclude imports."
+          },
+          "filters": {
+            "type": "array",
+            "maxItems": 12,
+            "description": "AND filters; values within one filter are alternatives. Goals use saved IDs with operator is. Country codes use ISO alpha-2.",
+            "items": {
+              "type": "object",
+              "required": [
+                "dimension",
+                "operator",
+                "values"
+              ],
+              "properties": {
+                "dimension": {
+                  "anyOf": [
+                    {
+                      "enum": [
+                        "source",
+                        "channel",
+                        "utm_source",
+                        "utm_medium",
+                        "utm_campaign",
+                        "utm_content",
+                        "utm_term",
+                        "page",
+                        "entry_page",
+                        "exit_page",
+                        "hostname",
+                        "browser",
+                        "os",
+                        "device",
+                        "country",
+                        "region",
+                        "city",
+                        "event",
+                        "goal"
+                      ]
+                    },
+                    {
+                      "type": "string",
+                      "pattern": "^prop:.+",
+                      "maxLength": 205
+                    }
+                  ]
+                },
+                "operator": {
+                  "enum": [
+                    "is",
+                    "is_not",
+                    "contains",
+                    "does_not_contain",
+                    "is_set",
+                    "is_not_set"
+                  ]
+                },
+                "values": {
+                  "type": "array",
+                  "maxItems": 20,
+                  "items": {
+                    "type": "string",
+                    "maxLength": 2000
+                  }
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 250,
+            "default": 9
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100000,
+            "default": 0
+          },
+          "search": {
+            "type": "string",
+            "maxLength": 2000,
+            "default": ""
+          },
+          "sort": {
+            "enum": [
+              "name",
+              "visitors",
+              "bounceRate",
+              "visitDuration"
+            ],
+            "default": "visitors"
+          },
+          "direction": {
+            "enum": [
+              "asc",
+              "desc"
+            ],
+            "default": "desc"
+          }
+        },
+        "additionalProperties": false
+      },
+      "DashboardReportsEventsRequest": {
+        "type": "object",
+        "required": [
+          "start",
+          "end"
+        ],
+        "properties": {
+          "start": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Inclusive UTC epoch milliseconds. Derive calendar boundaries using the site's timezone."
+          },
+          "end": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Exclusive UTC epoch milliseconds, later than start. Dashboard ranges support at most 100 years."
+          },
+          "interval": {
+            "enum": [
+              "minute",
+              "hour",
+              "day",
+              "month"
+            ],
+            "description": "At most 5000 buckets. Compatible daily imports can coarsen the overview series to day."
+          },
+          "includeImported": {
+            "type": "boolean",
+            "default": true,
+            "description": "Include compatible imported aggregates where supported. Details and journeys require raw events; current visitors and realtime UI exclude imports."
+          },
+          "filters": {
+            "type": "array",
+            "maxItems": 12,
+            "description": "AND filters; values within one filter are alternatives. Goals use saved IDs with operator is. Country codes use ISO alpha-2.",
+            "items": {
+              "type": "object",
+              "required": [
+                "dimension",
+                "operator",
+                "values"
+              ],
+              "properties": {
+                "dimension": {
+                  "anyOf": [
+                    {
+                      "enum": [
+                        "source",
+                        "channel",
+                        "utm_source",
+                        "utm_medium",
+                        "utm_campaign",
+                        "utm_content",
+                        "utm_term",
+                        "page",
+                        "entry_page",
+                        "exit_page",
+                        "hostname",
+                        "browser",
+                        "os",
+                        "device",
+                        "country",
+                        "region",
+                        "city",
+                        "event",
+                        "goal"
+                      ]
+                    },
+                    {
+                      "type": "string",
+                      "pattern": "^prop:.+",
+                      "maxLength": 205
+                    }
+                  ]
+                },
+                "operator": {
+                  "enum": [
+                    "is",
+                    "is_not",
+                    "contains",
+                    "does_not_contain",
+                    "is_set",
+                    "is_not_set"
+                  ]
+                },
+                "values": {
+                  "type": "array",
+                  "maxItems": 20,
+                  "items": {
+                    "type": "string",
+                    "maxLength": 2000
+                  }
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 9
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100000,
+            "default": 0
+          },
+          "search": {
+            "type": "string",
+            "maxLength": 2000,
+            "default": ""
+          },
+          "sort": {
+            "enum": [
+              "name",
+              "visitors"
+            ],
+            "default": "visitors"
+          },
+          "direction": {
+            "enum": [
+              "asc",
+              "desc"
+            ],
+            "default": "desc"
+          }
+        },
+        "additionalProperties": false
+      },
+      "DashboardReportsPropertyValuesRequest": {
+        "type": "object",
+        "required": [
+          "start",
+          "end",
+          "property"
+        ],
+        "properties": {
+          "start": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Inclusive UTC epoch milliseconds. Derive calendar boundaries using the site's timezone."
+          },
+          "end": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Exclusive UTC epoch milliseconds, later than start. Dashboard ranges support at most 100 years."
+          },
+          "interval": {
+            "enum": [
+              "minute",
+              "hour",
+              "day",
+              "month"
+            ],
+            "description": "At most 5000 buckets. Compatible daily imports can coarsen the overview series to day."
+          },
+          "includeImported": {
+            "type": "boolean",
+            "default": true,
+            "description": "Include compatible imported aggregates where supported. Details and journeys require raw events; current visitors and realtime UI exclude imports."
+          },
+          "filters": {
+            "type": "array",
+            "maxItems": 12,
+            "description": "AND filters; values within one filter are alternatives. Goals use saved IDs with operator is. Country codes use ISO alpha-2.",
+            "items": {
+              "type": "object",
+              "required": [
+                "dimension",
+                "operator",
+                "values"
+              ],
+              "properties": {
+                "dimension": {
+                  "anyOf": [
+                    {
+                      "enum": [
+                        "source",
+                        "channel",
+                        "utm_source",
+                        "utm_medium",
+                        "utm_campaign",
+                        "utm_content",
+                        "utm_term",
+                        "page",
+                        "entry_page",
+                        "exit_page",
+                        "hostname",
+                        "browser",
+                        "os",
+                        "device",
+                        "country",
+                        "region",
+                        "city",
+                        "event",
+                        "goal"
+                      ]
+                    },
+                    {
+                      "type": "string",
+                      "pattern": "^prop:.+",
+                      "maxLength": 205
+                    }
+                  ]
+                },
+                "operator": {
+                  "enum": [
+                    "is",
+                    "is_not",
+                    "contains",
+                    "does_not_contain",
+                    "is_set",
+                    "is_not_set"
+                  ]
+                },
+                "values": {
+                  "type": "array",
+                  "maxItems": 20,
+                  "items": {
+                    "type": "string",
+                    "maxLength": 2000
+                  }
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 9
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100000,
+            "default": 0
+          },
+          "search": {
+            "type": "string",
+            "maxLength": 2000,
+            "default": ""
+          },
+          "sort": {
+            "enum": [
+              "name",
+              "visitors"
+            ],
+            "default": "visitors"
+          },
+          "direction": {
+            "enum": [
+              "asc",
+              "desc"
+            ],
+            "default": "desc"
+          },
+          "property": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "description": "Literal property key without prop: prefix. Whitespace is significant."
+          }
+        },
+        "additionalProperties": false
+      },
+      "DashboardReportsFunnelRequest": {
+        "type": "object",
+        "required": [
+          "start",
+          "end"
+        ],
+        "properties": {
+          "start": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Inclusive UTC epoch milliseconds. Derive calendar boundaries using the site's timezone."
+          },
+          "end": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Exclusive UTC epoch milliseconds, later than start. Dashboard ranges support at most 100 years."
+          },
+          "interval": {
+            "enum": [
+              "minute",
+              "hour",
+              "day",
+              "month"
+            ],
+            "description": "At most 5000 buckets. Compatible daily imports can coarsen the overview series to day."
+          },
+          "includeImported": {
+            "type": "boolean",
+            "default": true,
+            "description": "Include compatible imported aggregates where supported. Details and journeys require raw events; current visitors and realtime UI exclude imports."
+          },
+          "filters": {
+            "type": "array",
+            "maxItems": 12,
+            "description": "AND filters; values within one filter are alternatives. Goals use saved IDs with operator is. Country codes use ISO alpha-2.",
+            "items": {
+              "type": "object",
+              "required": [
+                "dimension",
+                "operator",
+                "values"
+              ],
+              "properties": {
+                "dimension": {
+                  "anyOf": [
+                    {
+                      "enum": [
+                        "source",
+                        "channel",
+                        "utm_source",
+                        "utm_medium",
+                        "utm_campaign",
+                        "utm_content",
+                        "utm_term",
+                        "page",
+                        "entry_page",
+                        "exit_page",
+                        "hostname",
+                        "browser",
+                        "os",
+                        "device",
+                        "country",
+                        "region",
+                        "city",
+                        "event",
+                        "goal"
+                      ]
+                    },
+                    {
+                      "type": "string",
+                      "pattern": "^prop:.+",
+                      "maxLength": 205
+                    }
+                  ]
+                },
+                "operator": {
+                  "enum": [
+                    "is",
+                    "is_not",
+                    "contains",
+                    "does_not_contain",
+                    "is_set",
+                    "is_not_set"
+                  ]
+                },
+                "values": {
+                  "type": "array",
+                  "maxItems": 20,
+                  "items": {
+                    "type": "string",
+                    "maxLength": 2000
+                  }
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "funnelId": {
+            "type": "string",
+            "description": "Public viewers must choose a saved funnel ID."
+          },
+          "definition": {
+            "type": "object",
+            "description": "Members supply a validated 2–8-step funnel definition. Public viewers cannot execute a supplied definition; the saved definition is used."
+          }
+        },
+        "additionalProperties": false
+      },
+      "DashboardReportsExploreRequest": {
+        "type": "object",
+        "required": [
+          "start",
+          "end",
+          "journey"
+        ],
+        "properties": {
+          "start": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Inclusive UTC epoch milliseconds. Derive calendar boundaries using the site's timezone."
+          },
+          "end": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Exclusive UTC epoch milliseconds, later than start. Dashboard ranges support at most 100 years."
+          },
+          "interval": {
+            "enum": [
+              "minute",
+              "hour",
+              "day",
+              "month"
+            ],
+            "description": "At most 5000 buckets. Compatible daily imports can coarsen the overview series to day."
+          },
+          "includeImported": {
+            "type": "boolean",
+            "default": true,
+            "description": "Include compatible imported aggregates where supported. Details and journeys require raw events; current visitors and realtime UI exclude imports."
+          },
+          "filters": {
+            "type": "array",
+            "maxItems": 12,
+            "description": "AND filters; values within one filter are alternatives. Goals use saved IDs with operator is. Country codes use ISO alpha-2.",
+            "items": {
+              "type": "object",
+              "required": [
+                "dimension",
+                "operator",
+                "values"
+              ],
+              "properties": {
+                "dimension": {
+                  "anyOf": [
+                    {
+                      "enum": [
+                        "source",
+                        "channel",
+                        "utm_source",
+                        "utm_medium",
+                        "utm_campaign",
+                        "utm_content",
+                        "utm_term",
+                        "page",
+                        "entry_page",
+                        "exit_page",
+                        "hostname",
+                        "browser",
+                        "os",
+                        "device",
+                        "country",
+                        "region",
+                        "city",
+                        "event",
+                        "goal"
+                      ]
+                    },
+                    {
+                      "type": "string",
+                      "pattern": "^prop:.+",
+                      "maxLength": 205
+                    }
+                  ]
+                },
+                "operator": {
+                  "enum": [
+                    "is",
+                    "is_not",
+                    "contains",
+                    "does_not_contain",
+                    "is_set",
+                    "is_not_set"
+                  ]
+                },
+                "values": {
+                  "type": "array",
+                  "maxItems": 20,
+                  "items": {
+                    "type": "string",
+                    "maxLength": 2000
+                  }
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "journey": {
+            "type": "object",
+            "required": [
+              "direction",
+              "path"
+            ],
+            "properties": {
+              "direction": {
+                "enum": [
+                  "forward",
+                  "backward"
+                ]
+              },
+              "path": {
+                "type": "array",
+                "maxItems": 7,
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "kind",
+                    "value"
+                  ],
+                  "properties": {
+                    "kind": {
+                      "enum": [
+                        "page",
+                        "event"
+                      ]
+                    },
+                    "value": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 2000
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "additionalProperties": false
+      },
+      "DashboardReportsBotsRequest": {
+        "type": "object",
+        "required": [
+          "start",
+          "end"
+        ],
+        "properties": {
+          "start": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Inclusive UTC epoch milliseconds. Derive calendar boundaries using the site's timezone."
+          },
+          "end": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Exclusive UTC epoch milliseconds, later than start. Dashboard ranges support at most 100 years."
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 25
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100000,
+            "default": 0
+          },
+          "search": {
+            "type": "string",
+            "maxLength": 200,
+            "default": ""
+          }
+        },
+        "additionalProperties": false
+      },
+      "DashboardReportsPagesDetailsRequest": {
+        "type": "object",
+        "required": [
+          "start",
+          "end"
+        ],
+        "properties": {
+          "start": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Inclusive UTC epoch milliseconds. Derive calendar boundaries using the site's timezone."
+          },
+          "end": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Exclusive UTC epoch milliseconds, later than start. Dashboard ranges support at most 100 years."
+          },
+          "interval": {
+            "enum": [
+              "minute",
+              "hour",
+              "day",
+              "month"
+            ],
+            "description": "At most 5000 buckets. Compatible daily imports can coarsen the overview series to day."
+          },
+          "includeImported": {
+            "type": "boolean",
+            "default": true,
+            "description": "Include compatible imported aggregates where supported. Details and journeys require raw events; current visitors and realtime UI exclude imports."
+          },
+          "filters": {
+            "type": "array",
+            "maxItems": 12,
+            "description": "AND filters; values within one filter are alternatives. Goals use saved IDs with operator is. Country codes use ISO alpha-2.",
+            "items": {
+              "type": "object",
+              "required": [
+                "dimension",
+                "operator",
+                "values"
+              ],
+              "properties": {
+                "dimension": {
+                  "anyOf": [
+                    {
+                      "enum": [
+                        "source",
+                        "channel",
+                        "utm_source",
+                        "utm_medium",
+                        "utm_campaign",
+                        "utm_content",
+                        "utm_term",
+                        "page",
+                        "entry_page",
+                        "exit_page",
+                        "hostname",
+                        "browser",
+                        "os",
+                        "device",
+                        "country",
+                        "region",
+                        "city",
+                        "event",
+                        "goal"
+                      ]
+                    },
+                    {
+                      "type": "string",
+                      "pattern": "^prop:.+",
+                      "maxLength": 205
+                    }
+                  ]
+                },
+                "operator": {
+                  "enum": [
+                    "is",
+                    "is_not",
+                    "contains",
+                    "does_not_contain",
+                    "is_set",
+                    "is_not_set"
+                  ]
+                },
+                "values": {
+                  "type": "array",
+                  "maxItems": 20,
+                  "items": {
+                    "type": "string",
+                    "maxLength": 2000
+                  }
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 25
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100000,
+            "default": 0
+          },
+          "search": {
+            "type": "string",
+            "maxLength": 500,
+            "default": ""
+          },
+          "sort": {
+            "enum": [
+              "name",
+              "visitors",
+              "visits",
+              "events",
+              "pageviews",
+              "bounceRate",
+              "duration"
+            ],
+            "default": "pageviews"
+          },
+          "direction": {
+            "enum": [
+              "asc",
+              "desc"
+            ],
+            "default": "desc"
+          }
+        },
+        "additionalProperties": false
+      },
+      "DashboardReportsEventsDetailsRequest": {
+        "type": "object",
+        "required": [
+          "start",
+          "end"
+        ],
+        "properties": {
+          "start": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Inclusive UTC epoch milliseconds. Derive calendar boundaries using the site's timezone."
+          },
+          "end": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Exclusive UTC epoch milliseconds, later than start. Dashboard ranges support at most 100 years."
+          },
+          "interval": {
+            "enum": [
+              "minute",
+              "hour",
+              "day",
+              "month"
+            ],
+            "description": "At most 5000 buckets. Compatible daily imports can coarsen the overview series to day."
+          },
+          "includeImported": {
+            "type": "boolean",
+            "default": true,
+            "description": "Include compatible imported aggregates where supported. Details and journeys require raw events; current visitors and realtime UI exclude imports."
+          },
+          "filters": {
+            "type": "array",
+            "maxItems": 12,
+            "description": "AND filters; values within one filter are alternatives. Goals use saved IDs with operator is. Country codes use ISO alpha-2.",
+            "items": {
+              "type": "object",
+              "required": [
+                "dimension",
+                "operator",
+                "values"
+              ],
+              "properties": {
+                "dimension": {
+                  "anyOf": [
+                    {
+                      "enum": [
+                        "source",
+                        "channel",
+                        "utm_source",
+                        "utm_medium",
+                        "utm_campaign",
+                        "utm_content",
+                        "utm_term",
+                        "page",
+                        "entry_page",
+                        "exit_page",
+                        "hostname",
+                        "browser",
+                        "os",
+                        "device",
+                        "country",
+                        "region",
+                        "city",
+                        "event",
+                        "goal"
+                      ]
+                    },
+                    {
+                      "type": "string",
+                      "pattern": "^prop:.+",
+                      "maxLength": 205
+                    }
+                  ]
+                },
+                "operator": {
+                  "enum": [
+                    "is",
+                    "is_not",
+                    "contains",
+                    "does_not_contain",
+                    "is_set",
+                    "is_not_set"
+                  ]
+                },
+                "values": {
+                  "type": "array",
+                  "maxItems": 20,
+                  "items": {
+                    "type": "string",
+                    "maxLength": 2000
+                  }
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 25
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100000,
+            "default": 0
+          },
+          "search": {
+            "type": "string",
+            "maxLength": 500,
+            "default": ""
+          },
+          "sort": {
+            "enum": [
+              "name",
+              "visitors",
+              "visits",
+              "events",
+              "pageviews",
+              "bounceRate",
+              "duration"
+            ],
+            "default": "events"
+          },
+          "direction": {
+            "enum": [
+              "asc",
+              "desc"
+            ],
+            "default": "desc"
+          }
+        },
+        "additionalProperties": false
+      },
+      "DashboardReportsSessionsDetailsRequest": {
+        "type": "object",
+        "required": [
+          "start",
+          "end"
+        ],
+        "properties": {
+          "start": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Inclusive UTC epoch milliseconds. Derive calendar boundaries using the site's timezone."
+          },
+          "end": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Exclusive UTC epoch milliseconds, later than start. Dashboard ranges support at most 100 years."
+          },
+          "interval": {
+            "enum": [
+              "minute",
+              "hour",
+              "day",
+              "month"
+            ],
+            "description": "At most 5000 buckets. Compatible daily imports can coarsen the overview series to day."
+          },
+          "includeImported": {
+            "type": "boolean",
+            "default": true,
+            "description": "Include compatible imported aggregates where supported. Details and journeys require raw events; current visitors and realtime UI exclude imports."
+          },
+          "filters": {
+            "type": "array",
+            "maxItems": 12,
+            "description": "AND filters; values within one filter are alternatives. Goals use saved IDs with operator is. Country codes use ISO alpha-2.",
+            "items": {
+              "type": "object",
+              "required": [
+                "dimension",
+                "operator",
+                "values"
+              ],
+              "properties": {
+                "dimension": {
+                  "anyOf": [
+                    {
+                      "enum": [
+                        "source",
+                        "channel",
+                        "utm_source",
+                        "utm_medium",
+                        "utm_campaign",
+                        "utm_content",
+                        "utm_term",
+                        "page",
+                        "entry_page",
+                        "exit_page",
+                        "hostname",
+                        "browser",
+                        "os",
+                        "device",
+                        "country",
+                        "region",
+                        "city",
+                        "event",
+                        "goal"
+                      ]
+                    },
+                    {
+                      "type": "string",
+                      "pattern": "^prop:.+",
+                      "maxLength": 205
+                    }
+                  ]
+                },
+                "operator": {
+                  "enum": [
+                    "is",
+                    "is_not",
+                    "contains",
+                    "does_not_contain",
+                    "is_set",
+                    "is_not_set"
+                  ]
+                },
+                "values": {
+                  "type": "array",
+                  "maxItems": 20,
+                  "items": {
+                    "type": "string",
+                    "maxLength": 2000
+                  }
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 25
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100000,
+            "default": 0
+          },
+          "search": {
+            "type": "string",
+            "maxLength": 500,
+            "default": ""
+          },
+          "sort": {
+            "enum": [
+              "startedAt",
+              "duration",
+              "events",
+              "pageviews"
+            ],
+            "default": "startedAt"
+          },
+          "direction": {
+            "enum": [
+              "asc",
+              "desc"
+            ],
+            "default": "desc"
+          }
+        },
+        "additionalProperties": false
+      },
+      "DashboardReportsSessionsTimelineRequest": {
+        "type": "object",
+        "required": [
+          "start",
+          "end",
+          "sessionId"
+        ],
+        "properties": {
+          "start": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Inclusive UTC epoch milliseconds. Derive calendar boundaries using the site's timezone."
+          },
+          "end": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Exclusive UTC epoch milliseconds, later than start. Dashboard ranges support at most 100 years."
+          },
+          "interval": {
+            "enum": [
+              "minute",
+              "hour",
+              "day",
+              "month"
+            ],
+            "description": "At most 5000 buckets. Compatible daily imports can coarsen the overview series to day."
+          },
+          "includeImported": {
+            "type": "boolean",
+            "default": true,
+            "description": "Include compatible imported aggregates where supported. Details and journeys require raw events; current visitors and realtime UI exclude imports."
+          },
+          "filters": {
+            "type": "array",
+            "maxItems": 12,
+            "description": "AND filters; values within one filter are alternatives. Goals use saved IDs with operator is. Country codes use ISO alpha-2.",
+            "items": {
+              "type": "object",
+              "required": [
+                "dimension",
+                "operator",
+                "values"
+              ],
+              "properties": {
+                "dimension": {
+                  "anyOf": [
+                    {
+                      "enum": [
+                        "source",
+                        "channel",
+                        "utm_source",
+                        "utm_medium",
+                        "utm_campaign",
+                        "utm_content",
+                        "utm_term",
+                        "page",
+                        "entry_page",
+                        "exit_page",
+                        "hostname",
+                        "browser",
+                        "os",
+                        "device",
+                        "country",
+                        "region",
+                        "city",
+                        "event",
+                        "goal"
+                      ]
+                    },
+                    {
+                      "type": "string",
+                      "pattern": "^prop:.+",
+                      "maxLength": 205
+                    }
+                  ]
+                },
+                "operator": {
+                  "enum": [
+                    "is",
+                    "is_not",
+                    "contains",
+                    "does_not_contain",
+                    "is_set",
+                    "is_not_set"
+                  ]
+                },
+                "values": {
+                  "type": "array",
+                  "maxItems": 20,
+                  "items": {
+                    "type": "string",
+                    "maxLength": 2000
+                  }
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "sessionId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          }
+        },
+        "additionalProperties": false
+      },
+      "DashboardSeoOverviewRequest": {
+        "type": "object",
+        "required": [
+          "startDate",
+          "endDate"
+        ],
+        "properties": {
+          "startDate": {
+            "type": "string",
+            "format": "date",
+            "description": "Inclusive America/Los_Angeles calendar date."
+          },
+          "endDate": {
+            "type": "string",
+            "format": "date",
+            "description": "Inclusive calendar date, at most 500 days after startDate."
+          },
+          "type": {
+            "enum": [
+              "web",
+              "image",
+              "video",
+              "news",
+              "discover",
+              "googleNews"
+            ],
+            "default": "web"
+          },
+          "filters": {
+            "type": "array",
+            "maxItems": 12,
+            "description": "AND filters. SEO countries use ISO alpha-3, devices use DESKTOP/MOBILE/TABLET.",
+            "items": {
+              "type": "object",
+              "required": [
+                "dimension",
+                "operator",
+                "expression"
+              ],
+              "properties": {
+                "dimension": {
+                  "enum": [
+                    "query",
+                    "page",
+                    "country",
+                    "device",
+                    "searchAppearance"
+                  ]
+                },
+                "operator": {
+                  "enum": [
+                    "equals",
+                    "notEquals",
+                    "contains",
+                    "notContains",
+                    "includingRegex",
+                    "excludingRegex"
+                  ]
+                },
+                "expression": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 2000
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "DashboardSeoQueriesRequest": {
+        "type": "object",
+        "required": [
+          "startDate",
+          "endDate"
+        ],
+        "properties": {
+          "startDate": {
+            "type": "string",
+            "format": "date",
+            "description": "Inclusive America/Los_Angeles calendar date."
+          },
+          "endDate": {
+            "type": "string",
+            "format": "date",
+            "description": "Inclusive calendar date, at most 500 days after startDate."
+          },
+          "type": {
+            "enum": [
+              "web",
+              "image",
+              "video",
+              "news",
+              "discover",
+              "googleNews"
+            ],
+            "default": "web"
+          },
+          "filters": {
+            "type": "array",
+            "maxItems": 12,
+            "description": "AND filters. SEO countries use ISO alpha-3, devices use DESKTOP/MOBILE/TABLET.",
+            "items": {
+              "type": "object",
+              "required": [
+                "dimension",
+                "operator",
+                "expression"
+              ],
+              "properties": {
+                "dimension": {
+                  "enum": [
+                    "query",
+                    "page",
+                    "country",
+                    "device",
+                    "searchAppearance"
+                  ]
+                },
+                "operator": {
+                  "enum": [
+                    "equals",
+                    "notEquals",
+                    "contains",
+                    "notContains",
+                    "includingRegex",
+                    "excludingRegex"
+                  ]
+                },
+                "expression": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 2000
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 50
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 25000,
+            "default": 0
+          },
+          "search": {
+            "type": "string",
+            "maxLength": 300,
+            "default": ""
+          }
+        },
+        "additionalProperties": false
       }
     }
   }

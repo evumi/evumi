@@ -22,6 +22,11 @@ export function authorizePublicReport(
       throw new HttpError(403, "This filter is not public");
   const report = input.report || "breakdown";
   if (report === "overview") return;
+  if (report === "current-visitors") {
+    if (!site.publicSettings?.sections.realtime)
+      throw new HttpError(403, "This report is not public");
+    return;
+  }
   if (report === "details") {
     const kind = String(object(input.options).kind);
     if (!["pages", "events", "sessions", "realtime"].includes(kind))

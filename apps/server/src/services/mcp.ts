@@ -1,13 +1,14 @@
-import { HttpError, object, string, validFunnel, statsMetrics, statsDimensions, type Overview } from "@evumi/shared";
+import { HttpError, object, string, validFunnel, statsMetrics, statsDimensions } from "@evumi/shared";
 import { siteGoals } from "@evumi/db";
 import { verifyOAuthQueryParams, MCP_SCOPES } from "@evumi/auth/server";
 import { McpServer, createMcpHandler, isLegacyRequest, WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { ReportService } from "./reports";
+import { registerReportTools } from "./mcp-reports";
 import { trustedAuthHeaders } from "./auth-request";
 import { version } from "../../../../package.json";
 import type { ServerServices } from "./index";
-import { journeyQuery, reportDimension, reportFilters, reportOptions, requireReportRange } from "./mcp-query";
+import { reportFilters, requireReportRange } from "./mcp-query";
 import { seoQueryShape } from "./seo-query";
 import { AnalyticsQueryService, queryLimits } from "./analytics-query";
 import { saveConsentTeamGrants, revokeConnectionNotificationGrants } from "./notification-access";
@@ -337,7 +338,7 @@ export class McpService {
     server.registerTool("get_analytics_capabilities", { description: "Discover supported analytical metrics, dimensions, filters, source boundaries, units and limits for an authorized site.", inputSchema: { siteId: z.string() }, annotations }, ({siteId}) => result(() => { requireSite(siteId); const capabilities=queries.capabilities(userId, siteId);return {...capabilities,seo:{...capabilities.seo,...this.services.google.reportStatus(userId,siteId)}}; }));
     server.registerTool("query_analytics", { description: "Query Stats v2 with multiple dimensions, nested filters, ordering and pagination. Uses the same validation and calculations as /api/v2/query. Never sum unique visitors across groups as deduplicated people.", inputSchema: { siteId: z.string(), ...statsShape }, annotations }, args => result(() => { requireSite(args.siteId); return queries.query(userId, args.siteId, args, request.signal); }));
     server.registerTool("compare_analytics", { description: "Compare metric totals or dimension groups against the previous comparable period or an explicit inclusive date range. Today compares equal elapsed time; complete days compare calendar days. No time dimensions; at most 1000 groups in either period. Bounce changes use percentage points; unavailable and zero baselines stay explicit.", inputSchema: { siteId: z.string(), ...statsShape, comparison: z.tuple([z.string().max(35), z.string().max(35)]).optional() }, annotations }, args => result(() => { requireSite(args.siteId); return queries.compare(userId, args.siteId, args, args.comparison, request.signal); }));
-    server.registerTool("list_dimension_values", { description: "Discover dimension values in the authorized range and filters, ordered by visitors; searchable and paginated. For custom properties first use query_report properties. Time dimensions are not value selectors.", inputSchema: { siteId: z.string(), date_range: statsShape.date_range, dimension: z.string().max(212), search: z.string().max(200).optional(), filters: statsShape.filters, pagination: statsShape.pagination }, annotations }, args => result(() => {
+    server.registerTool("list_dimension_values", { description: "Discover dimension values in the authorized range and filters, ordered by visitors; searchable and paginated. For custom properties first use list_report_properties. Time dimensions are not value selectors.", inputSchema: { siteId: z.string(), date_range: statsShape.date_range, dimension: z.string().max(212), search: z.string().max(200).optional(), filters: statsShape.filters, pagination: statsShape.pagination }, annotations }, args => result(() => {
       requireSite(args.siteId);
       if (args.dimension.startsWith("time")) throw new HttpError(400, "Time dimensions are not value selectors");
       const filters = [...args.filters];
@@ -371,53 +372,7 @@ export class McpService {
           }),
         ),
     );
-    server.registerTool(
-      "query_report",
-      {
-        description:
-          "Read site overview/trends, dimension breakdowns, goals, property keys, page/event/session details, one session timeline, journeys or retained bot traffic. Details require options.kind; session-timeline requires sessionId from session details; explore requires journey. Bots support search/limit/offset only, not analytics filters. Use interval to bound trend buckets (maximum 5000).",
-        inputSchema: {
-          ...range,
-          report: z.enum([
-            "overview",
-            "breakdown",
-            "goals",
-            "properties",
-            "details",
-            "session-timeline",
-            "explore",
-            "bots",
-          ]),
-          dimension: reportDimension.optional(),
-          interval: z.enum(["minute", "hour", "day", "month"]).optional(),
-          includeImported: z.boolean().default(true).describe("Include compatible imported aggregates. Journeys, session details, realtime and funnels use native events only."),
-          limit: z.number().int().min(1).max(100).optional(),
-          offset: z.number().int().min(0).max(10000).optional(),
-          search: z.string().max(200).optional(),
-          sort: z.enum(["name", "visitors", "bounceRate", "visitDuration"]).optional(),
-          direction: z.enum(["asc", "desc"]).optional(),
-          filters: reportFilters.optional(),
-          options: reportOptions.optional(),
-          sessionId: z.string().min(1).max(200).optional(),
-          journey: journeyQuery.optional(),
-        },
-        annotations,
-      },
-      (args) =>
-        result(() => {
-          requireSite(args.siteId);
-          requireReportRange(args);
-          if (args.report === "details" && !args.options)
-            throw new HttpError(400, "Details require options.kind");
-          if (args.report === "session-timeline" && !args.sessionId)
-            throw new HttpError(400, "Session timeline requires sessionId");
-          if (args.report === "explore" && !args.journey)
-            throw new HttpError(400, "Explore requires journey");
-          if (args.report === "bots" && args.filters?.length)
-            throw new HttpError(400, "Bot reports support search, not analytics filters");
-          return reports.query(userId, args.siteId, args);
-        }),
-    );
+    registerReportTools(server, reports, userId, requireSite, result);
     server.registerTool(
       "list_goals",
       {
@@ -462,43 +417,12 @@ export class McpService {
             .funnels(userId, args.siteId)
             .find((f) => f.id === args.funnelId) : { definition: validFunnel(args.definition) };
           if (!funnel) throw new HttpError(404, "Funnel not found");
-          return reports.query(userId, args.siteId, {
+          return reports.funnel(userId, args.siteId, {
             ...args,
-            report: "funnel",
             includeImported: false,
             definition: funnel.definition,
           });
         }),
-    );
-    server.registerTool(
-      "query_realtime",
-      {
-        description: "Read live visitors, activity and country/source/page breakdowns, with the same analytics filters. currentVisitors always covers the last 5 minutes; other results cover windowMinutes (default 30). Native events only. Returns explicit observation time and window boundaries; paginated lists are not complete visitor totals.",
-        inputSchema: {
-          siteId: z.string().min(1),
-          windowMinutes: z.union([z.literal(5), z.literal(30)]).default(30),
-          filters: reportFilters.optional(),
-          limit: z.number().int().min(1).max(100).default(25),
-          offset: z.number().int().min(0).max(10000).default(0).describe("Pagination of activity only. Use query_report with the returned boundaries to paginate breakdowns."),
-        },
-        annotations,
-      },
-      (args) => result(async () => {
-        const site = requireSite(args.siteId);
-        const end = Date.now(), start = end - args.windowMinutes * 60000;
-        const scope = { start, end, filters: args.filters, interval: "minute", includeImported: false };
-        const query = (input: Record<string, unknown>) => reports.query(userId, site.id, { ...scope, ...input });
-        const overviewPromise = query({ report: "overview" }) as Promise<Overview>;
-        const [overview, current, activity, countries, sources, pages] = await Promise.all([
-          overviewPromise,
-          args.windowMinutes === 5 ? overviewPromise : query({ report: "overview", start: end - 300000 }) as Promise<Overview>,
-          query({ report: "details", options: { kind: "realtime", limit: args.limit, offset: args.offset } }),
-          query({ report: "breakdown", dimension: "country", limit: args.limit }),
-          query({ report: "breakdown", dimension: "source", limit: args.limit }),
-          query({ report: "breakdown", dimension: "page", limit: args.limit }),
-        ]);
-        return { observedAt: end, timezone: site.timezone, start, end, windowMinutes: args.windowMinutes, currentVisitors: current.visitors, currentVisitorsWindowMinutes: 5, currentVisitorsStart: end - 300000, overview, activity, countries, sources, pages };
-      }),
     );
     server.registerTool(
       "get_seo_status",
@@ -512,18 +436,26 @@ export class McpService {
         return this.services.google.reportStatus(userId, siteId);
       }),
     );
-    server.registerTool(
-      "query_seo",
-      {
-        description: "Read Search Console summary, daily trend and paginated query/page/country/device/search-appearance rows. Requires an existing site connection. Dates are inclusive America/Los_Angeles calendar dates, unlike analytics UTC millisecond ranges. Results are Google finalized data, may lag and omit anonymized or lower-volume queries; unavailable data is not zero. Filters always retain the authorized site's hostname restriction.",
-        inputSchema: { siteId: z.string().min(1), ...seoQueryShape },
+    const { dimension: _dimension, search: _search, limit: _limit, offset: _offset, ...seoOverviewShape } = seoQueryShape;
+    server.registerTool("query_seo_overview", {
+      description: "Read Search Console summary and daily trend only. Dates are inclusive America/Los_Angeles calendar dates. Requires a connected property; Google finalized data may lag.",
+      inputSchema: { siteId: z.string().min(1), ...seoOverviewShape },
+      annotations: { ...annotations, openWorldHint: true },
+    }, args => result(() => {
+      requireSite(args.siteId);
+      return this.services.google.reportOverview(userId, args.siteId, args);
+    }));
+    const { dimension: _seoDimension, ...seoBreakdownShape } = seoQueryShape;
+    for (const [name, dimension] of Object.entries({ queries: "query", pages: "page", countries: "country", devices: "device", search_appearance: "searchAppearance" } as const)) {
+      server.registerTool(`query_seo_${name}`, {
+        description: `Read only Search Console ${dimension} rows with search, filters and pagination. Dates are inclusive America/Los_Angeles dates. Country filters use ISO alpha-3. Does not recalculate summary or trend; retains the site's hostname restriction.`,
+        inputSchema: { siteId: z.string().min(1), ...seoBreakdownShape },
         annotations: { ...annotations, openWorldHint: true },
-      },
-      (args) => result(() => {
+      }, args => result(() => {
         requireSite(args.siteId);
-        return this.services.google.report(userId, args.siteId, args);
-      }),
-    );
+        return this.services.google.reportBreakdown(userId, args.siteId, args, dimension);
+      }));
+    }
     const inputRequest = new Request(request.url, {
       method: "POST", headers: request.headers, body: bytes,
     });

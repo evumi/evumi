@@ -1,0 +1,126 @@
+import { breakdownCardPaths } from "./report-cards";
+import { dimensions } from "./reports";
+
+export const dashboardReportEndpoints: readonly (readonly [string, string])[] = [
+  ["/reports/overview", "Overview metrics and trend"],
+  ["/reports/current-visitors", "Current visitors"],
+  ...Object.entries(breakdownCardPaths).map(([dimension, path]) => [path, `${dimension.replaceAll("_", " ")} ranking`] as const),
+  ["/reports/goals", "Goal conversions"],
+  ["/reports/properties", "Available property keys"],
+  ["/reports/property-values", "Values of one property"],
+  ["/reports/funnel", "One funnel calculation"],
+  ["/reports/explore", "One journey expansion"],
+  ["/reports/bots", "Retained bot traffic"],
+  ["/reports/pages/details", "Page details"],
+  ["/reports/events/details", "Event details"],
+  ["/reports/sessions/details", "Session details"],
+  ["/reports/realtime/activity", "Realtime activity"],
+  ["/reports/sessions/timeline", "One session timeline"],
+  ["/seo/overview", "Search Console metrics and trend"],
+  ["/seo/queries", "Search Console queries"],
+  ["/seo/pages", "Search Console pages"],
+  ["/seo/countries", "Search Console countries"],
+  ["/seo/devices", "Search Console devices"],
+  ["/seo/search-appearance", "Search Console search appearance"],
+];
+
+export function addDashboardSpecification<T extends { info: { description: string }; paths: Record<string, any>; components: { securitySchemes: Record<string, any>; schemas: Record<string, any> } }>(spec: T): T {
+  const dimension = { anyOf: [{ enum: [...dimensions, "goal"] }, { type: "string", pattern: "^prop:.+", maxLength: 205 }] };
+  const reportFilters = { type: "array", maxItems: 12, description: "AND filters; values within one filter are alternatives. Goals use saved IDs with operator is. Country codes use ISO alpha-2.", items: {
+    type: "object", required: ["dimension", "operator", "values"], properties: {
+      dimension, operator: { enum: ["is", "is_not", "contains", "does_not_contain", "is_set", "is_not_set"] },
+      values: { type: "array", maxItems: 20, items: { type: "string", maxLength: 2000 } },
+    }, additionalProperties: false,
+  } };
+  const scope = {
+    start: { type: "integer", minimum: 0, description: "Inclusive UTC epoch milliseconds. Derive calendar boundaries using the site's timezone." },
+    end: { type: "integer", minimum: 1, description: "Exclusive UTC epoch milliseconds, later than start. Dashboard ranges support at most 100 years." },
+    interval: { enum: ["minute", "hour", "day", "month"], description: "At most 5000 buckets. Compatible daily imports can coarsen the overview series to day." },
+    includeImported: { type: "boolean", default: true, description: "Include compatible imported aggregates where supported. Details and journeys require raw events; current visitors and realtime UI exclude imports." },
+    filters: reportFilters,
+  };
+  const paging = {
+    limit: { type: "integer", minimum: 1, maximum: 100, default: 9 },
+    offset: { type: "integer", minimum: 0, maximum: 100000, default: 0 },
+    search: { type: "string", maxLength: 2000, default: "" },
+    sort: { enum: ["name", "visitors", "bounceRate", "visitDuration"], default: "visitors" },
+    direction: { enum: ["asc", "desc"], default: "desc" },
+  };
+  const objectSchema = (properties: Record<string, unknown>, required = ["start", "end"]) => ({ type: "object", required, properties, additionalProperties: false });
+  const seoProperties = {
+    startDate: { type: "string", format: "date", description: "Inclusive America/Los_Angeles calendar date." },
+    endDate: { type: "string", format: "date", description: "Inclusive calendar date, at most 500 days after startDate." },
+    type: { enum: ["web", "image", "video", "news", "discover", "googleNews"], default: "web" },
+    filters: { type: "array", maxItems: 12, description: "AND filters. SEO countries use ISO alpha-3, devices use DESKTOP/MOBILE/TABLET.", items: objectSchema({
+      dimension: { enum: ["query", "page", "country", "device", "searchAppearance"] },
+      operator: { enum: ["equals", "notEquals", "contains", "notContains", "includingRegex", "excludingRegex"] },
+      expression: { type: "string", minLength: 1, maxLength: 2000 },
+    }, ["dimension", "operator", "expression"]) },
+  };
+  const requestSchemas = new Map<string, string>();
+  for (const [suffix, summary] of dashboardReportEndpoints) {
+    const path = "/api/sites/{id}" + suffix;
+    let schema = objectSchema(scope), description = "Returns only this card's data. The URL fixes the resource; report, dimension and kind selectors cannot change it. Site access and public-section restrictions are checked before querying. Team, site and timezone come from the authorized site, never the request body.";
+    if (Object.values(breakdownCardPaths).includes(suffix as typeof breakdownCardPaths[keyof typeof breakdownCardPaths]) || suffix === "/reports/property-values") {
+      schema = objectSchema({ ...scope, ...paging,
+        ...(suffix === "/reports/countries" ? { limit: { ...paging.limit, maximum: 250 } } : {}),
+        ...(["/reports/events", "/reports/property-values"].includes(suffix) ? { sort: { enum: ["name", "visitors"], default: "visitors" } } : {}),
+        ...(suffix === "/reports/property-values" ? { property: { type: "string", minLength: 1, maxLength: 200, description: "Literal property key without prop: prefix. Whitespace is significant." } } : {}),
+      }, suffix === "/reports/property-values" ? ["start", "end", "property"] : ["start", "end"]);
+    }
+    if (suffix.endsWith("/details") || suffix === "/reports/realtime/activity") {
+      const session = suffix.includes("/sessions/") || suffix.includes("/realtime/");
+      schema = objectSchema({ ...scope, ...paging, limit: { ...paging.limit, default: 25 }, search: { ...paging.search, maxLength: 500 },
+        sort: { enum: session ? ["startedAt", "duration", "events", "pageviews"] : ["name", "visitors", "visits", "events", "pageviews", "bounceRate", "duration"], default: session ? "startedAt" : suffix.includes("/pages/") ? "pageviews" : "events" },
+      });
+    }
+    if (suffix === "/reports/current-visitors") {
+      schema = objectSchema({ filters: reportFilters }, []);
+      description += " Counts distinct native visitors over the five minutes before the server's current time, without loading daily totals or chart data. Client time ranges are ignored.";
+    }
+    if (suffix === "/reports/sessions/timeline") schema = objectSchema({ ...scope, sessionId: { type: "string", minLength: 1, maxLength: 200 } }, ["start", "end", "sessionId"]);
+    if (suffix === "/reports/explore") schema = objectSchema({ ...scope, journey: objectSchema({
+      direction: { enum: ["forward", "backward"] }, path: { type: "array", maxItems: 7, items: objectSchema({ kind: { enum: ["page", "event"] }, value: { type: "string", minLength: 1, maxLength: 2000 } }, ["kind", "value"]) },
+    }, ["direction", "path"]) }, ["start", "end", "journey"]);
+    if (suffix === "/reports/funnel") {
+      schema = objectSchema({ ...scope, funnelId: { type: "string", description: "Public viewers must choose a saved funnel ID." }, definition: { type: "object", description: "Members supply a validated 2–8-step funnel definition. Public viewers cannot execute a supplied definition; the saved definition is used." } });
+    }
+    if (suffix === "/reports/bots") schema = objectSchema({ start: scope.start, end: scope.end, limit: { ...paging.limit, default: 25 }, offset: paging.offset, search: { ...paging.search, maxLength: 200 } });
+    if (suffix.startsWith("/seo/")) {
+      schema = objectSchema({ ...seoProperties, ...(suffix === "/seo/overview" ? {} : {
+        limit: { ...paging.limit, default: 50 }, offset: { ...paging.offset, maximum: 25000 }, search: { ...paging.search, maxLength: 300 },
+      }) }, ["startDate", "endDate"]);
+      description += " Requires a connected Search Console property. Google data may be delayed or incomplete; unavailable data is not zero. The authorized site's hostname restriction is always retained.";
+    }
+    const signature = JSON.stringify(schema);
+    let schemaName = requestSchemas.get(signature);
+    if (!schemaName) {
+      schemaName = suffix === "/reports/overview" ? "DashboardReportScope"
+        : suffix === "/reports/sources" ? "DashboardRankingRequest"
+        : "Dashboard" + suffix.split("/").filter(Boolean).flatMap(part => part.split("-")).map(part => part[0]!.toUpperCase() + part.slice(1)).join("") + "Request";
+      spec.components.schemas[schemaName] = schema;
+      requestSchemas.set(signature, schemaName);
+    }
+    spec.paths[path] = { post: {
+      operationId: "post" + path.replace(/[^a-zA-Z0-9]+/g, "_"), tags: [suffix.startsWith("/seo/") ? "Dashboard SEO" : "Dashboard reports"], summary, description,
+      security: [{ dashboardSession: [] }, {}],
+      parameters: [{ in: "path", name: "id", required: true, schema: { type: "string" }, description: "Internal site ID, not its domain. Read it from the authorized dashboard site response." }],
+      requestBody: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/" + schemaName } } } },
+      responses: { "200": { description: "This card's result only. Empty results, unavailable metrics and history coverage remain explicit." }, "400": { description: "Invalid range, filters, pagination, sorting or JSON" }, "401": { description: "A dashboard session is required for this private site" }, "403": { description: "Section, filter or search is not public or not permitted" }, "404": { description: "Site or resource is outside authorized scope" }, "422": { description: "Too many time buckets or an unsupported query" }, "503": { description: "Analytics service temporarily unavailable" } },
+    } };
+  }
+  for (const suffix of ["/report", "/seo"]) {
+    const path = "/api/sites/{id}" + suffix;
+    spec.paths[path] = { post: {
+      operationId: "post" + path.replace(/[^a-zA-Z0-9]+/g, "_"), tags: ["Legacy dashboard"], deprecated: true,
+      summary: suffix === "/report" ? "Legacy report dispatcher" : "Legacy combined SEO report",
+      description: "Compatibility endpoint for existing dashboard clients only. New dashboard clients and MCP tools use the dedicated card operations. Do not build new integrations on this dispatcher.",
+      security: [{ dashboardSession: [] }, {}], parameters: [{ in: "path", name: "id", required: true, schema: { type: "string" } }],
+      requestBody: { required: true, content: { "application/json": { schema: { type: "object", description: "Existing legacy request contract." } } } },
+      responses: { "200": { description: "Legacy response" }, "400": { description: "Invalid request" }, "401": { description: "Dashboard session required" }, "403": { description: "Not permitted" }, "404": { description: "Not found or outside authorized scope" } },
+    } };
+  }
+  spec.components.securitySchemes.dashboardSession = { type: "apiKey", in: "cookie", name: "mizu.session_token", description: "Existing Better Auth dashboard session (HTTPS deployments may use the __Secure- cookie prefix). Public sites allow anonymous reads only for enabled sections. Stats/Sites Bearer API keys and MCP OAuth tokens do not authenticate these dashboard routes." };
+  spec.info.description += " Dashboard card endpoints are separately documented with session/public access, not Stats/Sites Bearer authentication. MCP exposes dedicated card tools through its separate OAuth transport.";
+  return spec;
+}

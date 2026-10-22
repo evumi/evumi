@@ -1,4 +1,4 @@
-import { canViewSection, canFilterDimension } from "@evumi/shared";
+import { breakdownCard, canViewSection, canFilterDimension } from "@evumi/shared";
 import * as m from "@evumi/i18n/messages";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -82,8 +82,7 @@ export function FilterButton(props: FilterProps) {
 		queryKey: ["filter-properties", props.site.id, props.selection, props.filters, props.includeImported],
 		enabled: menu && canViewSection(props.site,"properties"),
 		queryFn: () =>
-			api<string[]>(`/api/sites/${props.site.id}/report`, {
-				report: "properties",
+			api<string[]>(`/api/sites/${props.site.id}/reports/properties`, {
 				...scope,
                 includeImported: props.includeImported,
 				filters: props.filters,
@@ -224,7 +223,7 @@ function DimensionFilterEditor({
 	const [operator, setOperator] = useState(initial.operator),
 		[values, setValues] = useState(initial.values),
 		[search, setSearch] = useState("");
-	const scope = reportRange(props.selection, Date.now(), props.site.timezone);
+	const scope = reportRange(props.selection, Date.now(), props.site.timezone), card = breakdownCard(initial.dimension);
 	const query = useQuery({
 		queryKey: [
 			"filter-values",
@@ -236,9 +235,8 @@ function DimensionFilterEditor({
 			search,
 		],
 		queryFn: () =>
-			api<DimensionReport>(`/api/sites/${props.site.id}/report`, {
-				report: "breakdown",
-				dimension: initial.dimension,
+			api<DimensionReport>(`/api/sites/${props.site.id}${card.path}`, {
+				property: card.property,
 				...scope,
                 includeImported: props.includeImported,
 				filters: props.filters.filter((f) => f.dimension !== initial.dimension),

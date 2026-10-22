@@ -2,7 +2,7 @@ import { teamSitesLocation, exploreSitesLocation, directoryPreference, rememberD
 import { canViewSection, canFilterDimension, siteRouteKey } from "@evumi/shared";
 import { getLocale } from "@evumi/i18n";
 import * as m from "@evumi/i18n/messages";
-import { reportQueryOptions, reportRefreshWindow } from "../lib/report-query";
+import { reportBody, reportQueryOptions, reportRefreshWindow, siteReportQuery } from "../lib/report-query";
 import { BotPage } from "../features/details/bot-page";
 import { HistoryNote, mergeHistory } from "../features/reports/history-note";
 import { DetailPage, detailTitles } from "../features/details/detail-page";
@@ -14,7 +14,7 @@ import { Explore } from "../features/reports/explore";
 import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { compactSiteSearch, type SiteSearch } from "../lib/site-search";
 import { importLocation, siteReportLocation, type SiteView } from "../lib/site-routes";
-import { QueryClient, QueryClientProvider, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, useMutation, useQuery, useQueryClient, useIsFetching } from "@tanstack/react-query";
 import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { Button } from "@evumi/ui/components/button";
 import { Card, CardContent } from "@evumi/ui/components/card";
@@ -84,9 +84,8 @@ import {
 } from "lucide-react";
 import type {
   Site,
-  Overview,
-  Breakdown,
-  SiteSummary,
+  OverviewCard,
+  DimensionReport,
   HistoryCoverage,
 } from "@evumi/shared";
 import type { Me } from "../lib/session";
@@ -431,11 +430,12 @@ function SitePage({ me, site, view, section, source }: { me: Me | null; site: Si
 }
 function CurrentVisitors({ site }: { site: Site }) {
   const query = useQuery({
-    queryKey: ["site-summary", site.teamId, site.id],
-    queryFn: () => api<SiteSummary>(`/api/sites/${site.id}/summary`),
+    // Not a dashboard card: keyed outside siteReportQuery so it never blocks card refreshes.
+    queryKey: ["current-visitors", site.id],
+    queryFn: () => api<{ currentVisitors: number }>(`/api/sites/${site.id}/reports/current-visitors`, {}),
     refetchInterval: 10000,
   });
-  if (!query.data || query.data.currentVisitors === null) return null;
+  if (!query.data) return null;
   return (
     <span
       title={m.value_current_visitors_9044ce({p0: query.data.currentVisitors})}
@@ -479,21 +479,25 @@ function Analytics({
     | "bounceRate"
     | "visitDuration"
   >("visitors");
+  const client = useQueryClient();
+  const [now, setNow] = useState(Date.now);
+  const cards = siteReportQuery(site);
+  const refreshing = useIsFetching({ predicate: cards }) > 0;
+  // Advance the cutoff only after the previous refresh settles, so slow cards never overlap.
+  const refresh = () => { if (!client.isFetching({ predicate: cards })) setNow(Date.now()); };
+  useEffect(() => {
+    const timer = setInterval(() => { if (!document.hidden) refresh(); }, selection.period === "realtime" ? 5000 : 30000);
+    return () => clearInterval(timer);
+  }, [selection.period, client, site.id, site.teamId]);
+  const scope: Scope = {
+    site, ...reportRange(selection, now, site.timezone), includeImported, filters, refreshAt: now,
+    refreshWindow: reportRefreshWindow(selection, now, site.timezone),
+  };
   const query = useQuery({
-    queryKey: [
-      "overview",
-      site.teamId,
-      site.id,
-      site.timezone,
-      selection,
-      includeImported,
-      filters,
-    ],
+    ...reportQueryOptions<OverviewCardData>(client, scope, "overview-card", [selection]),
     queryFn: async () => {
-      const now = Date.now();
       const range = reportRange(selection, now, site.timezone);
-      let data = await api<Overview>(`/api/sites/${site.id}/report`, {
-        report: "overview",
+      let data = await api<OverviewCard>(`/api/sites/${site.id}/reports/overview`, {
         includeImported,
         ...range,
         filters,
@@ -505,8 +509,7 @@ function Analytics({
       if (compare) compare.interval = range.interval;
       let comparisonFailed = false;
       const previous = compare
-        ? await api<Overview>(`/api/sites/${site.id}/report`, {
-            report: "overview",
+        ? await api<OverviewCard>(`/api/sites/${site.id}/reports/overview`, {
             includeImported,
             ...compare,
             filters,
@@ -519,35 +522,105 @@ function Analytics({
       if (previous?.seriesInterval && previous.seriesInterval !== range.interval) {
         range.interval = previous.seriesInterval;
         compare!.interval = previous.seriesInterval;
-        data = await api<Overview>(`/api/sites/${site.id}/report`, {
-          report: "overview", includeImported, ...range, filters,
+        data = await api<OverviewCard>(`/api/sites/${site.id}/reports/overview`, {
+          includeImported, ...range, filters,
         });
       }
       return { ...data, range, previous, compare, comparisonFailed, refreshWindow: reportRefreshWindow(selection, now, site.timezone) };
     },
-    refetchInterval: selection.period === "realtime" ? 5000 : 30000,
   });
-  if (query.isPending)
-    return (
-      <div className="grid min-w-0 grid-cols-1 gap-6">
-        <Skeleton className="h-96 w-full" />
-        <div className="grid grid-cols-2 gap-6">
-          <Skeleton className="h-64" />
-          <Skeleton className="h-64" />
-        </div>
+  const data = query.data;
+  return (
+    <div className="grid min-w-0 grid-cols-1 gap-6">
+      {query.isPending ? <Skeleton className="h-96 w-full" /> : query.error ? (
+        <ErrorState error={query.error} retry={() => void query.refetch()} />
+      ) : <OverviewChart data={query.data} selection={selection} site={site} metric={metric} setMetric={setMetric} />}
+      <div className="grid min-w-0 grid-cols-1 items-stretch gap-6 md:grid-cols-2">
+        {canViewSection(site,"sources") && <ReportPanel
+          scope={scope}
+          initial="source"
+          onFilter={onFilter}
+          tabs={[
+            { id: "channel", label: m.channels_c35ffb() },
+            { id: "source", label: m.sources_a488e9() },
+            { id: "utm_campaign", label: m.campaigns_dc4fb5() },
+            { id: "utm_source", label: m.utm_source_4ef45a() },
+            { id: "utm_medium", label: m.utm_medium_2ed975() },
+          ]}
+        />}
+        {canViewSection(site,"pages") && <ReportPanel
+          scope={scope}
+          onFilter={onFilter}
+          tabs={[
+            { id: "page", label: m.top_pages_89d9db() },
+            { id: "entry_page", label: m.entry_pages_b2fc1f() },
+            { id: "exit_page", label: m.exit_pages_68962c() },
+          ]}
+        />}
+        {canViewSection(site,"geography") && <ReportPanel
+          scope={scope}
+          onFilter={onFilter}
+          tabs={[
+            { id: "map", label: m.map_41ab2e() },
+            { id: "country", label: m.countries_0cc659() },
+            { id: "region", label: m.regions_0b5daa() },
+            { id: "city", label: m.cities_ed84a1() },
+          ]}
+        />}
+        {canViewSection(site,"devices") && <ReportPanel
+          scope={scope}
+          onFilter={onFilter}
+          tabs={[
+            { id: "browser", label: m.browsers_e19c3b() },
+            { id: "os", label: m.operating_systems_360480() },
+            { id: "device", label: m.devices_e15064() },
+          ]}
+        />}
       </div>
-    );
-  if (query.error)
-    return (
-      <ErrorState
-        error={query.error}
-        retry={() => {
-          void query.refetch();
-        }}
-      />
-    );
-  const data = query.data,
-    empty = {
+      <Conversions scope={scope} hasHistory={!!(data?.history?.included.length || data?.history?.excluded.length)} onFilter={onFilter} />
+
+      {data && !data.watermark && site.canEdit && (
+        <div className="flex flex-wrap items-center justify-between gap-3 px-1 text-sm text-muted-foreground">
+          <p>{m.no_events_received_yet_finish_659cab()}</p>
+          <Button asChild variant="outline">
+            <Link
+              to="/$domain/settings/$section"
+              params={{ domain: siteRouteKey(site), section: "installation" }}
+              search={{}}
+            >
+              <Code2 />
+              {m.installation_6dcf6f()} </Link>
+          </Button>
+        </div>
+      )}
+      <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-muted-foreground">
+        <span>{m.timezone_7e70ca()}{site.timezone}</span>
+        <Button
+          variant="ghost"
+          size="sm"
+          className="gap-1.5 text-xs text-muted-foreground"
+          disabled={refreshing}
+          onClick={refresh}
+        >
+          <RefreshCw className="size-3" />
+          {data?.watermark
+            ? m.latest_event_value_d76495({p0: new Date(data.watermark).toLocaleTimeString(getLocale(), { timeZone: site.timezone, hour: "2-digit", minute: "2-digit" })})
+            : m.refresh_analytics_bc87a4()}
+        </Button>
+      </div>
+    </div>
+  );
+}
+type OverviewCardData = OverviewCard & {
+  range: ReturnType<typeof reportRange>;
+  previous: OverviewCard | undefined;
+  compare: ReturnType<typeof metricComparisonRange>;
+  comparisonFailed: boolean;
+  refreshWindow: string;
+};
+type OverviewMetric = "visitors" | "visits" | "pageviews" | "viewsPerVisit" | "bounceRate" | "visitDuration";
+function OverviewChart({ data, selection, site, metric, setMetric }: { data: OverviewCardData; selection: DateSelection; site: Site; metric: OverviewMetric; setMetric: (metric: OverviewMetric) => void }) {
+  const empty = {
       visitors: 0,
       pageviews: 0,
       visits: 0,
@@ -560,15 +633,6 @@ function Analytics({
       selection.comparison && data.previous && data.compare
         ? seriesPoints(data.previous.series, data.compare, site.timezone, empty)
         : undefined;
-  const scope: Scope = {
-    site,
-    refreshWindow: data.refreshWindow,
-    start: data.range.start,
-    end: data.range.end,
-    includeImported,
-    interval: data.range.interval,
-    filters,
-  };
   const comparisonPeriod = data.compare ? `${new Date(data.compare.start).toLocaleString(getLocale(), { timeZone: site.timezone })} – ${new Date(data.compare.end).toLocaleString(getLocale(), { timeZone: site.timezone })} (${site.timezone})` : "";
   const metrics = [
     {
@@ -616,7 +680,6 @@ function Analytics({
     },
   ];
   return (
-    <div className="grid min-w-0 grid-cols-1 gap-6">
       <Card className="gap-0 overflow-hidden py-0">
         <div className="flex min-w-0 overflow-x-auto overscroll-x-contain px-2 pt-2 pb-4">
           {metrics.map((item, i) => (
@@ -644,7 +707,7 @@ function Analytics({
                         ? data.visits && data.pageviews !== null
                           ? data.pageviews / data.visits
                           : null
-                        : (data[item.id as keyof Overview] as number | null)
+                        : (data[item.id as keyof OverviewCard] as number | null)
                     }
                     previous={
                       item.id === "viewsPerVisit"
@@ -652,7 +715,7 @@ function Analytics({
                           data.previous.pageviews !== null
                           ? data.previous.pageviews / data.previous.visits
                           : null
-                        : (data.previous?.[item.id as keyof Overview] as
+                        : (data.previous?.[item.id as keyof OverviewCard] as
                             | number
                             | null)
                     }
@@ -703,113 +766,27 @@ function Analytics({
             {m.dashed_line_comparison_period_265314()} </p>
         )}
       </Card>
-      <div className="grid min-w-0 grid-cols-1 items-stretch gap-6 md:grid-cols-2">
-        {canViewSection(site,"sources") && <ReportPanel
-          scope={scope}
-          initial="source"
-          onFilter={onFilter}
-          tabs={[
-            { id: "channel", label: m.channels_c35ffb() },
-            { id: "source", label: m.sources_a488e9() },
-            { id: "utm_campaign", label: m.campaigns_dc4fb5() },
-            { id: "utm_source", label: m.utm_source_4ef45a() },
-            { id: "utm_medium", label: m.utm_medium_2ed975() },
-          ]}
-        />}
-        {canViewSection(site,"pages") && <ReportPanel
-          scope={scope}
-          onFilter={onFilter}
-          tabs={[
-            { id: "page", label: m.top_pages_89d9db() },
-            { id: "entry_page", label: m.entry_pages_b2fc1f() },
-            { id: "exit_page", label: m.exit_pages_68962c() },
-          ]}
-        />}
-        {canViewSection(site,"geography") && <ReportPanel
-          scope={scope}
-          onFilter={onFilter}
-          tabs={[
-            { id: "map", label: m.map_41ab2e() },
-            { id: "country", label: m.countries_0cc659() },
-            { id: "region", label: m.regions_0b5daa() },
-            { id: "city", label: m.cities_ed84a1() },
-          ]}
-        />}
-        {canViewSection(site,"devices") && <ReportPanel
-          scope={scope}
-          onFilter={onFilter}
-          tabs={[
-            { id: "browser", label: m.browsers_e19c3b() },
-            { id: "os", label: m.operating_systems_360480() },
-            { id: "device", label: m.devices_e15064() },
-          ]}
-        />}
-      </div>
-      <Conversions
-        scope={scope}
-        eventHistory={data.breakdownHistory?.eventNames}
-        hasHistory={
-          !!(data.history?.included.length || data.history?.excluded.length)
-        }
-        rows={data.eventNames}
-        onFilter={onFilter}
-      />
-
-      {!data.watermark && site.canEdit && (
-        <div className="flex flex-wrap items-center justify-between gap-3 px-1 text-sm text-muted-foreground">
-          <p>{m.no_events_received_yet_finish_659cab()}</p>
-          <Button asChild variant="outline">
-            <Link
-              to="/$domain/settings/$section"
-              params={{ domain: siteRouteKey(site), section: "installation" }}
-              search={{}}
-            >
-              <Code2 />
-              {m.installation_6dcf6f()} </Link>
-          </Button>
-        </div>
-      )}
-      <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-muted-foreground">
-        <span>{m.timezone_7e70ca()}{site.timezone}</span>
-        <Button
-          variant="ghost"
-          size="sm"
-          className="gap-1.5 text-xs text-muted-foreground"
-          onClick={() => {
-            void query.refetch();
-          }}
-        >
-          <RefreshCw className="size-3" />
-          {data.watermark
-            ? m.latest_event_value_d76495({p0: new Date(data.watermark).toLocaleTimeString(getLocale(), { timeZone: site.timezone, hour: "2-digit", minute: "2-digit" })})
-            : m.refresh_analytics_bc87a4()}
-        </Button>
-      </div>
-    </div>
   );
 }
 function Conversions({
-  eventHistory,
   hasHistory,
   scope,
-  rows,
   onFilter,
 }: {
   scope: Scope;
-  rows: Breakdown[];
-  eventHistory?: HistoryCoverage;
   hasHistory: boolean;
   onFilter: (d: ReportDimension, value: string, missing?: boolean) => void;
 }) {
   const search = useSearch({ strict: false }) as SiteSearch;
   const navigate = useNavigate();
   const [expanded, setExpanded] = useState(false);
-  const properties = usePropertyKeys(scope);
+  const panels = ['goals','properties','funnels','explore','events'].filter(key => canViewSection(scope.site,key));
+  const panel = panels.includes(search.panel || '') ? search.panel! : panels[0];
+  const [propertyMenu, setPropertyMenu] = useState(false);
+  const properties = usePropertyKeys(scope, panel === "properties" || propertyMenu);
   const property = properties.data?.includes(search.property || "")
     ? search.property
     : properties.data?.[0];
-  const panels = ['goals','properties','funnels','explore','events'].filter(key => canViewSection(scope.site,key));
-  const panel = panels.includes(search.panel || '') ? search.panel! : panels[0];
   if (!panel) return null;
   return (
     <Card className="gap-0 py-0">
@@ -824,7 +801,7 @@ function Conversions({
             <TabsList className="h-auto min-w-0 flex-1 justify-start gap-5 overflow-x-auto rounded-none bg-transparent p-0">
               {canViewSection(scope.site,"goals") && <TabsTrigger value="goals" className={reportTabClass}>
                 {m.goals_57060c()} </TabsTrigger>}
-              {canViewSection(scope.site,"properties") && <DropdownMenu>
+              {canViewSection(scope.site,"properties") && <DropdownMenu open={propertyMenu} onOpenChange={setPropertyMenu}>
                 <DropdownMenuTrigger asChild>
                   <TabsTrigger
                     value="properties"
@@ -900,26 +877,7 @@ function Conversions({
             )}
           </div>
           {canViewSection(scope.site,"events") && <TabsContent value="events">
-            <DataTable
-              ranking
-              enableSorting={false}
-              data={rows}
-              label={m.custom_event_430dfe()}
-              columns={[
-                { accessorKey: "name", header: m.event_name_cb48b5() },
-                {
-                  accessorKey: "visitors",
-                  header: m.visitors_8b358d(),
-                  cell: ({ getValue }) => formatNumber(getValue()),
-                },
-                {
-                  accessorKey: "events",
-                  header: m.completions_0a9354(),
-                  cell: ({ getValue }) => formatNumber(getValue()),
-                },
-              ]}
-            />
-            <HistoryNote history={eventHistory} label={m.custom_event_data_sources_206ab4()} />
+            <EventReport scope={scope} />
           </TabsContent>}
           {canViewSection(scope.site,"funnels") && <TabsContent value="funnels">
             {hasHistory && (
@@ -977,6 +935,37 @@ function Conversions({
     </Card>
   );
 }
+function EventReport({ scope }: { scope: Scope }) {
+  const client = useQueryClient();
+  const query = useQuery({
+    ...reportQueryOptions<DimensionReport>(client, scope, "event-report"),
+    queryFn: () => api<DimensionReport>(`/api/sites/${scope.site.id}/reports/events`, { ...reportBody(scope), limit: 20 }),
+  });
+  if (query.error) return <ErrorState error={query.error} retry={() => void query.refetch()} />;
+  if (query.isPending) return <Skeleton className="h-48" />;
+  return <>
+            <DataTable
+              ranking
+              enableSorting={false}
+              data={query.data.rows}
+              label={m.custom_event_430dfe()}
+              columns={[
+                { accessorKey: "name", header: m.event_name_cb48b5() },
+                {
+                  accessorKey: "visitors",
+                  header: m.visitors_8b358d(),
+                  cell: ({ getValue }) => formatNumber(getValue()),
+                },
+                {
+                  accessorKey: "events",
+                  header: m.completions_0a9354(),
+                  cell: ({ getValue }) => formatNumber(getValue()),
+                },
+              ]}
+            />
+            <HistoryNote history={query.data.history} label={m.custom_event_data_sources_206ab4()} />
+  </>;
+}
 function Goals({
   scope,
   onFilter,
@@ -990,14 +979,7 @@ function Goals({
   const query = useQuery({
     ...reportQueryOptions<GoalReport[]>(client, scope, "goals"),
     queryFn: () =>
-      api<GoalReport[]>(`/api/sites/${scope.site.id}/report`, {
-        report: "goals",
-        includeImported: scope.includeImported,
-        interval: scope.interval,
-        start: scope.start,
-        end: scope.end,
-        filters: scope.filters,
-      }),
+      api<GoalReport[]>(`/api/sites/${scope.site.id}/reports/goals`, reportBody(scope)),
   });
   if (query.error) return <ErrorState error={query.error} />;
   if (query.isPending) return <Skeleton className="h-48" />;

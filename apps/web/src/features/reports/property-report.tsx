@@ -1,6 +1,6 @@
 import { canViewSection } from "@evumi/shared";
 import * as m from "@evumi/i18n/messages";
-import { reportQueryOptions } from "../../lib/report-query";
+import { reportBody, reportQueryOptions } from "../../lib/report-query";
 import { HistoryNote } from "./history-note";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Skeleton } from "@evumi/ui/components/skeleton";
@@ -8,14 +8,12 @@ import { EmptyState, ErrorState } from "@evumi/ui";
 import type { DimensionReport, ReportDimension } from "@evumi/shared";
 import { api } from "../../lib/api";
 import { ReportRows, type Scope } from "./report-panel";
-export function usePropertyKeys(scope: Scope) {
+export function usePropertyKeys(scope: Scope, enabled = true) {
   const client = useQueryClient();
   return useQuery({
     ...reportQueryOptions<string[]>(client, scope, "properties"),
-    enabled: canViewSection(scope.site, "properties"),
-    queryFn: () => api<string[]>(`/api/sites/${scope.site.id}/report`, {
-      includeImported: scope.includeImported, interval: scope.interval, report: "properties", start: scope.start, end: scope.end, filters: scope.filters,
-    }),
+    enabled: enabled && canViewSection(scope.site, "properties"),
+    queryFn: () => api<string[]>(`/api/sites/${scope.site.id}/reports/properties`, reportBody(scope)),
   });
 }
 export function PropertyReport({ scope, name, onFilter }: {
@@ -43,14 +41,8 @@ function PropertyValues({
 	const query = useQuery({
 		...reportQueryOptions<DimensionReport>(client, scope, "property-values", [name]),
 		queryFn: () =>
-			api<DimensionReport>(`/api/sites/${scope.site.id}/report`, {
-                includeImported: scope.includeImported, interval: scope.interval,
-				report: "breakdown",
-				dimension,
-                limit: 9,
-				start: scope.start,
-				end: scope.end,
-				filters: scope.filters,
+			api<DimensionReport>(`/api/sites/${scope.site.id}/reports/property-values`, {
+				...reportBody(scope), property: name, limit: 9,
 			}),
 	});
 	return query.isPending ? (

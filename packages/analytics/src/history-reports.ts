@@ -1,6 +1,6 @@
 import type { DuckDBConnection, DuckDBValue } from '@duckdb/node-api';
 import { hourBuckets, hasBreakdownSessionMetrics, type BreakdownOrder } from '@evumi/shared';
-import type { DimensionReport, GoalDefinition, GoalReport, HistoryCoverage, HistoryExclusion, HistoryRange, Overview, ReportDimension, ReportRequest } from '@evumi/shared';
+import type { DimensionReport, GoalDefinition, GoalReport, HistoryCoverage, HistoryExclusion, HistoryRange, Overview, OverviewCard, ReportDimension, ReportRequest } from '@evumi/shared';
 import { goalJSON } from './goal-sql';
 import { field, filterSQL, reportScope, channelFallbackSQL, bounceEligibility } from './report-sql';
 
@@ -147,13 +147,27 @@ export class HistoryReports {
       return {plan,total:this.result((await this.rows(query.sql,query.values))[0],plan.history)};
     })();
   }
-  async overview():Promise<Overview> {
+  private async overviewResolution():Promise<HistoryReports> {
     // Daily exports have no hourly distribution. Keep their totals and report the
     // actual chart resolution, instead of silently excluding the entire day.
     if(this.q.interval==='hour'||this.q.interval==='minute') {
       const daily=new HistoryReports(this.connection,this.db,{...this.q,interval:'day'});
-      if((await daily.plan()).files.length) return {...await daily.overview(),seriesInterval:'day'};
+      if((await daily.plan()).files.length) return daily;
     }
+    return this;
+  }
+  /** The dashboard's main card never calculates unrelated rankings. */
+  async overviewCard():Promise<OverviewCard> {
+    const reports=await this.overviewResolution(),card=await reports.overviewMetrics();
+    return reports===this?card:{...card,seriesInterval:'day'};
+  }
+  /** Compatibility report for consumers that still need all three rankings. */
+  async overview():Promise<Overview> {
+    const reports=await this.overviewResolution(),card=await reports.overviewMetrics();
+    const pages=await reports.breakdown('page',20),sources=await reports.breakdown('source',20),eventNames=await reports.breakdown('event',20);
+    return {...card,...(reports===this?{}:{seriesInterval:'day' as const}),pages:pages.rows,sources:sources.rows,eventNames:eventNames.rows,breakdownHistory:{pages:pages.history!,sources:sources.history!,eventNames:eventNames.history!}};
+  }
+  private async overviewMetrics():Promise<OverviewCard> {
     const q=this.q,{plan,total}=await this.totals(),seriesSQL=await this.combined(plan,'date');
     const series=(await this.rows(seriesSQL.sql+' ORDER BY group_key',seriesSQL.values)).map(r=>{
       const n=this.result(r,plan.history);
@@ -161,8 +175,7 @@ export class HistoryReports {
     });
     const timing=(await this.rows(`SELECT min(received_at) FILTER(WHERE name!='engagement') first_at,max(received_at) last_at FROM ${this.db}.events WHERE site_id=?${q.includeImported===false?" AND source_id='native'":''}`,[q.siteId]))[0]!;
     const firsts=[safe(timing.first_at),...(q.includeImported===false?[]:(await this.files()).filter(f=>f.timezone===q.timezone).map(f=>Number(f.start_at)))].filter((n):n is number=>n!==null);
-    const pages=await this.breakdown('page',20),sources=await this.breakdown('source',20),eventNames=await this.breakdown('event',20);
-    return {visitors:total.visitors,visits:total.visits,pageviews:total.pageviews,events:total.events,bounceRate:total.bounce_visits===null||total.bounces===null?null:total.bounce_visits?100*total.bounces/total.bounce_visits:0,visitDuration:total.visits&&total.duration!==null?total.duration/total.visits:null,series,history:plan.history,firstEvent:firsts.length?Math.min(...firsts):null,watermark:safe(timing.last_at),rawOnly:!plan.files.length,pages:pages.rows,sources:sources.rows,eventNames:eventNames.rows,breakdownHistory:{pages:pages.history!,sources:sources.history!,eventNames:eventNames.history!}};
+    return {visitors:total.visitors,visits:total.visits,pageviews:total.pageviews,events:total.events,bounceRate:total.bounce_visits===null||total.bounces===null?null:total.bounce_visits?100*total.bounces/total.bounce_visits:0,visitDuration:total.visits&&total.duration!==null?total.duration/total.visits:null,series,history:plan.history,firstEvent:firsts.length?Math.min(...firsts):null,watermark:safe(timing.last_at),rawOnly:!plan.files.length};
   }
   async breakdown(dimension:ReportDimension,limit:number,search='',offset=0,order:BreakdownOrder={sort:'visitors',direction:'desc'}):Promise<DimensionReport> {
     if(this.q.interval==='hour'||this.q.interval==='minute') {

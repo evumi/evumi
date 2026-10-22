@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { ControlDatabase } from "@evumi/db";
 import type { IngestQueue, ImportQueue } from "@evumi/queue";
-import { defaultPublicSettings, type Receipt, type BotReceipt } from "@evumi/shared";
+import { breakdownCardPaths, defaultPublicSettings, type Receipt, type BotReceipt } from "@evumi/shared";
 import { createApp } from "./server";
 import { webModule } from "./module/web";
 import { ImportService } from "./services/imports";
@@ -364,6 +364,115 @@ test("origin and tenant checks survive module composition, including goals, sett
   } finally {
     await f.close();
   }
+});
+
+test("card report routes fix the resource and tenant, and dispatch exactly one bounded query", async () => {
+  const f = await fixture(path => path === "/properties" ? ["plan"] : { received: true });
+  try {
+    const base = `/api/sites/${f.site.id}`, end = Date.now(), filters = [{ dimension: "source", operator: "is", values: ["Google"] }];
+    const scope = { start: end - 3600000, end, filters, teamId: "forged-team", siteId: "forged-site", timezone: "Asia/Tokyo", report: "bots", dimension: "event" };
+    expect((await f.request(base + "/reports/overview", f.json(scope))).status).toBe(401);
+    expect((await f.call("/api/sites/not-owned/reports/overview", f.json(scope))).status).toBe(404);
+    expect(f.queries).toHaveLength(0);
+    const cards = [
+      ["/reports/overview", "/overview-card", {}],
+      ["/reports/goals", "/goals", {}],
+      ["/reports/properties", "/properties", {}],
+      ["/reports/property-values", "/breakdown", { property: "plan" }],
+      ["/reports/explore", "/explore", { journey: { direction: "forward", path: [] } }],
+      ["/reports/funnel", "/funnel", { definition: { steps: [] } }],
+      ["/reports/bots", "/bots", { filters: [] }],
+      ["/reports/sessions/timeline", "/session-timeline", { sessionId: "session-1" }],
+    ] as const;
+    for (const [path, upstream, extra] of cards) {
+      const before = f.queries.length;
+      expect((await f.call(base + path, f.json({ ...scope, ...extra }))).status).toBe(200);
+      expect(f.queries).toHaveLength(before + 1);
+      expect(f.queries.at(-1)).toMatchObject({ path: upstream, body: {
+        teamId: f.team.id, siteId: f.site.id, timezone: "UTC", start: scope.start, end,
+      } });
+    }
+    for (const [dimension, path] of Object.entries(breakdownCardPaths)) {
+      const before = f.queries.length;
+      expect((await f.call(base + path, f.json({ ...scope, limit: 7, offset: 14, search: "abc" }))).status).toBe(200);
+      expect(f.queries).toHaveLength(before + 1);
+      expect(f.queries.at(-1)).toMatchObject({ path: "/breakdown", body: {
+        dimension, filters, limit: 7, offset: 14, search: "abc", teamId: f.team.id, siteId: f.site.id, timezone: "UTC",
+      } });
+    }
+    expect((await f.call(base + "/reports/property-values", f.json({ ...scope, property: " plan " }))).status).toBe(200);
+    expect(f.queries.at(-1)).toMatchObject({ path: "/breakdown", body: { dimension: "prop: plan " } });
+    for (const [path, kind] of [["pages/details", "pages"], ["events/details", "events"], ["sessions/details", "sessions"], ["realtime/activity", "realtime"]]) {
+      const before = f.queries.length;
+      expect((await f.call(base + "/reports/" + path, f.json({ ...scope, options: { kind: "forged", limit: 8, offset: 16 } }))).status).toBe(200);
+      expect(f.queries).toHaveLength(before + 1);
+      expect(f.queries.at(-1)).toMatchObject({ path: "/details", body: { options: { kind, limit: 8, offset: 16 } } });
+    }
+    expect((await f.call(base + "/reports/pages/details", f.json({ ...scope, search: "path", limit: 9, offset: 18, sort: "visitors", direction: "asc", options: { kind: "sessions", limit: 100 } }))).status).toBe(200);
+    expect(f.queries.at(-1)).toMatchObject({ path: "/details", body: { options: { kind: "pages", search: "path", limit: 9, offset: 18, sort: "visitors", direction: "asc" } } });
+    const before = f.queries.length, calledAt = Date.now();
+    expect((await f.call(base + "/reports/current-visitors", f.json({ ...scope, start: 0, includeImported: true }))).status).toBe(200);
+    expect(f.queries).toHaveLength(before + 1);
+    const current = f.queries.at(-1) as { path: string; body: { start: number; end: number } };
+    expect(current).toMatchObject({ path: "/current-visitors", body: { includeImported: false, interval: "minute", filters } });
+    // The client's range is ignored: current visitors always end at the server's clock.
+    expect(current.body.end).toBeGreaterThanOrEqual(calledAt);
+    expect(current.body.end).toBeLessThanOrEqual(Date.now());
+    expect(current.body.start).toBe(current.body.end - 300000);
+  } finally { await f.close(); }
+});
+
+test("card report routes reject invalid bounds and forged goal definitions before querying", async () => {
+  const f = await fixture();
+  try {
+    const base = `/api/sites/${f.site.id}`, scope = { start: 1, end: 1000000 };
+    for (const input of [{ limit: 0 }, { limit: 101 }, { offset: -1 }, { offset: 100001 }, { offset: 1.5 }, { limit: "9" }, { search: 42 }, { search: "x".repeat(2001) }, { sort: "sql" }, { direction: "sideways" }])
+      expect((await f.call(base + "/reports/sources", f.json({ ...scope, ...input }))).status).toBe(400);
+    expect((await f.call(base + "/reports/countries", f.json({ ...scope, limit: 251 }))).status).toBe(400);
+    expect((await f.call(base + "/reports/events", f.json({ ...scope, sort: "bounceRate" }))).status).toBe(400);
+    for (const options of [{ limit: 101 }, { offset: -1 }, { search: "x".repeat(501) }, { sort: "startedAt" }, { direction: "sideways" }])
+      expect((await f.call(base + "/reports/pages/details", f.json({ ...scope, options }))).status).toBe(400);
+    expect((await f.call(base + "/reports/pages/details", f.json({ ...scope, limit: 101 }))).status).toBe(400);
+    expect((await f.call(base + "/reports/property-values", f.json(scope))).status).toBe(400);
+    expect((await f.call(base + "/reports/property-values", f.json({ ...scope, property: "x".repeat(201) }))).status).toBe(400);
+    expect((await f.call(base + "/reports/sessions/timeline", f.json(scope))).status).toBe(400);
+    expect((await f.call(base + "/reports/current-visitors", f.json({ filters: "invalid" }))).status).toBe(400);
+    expect((await f.call(base + "/report", f.json({ ...scope, report: "unknown", dimension: "source" }))).status).toBe(400);
+    expect((await f.call(base + "/reports/overview", f.json({ ...scope,
+      filters: [{ dimension: "goal", operator: "is", values: ["forged"] }],
+      goalDefinitions: [{ id: "forged", name: "Forged", kind: "event", value: "Signup" }],
+    }))).status).toBe(404);
+    expect(f.queries).toHaveLength(0);
+  } finally { await f.close(); }
+});
+
+test("card APIs retain public restrictions and mask paths without trusting body selectors", async () => {
+  const f = await fixture((path, body) => path === "/overview-card" ? { visitors: 12, series: [] } : {
+    rows: [{ name: body.dimension === "hostname" ? "modules.test" : "/private-path", visitors: 5 }],
+  });
+  try {
+    const base = `/api/sites/${f.site.id}`, scope = { start: 1, end: 1000000 };
+    const policy = defaultPublicSettings();
+    policy.hideName = true; policy.hidePaths = true; policy.sections.sources = false; policy.sections.realtime = false;
+    expect((await f.call(base + "/settings/visibility", { ...f.json({ isPublic: true, publicSettings: policy }), method: "PUT" })).status).toBe(200);
+    const read = (path: string, extra: object = {}) => f.request(base + path, f.json({ ...scope, ...extra }));
+    expect((await read("/reports/overview")).status).toBe(200);
+    const pages = await (await read("/reports/pages", { report: "overview", dimension: "source" })).json();
+    expect(pages.rows[0].name).toBe("***");
+    const before = f.queries.length;
+    for (const [path, extra] of [
+      ["/reports/sources", { report: "overview", dimension: "page" }],
+      ["/reports/current-visitors", {}],
+      ["/reports/property-values", { property: "plan", report: "overview" }],
+      ["/reports/pages", { search: "private" }],
+      ["/reports/pages/details", { options: { kind: "events", search: "private" } }],
+      ["/reports/overview", { filters: [{ dimension: "source", operator: "is", values: ["hidden"] }] }],
+    ] as const) expect((await read(path, extra)).status).toBe(403);
+    expect(f.queries).toHaveLength(before);
+    expect((await f.call(base + "/reports/sources", f.json(scope))).status).toBe(200);
+    expect((await f.call(base + "/settings/visibility", { ...f.json({ isPublic: false }), method: "PUT" })).status).toBe(200);
+    expect((await read("/reports/overview")).status).toBe(401);
+  } finally { await f.close(); }
 });
 
 test("authenticated upload routes pass the original bytes to the import service", async () => {

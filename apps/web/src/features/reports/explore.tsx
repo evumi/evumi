@@ -1,5 +1,5 @@
 import * as m from "@evumi/i18n/messages";
-import { reportQueryOptions } from "../../lib/report-query";
+import { reportBody, reportQueryOptions } from "../../lib/report-query";
 import { useState, type CSSProperties } from "react";
 import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@evumi/ui/components/button";
@@ -30,11 +30,8 @@ export function Explore({ scope }: { scope: Scope }) {
 			...reportQueryOptions<ExploreResult>(client, scope, "explore", [direction, path.slice(0, i)]),
 			enabled: i <= path.length,
 			queryFn: () =>
-				api<ExploreResult>(`/api/sites/${scope.site.id}/report`, {
-					report: "explore",
-					...scope,
-					site: undefined,
-                refreshWindow: undefined,
+				api<ExploreResult>(`/api/sites/${scope.site.id}/reports/explore`, {
+					...reportBody(scope),
 					journey: { direction, path: path.slice(0, i) },
 				}),
 		})),

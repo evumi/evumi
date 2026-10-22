@@ -493,6 +493,16 @@ export class GoogleIntegration {
     return { connected: !!c && !needsReconnect, property: needsReconnect ? null : c?.property || null, needsReconnect, canManage: !!site.canManage };
   }
   async report(userId: string | null, siteId: string, input: unknown, allowPublic = false) {
+    return this.reportCard(userId, siteId, input, "all", allowPublic);
+  }
+  async reportOverview(userId: string | null, siteId: string, input: unknown, allowPublic = false) {
+    const { dimension, search, limit, offset, ...scope } = object(input);
+    return this.reportCard(userId, siteId, scope, "overview", allowPublic);
+  }
+  async reportBreakdown(userId: string | null, siteId: string, input: unknown, dimension: "query" | "page" | "country" | "device" | "searchAppearance", allowPublic = false) {
+    return this.reportCard(userId, siteId, { ...object(input), dimension }, "breakdown", allowPublic);
+  }
+  private async reportCard(userId: string | null, siteId: string, input: unknown, card: "all" | "overview" | "breakdown", allowPublic: boolean) {
     const site = allowPublic ? this.db.reportSite(userId, siteId) : this.db.site(userId!, siteId);
     requirePublicSection(site, "seo");
     const parsed = seoQuerySchema.safeParse(input);
@@ -503,6 +513,7 @@ export class GoogleIntegration {
     if (!c?.property)
       throw new HttpError(409, "请先选择 Search Console 资源。");
     const key = JSON.stringify([
+        card,
         siteId,
         c.connected_at,
         clientBinding(this.client(site.teamId)),
@@ -544,13 +555,13 @@ export class GoogleIntegration {
       ],
     };
     const [summary, trend, details] = await Promise.all([
-      this.request(siteId, path, { ...base, rowLimit: 1 }),
-      this.request(siteId, path, {
+      card === "breakdown" ? undefined : this.request(siteId, path, { ...base, rowLimit: 1 }),
+      card === "breakdown" ? undefined : this.request(siteId, path, {
         ...base,
         dimensions: ["date"],
         rowLimit: 501,
       }),
-      this.request(siteId, path, {
+      card === "overview" ? undefined : this.request(siteId, path, {
         ...base,
         dimensions: [dimension],
         startRow: offset,
@@ -558,15 +569,17 @@ export class GoogleIntegration {
       }),
     ]);
     const value = {
-      summary: summary.rows?.[0] || {
+      ...(card === "breakdown" ? {} : { summary: summary?.rows?.[0] || {
         clicks: 0,
         impressions: 0,
         ctr: 0,
         position: 0,
       },
-      trend: trend.rows || [],
-      rows: (details.rows || []).slice(0, limit),
-      hasMore: (details.rows || []).length > limit,
+      trend: trend?.rows || [] }),
+      ...(card === "overview" ? {} : {
+        rows: (details?.rows || []).slice(0, limit),
+        hasMore: (details?.rows || []).length > limit,
+      }),
       property: c.property,
       timezone: "America/Los_Angeles",
     };

@@ -10,7 +10,19 @@ export type ReportScope = {
   includeImported?: boolean;
   interval?: "minute" | "hour" | "day" | "month";
   refreshWindow?: string;
+  /** Refresh fixed historical windows without changing their date/filter identity. */
+  refreshAt?: number;
 };
+
+/** Request body for a card: the reporting scope without client-only cache identity. */
+export function reportBody({ start, end, filters, includeImported, interval }: ReportScope) {
+  return { start, end, filters, includeImported, interval };
+}
+
+/** Matches this site's dashboard card queries, which are keyed `[card, teamId, siteId, ...]`. */
+export function siteReportQuery(site: Pick<Site, "id" | "teamId">) {
+  return (query: { queryKey: readonly unknown[] }) => query.queryKey[1] === site.teamId && query.queryKey[2] === site.id;
+}
 
 export function reportRefreshWindow(selection: DateSelection, now: number, timezone: string) {
   return hashKey([selection, calendarDate(now, timezone)]);
@@ -27,7 +39,7 @@ export function reportQueryOptions<T>(client: QueryClient, scope: ReportScope, r
     window: scope.refreshWindow ?? [scope.start, scope.end],
   }, details])] as const;
   return {
-    queryKey: [...identity, { start: scope.start, end: scope.end }] as const,
+    queryKey: [...identity, { start: scope.start, end: scope.end, refreshAt: scope.refreshAt }] as const,
     placeholderData: (): T | undefined => {
       const snapshot = client.getQueryCache().findAll({ queryKey: identity })
         .filter(query => query.state.status === "success" && query.state.data !== undefined)

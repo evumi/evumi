@@ -17,6 +17,7 @@ import { DataTable } from '@evumi/data-table';
 import { Upload, FileArchive, RotateCcw, Check, Trash2, Eye } from 'lucide-react';
 import type { Site } from '@evumi/shared';
 import { api, ApiError } from '../../lib/api';
+import { siteReportQuery } from '../../lib/report-query';
 
 type ImportFile={filename:string;dataset:string;startDate:string;endDate:string;rows:number;columns:string[];totals:Record<string,string|null>};
 type Run={ga4?:{quality?:React.ComponentProps<typeof Ga4QualityNote>['quality'];progress?:{dataset:string;date:string;offset:number;rows:number}};id:string;filename:string;timezone:string;state:string;error:string|null;summary:{rows:number;files:ImportFile[]}|null};
@@ -36,7 +37,7 @@ export function ImportSettings({site,canManage,source="csv",onSource}:{site:Site
   const dialogOpener=useRef<HTMLButtonElement|null>(null),fileTrigger=useRef<HTMLButtonElement>(null);
   const restoreFocus=(event:Event)=>{event.preventDefault();const target=dialogOpener.current?.isConnected?dialogOpener.current:fileTrigger.current;target?.focus({preventScroll:true});};
   const runs=useQuery({queryKey:key,queryFn:()=>api<Run[]>(base),refetchInterval:query=>query.state.data?.some(r=>['queued','processing','downloading','waiting-quota'].includes(r.state))?2000:false,refetchIntervalInBackground:false});
-  const refresh=()=>{void client.invalidateQueries({queryKey:key});void client.invalidateQueries({queryKey:['import-preview',site.id]});void client.invalidateQueries({predicate:q=>['overview','report','report-expanded','goals','properties','property-values','filter-properties','filter-values'].includes(String(q.queryKey[0]))&&q.queryKey.includes(site.id)});};
+  const refresh=()=>{void client.invalidateQueries({queryKey:key});void client.invalidateQueries({queryKey:['import-preview',site.id]});const cards=siteReportQuery(site);void client.invalidateQueries({predicate:q=>cards(q)||(['filter-properties','filter-values'].includes(String(q.queryKey[0]))&&q.queryKey[1]===site.id)});};
   const upload=useMutation({meta:{successMessage:m.file_uploaded_validation_is_in_1ab37a()},mutationFn:async()=>{
     if(!file)throw new Error(m.select_an_export_file_4d9b44());
     if(!uploadId.current)uploadId.current=(await api<{id:string}>(base,{filename:file.name,bytes:file.size,timezone})).id;

@@ -1,8 +1,10 @@
-import { afterEach,expect,test } from 'bun:test';
+import { afterEach,expect,spyOn,test } from 'bun:test';
+import type { DuckDBConnection } from '@duckdb/node-api';
 import { mkdtempSync,writeFileSync,rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AnalyticsStore } from './index';
+import { HistoryReports } from './history-reports';
 import type { Receipt,ReportRequest } from '@evumi/shared';
 const stores:AnalyticsStore[]=[],dirs:string[]=[];
 afterEach(async()=>{for(const s of stores.splice(0))await s.close();for(const d of dirs.splice(0))rmSync(d,{recursive:true,force:true});});
@@ -18,6 +20,63 @@ async function setup(files:Record<string,string>,timezone='UTC',period='20240101
 function event(id:string,time:number,visitor='native',overrides:Partial<Receipt>={}):Receipt {
  return {id,sequence:String(time),receivedAt:time,teamId:q.teamId,siteId:q.siteId,visitorId:visitor,previousVisitorId:'previous-'+visitor,name:'pageview',hostname:'example.com',pathname:'/b',props:{},interactive:true,referrer:'',source:'Google',utmSource:'',utmMedium:'',utmCampaign:'',utmContent:'',utmTerm:'',browser:'Chrome',os:'macOS',device:'Desktop',country:'US',scrollDepth:null,engagementTime:0,revenue:null,trackerVersion:1,...overrides};
 }
+test('overview card matches native totals and trends without running any ranking queries',async()=>{
+ const dir=mkdtempSync(join(tmpdir(),'evumi-card-'));dirs.push(dir);
+ const s=await AnalyticsStore.open(dir);stores.push(s);
+ const t=Date.UTC(2024,0,3,12);
+ await s.ingest({id:'card-native',teamId:q.teamId,events:[event('1',t),event('2',t+5000),event('3',t+6000,'other',{name:'Signup'})]});
+ const connection=(s as unknown as {connection:DuckDBConnection}).connection;
+ const reads=spyOn(connection,'runAndReadAll'),breakdowns=spyOn(HistoryReports.prototype,'breakdown');
+ try {
+   const full=await s.overview(q),fullReads=reads.mock.calls.length;
+   expect(breakdowns).toHaveBeenCalledTimes(3);
+   reads.mockClear();breakdowns.mockClear();
+   const card=await s.overviewCard(q);
+   const {pages,sources,eventNames,breakdownHistory,...expected}=full;
+   expect(card).toEqual(expected);
+   expect(card).toMatchObject({visitors:2,visits:2,pageviews:2,events:3});
+   expect(breakdowns).not.toHaveBeenCalled();
+   expect(reads.mock.calls.length).toBeLessThanOrEqual(fullReads-3);
+   expect(Object.keys(card)).not.toContain('pages');
+ } finally { reads.mockRestore();breakdowns.mockRestore(); }
+});
+test('overview card preserves imported weighted metrics, filters, daily fallback and DST without rankings',async()=>{
+ const s=await setup({visitors:`date,${counts}\n2024-03-10,10,12,20,3,180\n2024-03-11,15,18,30,4,360\n`,sources:`date,source,${counts}\n2024-03-10,Google,4,5,8,1,20\n2024-03-11,Google,6,8,10,2,80\n`},'America/New_York','20240310_20240311');
+ const dst={...q,timezone:'America/New_York',start:Date.parse('2024-03-10T05:00:00Z'),end:Date.parse('2024-03-12T04:00:00Z')};
+ for(const scope of [dst,{...dst,interval:'hour' as const},{...dst,interval:'month' as const},{...dst,start:dst.start+1},{...dst,filters:[{dimension:'source' as const,operator:'is' as const,values:['Google']}]},{...dst,includeImported:false}]) {
+   const {pages,sources,eventNames,breakdownHistory,...expected}=await s.overview(scope);
+   const breakdowns=spyOn(HistoryReports.prototype,'breakdown');
+   try { expect(await s.overviewCard(scope)).toEqual(expected);expect(breakdowns).not.toHaveBeenCalled(); }
+   finally { breakdowns.mockRestore(); }
+ }
+ const hourly=await s.overviewCard({...dst,interval:'hour'});
+ expect(hourly.visitors).toBe(25);expect(hourly.seriesInterval).toBe('day');
+ expect(hourly.bounceRate).toBeCloseTo(700/30,8);
+ expect(hourly.series.map(row=>row.date)).toEqual(['2024-03-10','2024-03-11']);
+});
+test('current visitors uses one native-only five-minute query with filters and tenant boundaries',async()=>{
+ const s=await setup({visitors:`date,${counts}\n2024-01-01,100,120,200,30,1800\n`});
+ const t=Date.UTC(2024,0,3,12),end=t+300000;
+ await s.ingest({id:'current-native',teamId:q.teamId,events:[
+   event('start',t,'a',{pathname:'/include'}),event('repeat',t+1,'a',{pathname:'/include'}),
+   event('second',t+50,'b',{pathname:'/exclude',source:'Bing'}),
+   event('old',t-1,'old'),event('end',end,'future'),
+   event('foreign',t+100,'foreign',{siteId:'other'}),
+   event('engagement',t+1000,'engaged',{name:'engagement',interactive:false}),
+   event('signup',t+1500,'c',{name:'Signup'}),
+ ]});
+ const connection=(s as unknown as {connection:DuckDBConnection}).connection;
+ const reads=spyOn(connection,'runAndReadAll');
+ try {
+   expect(await s.currentVisitors({...q,start:0,end,includeImported:true})).toEqual({currentVisitors:3});
+   expect(reads).toHaveBeenCalledTimes(1);
+ } finally { reads.mockRestore(); }
+ expect(await s.currentVisitors({...q,end,filters:[{dimension:'source',operator:'is',values:['Google']}]})).toEqual({currentVisitors:2});
+ expect(await s.currentVisitors({...q,end,filters:[{dimension:'page',operator:'is',values:['/include']}]})).toEqual({currentVisitors:1});
+ expect(await s.currentVisitors({...q,end,goalDefinitions:[{id:'signup',kind:'event',name:'Signup',value:'Signup'}],filters:[{dimension:'goal',operator:'is',values:['signup']}]})).toEqual({currentVisitors:1});
+ expect(await s.currentVisitors({...q,end,teamId:'another'})).toEqual({currentVisitors:0});
+ expect(await s.currentVisitors({...q,end,siteId:'missing'})).toEqual({currentVisitors:0});
+});
 test('overview and daily/monthly series merge weighted counts; toggle/revoke and isolation use the same engine',async()=>{
  const s=await setup({visitors:`date,${counts}\n2024-01-01,10,12,20,3,180\n2024-01-02,15,18,30,4,360\n`});
  const t=Date.UTC(2024,0,3,12);await s.ingest({id:'native',teamId:q.teamId,events:[event('1',t),event('2',t+5000)]});

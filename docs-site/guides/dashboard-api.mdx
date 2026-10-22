@@ -1,0 +1,69 @@
+---
+title: "Dashboard card APIs"
+description: "Each statistics card has its own query, response, refresh and failure boundary."
+---
+
+The dashboard uses dedicated report endpoints under `/api/sites/{id}/reports/`. The path selects the resource. Request bodies carry its date range, filters and pagination; they do not select a different report or dimension.
+
+## Authentication and site identity
+
+These endpoints use an existing Better Auth dashboard session. They also allow anonymous reads for public sites, subject to that site's enabled sections and hidden-data policy. The server resolves the internal site ID to its authorized team and timezone before forwarding any query. Supplied `teamId`, `siteId` or `timezone` cannot change that scope.
+
+`{id}` is the internal site ID from the dashboard's authorized site response. It is not the domain used by the [Stats and Sites Bearer APIs](/guides/authentication). API keys and MCP OAuth tokens do not authenticate the dashboard endpoints. AI clients use the [dedicated MCP tools](/guides/mcp) instead.
+
+## One request per card
+
+All endpoints below use `POST` with JSON. A failure or retry affects the requested card, without requesting unrelated cards.
+
+| Card | Endpoint after `/api/sites/{id}` |
+| --- | --- |
+| Six overview metrics and trend | `/reports/overview` |
+| Current visitors over five minutes | `/reports/current-visitors` |
+| Sources and channels | `/reports/sources`, `/reports/channels` |
+| UTM rankings | `/reports/utm-source`, `/reports/utm-medium`, `/reports/utm-campaign`, `/reports/utm-content`, `/reports/utm-term` |
+| Pages, entrances, exits and hostnames | `/reports/pages`, `/reports/entry-pages`, `/reports/exit-pages`, `/reports/hostnames` |
+| Devices, browsers and operating systems | `/reports/devices`, `/reports/browsers`, `/reports/operating-systems` |
+| Countries, regions and cities | `/reports/countries`, `/reports/regions`, `/reports/cities` |
+| Events and goal conversions | `/reports/events`, `/reports/goals` |
+| Property keys and one property's values | `/reports/properties`, `/reports/property-values` |
+| Funnel and journey expansion | `/reports/funnel`, `/reports/explore` |
+| Page, event and session details | `/reports/pages/details`, `/reports/events/details`, `/reports/sessions/details` |
+| Realtime activity and one session timeline | `/reports/realtime/activity`, `/reports/sessions/timeline` |
+| Retained bot traffic | `/reports/bots` |
+
+The overview returns metrics, trend buckets and coverage/timing metadata. It does not compute or return page, source or event rankings. Those cards request their own endpoints. Current visitors uses a separate native-event count and does not load the daily site summary or overview chart.
+
+## Dates, filters and pagination
+
+Most report requests require `start` and `end`: inclusive start and exclusive end in UTC epoch milliseconds. Calculate calendar boundaries using the site's timezone. `includeImported` defaults to `true`; `interval` accepts `minute`, `hour`, `day` or `month`, with a maximum of 5000 buckets. Compatible daily imports may return `seriesInterval: "day"`.
+
+For example, a source-card request contains only that card's scope and paging:
+
+```json
+{
+  "start": 1792540800000,
+  "end": 1792627200000,
+  "includeImported": true,
+  "filters": [{"dimension": "country", "operator": "is", "values": ["CN"]}],
+  "limit": 9,
+  "offset": 0,
+  "sort": "visitors",
+  "direction": "desc"
+}
+```
+
+Rankings support `limit` 1–100 (countries up to 250), `offset` 0–100000, and server-side search/sorting. Session metrics can be sorted by `bounceRate` or `visitDuration`; events and properties only support `name` or `visitors`. Detail endpoints accept their own `search`, `limit`, `offset`, `sort` and `direction` fields at the top level. The endpoint fixes the detail kind.
+
+Property values require a literal `property` key without the `prop:` prefix. A session timeline requires `sessionId`. Goal filters use saved goal IDs and operator `is`; discover definitions through the existing goals endpoint or MCP `list_goals`, not as a dimension ranking. Bot reports use their own `search` field and do not accept analytics filters.
+
+Current visitors accepts `{}` or optional filters and an `end` cutoff. Its start is always five minutes earlier and imported data is excluded. Realtime cards use a shared thirty-minute scope with `includeImported: false`; each card still issues its own request.
+
+## Search Console cards
+
+Search Console has separate `/api/sites/{id}/seo/overview`, `/seo/queries`, `/seo/pages`, `/seo/countries`, `/seo/devices` and `/seo/search-appearance` endpoints. Its overview returns summary metrics and daily trend; a ranking request fetches only its selected dimension.
+
+SEO dates use inclusive `startDate`/`endDate` in `America/Los_Angeles`, rather than analytics epoch ranges. A connected Search Console property is required, and the server retains the site's hostname restriction on every request. Google may delay or omit some data; missing values are not zero. Search and pagination affect the selected ranking only.
+
+## Existing clients
+
+`POST /api/sites/{id}/report` and the combined `POST /api/sites/{id}/seo` remain compatibility adapters. New dashboard clients and MCP tools use the dedicated card operations. The public Stats API v1/v2 remains available with its existing API-key contracts.

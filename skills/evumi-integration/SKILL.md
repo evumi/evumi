@@ -148,44 +148,54 @@ Discover the connected server's tool names and schemas; clients may prefix names
 | Tool | Input / purpose |
 | --- | --- |
 | `list_sites` | `{}` — accessible site IDs, domains and reporting timezones |
-| `query_report` | `siteId`, `start`, `end`, `report`; optional `dimension`, `interval`, `includeImported`, `limit`, `offset`, `search`, `filters`, `options`, `sessionId`, `journey` |
-| `list_goals` | `{ "siteId": "resolved ID" }` — goal IDs and definitions |
-| `list_funnels` | `{ "siteId": "resolved ID" }` — saved funnels and steps |
-| `query_funnel` | `siteId`, `funnelId`, `start`, `end`, optional `filters` — a saved funnel's native-event results |
-| `query_realtime` | `siteId`, optional `windowMinutes` (5 or 30), `filters`, `limit`, `offset` — current visitors, activity and country/source/page breakdowns |
-| `get_seo_status` | `siteId` — Search Console connection/property status, without credentials |
-| `query_seo` | `siteId`, `startDate`, `endDate`, optional `dimension`, `type`, `filters`, `search`, `limit`, `offset` — Search Console summary, trend and rows |
+| `query_overview` | `siteId`, `start`, `end`, optional `interval`, `includeImported`, `filters` — metrics and trend only |
+| `query_sources`, `query_channels`, `query_utm_source`, `query_utm_medium`, `query_utm_campaign`, `query_utm_content`, `query_utm_term` | One acquisition ranking; common range/filter/search/pagination/sort fields |
+| `query_pages`, `query_entry_pages`, `query_exit_pages`, `query_hostnames` | One page ranking |
+| `query_countries`, `query_regions`, `query_cities` | One geographic ranking |
+| `query_browsers`, `query_operating_systems`, `query_devices` | One device ranking |
+| `query_events`, `query_goals` | Event ranking or goal conversions |
+| `list_report_properties`, `query_property_values` | Available keys, or one literal `property` key without `prop:` prefix |
+| `query_pages_details`, `query_events_details`, `query_sessions_details` | Detail table with top-level search/pagination/sort fields |
+| `query_session_timeline`, `query_explore`, `query_bots` | One session (`sessionId`), journey (`journey`), or bot table |
+| `list_goals`, `list_funnels`, `query_funnel` | Goal definitions, funnel definitions, or one funnel result |
+| `query_current_visitors` | `siteId`, optional `filters` — last five-minute native count only |
+| `query_realtime_overview` | `siteId`, optional `windowMinutes` (5 or 30), `filters` — metrics and trend only |
+| `query_realtime_activity` | Explicit `siteId`, `start`, `end`, optional filters and top-level pagination — native activity only |
+| `get_seo_status`, `query_seo_overview` | Connection status, or summary/trend with inclusive `startDate`/`endDate` |
+| `query_seo_queries`, `query_seo_pages`, `query_seo_countries`, `query_seo_devices`, `query_seo_search_appearance` | One SEO ranking with dates/type/filters/search/pagination |
 
-`start` and `end` are UTC epoch **milliseconds**, with an inclusive start and exclusive end; range must be positive and at most 366 days. Resolve calendar dates in the site's timezone before converting, including daylight-saving boundaries. `query_report.report` is `overview`, `breakdown`, `goals`, `properties`, `details`, `session-timeline`, `explore` or `bots`. Set `interval` to `minute`, `hour`, `day` or `month`; no more than 5000 trend buckets are allowed. `includeImported` defaults to true; set false for native-only comparisons. Do not use Plausible Stats API property names or invent SQL parameters for these tools.
+Refresh discovery after upgrades. The old `query_report`, `query_realtime` and `query_seo` tools are replaced. Each tool fixes its resource and only queries that card; no `report` or `dimension` selector is needed. Flexible `query_analytics` remains available for explicitly selected metrics and dimensions.
+
+`start` and `end` are UTC epoch **milliseconds**, with an inclusive start and exclusive end; range must be positive and at most 366 days. Resolve calendar dates in the site's timezone before converting, including daylight-saving boundaries. Set `interval` to `minute`, `hour`, `day` or `month`; no more than 5000 trend buckets are allowed. `includeImported` defaults to true; set false for native-only comparisons. Do not use Plausible Stats API property names or invent SQL parameters for these tools.
 
 Construct arguments from actual site/date values, for example:
 
 ```ts
 // Values resolved from list_sites and the user's requested time range.
-const overview = { siteId, start, end, report: 'overview' };
-const pages = { siteId, start, end, report: 'breakdown', dimension: 'page', limit: 20, offset: 0 };
-const sources = { siteId, start, end, report: 'breakdown', dimension: 'source', limit: 20 };
+const overview = { siteId, start, end }; // query_overview
+const pages = { siteId, start, end, limit: 20, offset: 0 }; // query_pages
+const sources = { siteId, start, end, limit: 20 }; // query_sources
 const signups = {
-  siteId, start, end, report: 'overview',
+  siteId, start, end,
   filters: [{ dimension: 'event', operator: 'is', values: ['Signup'] }],
 };
 ```
 
-Pass these objects as MCP tool arguments, not HTTP requests to `/api/event`. Other common breakdown dimensions are `country`, `browser`, `os` and `device`. `properties` lists available keys; use `prop:<key>` for value breakdowns. Goal filters require IDs from `list_goals`, not display labels. Use `list_funnels` to obtain a saved `funnelId` before `query_funnel`; preserve each definition's counting unit and window.
+Pass these objects as MCP tool arguments, not HTTP requests to `/api/event`. Select the matching country/browser/OS/device tool. `list_report_properties` discovers keys; pass `property: "key"` to `query_property_values`. Goal filters require IDs from `list_goals`, not display labels. Use `list_funnels` to obtain a saved `funnelId` before `query_funnel`; preserve each definition's counting unit and window.
 
 Analytics pagination: `limit` is 1–100 and `offset` is 0–10000; filters are limited to 12, combined with AND. Filter operators are `is`, `is_not`, `contains`, `does_not_contain`, `is_set`, `is_not_set`; `values` has at most 20 strings (use an empty array for set/unset). Begin with the smallest report that answers the question. Raw SQL, writes and credentials are not available.
 
-For `details`, put `kind` (`pages`, `events`, `sessions`, `realtime`), `limit`, `offset`, `search`, `sort` and `direction` inside `options`. Sessions/realtime allow `startedAt`, `duration`, `events`, `pageviews` sorting; pages/events also allow `name`, `visitors`, `visits`, `bounceRate`, but not `startedAt`. Get `sessionId` from session details before querying `session-timeline`. For `explore`, supply `journey: { direction: 'forward', path: [{ kind: 'page', value: '/' }] }`; direction can also be `backward`, with at most seven page/event points. Bots have their own retained dataset and support `search`/`limit`/`offset` (default 25 rows, maximum 100), not analytics filters. Do not infer that unknown geography identifies a bot.
+Choose the matching detail tool and pass `limit`, `offset`, `search`, `sort` and `direction` at the top level. Sessions/realtime allow `startedAt`, `duration`, `events`, `pageviews` sorting; pages/events also allow `name`, `visitors`, `visits`, `bounceRate`, but not `startedAt`. Get `sessionId` from session details before querying `query_session_timeline`. For `query_explore`, supply `journey: { direction: 'forward', path: [{ kind: 'page', value: '/' }] }`; direction can also be `backward`, with at most seven page/event points. Bots have their own retained dataset and support `search`/`limit`/`offset` (default 25 rows, maximum 100), not analytics filters. Do not infer that unknown geography identifies a bot.
 
-`query_realtime` returns explicit `observedAt`, `[start, end)`, timezone and window length. `currentVisitors` always covers the last five minutes; the overview, activity and breakdowns cover the requested 5/30-minute window. Imports are excluded. `offset` paginates activity only; paginate breakdowns through `query_report` with the returned boundaries. Do not sum paginated rows into a unique total.
+`query_current_visitors` counts the last five minutes. `query_realtime_overview` returns only metrics/trend with explicit `observedAt`, `[start, end)`, timezone and 5/30-minute window. Reuse those boundaries for `query_realtime_activity` and independent rankings; set `includeImported: false` on rankings. Do not sum paginated rows into a unique total.
 
-Before `query_seo`, call `get_seo_status`. If disconnected or reconnection is needed, direct the user to the site's Google integration; MCP cannot authorize Google. SEO dates are inclusive `YYYY-MM-DD` in **America/Los_Angeles**, not the analytics site's timezone or UTC milliseconds. The maximum span is 500 days. SEO dimensions are `query`, `page`, `country`, `device`, `searchAppearance`; search types are `web` (default), `image`, `video`, `news`, `discover`, `googleNews`. SEO filters use `{ dimension, operator, expression }`, with `equals`, `notEquals`, `contains`, `notContains`, `includingRegex`, `excludingRegex` (RE2). Countries use **alpha-3**, e.g. `CHN`, and devices use `DESKTOP`, `MOBILE`, `TABLET`. Do not reuse an analytics `CN` filter unchanged. All filters preserve the authorized site's hostname boundary.
+Before any `query_seo_*` tool, call `get_seo_status`. If disconnected or reconnection is needed, direct the user to the site's Google integration; MCP cannot authorize Google. SEO dates are inclusive `YYYY-MM-DD` in **America/Los_Angeles**, not the analytics site's timezone or UTC milliseconds. The maximum span is 500 days. SEO dimensions are `query`, `page`, `country`, `device`, `searchAppearance`; search types are `web` (default), `image`, `video`, `news`, `discover`, `googleNews`. SEO filters use `{ dimension, operator, expression }`, with `equals`, `notEquals`, `contains`, `notContains`, `includingRegex`, `excludingRegex` (RE2). Countries use **alpha-3**, e.g. `CHN`, and devices use `DESKTOP`, `MOBILE`, `TABLET`. Do not reuse an analytics `CN` filter unchanged. All filters preserve the authorized site's hostname boundary.
 
 ```ts
-const realtime = { siteId, windowMinutes: 30, filters: [{ dimension: 'country', operator: 'is', values: ['CN'] }], limit: 25 };
+const realtime = { siteId, windowMinutes: 30, filters: [{ dimension: 'country', operator: 'is', values: ['CN'] }] };
 const seo = {
   siteId, startDate: '2026-10-01', endDate: '2026-10-14',
-  dimension: 'query', type: 'web', limit: 50, offset: 0,
+  type: 'web', limit: 50, offset: 0,
   filters: [{ dimension: 'country', operator: 'equals', expression: 'CHN' }],
 };
 ```
@@ -214,20 +224,20 @@ The list's metric is **unique visitors**, not events or sessions. A ranking bar 
 
 An empty geographic value is **Unknown / 未知**. Keep it visible in the table and counts; it cannot be shaded on a country polygon. Missing/unavailable metrics are `—`, not zero. “No located data”, “no events”, a failed query and lack of permission are different states. Unknown location alone is not evidence of a bot and must not remove a visitor from ordinary statistics.
 
-The **Realtime** page covers the last **30 minutes** and refreshes every 10 seconds; the overview's **current visitors** indicator covers the last **5 minutes**. Do not compare these as identical windows. Realtime city dots come from the latest activity feed (currently at most 100 events) and are deduplicated by country/city. Country clusters sum country-row counts; neither dots nor clusters are an independent global unique-visitor total.
+The **Realtime** page covers the last **30 minutes** and refreshes every 10 seconds; the overview's **current visitors** indicator covers the last **5 minutes**. Do not compare these as identical windows. Realtime city and country dots use their independent geographic rankings. City coordinates are approximate; neither dots nor clusters are an independent global unique-visitor total.
 
 ### Query geographic data with MCP
 
-Resolve `siteId`, timezone and `[start, end)` as described above, then call `query_report` with these arguments:
+Resolve `siteId`, timezone and `[start, end)` as described above, then call `query_countries`, `query_regions`, `query_cities` or `query_overview` with the corresponding arguments:
 
 ```ts
-const countries = { siteId, start, end, report: 'breakdown', dimension: 'country', limit: 100, offset: 0 };
+const countries = { siteId, start, end, limit: 100, offset: 0 };
 // CN is an example; choose a code actually returned for the intended country.
 const countryFilter = [{ dimension: 'country', operator: 'is', values: ['CN'] }];
-const regions = { siteId, start, end, report: 'breakdown', dimension: 'region', filters: countryFilter, limit: 100 };
-const cities = { siteId, start, end, report: 'breakdown', dimension: 'city', filters: countryFilter, limit: 100 };
+const regions = { siteId, start, end, filters: countryFilter, limit: 100 };
+const cities = { siteId, start, end, filters: countryFilter, limit: 100 };
 // Native unknown locations are empty strings, not the display label "Unknown" or SQL NULL.
-const unknown = { siteId, start, end, report: 'overview', filters: [{ dimension: 'country', operator: 'is', values: [''] }] };
+const unknown = { siteId, start, end, filters: [{ dimension: 'country', operator: 'is', values: [''] }] };
 ```
 
 Pass the objects as tool arguments. For a complete distribution, continue `offset` pagination while `hasMore` is true; MCP limits pages to 100 rows even though the first-party map can request 250 countries. State when reporting only the first page. Use the original `row.name` as the filter value, not a translated label; `is_not_set` tests NULL and is not the empty-string unknown-country filter.
@@ -255,7 +265,7 @@ filters, ordering and pagination. For Chinese Android WeChat visitors by page:
 ```
 
 Use `list_dimension_values` for bounded candidates. Stats v2 date/timestamp ends
-are inclusive, unlike the half-open numeric `query_report` boundaries. Maximum
+are inclusive, unlike the half-open numeric card-tool boundaries. Maximum
 1,000 rows/page, nine dimensions, 366 days and 1 MiB output. Follow
 `meta.pagination.nextOffset`; never silently present a partial page as all data.
 `compare_analytics` accepts the same query and optional `comparison: [start,end]`.

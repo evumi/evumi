@@ -15,6 +15,17 @@ test('read-only report survives writer handover with identical query',async()=>{
   expect(await h.api('/overview',{siteId:'a',start:100})).toEqual({visitors:42});
   expect(h.calls()).toBe(4); expect(new Set(h.bodies).size).toBe(1);
 });
+test('independent overview and current-visitor cards retain bounded handover retries', async () => {
+  for (const path of ['/overview-card', '/current-visitors']) {
+    const h = harness((_p, attempt) => attempt < 3 ? disconnected() : Response.json({ value: 42 }));
+    expect(await h.api(path, { siteId: 'a', start: 100, end: 200 })).toEqual({ value: 42 });
+    expect(h.calls()).toBe(3);
+    expect(new Set(h.bodies).size).toBe(1);
+    const unavailable = harness(disconnected);
+    await expect(unavailable.api(path, {})).rejects.toMatchObject({ status: 503 });
+    expect(unavailable.time()).toBe(20000);
+  }
+});
 test('mutation is never replayed after an ambiguous connection failure',async()=>{
   const h=harness(disconnected); await expect(h.api('/imports/publish',{id:'a'})).rejects.toMatchObject({status:503}); expect(h.calls()).toBe(1);
 });

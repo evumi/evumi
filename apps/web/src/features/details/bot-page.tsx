@@ -42,9 +42,8 @@ export function BotPage({
   const query = useQuery({
     queryKey: ["bots", site.id, range.start, range.end, deferred, page],
     queryFn: () =>
-      api<BotReport>(`/api/sites/${site.id}/report`, {
+      api<BotReport>(`/api/sites/${site.id}/reports/bots`, {
         ...range,
-        report: "bots",
         search: deferred,
         offset: page * 25,
       }),

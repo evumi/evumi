@@ -35,6 +35,9 @@ test('CE staging is invisible; publish atomically includes raw events and comple
   const overview = await db.overview(query);
   expect(overview).toMatchObject({ visitors: 11, visits: 12, pageviews: 15 });
   expect((await db.overview({ ...query, includeImported: false })).pageviews).toBe(0);
+  const liveWindow = {...query,start:Date.parse('2024-01-01T23:59:00Z'),end:Date.parse('2024-01-02T00:04:00Z')};
+  expect((await db.overviewCard(liveWindow)).visitors).toBe(1);
+  expect(await db.currentVisitors(liveWindow)).toEqual({currentVisitors:0});
   expect((await db.overview({ ...query, start: spec.start })).visitDuration).toBe(35.5);
   const child = overview.history!.included[0]!.importId;
   await expect(db.revokeImport(spec.teamId, spec.siteId, child)).rejects.toThrow('CE migration');

@@ -1,5 +1,5 @@
 import * as m from "@evumi/i18n/messages";
-import { reportQueryOptions } from "../../lib/report-query";
+import { reportBody, reportQueryOptions } from "../../lib/report-query";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@evumi/ui/components/button";
@@ -91,11 +91,8 @@ export function Funnels({
 		...reportQueryOptions<FunnelResult>(client, scope, "funnel-result", [funnel?.id, funnel?.version]),
 		enabled: !!funnel,
 		queryFn: () =>
-			api<FunnelResult>(`/api/sites/${scope.site.id}/report`, {
-				report: "funnel",
-				...scope,
-				site: undefined,
-                refreshWindow: undefined,
+			api<FunnelResult>(`/api/sites/${scope.site.id}/reports/funnel`, {
+				...reportBody(scope),
 				funnelId: funnel!.id,
                 definition: scope.site.publicAccess ? undefined : funnel!.definition,
 			}),
@@ -290,11 +287,8 @@ export function FunnelEditor({
 	});
 	const preview = useMutation({
 		mutationFn: (draft: FunnelDefinition) =>
-			api<FunnelResult>(`/api/sites/${scope.site.id}/report`, {
-				...scope,
-				site: undefined,
-                refreshWindow: undefined,
-				report: "funnel",
+			api<FunnelResult>(`/api/sites/${scope.site.id}/reports/funnel`, {
+				...reportBody(scope),
 				definition: validFunnel(draft),
 			}),
 	});

@@ -136,6 +136,27 @@ test("Google OAuth state is bound to user/site, single use; reports require veri
         endDate: "2026-10-14",
       }),
     ).rejects.toThrow();
+    const cardScope = {startDate:"2026-09-01",endDate:"2026-09-07",filters:filteredInput.filters};
+    const beforeCards = requests.length;
+    const overviewCard: any = await google.reportOverview("viewer",site.id,cardScope);
+    expect(overviewCard.summary.clicks).toBe(5);
+    expect(overviewCard.rows).toBeUndefined();
+    expect(requests).toHaveLength(beforeCards+2);
+    const rowsCard: any = await google.reportBreakdown("viewer",site.id,{...cardScope,dimension:"page",offset:0,limit:1},"country");
+    expect(rowsCard.rows).toHaveLength(1);
+    expect(rowsCard.summary).toBeUndefined();
+    expect(requests).toHaveLength(beforeCards+3);
+    expect(JSON.parse(requests.at(-1)!.body)).toMatchObject({dimensions:["country"],rowLimit:2,startRow:0});
+    await google.reportBreakdown("viewer",site.id,{...cardScope,offset:1,limit:1},"country");
+    expect(requests).toHaveLength(beforeCards+4);
+    // A table page/search cannot force overview to recompute or change its filters.
+    await google.reportOverview("viewer",site.id,{...cardScope,dimension:"country",offset:1,search:"CN"});
+    expect(requests).toHaveLength(beforeCards+4);
+    for (const request of requests.slice(beforeCards))
+      expect(JSON.parse(request.body).dimensionFilterGroups[0].filters).toEqual([filter,...cardScope.filters]);
+    await expect(google.reportOverview("other",site.id,cardScope)).rejects.toThrow();
+    await expect(google.reportBreakdown("other",site.id,cardScope,"country")).rejects.toThrow();
+    expect(requests).toHaveLength(beforeCards+4);
     expect(() => google.disconnect("viewer", site.id)).toThrow();
     google.disconnect("owner", site.id);
     expect(google.status("owner", site.id).connected).toBe(false);
