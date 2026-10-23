@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.2.5] - 2026-10-23
+
+- Advance dashboard and realtime report cutoffs when the page becomes visible again or the network reconnects. Avoid redundant focus refetches with the old cutoff; paused realtime views remain paused.
+- Reuse verified portable Web, i18n and tracker build assets across release image architectures, and restore architecture-specific caches from main to reduce duplicate compilation.
+- Align application and tracker artifacts at 0.2.5. This is an application-only upgrade from 0.2.4; analytics queries, event formats and database schemas are unchanged.
+
 ## [0.2.4] - 2026-10-22
 
 - Include the overview latency and query optimizations prepared for 0.2.3, whose release was cancelled before publication.
