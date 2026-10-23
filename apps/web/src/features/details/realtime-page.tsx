@@ -11,7 +11,7 @@ import { ErrorState, formatNumber } from "@evumi/ui";
 import { Pause, Play, RefreshCw } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api } from "../../lib/api";
-import { reportBody, reportQueryOptions, siteReportQuery } from "../../lib/report-query";
+import { onReportResume, reportBody, reportQueryOptions, siteReportQuery } from "../../lib/report-query";
 import { BrandIcon } from "../reports/brand-icon";
 import { ReportRows } from "../reports/report-panel";
 
@@ -25,7 +25,8 @@ export function RealtimePage({ site, filters, onFilter }: { site: Site; filters:
   useEffect(() => {
     if (paused) return;
     const timer = setInterval(() => { if (!document.hidden) refresh(); }, 10000);
-    return () => clearInterval(timer);
+    const stopResume = onReportResume(refresh);
+    return () => { clearInterval(timer); stopResume(); };
   }, [paused, client, site.id, site.teamId]);
   const scope = { site, start: now - 30 * 60000, end: now, filters, interval: "minute" as const, includeImported: false, refreshWindow: "realtime-30m" };
   const body = reportBody(scope);

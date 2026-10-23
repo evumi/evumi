@@ -2,7 +2,7 @@ import { teamSitesLocation, exploreSitesLocation, directoryPreference, rememberD
 import { canViewSection, canFilterDimension, siteRouteKey } from "@evumi/shared";
 import { getLocale } from "@evumi/i18n";
 import * as m from "@evumi/i18n/messages";
-import { reportBody, reportQueryOptions, reportRefreshWindow, siteReportQuery } from "../lib/report-query";
+import { onReportResume, reportBody, reportQueryOptions, reportRefreshWindow, siteReportQuery } from "../lib/report-query";
 import { BotPage } from "../features/details/bot-page";
 import { HistoryNote, mergeHistory } from "../features/reports/history-note";
 import { DetailPage, detailTitles } from "../features/details/detail-page";
@@ -491,7 +491,8 @@ function Analytics({
   const refresh = () => { if (!client.isFetching({ predicate: cards })) setNow(Date.now()); };
   useEffect(() => {
     const timer = setInterval(() => { if (!document.hidden) refresh(); }, selection.period === "realtime" ? 5000 : 30000);
-    return () => clearInterval(timer);
+    const stopResume = onReportResume(refresh);
+    return () => { clearInterval(timer); stopResume(); };
   }, [selection.period, client, site.id, site.teamId]);
   const scope: Scope = {
     site, ...reportRange(selection, now, site.timezone), includeImported, filters, refreshAt: now,

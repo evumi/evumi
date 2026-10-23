@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { QueryClient, QueryObserver, QueriesObserver } from "@tanstack/react-query";
-import { reportBody, reportQueryOptions, reportRefreshWindow, siteReportQuery, type ReportScope } from "./report-query";
+import { focusManager, onlineManager, QueryClient, QueryObserver, QueriesObserver } from "@tanstack/react-query";
+import { onReportResume, reportBody, reportQueryOptions, reportRefreshWindow, siteReportQuery, type ReportScope } from "./report-query";
 import type { Site } from "@evumi/shared";
 const now = Date.parse("2026-10-16T01:00:00Z");
 const scope: ReportScope = {
@@ -94,4 +94,26 @@ test("site card refreshes match only this site's card queries", () => {
   expect(cards({ queryKey: ["current-visitors", "one"] })).toBe(false);
   expect(cards({ queryKey: ["/reports/sources", "team", "other"] })).toBe(false);
   expect(cards({ queryKey: ["/reports/sources", "other-team", "one"] })).toBe(false);
+});
+
+test("returning to the page advances the cutoff instead of re-reading the old one", async () => {
+  const cache = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 0 } } });
+  cache.mount();
+  const owner = { id: "site", teamId: "team", timezone: "UTC" } as Site;
+  let calls = 0, refreshes = 0;
+  const options = reportQueryOptions<number>(cache, { site: owner, start: 0, end: 1, filters: [], refreshWindow: "w" }, "card");
+  const observer = new QueryObserver<number>(cache, { ...options, queryFn: async () => ++calls });
+  const stop = observer.subscribe(() => {});
+  await observer.refetch();
+  const stopResume = onReportResume(() => refreshes++);
+  focusManager.setFocused(false); focusManager.setFocused(true);
+  onlineManager.setOnline(false); onlineManager.setOnline(true);
+  await Promise.resolve();
+  expect(refreshes).toBe(2);
+  expect(calls).toBe(1);
+  stopResume();
+  focusManager.setFocused(false); focusManager.setFocused(true);
+  expect(refreshes).toBe(2);
+  focusManager.setFocused(undefined);
+  stop(); cache.unmount(); cache.clear();
 });

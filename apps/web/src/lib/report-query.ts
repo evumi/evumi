@@ -1,4 +1,4 @@
-import { hashKey, type QueryClient } from "@tanstack/react-query";
+import { focusManager, hashKey, onlineManager, type QueryClient } from "@tanstack/react-query";
 import type { ReportFilter, Site } from "@evumi/shared";
 import { calendarDate, type DateSelection } from "./report-range";
 
@@ -24,6 +24,13 @@ export function siteReportQuery(site: Pick<Site, "id" | "teamId">) {
   return (query: { queryKey: readonly unknown[] }) => query.queryKey[1] === site.teamId && query.queryKey[2] === site.id;
 }
 
+/** A refetch would repeat the old cutoff; returning to the page advances it instead. */
+export function onReportResume(refresh: () => void) {
+  const stopFocus = focusManager.subscribe(focused => { if (focused) refresh(); });
+  const stopOnline = onlineManager.subscribe(online => { if (online) refresh(); });
+  return () => { stopFocus(); stopOnline(); };
+}
+
 export function reportRefreshWindow(selection: DateSelection, now: number, timezone: string) {
   return hashKey([selection, calendarDate(now, timezone)]);
 }
@@ -40,6 +47,10 @@ export function reportQueryOptions<T>(client: QueryClient, scope: ReportScope, r
   }, details])] as const;
   return {
     queryKey: [...identity, { start: scope.start, end: scope.end, refreshAt: scope.refreshAt }] as const,
+    // The owner advances `end` on focus/reconnect (onReportResume). Refetching this
+    // key would only re-read the old cutoff and block that refresh via isFetching.
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
     placeholderData: (): T | undefined => {
       const snapshot = client.getQueryCache().findAll({ queryKey: identity })
         .filter(query => query.state.status === "success" && query.state.data !== undefined)
