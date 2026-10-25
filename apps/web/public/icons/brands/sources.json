@@ -502,5 +502,18 @@
   "os-chrome-os": {
     "file": "browser-chrome.svg",
     "source": "https://plausible.io/images/icon/browser/chrome.svg"
+  },
+  "doubao": {
+    "file": "doubao.png",
+    "source": "https://lf-flow-web-cdn.doubao.com/obj/flow-doubao/favicon/new-doubao/64x64.png",
+    "brandDomain": "doubao.com",
+    "sha256": "967f66980a35f2187841193d625693d233d7c451774ecffaebfa19e8884c3257"
+  },
+  "vercel": {
+    "file": "vercel.svg",
+    "source": "https://raw.githubusercontent.com/simple-icons/simple-icons/15.0.0/icons/vercel.svg",
+    "brandDomain": "vercel.com",
+    "license": "CC0-1.0",
+    "sha256": "57f1e4135486c566e9878fddd259f7f6bf8ec43f31e7e6e38a36d9e814a1c0e0"
   }
 }

@@ -35,6 +35,8 @@ const sources: Record<string, string> = {
   twitter: "x", "t.co": "x", "x.com": "x", "twitter.com": "x",
   "google.com": "google", "google.co.uk": "google", "google.com.hk": "google", "google.cn": "google",
   "chatgpt.com": "chatgpt", "chat.openai.com": "chatgpt", "openai.com": "chatgpt",
+  "doubao.com": "doubao", "豆包": "doubao",
+  "vercel.com": "vercel", "vercel.app": "vercel",
   "bing.com": "bing", "github.com": "github", "duckduckgo.com": "duckduckgo", "brave.com": "brave",
   "gmail.com": "gmail", "news.ycombinator.com": "hacker-news", "hackernews": "hacker-news",
   "linkedin.com": "linkedin", "lnkd.in": "linkedin", "bitbucket.org": "bitbucket", "bitbucket.com": "bitbucket",
@@ -81,6 +83,6 @@ export function brandAsset(kind: BrandKind, name: string) {
   const asset = assets[key as keyof typeof assets];
   return asset ? { ...asset,
     monochrome: ["browser-klarna.svg", "browser-electron.svg"].includes(asset.file),
-    invertInDark: ["github.ico", "os-macos.png", "browser-tiktok.svg", "browser-threads.svg", "browser-electron.svg", "browser-klarna.svg", "browser-slack.svg", "browser-kakaotalk.svg", "browser-oppo-browser.svg", "browser-vivo-browser.svg", "browser-microsoft-teams.svg"].includes(asset.file),
+    invertInDark: ["vercel.svg", "github.ico", "os-macos.png", "browser-tiktok.svg", "browser-threads.svg", "browser-electron.svg", "browser-klarna.svg", "browser-slack.svg", "browser-kakaotalk.svg", "browser-oppo-browser.svg", "browser-vivo-browser.svg", "browser-microsoft-teams.svg"].includes(asset.file),
   } : undefined;
 }

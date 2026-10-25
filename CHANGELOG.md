@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.2.7] - 2026-10-25
+
+- Show Doubao and Vercel logos in source reports for brand names and matching source domains, including Doubao subdomains and Vercel deployment subdomains.
+- Keep Vercel visible in dark mode and bundle both logo assets locally. Preserve exact-host and subdomain matching so lookalike domains keep the generic icon.
+- Align application and tracker artifacts at 0.2.7. This is an application-only upgrade from 0.2.6; analytics queries, event formats and database schemas are unchanged.
+
 ## [0.2.6] - 2026-10-25
 
 - Show complete trend-chart y-axis ticks above the highest visible value: a peak of 95 reaches 100, and a peak of 128 retains 20-unit ticks through 140.
