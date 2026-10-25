@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.2.6] - 2026-10-25
+
+- Show complete trend-chart y-axis ticks above the highest visible value: a peak of 95 reaches 100, and a peak of 128 retains 20-unit ticks through 140.
+- Draw the incoming segment of the current site-local hour as a dashed line, restoring completed hours to solid lines as time advances. Respect fractional UTC offsets and repeated daylight-saving hours.
+- Align application and tracker artifacts at 0.2.6. This is an application-only upgrade from 0.2.5; analytics queries, event formats and database schemas are unchanged.
+
 ## [0.2.5] - 2026-10-23
 
 - Advance dashboard and realtime report cutoffs when the page becomes visible again or the network reconnects. Avoid redundant focus refetches with the old cutoff; paused realtime views remain paused.

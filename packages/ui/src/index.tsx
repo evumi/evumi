@@ -17,6 +17,7 @@ import {
 } from "./components/table";
 import { Download } from "lucide-react";
 import { trendCsv, trendDate } from "./trend-csv";
+import { currentTrendHour, trendLineSegments, trendTickCount, trendYScale } from "./trend-series";
 export { Button };
 export { formatNumber, formatExactNumber } from "./lib/number-format";
 import { formatNumber } from "./lib/number-format";
@@ -97,6 +98,7 @@ export function TrendChart({
 	comparing?: boolean;
   metricLabel?: string;
 }) {
+  const currentHour = currentTrendHour(interval, timezone);
   const download = () => {
     const url = URL.createObjectURL(new Blob([trendCsv(data, metric, metricLabel || metricLabels[metric], timezone, comparing)], { type: "text/csv;charset=utf-8" }));
     const link = document.createElement("a");
@@ -106,8 +108,9 @@ export function TrendChart({
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 	const definition = useMemo(
-		() =>
-			defineChart({
+		() => {
+      const segments = trendLineSegments(data, currentHour);
+			return defineChart({
         tooltip:{use:tooltip,className:'evumi-chart-tooltip',format:point=>{const d=point.datum as TrendPoint;return `${/^\d+$/.test(d.date)?new Date(Number(d.date)).toLocaleString(getLocale(),{timeZone:timezone}):d.date} · ${metricLabel || metricLabels[metric]}: ${d[metric]===null?'—':d[metric]}${comparing?m.comparison_561354()+(d.comparison??'—'):''}`;}},
 				marks: [
           ...(data.length === 1 ? [
@@ -120,12 +123,19 @@ export function TrendChart({
 						fill: "var(--views-1)",
 						fillOpacity: 0.08,
 					}),
-					lineY(data, {
+					lineY(segments.complete, {
 						x: "date",
 						y: (d: TrendPoint) => d[metric] ?? NaN,
 						stroke: "var(--views-1)",
 						strokeWidth: 2,
 					}),
+          ...(segments.current.length > 1 ? [lineY(segments.current, {
+            x: "date",
+            y: (d: TrendPoint) => d[metric] ?? NaN,
+            stroke: "var(--views-1)",
+            strokeWidth: 2,
+            strokeDasharray: "4 4",
+          })] : []),
 					...(comparing
 						? [
 								lineY(data, {
@@ -166,18 +176,12 @@ export function TrendChart({
 						},
 					},
 					y: {
-						scale: scaleLinear().domain([
-							0,
-							Math.max(
-								metric === "bounceRate" ? 100 : 2,
-								...data.map((d) => Math.max(d[metric] ?? 0, d.comparison ?? 0) * (data.length === 1 ? 1.05 : 1)),
-							),
-						]),
+						scale: trendYScale(data, metric, comparing),
 						grid: { stroke: "var(--border)", strokeWidth: 1, strokeOpacity: 1 },
 						axis: {
 							line: false,
 							ticks: {
-								count: 4,
+								count: trendTickCount,
 								size: 0,
 								format: (value: number) =>
 									metric === "bounceRate"
@@ -193,8 +197,9 @@ export function TrendChart({
 						},
 					},
 				},
-			}),
-		[data, metric, metricLabel, timezone, interval, comparing],
+			});
+    },
+		[data, metric, metricLabel, timezone, interval, comparing, currentHour],
 	);
 	return (
 		<div className="chart-frame min-w-0 px-2 pb-2 sm:px-5">
