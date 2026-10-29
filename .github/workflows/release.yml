@@ -10,7 +10,7 @@ concurrency:
 jobs:
   release:
     if: github.repository == 'evumi/evumi'
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 60
     permissions:
       contents: write
@@ -83,11 +83,6 @@ jobs:
             org.opencontainers.image.source=https://github.com/evumi/evumi
             org.opencontainers.image.version=${{ steps.release.outputs.version }}
             org.opencontainers.image.revision=${{ github.sha }}
-          # Main-branch image checks warm caches that tag workflows can restore.
-          # GitHub does not allow one release tag to restore another tag's cache.
-          cache-from: |
-            type=gha,scope=evumi-image-linux-amd64
-            type=gha,scope=evumi-image-linux-arm64
       - name: Build and publish object-storage Docker image
         # Same release, plus the signed httpfs and duckdb_object_storage extensions for S3/R2
         # DuckDB storage (docs/duckdb-storage.md). Built FROM the exact digest above.
