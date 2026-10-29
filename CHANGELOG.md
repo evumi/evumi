@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.2.9] - 2026-10-30
+
+- Add opt-in application and analytics ownership handoff, retained dashboard assets and origin-gateway validation for staged deployments. Handoff remains disabled unless explicitly configured; the migration rehearsals do not constitute a production migration API.
+- Include the Blacksmith CI and versioned object-storage image work from the incomplete 0.2.8 release. Create the extension directory with the runtime user's ownership and reset ARM64 QEMU registration before image validation and release builds.
+- Align application and tracker artifacts at 0.2.9. Existing local-storage installations retain their deployment configuration; update application and analytics with one analytics owner and preserve database backups.
+
 ## [0.2.8] - 2026-10-29
 
 - Run CI, Docker image checks, releases and image exports on Blacksmith runners. Keep AMD64 and ARM64 coverage, using QEMU for ARM64 checks, and disable Docker build caches.
