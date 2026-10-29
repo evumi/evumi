@@ -1,63 +1,25 @@
-import { Elysia } from 'elysia';
-import { timingSafeEqual } from 'node:crypto';
-import { AnalyticsStore, storageFromEnv } from '@evumi/analytics';
-import { ingestWorker, importWorker, botWorker, IngestQueue } from '@evumi/queue';
-import { loadImportSource } from '@evumi/imports';
-import { loadCeImportSource } from '@evumi/imports/ce';
-import { config, HttpError, validateReport, object, string, validDimension, type GoalDefinition, type StatsV1Endpoint } from '@evumi/shared';
+import { config } from '@evumi/shared';
+import { createAnalyticsRuntime } from './runtime';
+import { join } from 'node:path';
 const cfg = config();
-const store = await AnalyticsStore.open(cfg.dataDir, {
-  storage: storageFromEnv(),
-  extensionDirectory: process.env.DUCKDB_EXTENSION_DIRECTORY,
-  memoryLimit: process.env.DUCKDB_MEMORY_LIMIT || '256MB', threads: Number(process.env.DUCKDB_THREADS || 1), maxAttached: Number(process.env.DUCKDB_MAX_ATTACHED || 4),
-});
-const consumer = ingestWorker(cfg.redisUrl, batch => store.ingest(batch));
-const humanQueue = new IngestQueue(cfg.redisUrl);
-const bots = botWorker(cfg.redisUrl, batch => store.ingestBots(batch), async () => (await humanQueue.status()).pending > 0);
-const importer=importWorker(cfg.redisUrl,async job=>{if(job.kind==='ce'){const source=await loadCeImportSource(cfg.importsDir,job);return store.stageCeImport(source.spec,source.directory);}const source=await loadImportSource(cfg.importsDir,job);return store.stageImport(source.spec,source.sources);});
-function importScope(body:unknown){const v=object(body);return {teamId:string(v.teamId,'team',200),siteId:string(v.siteId,'site',200),id:typeof v.id==='string'?v.id:''};}
-function importPolicy(body:unknown){const policy=object(body).nativePolicy;if(policy!==undefined&&policy!=='preserve-sequences')throw new HttpError(422,'Invalid native event policy');return {nativePolicy:policy as 'preserve-sequences'|undefined};}
-const app = new Elysia({ aot: false })
-  .onBeforeHandle(({ request }) => {
-    const token = Buffer.from(request.headers.get('authorization') || ''); const expected = Buffer.from(`Bearer ${cfg.internalSecret}`);
-    if (token.length !== expected.length || !timingSafeEqual(token, expected)) return new Response('Unauthorized', { status: 401 });
-  })
-  .onError(({ error, set }) => {
-    set.status = error instanceof HttpError ? error.status : 500;
-    return { error: error instanceof HttpError ? error.message : 'Analytics operation failed' };
-  })
-  .get('/health', () => store.health())
-  // Internal operator API: no corresponding public application route.
-  .post('/maintenance/dimensions', ({body}) => store.repairDimensions(validateReport(body), object(body).repair))
-  .post('/maintenance/clock', ({body}) => store.repairClock(validateReport(body), object(body).repair))
-  .post('/stats/query',({body})=>{const v=object(body);return store.statsQuery({teamId:string(v.teamId,'teamId'),siteId:string(v.siteId,'siteId'),timezone:string(v.timezone,'timezone')},v.query,v.goals as GoalDefinition[]);})
-  .post('/stats/v1',({body})=>{const v=object(body);return store.statsV1({teamId:string(v.teamId,'teamId'),siteId:string(v.siteId,'siteId'),timezone:string(v.timezone,'timezone')},v.endpoint as StatsV1Endpoint,v.params,v.goals as GoalDefinition[]);})
-  .post('/bots', ({body}) => {const v=object(body);return store.bots(validateReport(body),v.search as string || '',Number(v.offset||0),v.limit === undefined ? 25 : v.limit as number);})
-  .post('/overview', ({ body }) => store.overview(validateReport(body)))
-  .post('/overview-card', ({ body }) => store.overviewCard(validateReport(body)))
-  .post('/overview-totals', ({ body }) => store.overviewTotals(validateReport(body)))
-  .post('/current-visitors', ({ body }) => store.currentVisitors(validateReport(body)))
-  .post('/breakdown', ({ body }) => { const input=object(body); return store.breakdown(validateReport(body),validDimension(input.dimension), Number(input.limit || 9),input.search as string||'', Number(input.offset||0), {sort:input.sort,direction:input.direction}); })
-  .post('/goals', ({body})=>store.goals(validateReport(body),object(body).goals as GoalDefinition[]))
-  .post('/properties', ({body}) => store.properties(validateReport(body)))
-  .post('/funnel', ({body}) => store.funnel(validateReport(body),object(body).definition))
-  .post('/explore', ({body}) => store.explore(validateReport(body),object(body).journey))
-  .post('/details', ({body})=>store.details(validateReport(body),object(body).options as Parameters<AnalyticsStore['details']>[1]))
-  .post('/session-timeline', ({body})=>store.sessionTimeline(validateReport(body),object(body).sessionId))
-  .post('/summary', ({ body }) => store.summary(validateReport(body)))
-  .post('/ce-imports/configuration',({body})=>{const s=importScope(body);return store.ceConfiguration(s.teamId,s.siteId,s.id);})
-  .post('/ce-imports/list',({body})=>{const s=importScope(body);return store.listCeImports(s.teamId,s.siteId);})
-  .post('/ce-imports/preview',({body})=>{const s=importScope(body);return store.previewCeImport(s.teamId,s.siteId,s.id);})
-  .post('/ce-imports/publish',({body})=>{const s=importScope(body);return store.publishCeImport(s.teamId,s.siteId,s.id);})
-  .post('/ce-imports/revoke',({body})=>{const s=importScope(body);return store.revokeCeImport(s.teamId,s.siteId,s.id);})
-  .post('/imports/check',({body})=>{const s=importScope(body);return store.checkImportCoverage(s.teamId,s.siteId,object(body) as Parameters<AnalyticsStore['checkImportCoverage']>[2]);})
-  .post('/imports/list',({body})=>{const s=importScope(body);return store.listImports(s.teamId,s.siteId);})
-  .post('/imports/preview',({body})=>{const s=importScope(body);return store.previewImport(s.teamId,s.siteId,s.id,importPolicy(body));})
-  .post('/imports/publish',({body})=>{const s=importScope(body);return store.publishImport(s.teamId,s.siteId,s.id,importPolicy(body));})
-  .post('/imports/revoke',({body})=>{const s=importScope(body);return store.revokeImport(s.teamId,s.siteId,s.id);})
-  .post('/imports/report',({body})=>{const s=importScope(body);return store.importedReport(s.teamId,s.siteId,object(body) as Parameters<AnalyticsStore['importedReport']>[2]);})
-  .listen({ port: cfg.analyticsPort, hostname: process.env.BIND_HOST || '127.0.0.1' });
-console.log(`Evumi analytics listening on ${cfg.analyticsPort}`);
-let stopping = false;
-async function stop() { if (stopping) return; stopping = true; await app.stop(); await importer.close();await bots.close();await humanQueue.close();await consumer.close(); await store.close(); }
-process.on('SIGTERM', () => { void stop(); }); process.on('SIGINT', () => { void stop(); });
+if (process.env.EVUMI_HANDOFF === '1') {
+  const { serveWithHandoff } = await import('@evumi/shared/handoff');
+  const deployment = serveWithHandoff({
+    directory: join(cfg.dataDir, '.analytics-ownership'), port: cfg.analyticsPort,
+    hostname: process.env.BIND_HOST || '127.0.0.1', secret: cfg.internalSecret,
+    compatibility: process.env.EVUMI_HANDOFF_COMPATIBILITY || '',
+    advertiseHost: process.env.EVUMI_HANDOFF_HOST,
+    bootstrap: process.env.EVUMI_HANDOFF_BOOTSTRAP === '1',
+  }, () => createAnalyticsRuntime(cfg));
+  process.on('SIGTERM', () => { void deployment.close().catch(() => { process.exitCode = 1; }); });
+  process.on('SIGINT', () => { void deployment.close().catch(() => { process.exitCode = 1; }); });
+  void deployment.ready.then(() => console.log('Evumi analytics owner ready'), () => console.error('Evumi analytics handoff failed; operator review may be required'));
+} else {
+  const runtime = createAnalyticsRuntime(cfg);
+  await runtime.open();
+  const server = Bun.serve({ port: cfg.analyticsPort, hostname: process.env.BIND_HOST || '127.0.0.1', fetch: request => runtime.fetch(request) });
+  console.log(`Evumi analytics listening on ${cfg.analyticsPort}`);
+  let stopping = false;
+  async function stop() { if (stopping) return; stopping = true; await server.stop(); await runtime.close(); }
+  process.on('SIGTERM', () => { void stop(); }); process.on('SIGINT', () => { void stop(); });
+}

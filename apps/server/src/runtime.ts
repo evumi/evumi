@@ -1,4 +1,5 @@
 import { ControlDatabase } from "@evumi/db";
+import { RuntimeCleanupError } from '@evumi/shared/runtime-cleanup';
 import { IngestQueue, ImportQueue, Ga4Queue, BotQueue, NotificationQueue } from "@evumi/queue";
 import { CeImportService } from "./services/ce-imports";
 import { ImportService } from "./services/imports";
@@ -10,30 +11,33 @@ import type { ServerConfig } from "./types";
 import { NotificationService } from "./services/notifications";
 import { NotificationEngine } from "./services/notification-engine";
 /** Owns process resources. Route factories remain side-effect free and testable. */
-export function createRuntime(config: ServerConfig) {
-  const db = new ControlDatabase(config.sqlitePath);
-  const queue = new IngestQueue(config.redisUrl);
-  const bots = new BotQueue(config.redisUrl);
+export async function createRuntime(config: ServerConfig) {
+  const allocated: { close(): void | Promise<void> }[] = [];
+  const own = <T extends { close(): void | Promise<void> }>(value: T): T => { allocated.push(value); return value; };
+  try {
+  const db = own(new ControlDatabase(config.sqlitePath));
+  const queue = own(new IngestQueue(config.redisUrl));
+  const bots = own(new BotQueue(config.redisUrl));
   const ga4 = new Ga4Imports(
     db,
     new GoogleIntegration(db, config.appUrl),
-    new Ga4Queue(config.redisUrl),
+    own(new Ga4Queue(config.redisUrl)),
     config.importsDir,
   );
   const imports = new ImportService(
     db,
-    new ImportQueue(config.redisUrl),
+    own(new ImportQueue(config.redisUrl)),
     config.importsDir,
     ga4,
   );
   const ceImports = new CeImportService(
     db,
-    new ImportQueue(config.redisUrl),
+    own(new ImportQueue(config.redisUrl)),
     config.importsDir,
     Number(process.env.CE_IMPORT_SPOOL_BYTES || 8 * 1024 ** 3),
   );
   const analytics = createAnalyticsClient(config);
-  const notificationQueue=new NotificationQueue(config.redisUrl);
+  const notificationQueue=own(new NotificationQueue(config.redisUrl));
   const notificationEngine=new NotificationEngine(new NotificationService(db),{appUrl:config.appUrl,analytics,google:ga4.google,queue});
   let notificationTimer:ReturnType<typeof setInterval>|undefined;
   let notificationSchedule: Promise<unknown> | undefined;
@@ -42,7 +46,7 @@ export function createRuntime(config: ServerConfig) {
     if (!notificationSchedule) notificationSchedule = notificationEngine.schedule().catch(() => {}).finally(() => { notificationSchedule = undefined; });
     if (!notificationDispatch) notificationDispatch = notificationEngine.dispatch(notificationQueue).catch(() => {}).finally(() => { notificationDispatch = undefined; });
   };
-  const classifier = createAgentClassifier();
+  const classifier = own(createAgentClassifier());
   let timer: ReturnType<typeof setInterval> | undefined;
   let pending: Promise<unknown> | undefined;
   function dispatch() {
@@ -83,4 +87,12 @@ export function createRuntime(config: ServerConfig) {
       db.close();
     },
   };
+  } catch (error) {
+    // Constructors have not started workers yet. Always close the database even if a
+    // queue connection fails to close, so failed startup cannot leave a hidden writer.
+    let incomplete = false;
+    for (const resource of allocated.reverse()) { try { await resource.close(); } catch { incomplete = true; } }
+    if (incomplete) throw new RuntimeCleanupError();
+    throw error;
+  }
 }

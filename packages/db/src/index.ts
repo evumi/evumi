@@ -1,4 +1,5 @@
 import { defaultPublicSettings, validPublicSettings } from "@evumi/shared";
+import { RuntimeCleanupError } from '@evumi/shared/runtime-cleanup';
 import { Database } from "bun:sqlite";
 import { drizzle } from "drizzle-orm/bun-sqlite";
 import { mkdirSync } from "node:fs";
@@ -156,6 +157,7 @@ export class ControlDatabase {
 	constructor(path: string) {
 		if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
 		this.sqlite = new Database(path, { create: true, strict: true });
+		try {
 		this.sqlite.exec(
 			"PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;",
 		);
@@ -178,6 +180,10 @@ export class ControlDatabase {
 			}
 		})();
 		this.orm = drizzle(this.sqlite, { schema });
+		} catch (error) {
+			try { this.sqlite.close(); } catch { throw new RuntimeCleanupError(); }
+			throw error;
+		}
 	}
 	close() {
 		this.sqlite.close();

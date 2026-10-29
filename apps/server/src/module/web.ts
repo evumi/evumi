@@ -1,8 +1,10 @@
 import { Elysia } from "elysia";
 import { resolve, extname } from "node:path";
+import { retainAssets, retainedAsset } from '../services/retained-assets';
 /** Register last: static files and TanStack SSR must never consume API routes. */
-export async function webModule() {
+export async function webModule(options: { cacheDirectory?: string } = {}) {
   const dist = resolve("apps/web/dist/client");
+  if (options.cacheDirectory) await retainAssets(dist, options.cacheDirectory);
   const serverEntry = resolve("apps/web/dist/server/server.js");
   const ssr = (await Bun.file(serverEntry).exists())
     ? (await import(serverEntry)).default
@@ -32,6 +34,10 @@ export async function webModule() {
               : "no-cache",
           },
         });
+      }
+      if (options.cacheDirectory) {
+        const cached = await retainedAsset(options.cacheDirectory, pathname);
+        if (cached) return new Response(Bun.file(cached), { headers: { 'cache-control': 'public, max-age=31536000, immutable' } });
       }
       if (ssr) return ssr.fetch(request);
       return new Response(

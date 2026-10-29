@@ -1,4 +1,5 @@
 import { repairDimensions } from "./dimension-repair";
+import { RuntimeCleanupError } from '@evumi/shared/runtime-cleanup';
 import { repairClock } from "./clock-repair";
 import { createBotTable, insertBots, botReport } from "./bots";
 import type { BotReceipt, QueueBatch } from "@evumi/shared";
@@ -80,15 +81,19 @@ export class AnalyticsStore {
 			enable_external_access: "true",
 			...(options.extensionDirectory ? { extension_directory: resolve(options.extensionDirectory) } : {}),
 		});
+		let connection: DuckDBConnection | undefined;
 		try {
-			const connection = await instance.connect();
+			connection = await instance.connect();
 			const maxAttached = options.maxAttached ?? 4;
 			if (!Number.isInteger(maxAttached) || maxAttached < 1 || maxAttached > 32)
 				throw new Error("maxAttached must be 1–32");
 			const storagePath = await initializeStorage(connection, dir, options.storage || { backend: 'local' });
 			return new AnalyticsStore(instance, connection, dir, maxAttached, storagePath);
 		} catch (error) {
-			instance.closeSync();
+			let incomplete = false;
+			try { connection?.closeSync(); } catch { incomplete = true; }
+			try { instance.closeSync(); } catch { incomplete = true; }
+			if (incomplete) throw new RuntimeCleanupError();
 			throw error;
 		}
 	}
