@@ -88,6 +88,22 @@ jobs:
           cache-from: |
             type=gha,scope=evumi-image-linux-amd64
             type=gha,scope=evumi-image-linux-arm64
+      - name: Build and publish object-storage Docker image
+        # Same release, plus the signed httpfs and duckdb_object_storage extensions for S3/R2
+        # DuckDB storage (docs/duckdb-storage.md). Built FROM the exact digest above.
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          file: Dockerfile.object-storage
+          build-args: |
+            EVUMI_IMAGE=ghcr.io/evumi/evumi@${{ steps.image.outputs.digest }}
+          push: true
+          platforms: linux/amd64,linux/arm64
+          tags: ghcr.io/evumi/evumi:${{ steps.release.outputs.version }}-object-storage
+          labels: |
+            org.opencontainers.image.source=https://github.com/evumi/evumi
+            org.opencontainers.image.version=${{ steps.release.outputs.version }}-object-storage
+            org.opencontainers.image.revision=${{ github.sha }}
       - name: Publish and verify GitHub tracker package
         env:
           NODE_AUTH_TOKEN: ${{ github.token }}

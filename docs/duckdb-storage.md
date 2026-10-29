@@ -43,6 +43,8 @@ docker build -t evumi:local .
 docker build -f Dockerfile.object-storage -t evumi:object-storage .
 ```
 
+每个 release 也会发布预装扩展的 `ghcr.io/evumi/evumi:<version>-object-storage`（amd64 与 arm64），可直接作为 analytics 的 image。
+
 使用 Compose override 将 analytics 的 image 指向 `evumi:object-storage`，并以 `--no-build` 启动。扩展与 DuckDB 版本、CPU 架构严格匹配；运行时只 LOAD 已安装扩展。构建下载不可用时应修复连接，不关闭签名验证。
 
 ```dotenv
