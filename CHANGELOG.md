@@ -1,6 +1,12 @@
 # Changelog
 
-## [0.2.9] - 2026-10-30
+## [0.2.10] - 2026-10-30
+
+- Include the opt-in ownership handoff, retained dashboard assets and origin-gateway validation prepared for 0.2.9. Existing installations keep handoff disabled; migration rehearsals are not a production migration API.
+- Fix signed S3/R2 extension installation by supplying system CA certificates and a writable extension directory while retaining TLS and signature verification. Validate AMD64 and ARM64 containers on matching native Blacksmith runners.
+- Align application and tracker artifacts at 0.2.10. Update application and analytics with one analytics owner and preserve database backups. Versions 0.2.8 and 0.2.9 did not complete publication.
+
+## [0.2.9] - 2026-10-30 (unreleased)
 
 - Add opt-in application and analytics ownership handoff, retained dashboard assets and origin-gateway validation for staged deployments. Handoff remains disabled unless explicitly configured; the migration rehearsals do not constitute a production migration API.
 - Include the Blacksmith CI and versioned object-storage image work from the incomplete 0.2.8 release. Create the extension directory with the runtime user's ownership and reset ARM64 QEMU registration before image validation and release builds.

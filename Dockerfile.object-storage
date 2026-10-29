@@ -3,6 +3,8 @@ ARG EVUMI_IMAGE=evumi:local
 FROM ${EVUMI_IMAGE}
 ENV DUCKDB_EXTENSION_DIRECTORY=/app/extensions
 USER root
-RUN mkdir -p /app/extensions && chown bun:bun /app/extensions
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p /app/extensions && chown bun:bun /app/extensions
 USER bun
 RUN bun run scripts/install-object-storage.ts
