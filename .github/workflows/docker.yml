@@ -11,7 +11,7 @@ concurrency:
 jobs:
   assets:
     name: Build portable assets once
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7.0.1
@@ -39,12 +39,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - arch: amd64
-            runner: ubuntu-24.04
-          - arch: arm64
-            runner: ubuntu-24.04-arm
-    runs-on: ${{ matrix.runner }}
+        arch: [amd64, arm64]
+    runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7.0.1
@@ -58,6 +54,11 @@ jobs:
         run: |
           mkdir -p .release/docker-build
           tar -xf .release/docker-build-context.tar -C .release/docker-build
+      - name: Set up QEMU for ARM64
+        if: matrix.arch == 'arm64'
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
+        with:
+          platforms: arm64
       - name: Set up Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Build image without publishing
@@ -70,7 +71,5 @@ jobs:
           load: true
           push: false
           tags: evumi:ci-${{ matrix.arch }}
-          cache-from: type=gha,scope=evumi-image-linux-${{ matrix.arch }}
-          cache-to: type=gha,scope=evumi-image-linux-${{ matrix.arch }},mode=max
       - name: Verify native runtime and compiled assets
         run: docker run --rm --platform linux/${{ matrix.arch }} -e EXPECTED_ARCH=${{ matrix.arch }} evumi:ci-${{ matrix.arch }} bun run scripts/docker-smoke.ts
