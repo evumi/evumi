@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.2.8] - 2026-10-29
+
+- Run CI, Docker image checks, releases and image exports on Blacksmith runners. Keep AMD64 and ARM64 coverage, using QEMU for ARM64 checks, and disable Docker build caches.
+- Publish a matching versioned object-storage image with signed DuckDB S3/R2 extensions, built from the exact base image digest of the release.
+- Align application and tracker artifacts at 0.2.8. Application behavior, event formats and database schemas are unchanged.
+
 ## [0.2.7] - 2026-10-25
 
 - Show Doubao and Vercel logos in source reports for brand names and matching source domains, including Doubao subdomains and Vercel deployment subdomains.
