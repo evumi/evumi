@@ -7,7 +7,8 @@ from pathlib import Path
 import argparse, subprocess, base64
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--ssh-target', required=True)
-parser.add_argument('--image', required=True, help='Cached Evumi v0.2.7 image ID/digest')
+parser.add_argument('--image', required=True, help='Cached official Evumi image ID/digest')
+parser.add_argument('--candidate-image', help='Published candidate image ID/digest; skips source overlays when provided')
 parser.add_argument('--redis-image', required=True, help='Cached Redis image ID/digest')
 args = parser.parse_args()
 r = Path(__file__).resolve().parents[2]
@@ -19,6 +20,7 @@ files=FILES
 root=pathlib.Path(tempfile.mkdtemp(prefix='evumi-full-handoff-'));run=uuid.uuid4().hex[:10]
 network='evumi-full-net-'+run;volumes={k:'evumi-full-'+run+'-'+k for k in ['control','analytics','imports']};containers=[];stop=threading.Event();thread=None
 image=TEST_IMAGE
+candidate_image=TEST_CANDIDATE_IMAGE
 def cmd(args,timeout=35):
  p=subprocess.run(args,text=True,capture_output=True,timeout=timeout)
  if p.returncode:raise RuntimeError(p.stderr[-1200:]+p.stdout[-1000:])
@@ -36,7 +38,7 @@ def call(url,path='/',data=None,cookie='',headers=None):
   with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req,timeout=20) as res:return res.status,res.read(),res.headers
  except urllib.error.HTTPError as e:return e.code,e.read(),e.headers
 common=[]
-def create(role,argv,bootstrap=False,overrides=None):
+def create(role,argv,bootstrap=False,overrides=None,start=True,patched=True):
  name='evumi-full-'+run+'-'+role;containers.append(name)
  if role.startswith('app'):argv=['run','scripts/berth-gateway.ts']
  env=root/(role+'.env');env.write_text('\n'.join(common+['EVUMI_HANDOFF_BOOTSTRAP='+str(int(bootstrap))]+[k+'='+v for k,v in (overrides or {}).items()])+'\n');env.chmod(0o600)
@@ -45,18 +47,20 @@ def create(role,argv,bootstrap=False,overrides=None):
   if (role.startswith('app') or role=='bootstrap') and k=='analytics':continue
   if role.startswith('analytics') and k=='control':continue
   args+=['--mount','type=volume,source='+volumes[k]+',target='+target]
- cmd(args+[image,*argv]);
- for path in files:cmd(['docker','cp',str(root/'overlay'/path),name+':/app/'+path])
+ cmd(args+[(candidate_image or image) if patched else image,*argv]);
+ for path in (files if patched and not candidate_image else []):cmd(['docker','cp',str(root/'overlay'/path),name+':/app/'+path])
  if role=='app1':
   legacy=root/'handoff-old-v1.js';legacy.write_text('console.log("retained old page");')
   cmd(['docker','cp',str(legacy),name+':/app/apps/web/dist/client/assets/handoff-old-v1.js'])
- cmd(['docker','start',name]);return name
+ if start:cmd(['docker','start',name])
+ return name
 
 def wait(name,fail=False):
  deadline=time.monotonic()+25
  while time.monotonic()<deadline:
   logs=cmd(['docker','logs',name])
-  if ('handoff failed' if fail else 'owner ready') in logs:return
+  expected = ('handoff failed' in logs) if fail else ('handoff ready' in logs or 'owner ready' in logs)
+  if expected:return
   if 'handoff failed' in logs:raise RuntimeError('unexpected handoff failure: '+logs[-2200:])
   if not inspect(name)['State']['Running']:raise RuntimeError('process exited: '+logs[-600:])
   time.sleep(.05)
@@ -87,9 +91,9 @@ try:
    if len(value)>=20:logs=logs.replace(value,'[test-value]')
   raise RuntimeError('bootstrap failed: '+json.dumps({k:inspect(bootstrap)['State'][k] for k in ['Running','ExitCode','OOMKilled','Error']})+' '+logs[-1600:])
  # Fixture setup created the data offline; only protocol-aware versions run after this point.
- analytics1=create('analytics1',['run','apps/analytics/src/index.ts'],True);wait(analytics1)
+ analytics1=create('analytics1',['run','apps/analytics/src/index.ts'],True,patched=False);wait(analytics1)
  assert call(analytics_proxy,'/__fixture/route',('http://'+ip(analytics1)+':8788/').encode())[0]==200
- app1=create('app1',['run','apps/server/src/index.ts'],True)
+ app1=create('app1',['run','apps/server/src/index.ts'],True,patched=False)
  wait(app1)
  assert call(base,'/__fixture/route',('http://'+ip(app1)+':8797/').encode())[0]==200
  env=dict(x.split('=',1) for x in common)
@@ -116,7 +120,15 @@ try:
    except Exception as e:errors.append(type(e).__name__+':'+str(e))
    time.sleep(.02)
  thread=threading.Thread(target=traffic);thread.start();time.sleep(.3)
- app2=create('app2',['run','apps/server/src/index.ts']);wait(app2)
+ app2=create('app2',['run','apps/server/src/index.ts'],start=False)
+ app3=create('app3',['run','apps/server/src/index.ts'],start=False)
+ cmd(['docker','start',app2,app3]);wait(app2);wait(app3)
+ for app in [app2,app3]:
+  for port in [8787,8797]:
+   for path in ['/_evumi/ready','/health/ready']:
+    assert call('http://'+ip(app)+':'+str(port),path)[0]==200,('unready concurrent instance',app,port,path)
+ cmd(['docker','stop','--time','15',app3])
+ assert inspect(app3)['State']['ExitCode']==0,'concurrent app retirement failed'
  assert call(base,'/__fixture/route',('http://'+ip(app2)+':8797/').encode())[0]==200
  cmd(['docker','stop','--time','5',app1])
  assert call(base,'/assets/handoff-old-v1.js')[:2]==(200,b'console.log("retained old page");'),'old browser chunk lost after replacement'
@@ -128,6 +140,8 @@ try:
  assert call(analytics_proxy,'/__fixture/route',('http://'+ip(analytics2)+':8788/').encode())[0]==200
  cmd(['docker','stop','--time','5',analytics1])
  bad=create('analytics-bad',['run','apps/analytics/src/index.ts'],overrides={'DUCKDB_MEMORY_LIMIT':'invalid-test-value'});wait(bad,True)
+ for path in ['/_evumi/ready','/health/ready']:
+  assert call('http://'+ip(bad)+':8788',path)[0]==503,'failed candidate passed readiness'
  rollback_analytics=create('analytics-rollback',['run','apps/analytics/src/index.ts']);wait(rollback_analytics)
  cmd(['docker','stop','--time','15',rollback_analytics])
  assert inspect(rollback_analytics)['State']['ExitCode']==0,'analytics graceful rollback failed'
@@ -141,10 +155,10 @@ try:
   time.sleep(.1)
  assert not errors,errors[:8]
  assert final and final['events']==baseline+accepted[0],('persistence mismatch',accepted[0],final and final.get('events'))
- print(json.dumps({'authenticatedReads':reads[0],'acceptedEvents':accepted[0],'persistedEventDelta':final['events']-baseline,'failedRequests':len(errors),'maxRequestMs':round(max(metrics),2),'appReplacement':True,'analyticsReplacement':True,'analyticsFailedCandidateRecovery':True,'appCancellationAfterActivation':cancel_verified,'analyticsCancellationAfterActivation':True,'loginThroughProxy':True,'previousReleaseAssetRetained':True,'directPreviewGateway':True,'privateControlRouteBlocked':True,'productionDataUsed':False}),flush=True)
+ print(json.dumps({'authenticatedReads':reads[0],'acceptedEvents':accepted[0],'persistedEventDelta':final['events']-baseline,'failedRequests':len(errors),'maxRequestMs':round(max(metrics),2),'appReplacement':True,'concurrentAppAdmission':True,'failedCandidateReadinessRejected':True,'analyticsReplacement':True,'analyticsFailedCandidateRecovery':True,'appCancellationAfterActivation':cancel_verified,'analyticsCancellationAfterActivation':True,'loginThroughProxy':True,'previousReleaseAssetRetained':True,'directPreviewGateway':True,'privateControlRouteBlocked':True,'productionDataUsed':False}),flush=True)
 except Exception:
  for name in containers:
-  if name.endswith(('app1','app2','analytics1','analytics2','analytics-bad','proxy','redis')):
+  if name.endswith(('app1','app2','app3','analytics1','analytics2','analytics-bad','proxy','redis')):
    logs=cmd(['docker','logs',name])
    for item in common:
     value=item.split('=',1)[1]
@@ -160,6 +174,6 @@ finally:
  for volume in volumes.values():subprocess.run(['docker','volume','rm',volume],capture_output=True,check=True,timeout=12)
  subprocess.run(['docker','network','rm',network],capture_output=True,check=True,timeout=12)
  shutil.rmtree(root)
-'''.replace('FILES',repr(files)).replace('TEST_IMAGE',repr(args.image)).replace('TEST_REDIS_IMAGE',repr(args.redis_image))
+'''.replace('FILES',repr(files)).replace('TEST_IMAGE',repr(args.image)).replace('TEST_REDIS_IMAGE',repr(args.redis_image)).replace('TEST_CANDIDATE_IMAGE',repr(args.candidate_image))
 p=subprocess.run(['ssh','-o','BatchMode=yes','-o','StrictHostKeyChecking=yes','-o','ConnectTimeout=15','--',args.ssh_target,'python3 -'],input=code,text=True)
 raise SystemExit(p.returncode)

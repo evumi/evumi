@@ -1,6 +1,6 @@
 import { timingSafeEqual } from 'node:crypto';
 import { networkInterfaces } from 'node:os';
-import { OwnershipFile, validOwner, type Owner, type Ownership } from './ownership';
+import { OwnershipConflict, OwnershipFile, validOwner, type Owner, type Ownership } from './ownership';
 import { RuntimeCleanupError } from './runtime-cleanup';
 
 export interface OwnedRuntime {
@@ -13,6 +13,7 @@ export interface OwnedRuntime {
 export type HandoffOptions = {
   directory: string; port: number; hostname?: string; secret: string; compatibility: string;
   advertiseHost?: string; bootstrap?: boolean; requestTimeoutMs?: number; drainTimeoutMs?: number; maxWaitingRequests?: number;
+  handoffTimeoutMs?: number;
 };
 const controlPath = '/_evumi/handoff';
 const authHeader = 'x-evumi-handoff-auth';
@@ -32,6 +33,7 @@ export function serveWithHandoff(options: HandoffOptions, factory: () => OwnedRu
   let served = false;
   let stopping = false;
   let closing = false;
+  let shutdownRequested = false;
   let transitioning = false;
   let attemptedGeneration = 0;
   let activation: Promise<void> | undefined;
@@ -87,7 +89,7 @@ export function serveWithHandoff(options: HandoffOptions, factory: () => OwnedRu
   }
   async function transfer(candidate: Owner) {
     const before = lease.read();
-    if (transitioning || closing || stopping || !runtime || before?.phase !== 'active' || before.owner?.id !== mine.id) return new Response('Owner unavailable', { status: 409 });
+    if (transitioning || shutdownRequested || closing || stopping || !runtime || before?.phase !== 'active' || before.owner?.id !== mine.id) return new Response('Owner unavailable', { status: 409 });
     if (candidate.compatibility !== mine.compatibility || candidate.id === mine.id) return new Response('Incompatible candidate', { status: 409 });
     transitioning = true;
     let draining: Ownership;
@@ -110,12 +112,50 @@ export function serveWithHandoff(options: HandoffOptions, factory: () => OwnedRu
       return new Response('Handoff failed', { status: 503 });
     } finally { transitioning = false; }
   }
+  async function isReady() {
+    // Forwarding a health request cannot admit an instance that never opened its runtime.
+    if (!served || failure || shutdownRequested || closing || stopping) return false;
+    const deadline = Date.now() + 1000;
+    while (Date.now() < deadline) {
+      let state: Ownership | null;
+      try { state = lease.read(); } catch { return false; }
+      if (!state?.owner || state.phase === 'fenced' || state.phase === 'vacant') return false;
+      if (state.phase === 'active') {
+        if (state.owner.id === mine.id) return !!runtime && !transitioning;
+        try {
+          const response = await fetch(new URL('/_evumi/owner', state.owner.url), {
+            headers: { [authHeader]: options.secret }, redirect: 'error',
+            signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())),
+          });
+          if (response.ok) {
+            const identity = await response.json();
+            const current = lease.read();
+            if (current?.generation === state.generation)
+              return identity?.id === state.owner.id && identity?.compatibility === mine.compatibility;
+          } else {
+            await response.body?.cancel();
+            if (lease.read()?.generation === state.generation) return false;
+          }
+        } catch { return false; }
+      }
+      // Brief planned transitions may finish during the probe; never elect a writer here.
+      await delay(10);
+    }
+    return false;
+  }
   async function handle(request: Request, peer: string | undefined): Promise<Response> {
     const url = new URL(request.url);
+    if (url.pathname === '/_evumi/owner') {
+      if (!authorized(request)) return new Response('Not found', { status: 404 });
+      const state = lease.read();
+      return runtime && !failure && !shutdownRequested && !closing && !stopping && !transitioning && state?.phase === 'active' && state.owner?.id === mine.id
+        ? Response.json({ id: mine.id, compatibility: mine.compatibility })
+        : new Response('unavailable', { status: 503 });
+    }
     if (url.pathname === '/_evumi/standby') {
       if (!authorized(request)) return new Response('Not found', { status: 404 });
       const state = lease.read();
-      const available = served && !runtime && !activation && !failure && !closing && !stopping && state?.previous?.id === mine.id;
+      const available = served && !runtime && !activation && !failure && !shutdownRequested && !closing && !stopping && state?.previous?.id === mine.id;
       return available ? Response.json({ id: mine.id, compatibility: mine.compatibility }) : new Response('unavailable', { status: 409 });
     }
     if (url.pathname === controlPath) {
@@ -144,11 +184,10 @@ export function serveWithHandoff(options: HandoffOptions, factory: () => OwnedRu
       if (!validOwner(candidate) || new URL(candidate.url).hostname !== peer?.replace(/^::ffff:/, '')) return new Response('Invalid candidate', { status: 400 });
       return transfer(candidate);
     }
-    if (url.pathname === '/_evumi/ready') {
-      let state: Ownership | null;
-      try { state = lease.read(); } catch { return new Response('not ready', { status: 503 }); }
-      const ready = served && !failure && !closing && !stopping && !!state && state.phase !== 'fenced' && state.phase !== 'vacant';
-      return new Response(ready ? 'ok' : 'not ready', { status: ready ? 200 : 503 });
+    if (url.pathname === '/_evumi/ready' || url.pathname === '/health/ready') {
+      const ready = await isReady();
+      if (!ready || url.pathname === '/_evumi/ready')
+        return new Response(ready ? 'ok' : 'not ready', { status: ready ? 200 : 503, headers: { 'cache-control': 'no-store' } });
     }
     const deadline = Date.now() + (options.requestTimeoutMs ?? 20_000);
     let queued = false;
@@ -216,25 +255,50 @@ export function serveWithHandoff(options: HandoffOptions, factory: () => OwnedRu
     catch { failure = new Error('Ownership record unavailable'); }
   }, 20);
   const ready = (async () => {
-    const state = lease.read();
-    if (!state && !options.bootstrap) throw new Error('First handoff deployment requires explicit offline bootstrap');
-    if (!state || state.phase === 'vacant') {
-      await activate(lease.change(state, { phase: 'opening', owner: mine }));
-    } else {
-      if (state.phase !== 'active' || !state.owner || state.owner.compatibility !== mine.compatibility) throw new Error('Existing owner is not ready or compatible');
-      const response = await fetch(new URL(controlPath, state.owner.url), { method: 'POST', headers: { [authHeader]: options.secret, 'content-type': 'application/json' }, body: JSON.stringify(mine), signal: AbortSignal.timeout(60_000) });
-      if (!response.ok) throw new Error('Existing owner refused handoff');
+    const deadline = Date.now() + (options.handoffTimeoutMs ?? 60_000);
+    while (!shutdownRequested && !closing && !stopping && Date.now() < deadline) {
+      if (failure) throw failure;
+      // A later candidate may already have taken over after our successful activation.
+      if (served) return;
+      const state = lease.read();
+      if (!state && !options.bootstrap) throw new Error('First handoff deployment requires explicit offline bootstrap');
+      if (state?.phase === 'fenced') throw new Error('Owner requires operator recovery');
+      if (state?.owner && state.owner.compatibility !== mine.compatibility) throw new Error('Existing owner is not ready or compatible');
+      if (!state || state.phase === 'vacant') {
+        try { await activate(lease.change(state, { phase: 'opening', owner: mine })); }
+        catch (error) { if (!(error instanceof OwnershipConflict)) throw error; }
+      } else if (state.phase === 'active' && state.owner && state.owner.id !== mine.id) {
+        const response = await fetch(new URL(controlPath, state.owner.url), {
+          method: 'POST', headers: { [authHeader]: options.secret, 'content-type': 'application/json' },
+          body: JSON.stringify(mine), redirect: 'error', signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())),
+        });
+        const reason = await response.text();
+        if (!response.ok && !(response.status === 409 && ['Owner unavailable', 'Ownership conflict'].includes(reason)))
+          throw new Error('Existing owner refused handoff');
+      }
+      // Contenders wait for the current transfer. A timeout never steals its ownership.
+      await delay(20);
     }
-    await waitFor(() => !!runtime || !!failure, 60_000);
-    if (failure) throw failure;
-  })();
+    throw new Error('Existing owner is not ready or compatible before handoff deadline');
+  })().catch(error => {
+    failure ??= new Error('Instance did not complete ownership admission');
+    throw error;
+  });
   // Rejections remain available to the caller without becoming an unhandled rejection.
   void ready.catch(() => {});
-  async function close() {
+  let shutdown: Promise<void> | undefined;
+  function close() { return shutdown ??= stop(); }
+  async function stop() {
     if (stopping || closing) return;
-    closing = true; clearInterval(timer);
+    shutdownRequested = true;
+    // An already accepted request can assign ownership after shutdown was requested.
+    // Settle admission while activation still runs, then return its resources safely.
+    await ready.catch(() => {});
+    await waitFor(() => !transitioning, options.requestTimeoutMs ?? 20_000);
+    const assigned = lease.read();
+    if (assigned?.phase === 'opening' && assigned.owner?.id === mine.id) await activate(assigned);
     await activation;
-    if (transitioning) throw new Error('Cannot stop during an ownership transfer');
+    closing = true; clearInterval(timer);
     if (runtime) {
       const state = lease.read();
       if (state?.owner?.id !== mine.id) throw new Error('Unexpected ownership; operator fencing required');

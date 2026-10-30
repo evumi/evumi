@@ -32,7 +32,7 @@ if (process.env.EVUMI_HANDOFF === '1') {
   });
   process.on('SIGTERM', () => { void deployment.close().catch(() => { process.exitCode = 1; }); });
   process.on('SIGINT', () => { void deployment.close().catch(() => { process.exitCode = 1; }); });
-  void deployment.ready.then(() => console.log('Evumi app owner ready'), () => console.error('Evumi app handoff failed; old owner retained when recovery succeeded'));
+  void deployment.ready.then(() => console.log('Evumi app handoff ready'), () => console.error('Evumi app handoff failed; this instance is not ready'));
 } else {
 const runtime = await createRuntime(cfg);
 let getPeer: (request: Request) => string | undefined = () => undefined;

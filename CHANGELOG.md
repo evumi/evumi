@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.12] - 2026-10-30
+
+- Serialize concurrent app and analytics ownership admission instead of permanently rejecting a candidate that encounters an in-progress handoff. Keep one database writer and retain fencing for failed cleanup and incompatible versions.
+- Make readiness local to the admitted instance: failed candidates return 503 even when they can forward requests. Forwarders verify the current owner's authenticated identity and availability before reporting ready.
+- Settle an accepted handoff before shutting down a cancelled candidate, then return ownership safely. Repeated shutdown requests share the same completion.
+- Add concurrent-start, cancellation, failed-readiness and owner-loss regressions. Validate upgrades from the previous official image with isolated gVisor containers, synthetic login, continuous intake and durable event counts.
+
 ## [0.2.11] - 2026-10-30
 
 - Add opt-in, authenticated native analytics migration endpoints and an operator HTTP relay. The analytics owner exports bounded MVCC snapshot chunks while normal receipt ingestion continues, preserving native event/session identities, imported history, bot data and repair audit records.

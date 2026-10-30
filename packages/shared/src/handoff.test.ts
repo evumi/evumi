@@ -94,7 +94,7 @@ test('a stranded opening owner is not stolen based on elapsed time', async () =>
   const f = fixture(), lease = new OwnershipFile(f.directory);
   const owner = { id: 'stranded', url: 'http://127.0.0.1:1/', compatibility: 'test-v1' };
   const state = lease.change(null, { phase: 'opening', owner });
-  const b = f.start('new'); await expect(b.ready).rejects.toThrow('not ready or compatible');
+  const b = f.start('new', false, { handoffTimeoutMs: 60 }); await expect(b.ready).rejects.toThrow('not ready or compatible');
   expect(lease.read()).toEqual(state); expect(f.maxOwners()).toBe(0);
 });
 
@@ -218,4 +218,80 @@ test('an owner close failure fences both versions instead of reporting a healthy
     expect((await fetch(instance.owner.url + '_evumi/ready')).status).toBe(503);
     expect((await fetch(instance.owner.url)).status).toBe(503);
   }
+});
+
+test('concurrent candidates each complete admission while requests keep a single writer', async () => {
+  const f = fixture(), old = f.start('old'); await old.ready;
+  const work = (async () => {
+    for (let n = 0; n < 80; n++) {
+      const response = await fetch(old.owner.url, { method: 'POST', body: 'concurrent-'+n });
+      expect(response.status).toBe(200);
+      expect((await response.json()).count.n).toBe(n + 1);
+      await Bun.sleep(1);
+    }
+  })();
+  const first = f.start('new-a'), second = f.start('new-b');
+  const results = await Promise.allSettled([first.ready, second.ready]);
+  await work;
+  expect(results.map(result => result.status)).toEqual(['fulfilled', 'fulfilled']);
+  for (const instance of [first, second]) {
+    expect((await fetch(instance.owner.url + '_evumi/ready')).status).toBe(200);
+    expect((await (await fetch(instance.owner.url)).json()).count.n).toBe(80);
+  }
+  expect(f.maxOwners()).toBe(1);
+});
+
+test('concurrent offline bootstrap admits both instances without stealing an opening writer', async () => {
+  const f = fixture(), first = f.start('first'), second = f.start('second');
+  const results = await Promise.allSettled([first.ready, second.ready]);
+  expect(results.map(result => result.status)).toEqual(['fulfilled', 'fulfilled']);
+  expect(f.maxOwners()).toBe(1);
+});
+
+test('an unadmitted candidate cannot pass ordinary readiness through the healthy owner', async () => {
+  const f = fixture(), old = f.start('old'); await old.ready;
+  const bad = f.start('incompatible', false, { compatibility: 'different' });
+  await expect(bad.ready).rejects.toThrow();
+  for (const path of ['health/ready', '_evumi/ready']) {
+    expect((await fetch(bad.owner.url + path)).status).toBe(503);
+    expect((await fetch(old.owner.url + path)).status).toBe(200);
+  }
+});
+
+test('a healthy forwarder becomes unready when its recorded owner is unreachable', async () => {
+  const f = fixture(), old = f.start('old'); await old.ready;
+  const next = f.start('new'); await next.ready;
+  await next.server.stop(true);
+  expect((await fetch(old.owner.url + '_evumi/ready')).status).toBe(503);
+  expect((await fetch(old.owner.url + 'health/ready')).status).toBe(503);
+});
+
+
+test('cancelling while the source drains settles the accepted handoff before returning ownership', async () => {
+  const f = fixture(), old = f.start('old'); await old.ready;
+  const pending = fetch(old.owner.url + 'slow').then(r => r.json());
+  await Bun.sleep(20);
+  const candidate = f.start('candidate');
+  const lease = new OwnershipFile(f.directory);
+  const deadline = Date.now() + 1000;
+  while (lease.read()?.phase !== 'draining' && Date.now() < deadline) await Bun.sleep(1);
+  expect(lease.read()?.phase).toBe('draining');
+  await Promise.all([candidate.close(), candidate.close()]);
+  expect((await pending).version).toBe('old');
+  expect(lease.read()).toMatchObject({ phase: 'active', owner: { id: old.owner.id } });
+  expect((await fetch(old.owner.url + 'health/ready')).status).toBe(200);
+  expect(f.maxOwners()).toBe(1);
+});
+
+test('another process at the recorded owner address cannot make a forwarder ready', async () => {
+  const f = fixture(), old = f.start('old'); await old.ready;
+  const next = f.start('new'); await next.ready;
+  const port = next.server.port!;
+  await next.server.stop(true);
+  const unrelated = Bun.serve({ hostname: '127.0.0.1', port,
+    fetch: () => Response.json({ id: 'different-process', compatibility: 'test-v1' }) });
+  try {
+    expect((await fetch(old.owner.url + '_evumi/ready')).status).toBe(503);
+    expect((await fetch(old.owner.url + 'health/ready')).status).toBe(503);
+  } finally { await unrelated.stop(true); }
 });
