@@ -1,6 +1,7 @@
 import type { DuckDBConnection, DuckDBValue } from "@duckdb/node-api";
 import type { Receipt } from "@evumi/shared";
 
+import type { NativeMutation } from "./native-mutations";
 type Row = Record<string, any>;
 const attributionKeys = [
   "referrer",
@@ -22,7 +23,7 @@ const attributionKeys = [
   "latitude",
   "longitude",
 ] as const;
-const attributionColumns = [
+export const attributionColumns = [
   "referrer",
   "utm_source",
   "utm_medium",
@@ -42,7 +43,7 @@ const attributionColumns = [
   "latitude",
   "longitude",
 ];
-const sessionTypes = {
+export const sessionTypes = {
   id: "VARCHAR",
   site_id: "VARCHAR",
   visitor_id: "VARCHAR",
@@ -58,7 +59,7 @@ const sessionTypes = {
   source: "VARCHAR",
   attribution: "JSON",
 };
-const eventTypes = {
+export const eventTypes = {
   id: "VARCHAR",
   site_id: "VARCHAR",
   received_at: "BIGINT",
@@ -95,7 +96,7 @@ const eventTypes = {
   os_version: "VARCHAR",
 };
 const jsonRows = "SELECT r.* FROM (SELECT unnest(from_json(?, ?)) r)";
-async function write(
+export async function writeNativeRows(
   connection: DuckDBConnection,
   db: string,
   table: string,
@@ -123,6 +124,7 @@ export async function insertReceipts(
   connection: DuckDBConnection,
   db: string,
   input: Receipt[],
+  mutations?: NativeMutation[],
 ): Promise<number> {
   if (!input.length) return 0;
   const rows = async (sql: string, values: DuckDBValue[] = []) =>
@@ -222,6 +224,7 @@ export async function insertReceipts(
     // only identities already matched above, within the same owner transaction.
     for (const other of overlapping.slice(1)) {
       repair.add(session!.id);
+      mutations?.push({ kind: "merge-session", into: session!.id, from: other.id, site: e.siteId });
       await connection.run(`UPDATE ${db}.events SET session_id=? WHERE session_id=? AND site_id=?`, [session!.id, other.id, e.siteId]);
       for (const row of inserted) if (row.session_id === other.id) row.session_id = session!.id;
       await connection.run(`DELETE FROM ${db}.sessions WHERE id=? AND site_id=?`, [other.id, e.siteId]);
@@ -337,7 +340,8 @@ export async function insertReceipts(
       os_version: a.osVersion || "",
     });
   }
-  await write(connection, db, "events", eventTypes, inserted);
+  await writeNativeRows(connection, db, "events", eventTypes, inserted);
+  if (inserted.length) mutations?.push({ kind: "events", rows: inserted });
   // Reconcile only affected late sessions. Ordinary in-order batches keep the
   // bulk fast path. Raw IP/UA are never needed to repair chronology.
   for (const id of repair) {
@@ -351,10 +355,11 @@ export async function insertReceipts(
       session.visitor_id = first.visitor_id;
       session.source = first.source;
       session.attribution = Object.fromEntries(attributionKeys.map((k, i) => [k, first[attributionColumns[i]!] ?? null]));
+      mutations?.push({ kind: "attribution", session: id, source: first.source, values: attributionColumns.map(c => first[c] ?? null) });
       await connection.run(`UPDATE ${db}.events SET source=?,${attributionColumns.map(c => `${c}=?`).join(",")} WHERE session_id=?`, [first.source, ...attributionColumns.map(c => first[c] ?? null), id]);
     }
   }
-  await write(
+  await writeNativeRows(
     connection,
     db,
     "sessions",
@@ -362,5 +367,6 @@ export async function insertReceipts(
     [...dirty.values()],
     true,
   );
+  if (dirty.size) mutations?.push({ kind: "sessions", rows: [...dirty.values()].map(row => Object.fromEntries(Object.keys(sessionTypes).map(key => [key, row[key]]))) });
   return inserted.length;
 }

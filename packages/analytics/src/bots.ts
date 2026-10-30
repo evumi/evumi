@@ -1,3 +1,4 @@
+import type { NativeMutation } from "./native-mutations";
 import type { DuckDBConnection } from "@duckdb/node-api";
 import {
   HttpError,
@@ -24,6 +25,7 @@ export async function insertBots(
   c: DuckDBConnection,
   db: string,
   batch: QueueBatch<BotReceipt>,
+  beforeCommit?: (mutation: NativeMutation) => Promise<void>,
 ) {
   const cutoff = Date.now() - 30 * 86400000;
   const rows = batch.events.filter((e) => e.receivedAt >= cutoff);
@@ -63,6 +65,9 @@ export async function insertBots(
       FROM (SELECT unnest(from_json(?, '[{"id":"VARCHAR","detector":"VARCHAR"}]')) AS d) ON CONFLICT DO NOTHING`,
         [JSON.stringify(detected)],
       );
+    if (beforeCommit) await beforeCommit({kind:'bots',cutoff,rows:rows.map(e=>({
+      id:e.id,site_id:e.siteId,received_at:e.receivedAt,name:e.name,hostname:e.hostname,pathname:e.pathname,bot:e.bot,category:e.category,
+    })),detectors:detected});
     await c.run("COMMIT");
   } catch (error) {
     await c.run("ROLLBACK").catch(() => {});

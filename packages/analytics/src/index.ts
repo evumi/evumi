@@ -1,3 +1,5 @@
+import { NativeMigration, type MigrationOptions } from './native-migration';
+import type { NativeMutation } from './native-mutations';
 import { repairDimensions } from "./dimension-repair";
 import { RuntimeCleanupError } from '@evumi/shared/runtime-cleanup';
 import { repairClock } from "./clock-repair";
@@ -52,6 +54,7 @@ export class AnalyticsStore {
   private initialized = new Set<string>();
 	private closed = false;
 	private importRunning = false;
+  private nativeMigration?: NativeMigration;
 	private constructor(
 		private instance: DuckDBInstance,
 		private connection: DuckDBConnection,
@@ -67,6 +70,7 @@ export class AnalyticsStore {
 			maxAttached?: number;
 			storage?: StorageOptions;
 			extensionDirectory?: string;
+      migration?: MigrationOptions;
 		} = {},
 	) {
 		dir = resolve(dir);
@@ -88,7 +92,9 @@ export class AnalyticsStore {
 			if (!Number.isInteger(maxAttached) || maxAttached < 1 || maxAttached > 32)
 				throw new Error("maxAttached must be 1–32");
 			const storagePath = await initializeStorage(connection, dir, options.storage || { backend: 'local' });
-			return new AnalyticsStore(instance, connection, dir, maxAttached, storagePath);
+			const store = new AnalyticsStore(instance, connection, dir, maxAttached, storagePath);
+      if (options.migration) store.nativeMigration = new NativeMigration(connection, instance, dir, options.migration, fn => store.serial(fn));
+      return store;
 		} catch (error) {
 			let incomplete = false;
 			try { connection?.closeSync(); } catch { incomplete = true; }
@@ -121,7 +127,8 @@ export class AnalyticsStore {
 			return alias;
 		}
 		if (this.attached.size >= this.maxAttached) {
-			const oldest = this.attached.keys().next().value!;
+			const oldest = [...this.attached.keys()].find(key => !this.nativeMigration?.pinned.has(key));
+      if (!oldest) throw new HttpError(503, 'Migration snapshots occupy all attached catalogs');
 			await this.connection.run(`DETACH ${oldest}`);
 			this.attached.delete(oldest);
 		}
@@ -165,6 +172,7 @@ export class AnalyticsStore {
       await this.connection.run(`ALTER TABLE ${alias}.sessions ADD COLUMN IF NOT EXISTS attribution JSON;
         INSERT INTO ${alias}.schema_migrations VALUES (6) ON CONFLICT DO NOTHING;`);
       if (this.initialized.size >= 4096) this.initialized.delete(this.initialized.values().next().value!);
+      if (this.nativeMigration) await this.nativeMigration.initialize(alias);
       this.initialized.add(alias);
 			this.attached.set(alias, teamId);
 			return alias;
@@ -173,11 +181,11 @@ export class AnalyticsStore {
 			throw error;
 		}
 	}
-	private async withCe<T>(teamId: string, operation: (store: CeStorage) => Promise<T>): Promise<T> {
+	private async withCe<T>(teamId: string, operation: (store: CeStorage) => Promise<T>, mutates = true): Promise<T> {
 		if (typeof teamId !== 'string' || !teamId || teamId.length > 200) throw new HttpError(422, 'Invalid import team');
 		return this.serial(async () => {
 			const db = await this.catalog(teamId), timer = setTimeout(() => this.connection.interrupt(), 15000);
-			try { return await operation(new CeStorage(this.connection, db)); }
+			try { if (mutates) await this.nativeMigration?.fence(db); return await operation(new CeStorage(this.connection, db)); }
 			finally { clearTimeout(timer); }
 		});
 	}
@@ -213,17 +221,17 @@ export class AnalyticsStore {
 			throw error;
 		} finally { this.importRunning = false; }
 	}
-	ceConfiguration(teamId: string, siteId: string, id: string) { return this.withCe(teamId, s => s.configuration(siteId, id)); }
-	listCeImports(teamId: string, siteId: string) { return this.withCe(teamId, s => s.list(siteId)); }
-	previewCeImport(teamId: string, siteId: string, id: string) { return this.withCe(teamId, s => s.preview(siteId, id)); }
+	ceConfiguration(teamId: string, siteId: string, id: string) { return this.withCe(teamId, s => s.configuration(siteId, id), false); }
+	listCeImports(teamId: string, siteId: string) { return this.withCe(teamId, s => s.list(siteId), false); }
+	previewCeImport(teamId: string, siteId: string, id: string) { return this.withCe(teamId, s => s.preview(siteId, id), false); }
 	publishCeImport(teamId: string, siteId: string, id: string) { return this.withCe(teamId, s => s.publish(siteId, id)); }
 	revokeCeImport(teamId: string, siteId: string, id: string) { return this.withCe(teamId, s => s.revoke(siteId, id)); }
-	private async withImports<T>(teamId: string, operation: (store: ImportStorage) => Promise<T>): Promise<T> {
+	private async withImports<T>(teamId: string, operation: (store: ImportStorage) => Promise<T>, mutates = true): Promise<T> {
 		if (typeof teamId !== 'string' || !teamId || teamId.length > 200) throw new HttpError(422, 'Invalid import team');
 		return this.serial(async () => {
 			const db = await this.catalog(teamId);
 			const timer = setTimeout(() => this.connection.interrupt(), 15000);
-			try { return await operation(new ImportStorage(this.connection, db)); }
+			try { if (mutates) await this.nativeMigration?.fence(db); return await operation(new ImportStorage(this.connection, db)); }
 			finally { clearTimeout(timer); }
 		});
 	}
@@ -246,12 +254,12 @@ export class AnalyticsStore {
 			throw error;
 		} finally { this.importRunning = false; }
 	}
-	checkImportCoverage(teamId:string,siteId:string,input:Parameters<ImportStorage['checkCoverage']>[1]) { return this.withImports(teamId,s=>s.checkCoverage(siteId,input)); }
-	previewImport(teamId: string, siteId: string, id: string, options?: Parameters<ImportStorage['preview']>[2]) { return this.withImports(teamId, s => s.preview(siteId,id,options)); }
+	checkImportCoverage(teamId:string,siteId:string,input:Parameters<ImportStorage['checkCoverage']>[1]) { return this.withImports(teamId,s=>s.checkCoverage(siteId,input), false); }
+	previewImport(teamId: string, siteId: string, id: string, options?: Parameters<ImportStorage['preview']>[2]) { return this.withImports(teamId, s => s.preview(siteId,id,options), false); }
 	publishImport(teamId: string, siteId: string, id: string, options?: Parameters<ImportStorage['publish']>[2]) { return this.withImports(teamId, s => s.publish(siteId,id,options)); }
 	revokeImport(teamId: string, siteId: string, id: string) { return this.withImports(teamId, s => s.revoke(siteId,id)); }
-	listImports(teamId: string, siteId: string) { return this.withImports(teamId, s => s.list(siteId)); }
-	importedReport(teamId: string, siteId: string, input: Parameters<ImportStorage['report']>[1]) { return this.withImports(teamId, s => s.report(siteId,input)); }
+	listImports(teamId: string, siteId: string) { return this.withImports(teamId, s => s.list(siteId), false); }
+	importedReport(teamId: string, siteId: string, input: Parameters<ImportStorage['report']>[1]) { return this.withImports(teamId, s => s.report(siteId,input), false); }
 	async ingest(
 		batch: IngestBatch,
 	): Promise<{ duplicate: boolean; written: number; skipped?: number }> {
@@ -264,7 +272,8 @@ export class AnalyticsStore {
 			throw new Error("Invalid ingest batch");
 		return this.serial(async () => {
 			const db = await this.catalog(batch.teamId);
-			await this.connection.run("BEGIN TRANSACTION");
+			const mutations: NativeMutation[] | undefined = await this.nativeMigration?.capturing(db) ? [] : undefined;
+      await this.connection.run("BEGIN TRANSACTION");
 			try {
 				if (
 					(
@@ -295,11 +304,13 @@ export class AnalyticsStore {
 						a.receivedAt - b.receivedAt ||
 						(BigInt(a.sequence) < BigInt(b.sequence) ? -1 : 1),
 				);
-				written = await insertReceipts(this.connection, db, events);
+				written = await insertReceipts(this.connection, db, events, mutations);
+        const committedAt = Date.now();
 				await this.connection.run(
 					`INSERT INTO ${db}.ingest_batches VALUES (?, ?, ?)`,
-					[batch.id, BigInt(Date.now()), written],
+					[batch.id, BigInt(committedAt), written],
 				);
+        if (mutations) { mutations.push({kind:"batch",id:batch.id,at:committedAt,written}); await this.nativeMigration!.append(db, mutations); }
 				await this.connection.run("COMMIT");
 				return { duplicate: false, written, ...(skipped ? { skipped } : {}) };
 			} catch (error) {
@@ -310,7 +321,10 @@ export class AnalyticsStore {
 	}
   async ingestBots(batch: QueueBatch<BotReceipt>) {
     if (this.pending) throw new HttpError(503, 'Interactive analytics has priority');
-    return this.serial(async () => insertBots(this.connection, await this.catalog(batch.teamId), batch));
+    return this.serial(async () => {
+      const db = await this.catalog(batch.teamId), capture = await this.nativeMigration?.capturing(db);
+      return insertBots(this.connection, db, batch, capture ? mutation => this.nativeMigration!.append(db,[mutation]) : undefined);
+    });
   }
   async bots(q: ReportRequest, search = '', offset = 0, limit = 25) {
     return this.serial(async () => {
@@ -566,10 +580,10 @@ export class AnalyticsStore {
 		});
 	}
   async repairDimensions(q: ReportRequest, input: unknown) {
-    return this.serial(async () => repairDimensions(this.connection, await this.catalog(q.teamId), q, input));
+    return this.serial(async () => { const db=await this.catalog(q.teamId); await this.nativeMigration?.fence(db); return repairDimensions(this.connection, db, q, input); });
   }
   async repairClock(q: ReportRequest, input: unknown) {
-    return this.serial(async () => repairClock(this.connection, await this.catalog(q.teamId), q, input));
+    return this.serial(async () => { const db=await this.catalog(q.teamId); await this.nativeMigration?.fence(db); return repairClock(this.connection, db, q, input); });
   }
 	async health() {
 		return this.serial(async () => ({
@@ -614,9 +628,42 @@ export class AnalyticsStore {
 			};
 		});
 	}
+  /** Opt-in, authenticated operator transport. Accepts typed commands only, never SQL or paths. */
+  async migration(input: unknown) {
+    const m=this.nativeMigration;
+    if (!m) throw new HttpError(404,'Native migration is disabled');
+    const v=input as Record<string,any>;
+    if (!v || typeof v!=='object' || typeof v.action!=='string' || typeof v.teamId!=='string' || !/^[a-zA-Z0-9_-]{1,200}$/.test(v.teamId)
+      || typeof v.migrationId!=='string' || !/^[a-zA-Z0-9_-]{1,200}$/.test(v.migrationId)) throw new HttpError(422,'Invalid migration command');
+    const sourceActions=['start','chunk','seal','read','ack','end'];
+    const receiverActions=['receive-start','receive-chunk','receive-seal','apply','apply-many','end'];
+    const allowed=m.options.mode==='source'?sourceActions:receiverActions;
+    if (![...allowed,'status','fingerprints'].includes(v.action)) throw new HttpError(422,'Invalid migration action for owner mode');
+    if (this.importRunning) throw new HttpError(409,'Wait for the active import before starting migration');
+    if (v.action==='chunk' && this.pending>8) throw new HttpError(503,'Interactive analytics has priority');
+    return this.serial(async()=>{
+      const db=await this.catalog(v.teamId),id=v.migrationId;
+      switch(v.action){
+        case 'start': return m.sourceStart(db,v.teamId,id,v.cutoff);
+        case 'chunk': return m.sourceChunk(db,id,v.plan,v.offset,v.limit);
+        case 'seal': return m.sourceSeal(db,id,v.manifestHash);
+        case 'read': return m.readFrames(db,id,v.after,v.limit);
+        case 'ack': return m.acknowledge(db,id,v.cursor,v.hash);
+        case 'receive-start': return m.receiveStart(db,v.teamId,id,v.manifest);
+        case 'receive-chunk': return m.receiveChunk(db,id,v.chunk);
+        case 'receive-seal': return m.receiveSeal(db,id);
+        case 'apply-many': return m.applyMany(db,id,v.frames);
+        case 'apply': return m.apply(db,id,v.frame);
+        case 'status': return m.status(db,id);
+        case 'fingerprints': return m.fingerprints(db,id);
+        case 'end': return m.end(db,id,v.cursor);
+      }
+    });
+  }
 	async close() {
 		this.closed = true;
 		await this.tail;
+    this.nativeMigration?.close();
 		this.connection.closeSync();
 		this.instance.closeSync();
 	}

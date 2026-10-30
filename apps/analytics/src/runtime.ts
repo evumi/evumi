@@ -1,3 +1,4 @@
+import { migrationRequest } from './migration-http';
 import { Elysia } from 'elysia';
 import { timingSafeEqual } from 'node:crypto';
 import { AnalyticsStore, storageFromEnv } from '@evumi/analytics';
@@ -7,6 +8,10 @@ import { loadCeImportSource } from '@evumi/imports/ce';
 import { config, HttpError, validateReport, object, string, validDimension, type GoalDefinition, type Receipt, type StatsV1Endpoint } from '@evumi/shared';
 
 export function createAnalyticsRuntime(cfg: ReturnType<typeof config>) {
+  const migrationMode = process.env.EVUMI_MIGRATION_MODE;
+  const migrationSecret = process.env.EVUMI_MIGRATION_SECRET || '';
+  if (migrationMode && !['source','receiver'].includes(migrationMode)) throw new Error('Invalid EVUMI_MIGRATION_MODE');
+  if (migrationMode && (migrationSecret.length < 32 || migrationSecret === cfg.internalSecret)) throw new Error('A separate migration secret of at least 32 characters is required');
   let store: AnalyticsStore;
   let consumer: ReturnType<typeof ingestWorker<Receipt>> | undefined;
   let humanQueue: IngestQueue | undefined;
@@ -17,13 +22,16 @@ export function createAnalyticsRuntime(cfg: ReturnType<typeof config>) {
     async open() {
 store = await AnalyticsStore.open(cfg.dataDir, {
   storage: storageFromEnv(),
+  ...(migrationMode ? {migration:{mode:migrationMode as "source"|"receiver"}} : {}),
   extensionDirectory: process.env.DUCKDB_EXTENSION_DIRECTORY,
   memoryLimit: process.env.DUCKDB_MEMORY_LIMIT || '256MB', threads: Number(process.env.DUCKDB_THREADS || 1), maxAttached: Number(process.env.DUCKDB_MAX_ATTACHED || 4),
 });
+if (migrationMode !== 'receiver') {
 consumer = ingestWorker<Receipt>(cfg.redisUrl, batch => store.ingest(batch));
 humanQueue = new IngestQueue(cfg.redisUrl);
 bots = botWorker(cfg.redisUrl, batch => store.ingestBots(batch), async () => (await humanQueue!.status()).pending > 0);
 importer=importWorker(cfg.redisUrl,async job=>{if(job.kind==='ce'){const source=await loadCeImportSource(cfg.importsDir,job);return store.stageCeImport(source.spec,source.directory);}const source=await loadImportSource(cfg.importsDir,job);return store.stageImport(source.spec,source.sources);});
+}
 function importScope(body:unknown){const v=object(body);return {teamId:string(v.teamId,'team',200),siteId:string(v.siteId,'site',200),id:typeof v.id==='string'?v.id:''};}
 function importPolicy(body:unknown){const policy=object(body).nativePolicy;if(policy!==undefined&&policy!=='preserve-sequences')throw new HttpError(422,'Invalid native event policy');return {nativePolicy:policy as 'preserve-sequences'|undefined};}
 app = new Elysia({ aot: false })
@@ -68,7 +76,12 @@ app = new Elysia({ aot: false })
 ;
 
     },
-    fetch(request: Request) { return app.handle(request); },
+    fetch(request: Request) {
+      if (new URL(request.url).pathname === '/migration') return migrationMode
+        ? migrationRequest(request,store,cfg.internalSecret,migrationSecret)
+        : new Response('Not found',{status:404});
+      return app.handle(request);
+    },
     async close() {
       // Wait for committed work before releasing the persistent owner catalog.
       await importer?.close(); importer = undefined;

@@ -1,7 +1,7 @@
 {
   "name": "evumi",
   "private": true,
-  "version": "0.2.10",
+  "version": "0.2.11",
   "type": "module",
   "packageManager": "bun@1.3.14",
   "workspaces": [
@@ -17,7 +17,7 @@
     "sdk:verify": "bun run packages/tracker/verify-package.ts",
     "tracker:build": "bun run packages/tracker-assets/build.ts",
     "check": "bun run i18n:compile && tsc --noEmit",
-    "test": "bun run i18n:compile && bun test packages apps/server apps/web tests/unit",
+    "test": "bun run i18n:compile && bun test packages apps/server apps/analytics apps/web tests/unit",
     "test:integration": "bun test tests/integration",
     "bootstrap": "bun run scripts/bootstrap.ts",
     "ce:migrate": "bun run scripts/ce-migrate.ts",

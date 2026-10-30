@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.11] - 2026-10-30
+
+- Add opt-in, authenticated native analytics migration endpoints and an operator HTTP relay. The analytics owner exports bounded MVCC snapshot chunks while normal receipt ingestion continues, preserving native event/session identities, imported history, bot data and repair audit records.
+- Journal typed committed mutations atomically with their source data, including delayed-event session merges, attribution changes, bot retention and ingestion deduplication. Receiver chunks, delta data and replay cursors commit together; changed replays and gaps are rejected.
+- Bound snapshot lifetime and journal growth, require a separate migration credential, and keep receiver consumers disabled. Administrative import writes and repairs are fenced while a source migration is active. No SQL or client-selected filesystem paths are accepted.
+- This release supplies the migration transport; it does not switch production traffic or automatically migrate control state. Deploy both endpoints, validate a current baseline and continuously catch up before a separately verified final ownership transfer.
+
 ## [0.2.10] - 2026-10-30
 
 - Include the opt-in ownership handoff, retained dashboard assets and origin-gateway validation prepared for 0.2.9. Existing installations keep handoff disabled; migration rehearsals are not a production migration API.
