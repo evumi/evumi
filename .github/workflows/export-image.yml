@@ -60,7 +60,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           RELEASE_VERSION: ${{ inputs.version }}
         run: |
-          test "$(gh repo view --json isPrivate --jq .isPrivate)" = true
+          test "$(gh repo view "$GH_REPO" --json isPrivate --jq .isPrivate)" = true
           test "$(gh release view "v$RELEASE_VERSION" --json isDraft --jq .isDraft)" = false
           mv export/image.tar.gz "export/evumi-linux-amd64-$RELEASE_VERSION.tar.gz"
           (cd export && sha256sum "evumi-linux-amd64-$RELEASE_VERSION.tar.gz" > "evumi-linux-amd64-$RELEASE_VERSION.tar.gz.sha256")
