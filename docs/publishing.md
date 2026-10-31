@@ -46,3 +46,18 @@ docker compose -f compose.yml -f compose.release.yml --profile local-redis up -d
 For an app-only upgrade use the health-checked slot switch in the [deployment skill](../skills/evumi-deployment/SKILL.md). Keep the single analytics writer running when unchanged. Preserve Compose project, data volumes, queue ledger, auth/encryption secrets and `APP_URL`; back up state before an upgrade. Early Mizu instances must retain their persisted compatibility identifiers and credentials.
 
 References: [npm tokens](https://docs.npmjs.com/creating-and-viewing-access-tokens/), [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/), [GitHub npm registry](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-npm-registry).
+
+## Recover a release after a private mirror billing failure
+
+`recover-release.yml` is a manual, main-only recovery path for an existing immutable
+stable tag. Supply the tag and its original release Actions run ID. It requires
+successful original checks, tests, build, SDK verification and both image builds,
+verifies the image platforms and source labels, and extracts the SDK archive from
+the existing image instead of rebuilding or replacing that version.
+
+Only the explicit GitHub Packages account billing-limit failure may defer the
+private npm mirror. Public npm publication and integrity verification remain
+required. The release manifest lists only published registries and records the
+deferred mirror; release notes disclose it. No quota, billing, visibility or
+published tag is changed. Other failures stop recovery. Inspect all publication
+gates separately before deploying the application image.
