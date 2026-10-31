@@ -61,3 +61,8 @@ required. The release manifest lists only published registries and records the
 deferred mirror; release notes disclose it. No quota, billing, visibility or
 published tag is changed. Other failures stop recovery. Inspect all publication
 gates separately before deploying the application image.
+
+When Actions artifact storage is full, `export-image.yml` can use the `release`
+destination. It requires a private repository and an already published release,
+verifies the digest/revision, then attaches the Linux amd64 Docker archive and
+checksum without exporting registry credentials. Existing assets are not replaced.

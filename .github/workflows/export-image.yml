@@ -6,6 +6,12 @@ on:
         description: Published release version (without v)
         required: true
         type: string
+      destination:
+        description: Store in Actions artifacts or private Release assets
+        required: true
+        default: artifact
+        type: choice
+        options: [artifact, release]
 permissions:
   contents: read
   packages: read
@@ -13,6 +19,9 @@ jobs:
   export:
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 20
+    permissions:
+      contents: write
+      packages: read
     steps:
       - name: Export the verified published Linux amd64 image
         env:
@@ -37,9 +46,22 @@ jobs:
           docker save "ghcr.io/evumi/evumi:$RELEASE_VERSION" | gzip -1 > export/image.tar.gz
           (cd export && sha256sum image.tar.gz > image.tar.gz.sha256)
           docker logout ghcr.io
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - if: inputs.destination == 'artifact'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: evumi-linux-amd64-${{ inputs.version }}
           path: export/
           retention-days: 1
           compression-level: 0
+      - name: Attach verified image to private Release
+        if: inputs.destination == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          test "$(gh repo view --json isPrivate --jq .isPrivate)" = true
+          test "$(gh release view "v$RELEASE_VERSION" --json isDraft --jq .isDraft)" = false
+          mv export/image.tar.gz "export/evumi-linux-amd64-$RELEASE_VERSION.tar.gz"
+          (cd export && sha256sum "evumi-linux-amd64-$RELEASE_VERSION.tar.gz" > "evumi-linux-amd64-$RELEASE_VERSION.tar.gz.sha256")
+          gh release upload "v$RELEASE_VERSION" "export/evumi-linux-amd64-$RELEASE_VERSION.tar.gz" "export/evumi-linux-amd64-$RELEASE_VERSION.tar.gz.sha256"
