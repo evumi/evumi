@@ -74,6 +74,17 @@ test('long requests finish on old version before ownership is released', async (
   expect((await (await fetch(a.owner.url)).json()).version).toBe('new');
   expect(f.maxOwners()).toBe(1);
 });
+test('HEAD responses do not retain an in-flight request after the response has completed', async () => {
+  const f = fixture(), a = f.start('old', false, { drainTimeoutMs: 100 }); await a.ready;
+  for (let i = 0; i < 3; i++) {
+    const response = await fetch(a.owner.url, { method: 'HEAD' });
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe('');
+  }
+  const b = f.start('new'); await b.ready;
+  expect((await (await fetch(a.owner.url)).json()).version).toBe('new');
+  expect(f.maxOwners()).toBe(1);
+});
 test('drain timeout keeps old owner serving and rejects deployment', async () => {
   const f = fixture(), a = f.start('old', false, { drainTimeoutMs: 20 }); await a.ready;
   const pending = fetch(a.owner.url + 'slow').then(r => r.json());

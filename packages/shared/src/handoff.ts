@@ -210,6 +210,13 @@ export function serveWithHandoff(options: HandoffOptions, factory: () => OwnedRu
           try {
             const response = await runtime.fetch(request, originalPeer);
             if (!response.body) { release(); return response; }
+            if (request.method === 'HEAD') {
+              // Bun discards HEAD bodies without consuming the wrapper below. Cancel
+              // application resources explicitly or this request blocks every handoff.
+              await response.body.cancel();
+              release();
+              return new Response(null, response);
+            }
             const reader = response.body.getReader();
             return new Response(new ReadableStream({
               async pull(controller) { try { const value = await reader.read(); if (value.done) { release(); controller.close(); } else controller.enqueue(value.value); } catch (error) { release(); controller.error(error); } },

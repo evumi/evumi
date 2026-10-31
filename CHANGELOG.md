@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.2.13] - 2026-10-31
+
+- Release HEAD responses from the handoff drain counter after cancelling their unused response body. Bun does not consume HEAD bodies, which previously left completed requests counted forever and blocked subsequent deployments.
+- Add a real HTTP HEAD regression that verifies a later candidate takes ownership without concurrent writers. Already-running older processes with leaked counters still require controlled recovery; this fix does not bypass their drain guard.
+
 ## [0.2.12] - 2026-10-30
 
 - Serialize concurrent app and analytics ownership admission instead of permanently rejecting a candidate that encounters an in-progress handoff. Keep one database writer and retain fencing for failed cleanup and incompatible versions.

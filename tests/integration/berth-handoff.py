@@ -132,6 +132,14 @@ try:
  assert call(base,'/__fixture/route',('http://'+ip(app2)+':8797/').encode())[0]==200
  cmd(['docker','stop','--time','5',app1])
  assert call(base,'/assets/handoff-old-v1.js')[:2]==(200,b'console.log("retained old page");'),'old browser chunk lost after replacement'
+ # Exercise Bun's real HEAD transport before the next owner handoff. The old
+ # implementation leaked its active counter because Bun never consumed the body.
+ for attempt in range(3):
+  request=urllib.request.Request('http://'+ip(app2)+':8787/__fixture/head-drain',method='HEAD')
+  try: response=urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request,timeout=10)
+  except urllib.error.HTTPError as error: response=error
+  with response:
+   assert response.status==404 and response.read()==b''
  rollback=create('app-rollback',['run','apps/server/src/index.ts']);wait(rollback)
  cmd(['docker','stop','--time','15',rollback])
  assert inspect(rollback)['State']['ExitCode']==0,'app graceful rollback failed'
