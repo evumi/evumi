@@ -80,7 +80,8 @@ app = new Elysia({ aot: false })
       if (new URL(request.url).pathname === '/migration') return migrationMode
         ? migrationRequest(request,store,cfg.internalSecret,migrationSecret)
         : new Response('Not found',{status:404});
-      return app.handle(request);
+      // A client that disconnects or times out removes its queued report, or interrupts it.
+      return store.withSignal(request.signal, () => app.handle(request));
     },
     async close() {
       // Wait for committed work before releasing the persistent owner catalog.

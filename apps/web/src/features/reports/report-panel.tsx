@@ -262,10 +262,10 @@ export function ReportPanel({
   const dimension = (tab === "map" ? "country" : tab) as ReportDimension, card = breakdownCard(dimension);
   const query = useQuery({
     ...reportQueryOptions<DimensionReport>(client, scope, card.path, [dimension, tab === "map" ? 250 : 9]),
-    queryFn: () =>
+    queryFn: ({ signal }: { signal: AbortSignal }) =>
       api<DimensionReport>(`/api/sites/${scope.site.id}${card.path}`, {
         ...reportBody(scope), property: card.property, limit: tab === "map" ? 250 : 9,
-      }),
+      }, undefined, signal),
   });
   const content = query.isPending ? (
     <div className="space-y-4 pt-4">
@@ -398,7 +398,7 @@ export function ExpandedReport({
     ...options,
     meta: { reportContext: context },
     placeholderData: (previous, previousQuery) => previousQuery?.meta?.reportContext === context ? previous : options.placeholderData(),
-    queryFn: () =>
+    queryFn: ({ signal }: { signal: AbortSignal }) =>
       api<DimensionReport>(`/api/sites/${scope.site.id}${card.path}`, {
         ...reportBody(scope),
         property: card.property,
@@ -406,7 +406,7 @@ export function ExpandedReport({
         search: deferred,
         offset,
         limit,
-      }),
+      }, undefined, signal),
   });
   return (
     <>

@@ -306,3 +306,35 @@ test('another process at the recorded owner address cannot make a forwarder read
     expect((await fetch(old.owner.url + 'health/ready')).status).toBe(503);
   } finally { await unrelated.stop(true); }
 });
+
+test('transfer and both rollbacks complete promptly without fast idle polling', async () => {
+  const slow = { idlePollMs: 60_000 }, f = fixture();
+  const a = f.start('old', false, slow); await a.ready;
+  // Transfer: the candidate's admission loop activates it.
+  let started = performance.now();
+  const b = f.start('new', false, slow); await b.ready;
+  expect(performance.now() - started).toBeLessThan(2000);
+  expect((await (await fetch(a.owner.url)).json()).version).toBe('new');
+  // Stop rollback: the stopping owner wakes the previous version.
+  started = performance.now();
+  await b.close();
+  expect(performance.now() - started).toBeLessThan(2000);
+  expect((await (await fetch(a.owner.url)).json()).version).toBe('old');
+  // Activation-failure rollback: the failed candidate wakes the previous version.
+  started = performance.now();
+  const bad = f.start('bad', true, slow);
+  await expect(bad.ready).rejects.toThrow('Candidate activation failed');
+  const response = await fetch(a.owner.url, { method: 'POST', body: 'after-rollback' });
+  expect(performance.now() - started).toBeLessThan(2000);
+  expect(await response.json()).toMatchObject({ version: 'old', count: { n: 1 } });
+  expect(f.maxOwners()).toBe(1);
+});
+
+test('wake requires the handoff secret and never assigns ownership itself', async () => {
+  const f = fixture(), a = f.start('old'); await a.ready;
+  expect((await fetch(a.owner.url + '_evumi/wake', { method: 'POST' })).status).toBe(404);
+  const before = new OwnershipFile(f.directory).read();
+  const woken = await fetch(a.owner.url + '_evumi/wake', { method: 'POST', headers: { 'x-evumi-handoff-auth': 'isolated-fixture-secret-at-least-32-characters' } });
+  expect(woken.status).toBe(204);
+  expect(new OwnershipFile(f.directory).read()).toEqual(before);
+});

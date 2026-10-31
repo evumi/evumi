@@ -29,11 +29,11 @@ export function Explore({ scope }: { scope: Scope }) {
 		queries: Array.from({ length: count }, (_, i) => ({
 			...reportQueryOptions<ExploreResult>(client, scope, "explore", [direction, path.slice(0, i)]),
 			enabled: i <= path.length,
-			queryFn: () =>
+			queryFn: ({ signal }: { signal: AbortSignal }) =>
 				api<ExploreResult>(`/api/sites/${scope.site.id}/reports/explore`, {
 					...reportBody(scope),
 					journey: { direction, path: path.slice(0, i) },
-				}),
+				}, undefined, signal),
 		})),
 	});
 	return (

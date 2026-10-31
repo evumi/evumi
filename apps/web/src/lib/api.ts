@@ -12,8 +12,11 @@ export async function api<T>(
 	path: string,
 	body?: unknown,
 	method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
+	/** Pass TanStack Query's signal so superseded or unmounted report cards stop their server query. */
+	signal?: AbortSignal,
 ): Promise<T> {
 	const response = await fetch(path, {
+		signal,
 		credentials: "same-origin",
 		method: method || (body ? "POST" : "GET"),
 		headers: body ? { "content-type": "application/json" } : undefined,

@@ -436,7 +436,7 @@ function CurrentVisitors({ site }: { site: Site }) {
   const query = useQuery({
     // Not a dashboard card: keyed outside siteReportQuery so it never blocks card refreshes.
     queryKey: ["current-visitors", site.id],
-    queryFn: () => api<{ currentVisitors: number }>(`/api/sites/${site.id}/reports/current-visitors`, {}),
+    queryFn: ({ signal }: { signal: AbortSignal }) => api<{ currentVisitors: number }>(`/api/sites/${site.id}/reports/current-visitors`, {}, undefined, signal),
     refetchInterval: 10000,
   });
   if (!query.data) return null;
@@ -903,7 +903,7 @@ function EventReport({ scope }: { scope: Scope }) {
   const client = useQueryClient();
   const query = useQuery({
     ...reportQueryOptions<DimensionReport>(client, scope, "event-report"),
-    queryFn: () => api<DimensionReport>(`/api/sites/${scope.site.id}/reports/events`, { ...reportBody(scope), limit: 20 }),
+    queryFn: ({ signal }: { signal: AbortSignal }) => api<DimensionReport>(`/api/sites/${scope.site.id}/reports/events`, { ...reportBody(scope), limit: 20 }, undefined, signal),
   });
   if (query.error) return <ErrorState error={query.error} retry={() => void query.refetch()} />;
   if (query.isPending) return <Skeleton className="h-48" />;
@@ -942,8 +942,8 @@ function Goals({
   const client = useQueryClient();
   const query = useQuery({
     ...reportQueryOptions<GoalReport[]>(client, scope, "goals"),
-    queryFn: () =>
-      api<GoalReport[]>(`/api/sites/${scope.site.id}/reports/goals`, reportBody(scope)),
+    queryFn: ({ signal }: { signal: AbortSignal }) =>
+      api<GoalReport[]>(`/api/sites/${scope.site.id}/reports/goals`, reportBody(scope), undefined, signal),
   });
   if (query.error) return <ErrorState error={query.error} />;
   if (query.isPending) return <Skeleton className="h-48" />;

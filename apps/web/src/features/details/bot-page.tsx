@@ -41,12 +41,12 @@ export function BotPage({
     );
   const query = useQuery({
     queryKey: ["bots", site.id, range.start, range.end, deferred, page],
-    queryFn: () =>
+    queryFn: ({ signal }: { signal: AbortSignal }) =>
       api<BotReport>(`/api/sites/${site.id}/reports/bots`, {
         ...range,
         search: deferred,
         offset: page * 25,
-      }),
+      }, undefined, signal),
     placeholderData: keepPreviousData,
   });
   return (

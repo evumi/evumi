@@ -34,13 +34,13 @@ export function RealtimePage({ site, filters, onFilter }: { site: Site; filters:
     const { path } = breakdownCard(d);
     return {
       ...reportQueryOptions<DimensionReport>(client, scope, `realtime${path}`, [limit]),
-      queryFn: () => api<DimensionReport>(`/api/sites/${site.id}${path}`, { ...body, limit }),
+      queryFn: ({ signal }: { signal: AbortSignal }) => api<DimensionReport>(`/api/sites/${site.id}${path}`, { ...body, limit }, undefined, signal),
       enabled,
     };
   };
   const [overview, feed, country, source, page, city] = useQueries({ queries: [
-    { ...reportQueryOptions<OverviewCard>(client, scope, "realtime-overview"), queryFn: () => api<OverviewCard>(`/api/sites/${site.id}/reports/overview`, body) },
-    { ...reportQueryOptions<DetailReport>(client, scope, "realtime-activity"), queryFn: () => api<DetailReport>(`/api/sites/${site.id}/reports/realtime/activity`, { ...body, limit: 100 }) },
+    { ...reportQueryOptions<OverviewCard>(client, scope, "realtime-overview"), queryFn: ({ signal }: { signal: AbortSignal }) => api<OverviewCard>(`/api/sites/${site.id}/reports/overview`, body, undefined, signal) },
+    { ...reportQueryOptions<DetailReport>(client, scope, "realtime-activity"), queryFn: ({ signal }: { signal: AbortSignal }) => api<DetailReport>(`/api/sites/${site.id}/reports/realtime/activity`, { ...body, limit: 100 }, undefined, signal) },
     dimension("country", 250, canViewSection(site, "geography")),
     dimension("source", 9, canViewSection(site, "sources")),
     dimension("page", 9, canViewSection(site, "pages")),

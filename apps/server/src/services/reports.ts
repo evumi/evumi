@@ -21,6 +21,14 @@ function pageOptions(input: Record<string, unknown>, defaultLimit: number, maxLi
 export class ReportService {
   constructor(private db: ControlDatabase, private analytics: AnalyticsClient) {}
 
+  /** Bind one HTTP request's signal, so a closed tab or superseded card stops its analytics query. */
+  forRequest(signal: AbortSignal | undefined): ReportService {
+    if (!signal) return this;
+    const analytics = this.analytics;
+    return new ReportService(this.db, ((path, payload, options = {}) =>
+      analytics(path, payload, { ...options, signal: options.signal ? AbortSignal.any([options.signal, signal]) : signal })) as AnalyticsClient);
+  }
+
   /** Common authorization and filtering, without selecting or composing reports. */
   private prepare(userId: string | null, siteId: string, input: Record<string, unknown>, allowPublic: boolean) {
     const site = allowPublic ? this.db.reportSite(userId, siteId) : this.db.site(userId!, siteId);

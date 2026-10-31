@@ -1,0 +1,148 @@
+import { afterEach, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { AnalyticsStore } from "./index";
+import type { Receipt, ReportRequest } from "@evumi/shared";
+const dirs: string[] = [];
+const stores: AnalyticsStore[] = [];
+afterEach(async () => {
+	for (const s of stores.splice(0)) await s.close();
+	for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+});
+async function store() {
+	const dir = mkdtempSync(join(tmpdir(), "evumi-scheduler-"));
+	dirs.push(dir);
+	const db = await AnalyticsStore.open(dir, { maxAttached: 2 });
+	stores.push(db);
+	return db;
+}
+type Lane = "light" | "read" | "write" | "background";
+// The gate is private; tests drive it directly to control ordering deterministically.
+const gate = (db: AnalyticsStore) => db as unknown as {
+	serial<T>(op: () => Promise<T>, kind?: Lane): Promise<T>;
+	aging: { write: number; background: number };
+};
+const t = Date.UTC(2026, 9, 14, 1);
+const q: ReportRequest = { teamId: "team-a", siteId: "site-a", start: t - 1, end: t + 3600000, timezone: "UTC" };
+const event = (overrides: Partial<Receipt> = {}): Receipt => ({
+	id: crypto.randomUUID(), sequence: "1", receivedAt: t, teamId: q.teamId, siteId: q.siteId,
+	visitorId: "visitor", previousVisitorId: "prev", name: "pageview", hostname: "example.com",
+	pathname: "/", referrer: "", source: "", props: {}, interactive: true, scrollDepth: null,
+	engagementTime: 0, trackerVersion: 1, utmSource: "", utmMedium: "", utmCampaign: "", utmContent: "",
+	utmTerm: "", browser: "Safari", os: "Mac", device: "Desktop", country: "", revenue: null, ...overrides,
+});
+const visits = (n: number, overrides: Partial<Receipt> = {}) => Array.from({ length: n }, (_, i) =>
+	event({ visitorId: `v-${overrides.siteId ?? q.siteId}-${overrides.pathname ?? "/"}-${i}`, previousVisitorId: `p-${i}`, sequence: String(i + 1), receivedAt: t + i * 1000, ...overrides }));
+function blocker(db: AnalyticsStore) {
+	let release!: () => void;
+	const held = new Promise<void>(resolve => (release = resolve));
+	const done = gate(db).serial(() => held, "write");
+	return { release, done };
+}
+
+test("queued work runs light, then reports, then writes, then background", async () => {
+	const db = await store();
+	const order: string[] = [];
+	const hold = blocker(db);
+	const jobs = (["background", "write", "read", "light"] as Lane[]).map(kind =>
+		gate(db).serial(async () => { order.push(kind); }, kind));
+	hold.release();
+	await Promise.all([hold.done, ...jobs]);
+	expect(order).toEqual(["light", "read", "write", "background"]);
+});
+
+test("an aged write runs before newer reports so ingestion cannot starve", async () => {
+	const db = await store();
+	gate(db).aging.write = 0;
+	const order: string[] = [];
+	const hold = blocker(db);
+	const jobs = [gate(db).serial(async () => { order.push("read"); }, "read"), gate(db).serial(async () => { order.push("write"); }, "write")];
+	hold.release();
+	await Promise.all([hold.done, ...jobs]);
+	expect(order).toEqual(["write", "read"]);
+});
+
+test("an aborted request leaves the queue without running and does not block later work", async () => {
+	const db = await store();
+	const hold = blocker(db);
+	const controller = new AbortController();
+	let ran = false;
+	const queued = db.withSignal(controller.signal, () => gate(db).serial(async () => { ran = true; }, "read"));
+	const after = gate(db).serial(async () => "after", "read");
+	controller.abort();
+	await expect(queued).rejects.toMatchObject({ status: 499 });
+	hold.release();
+	expect(await after).toBe("after");
+	expect(ran).toBe(false);
+	expect((await db.health()).cancelled).toBe(1);
+	// Writes never take a request signal, so a disconnecting client cannot drop ingestion.
+	const write = new AbortController();
+	write.abort();
+	expect(await db.withSignal(write.signal, () => gate(db).serial(async () => "written", "write"))).toBe("written");
+});
+
+test("an already aborted request is rejected before it queues", async () => {
+	const db = await store();
+	const controller = new AbortController();
+	controller.abort();
+	await expect(db.withSignal(controller.signal, () => db.overview(q))).rejects.toMatchObject({ status: 499 });
+	expect((await db.health()).cancelled).toBe(1);
+});
+
+test("an abort while a report runs interrupts it and the connection stays usable", async () => {
+	const db = await store();
+	await db.ingest({ id: "seed", teamId: q.teamId, events: visits(20) });
+	const controller = new AbortController();
+	const slow = db.withSignal(controller.signal, () => gate(db).serial(async () => {
+		const conn = (db as unknown as { connection: { run(sql: string): Promise<unknown> } }).connection;
+		const running = conn.run("SELECT count(*) FROM range(10000000000) a");
+		setTimeout(() => controller.abort(), 20);
+		return running;
+	}, "read"));
+	await expect(slow).rejects.toMatchObject({ status: 499 });
+	expect((await db.health()).interrupted).toBe(1);
+	expect(await db.overview(q)).toMatchObject({ visitors: 20 });
+});
+
+test("shared denominators are reused within one committed state and refreshed after ingestion", async () => {
+	const db = await store();
+	await db.ingest({ id: "a", teamId: q.teamId, events: visits(3, { pathname: "/a" }) });
+	const first = await db.breakdown(q, "page");
+	const before = (await db.health()).sharedTotals;
+	expect((await db.breakdown(q, "source")).rows.length).toBeGreaterThan(0);
+	expect((await db.health()).sharedTotals).toBe(before + 1);
+	await db.ingest({ id: "b", teamId: q.teamId, events: visits(1, { pathname: "/b" }) });
+	const second = await db.breakdown(q, "page");
+	expect(second).not.toEqual(first);
+	const a = second.rows.find(row => row.name === "/a")!, b = second.rows.find(row => row.name === "/b")!;
+	expect(a.visitors).toBe(3);
+	expect(b.visitors).toBe(1);
+	// The percentage denominator is the post-ingest total, not the cached pre-ingest one.
+	expect(JSON.stringify(second)).toBe(JSON.stringify(await db.breakdown({ ...q, end: q.end - 1 }, "page")));
+});
+
+test("shared denominators never cross sites or teams", async () => {
+	const db = await store();
+	await db.ingest({ id: "a", teamId: "team-a", events: visits(4) });
+	await db.ingest({ id: "b", teamId: "team-a", events: visits(2, { siteId: "site-b" }) });
+	await db.ingest({ id: "c", teamId: "team-c", events: visits(1, { teamId: "team-c" }) });
+	const a = await db.overviewTotals(q);
+	const b = await db.overviewTotals({ ...q, siteId: "site-b" });
+	const c = await db.overviewTotals({ ...q, teamId: "team-c" });
+	expect([a, b, c].map(r => (r as { visitors: number }).visitors)).toEqual([4, 2, 1]);
+	const pages = await Promise.all([db.breakdown(q, "page"), db.breakdown({ ...q, siteId: "site-b" }, "page"), db.breakdown({ ...q, teamId: "team-c" }, "page")]);
+	expect(pages.map(p => p.rows[0]?.visitors)).toEqual([4, 2, 1]);
+});
+
+test("close waits for queued work before releasing the database", async () => {
+	const db = await store();
+	stores.splice(stores.indexOf(db), 1);
+	const hold = blocker(db);
+	const queued = gate(db).serial(async () => "finished", "read");
+	const closing = db.close();
+	await expect(gate(db).serial(async () => "late", "read")).rejects.toMatchObject({ status: 503 });
+	hold.release();
+	expect(await queued).toBe("finished");
+	await closing;
+});

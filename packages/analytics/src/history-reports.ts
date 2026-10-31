@@ -10,7 +10,10 @@ type Plan = { table: string; files: File[]; history: HistoryCoverage };
 type SQL = { sql: string; values: DuckDBValue[] };
 // A single authorized report may derive daily/entrance/goal scopes. Their site,
 // time range and timezone are unchanged, so reuse these reads until it returns.
-type ReportMetadata = { files?:Promise<Row[]>; bounds?:Promise<Row> };
+type ReportMetadata = { files?:Promise<Row[]>; bounds?:Promise<Row>; totals?:SharedTotals };
+type Totals = {plan: Plan; total: Record<Metric,number|null>};
+/** Supplied by AnalyticsStore: reuses an identical denominator until the next committed write. */
+export type SharedTotals = (key:string, compute:()=>Promise<Totals>) => Promise<Totals>;
 const metricNames = ['visitors','visits','pageviews','events','bounces','duration','bounce_visits'] as const;
 type Metric = typeof metricNames[number];
 const columns: Record<string,string> = { source:'source',page:'page',hostname:'hostname',entry_page:'entry_page',exit_page:'exit_page',event:'name',browser:'browser',os:'operating_system',device:'device',country:'country',region:'region',city:'city_name',utm_source:'utm_source',utm_medium:'utm_medium',utm_campaign:'utm_campaign',utm_content:'utm_content',utm_term:'utm_term','prop:url':'link_url','prop:path':'path' };
@@ -40,7 +43,7 @@ function coverageKey(ranges:HistoryRange[]):string {
 
 /** Called only while AnalyticsStore holds its serial gate. No second DuckDB connection. */
 export class HistoryReports {
-  private totalResult?: Promise<{plan: Plan; total: Record<Metric,number|null>}>;
+  private totalResult?: Promise<Totals>;
   constructor(private connection:DuckDBConnection,private db:string,private q:ReportRequest,private metadata:ReportMetadata={}) {}
   private derived(changes:Partial<Pick<ReportRequest,'interval'|'filters'>>) {
     return new HistoryReports(this.connection,this.db,{...this.q,...changes},this.metadata);
@@ -151,10 +154,12 @@ export class HistoryReports {
     return result;
   }
   private totals() {
-    return this.totalResult ??= (async () => {
+    const compute=async ():Promise<Totals> => {
       const plan=await this.plan(), query=await this.combined(plan,'all');
       return {plan,total:this.result((await this.rows(query.sql,query.values))[0],plan.history)};
-    })();
+    };
+    const q=this.q, key=JSON.stringify([this.db,q.siteId,q.start,q.end,q.timezone,q.interval??null,q.includeImported??null,q.filters??[],q.goalDefinitions??[]]);
+    return this.totalResult ??= this.metadata.totals ? this.metadata.totals(key,compute) : compute();
   }
   private async overviewResolution():Promise<HistoryReports> {
     // Daily exports have no hourly distribution. Keep their totals and report the
@@ -255,7 +260,7 @@ export class HistoryReports {
       const daily=this.derived({interval:'day'});
       if((await daily.plan()).files.length) return daily.goals(definitions);
     }
-    const denominator=await this.plan(),totalSQL=await this.combined(denominator,'all'),total=this.result((await this.rows(totalSQL.sql,totalSQL.values))[0],denominator.history);
+    const {plan:denominator,total}=await this.totals();
     const {from,values}=reportScope(this.q,this.db,true,true);
     const raw=await this.rows(`WITH rules AS (SELECT value->>'id' id,value->>'event' event_name,value->>'path' path,value->>'pattern' pattern,(value->>'threshold')::INTEGER threshold,value->'props' props FROM json_each(?))
       SELECT g.id,count(DISTINCT e.visitor_id)::VARCHAR visitors,count(*)::VARCHAR events ${from.replace(' WHERE ',' CROSS JOIN rules g WHERE ')}

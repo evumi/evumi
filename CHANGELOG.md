@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.15] - 2026-10-31
+
+- Schedule analytics work in light, report, write and background lanes on the single DuckDB connection. Current visitors and health no longer wait behind a full page; writes run within 1 s and background bot writes within 10 s.
+- Share identical report denominators within one committed write generation. A 28-day dashboard page drops from seven denominator queries to one; any completed write invalidates the cache.
+- Propagate request cancellation from dashboard queries through the app server and internal HTTP into the analytics queue. Aborted reports leave the queue or interrupt their running query; health reports `cancelled` and `interrupted`.
+- Poll handoff ownership every 1 s when idle and wake the target instance on rollback assignments. Ownership safety still relies on the record CAS, mutex and database lock.
+
 ## [0.2.14] - 2026-10-31
 
 - Finalize all live SQLite statement handles, including uncached ORM queries, before completing ownership handoff. Use strict database close so a lingering connection cannot be reported as safely released.

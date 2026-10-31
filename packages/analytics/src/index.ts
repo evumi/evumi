@@ -10,7 +10,7 @@ import { initializeStorage, type StorageOptions } from './storage';
 export { storageFromEnv, installObjectStorage } from './storage';
 import { StatsQueryEngine } from './stats-query';
 import { validStatsQuery, statsRange, statsV1Plan, formatStatsV1, type StatsV1Endpoint, type StatsQuery } from '@evumi/shared';
-import { HistoryReports } from './history-reports';
+import { HistoryReports, type SharedTotals } from './history-reports';
 import { CeStorage, createCeTables, validCeTarget, type CeTargetSpec } from './ce-storage';
 import { readCePackageHeader, inspectCeRows, fileBytes, canonical } from '@evumi/imports/ce';
 import { funnelResult, exploreResult, type JourneyEvent } from "./funnels";
@@ -23,6 +23,7 @@ import {
 import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { createHash } from "node:crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { field, reportScope, bounceEligibility } from "./report-sql";
 import { createImportTables, ImportStorage } from "./import-storage";
 import { readBundle, validSpec, type ImportSpec, type SourceFile } from "@evumi/imports";
@@ -46,9 +47,20 @@ const quote = (value: string) => `'${value.replaceAll("'", "''")}'`;
 const teamAlias = (id: string) =>
 	`t_${createHash("sha256").update(id).digest("hex")}`;
 type Row = Record<string, any>;
+type Lane = "light" | "read" | "write" | "background";
+type Job = { kind: Lane; queuedAt: number; signal?: AbortSignal; abort?: () => void; interrupted?: boolean; run: () => Promise<unknown>; resolve: (value: unknown) => void; reject: (error: unknown) => void };
 /** One instance, one connection, bounded attached catalogs. All access passes the serial gate. */
 export class AnalyticsStore {
-	private tail: Promise<unknown> = Promise.resolve();
+	private lanes: Record<Lane, Job[]> = { light: [], read: [], write: [], background: [] };
+	private running?: Job;
+	private idle: (() => void)[] = [];
+	private request = new AsyncLocalStorage<{ signal?: AbortSignal }>();
+	private aging = { write: 1000, background: 10000 };
+	private writes = 0;
+	private totalsCache = new Map<string, ReturnType<SharedTotals>>();
+	private totalHits = 0;
+	private cancelled = 0;
+	private interrupted = 0;
 	private pending = 0;
 	private attached = new Map<string, string>();
   private initialized = new Set<string>();
@@ -103,17 +115,85 @@ export class AnalyticsStore {
 			throw error;
 		}
 	}
-	private async serial<T>(operation: () => Promise<T>): Promise<T> {
-		if (this.closed) throw new HttpError(503, "Analytics store is closed");
-		if (this.pending >= 64) throw new HttpError(503, "Analytics is busy");
+	/** Run report work for one HTTP request; an aborted request leaves the queue or interrupts its query. */
+	withSignal<T>(signal: AbortSignal | undefined, operation: () => Promise<T>): Promise<T> {
+		return this.request.run({ signal }, operation);
+	}
+	/**
+	 * Still one connection and one operation at a time. Constant-size reads (health,
+	 * current visitors) run first, then interactive reports, queued writes and
+	 * background work. A queued write waits at most `aging.write` ms and background
+	 * work `aging.background` ms behind reads. Aborted reads leave the queue or are interrupted.
+	 */
+	private serial<T>(operation: () => Promise<T>, kind: Lane = "write"): Promise<T> {
+		if (this.closed) return Promise.reject(new HttpError(503, "Analytics store is closed"));
+		if (this.pending >= 64) return Promise.reject(new HttpError(503, "Analytics is busy"));
+		const signal = kind === "read" || kind === "light" ? this.request.getStore()?.signal : undefined;
+		if (signal?.aborted) { this.cancelled++; return Promise.reject(new HttpError(499, "Analytics request cancelled")); }
 		this.pending++;
-		const result = this.tail.then(operation);
-		this.tail = result
-			.catch(() => {})
-			.finally(() => {
-				this.pending--;
-			});
-		return result;
+		return new Promise<T>((resolve, reject) => {
+			const job: Job = { kind, queuedAt: performance.now(), signal, run: operation as () => Promise<unknown>, resolve: resolve as (v: unknown) => void, reject };
+			if (signal) {
+				job.abort = () => {
+					if (this.running === job) { job.interrupted = true; this.interrupted++; this.connection.interrupt(); return; }
+					const lane = this.lanes[kind], index = lane.indexOf(job);
+					if (index < 0) return;
+					lane.splice(index, 1); this.pending--; this.cancelled++;
+					reject(new HttpError(499, "Analytics request cancelled"));
+					this.settle();
+				};
+				signal.addEventListener("abort", job.abort, { once: true });
+			}
+			this.lanes[kind].push(job);
+			this.drain();
+		});
+	}
+	private next(): Job | undefined {
+		const now = performance.now(), { light, read, write, background } = this.lanes;
+		if (write[0] && now - write[0].queuedAt >= this.aging.write) return write.shift();
+		if (background[0] && now - background[0].queuedAt >= this.aging.background) return background.shift();
+		return light.shift() ?? read.shift() ?? write.shift() ?? background.shift();
+	}
+	private drain() {
+		if (this.running) return;
+		const job = this.next();
+		if (!job) return this.settle();
+		this.running = job;
+		void (async () => {
+			try { job.resolve(await job.run()); }
+			catch (error) { job.reject(job.interrupted ? new HttpError(499, "Analytics request cancelled") : error); }
+			finally {
+				if (job.abort) job.signal!.removeEventListener("abort", job.abort);
+				if (job.kind === "write" || job.kind === "background") this.writes++;
+				this.running = undefined; this.pending--;
+				this.drain();
+			}
+		})();
+	}
+	private settle() {
+		if (this.running || Object.values(this.lanes).some(lane => lane.length)) return;
+		for (const resolve of this.idle.splice(0)) resolve();
+	}
+	/**
+	 * Identical denominators within one page share a single computation. A cached value is
+	 * only reused while no write or migration operation has completed since it was computed,
+	 * so a response never mixes data from different committed states.
+	 */
+	private sharedTotals: SharedTotals = (key, compute) => {
+		const scoped = `${this.writes}:${key}`;
+		let entry = this.totalsCache.get(scoped);
+		if (entry) { this.totalsCache.delete(scoped); this.totalsCache.set(scoped, entry); this.totalHits++; }
+		else {
+			entry = compute();
+			entry.catch(() => this.totalsCache.delete(scoped));
+			this.totalsCache.set(scoped, entry);
+			for (const stale of this.totalsCache.keys())
+				if (!stale.startsWith(`${this.writes}:`) || this.totalsCache.size > 32) this.totalsCache.delete(stale);
+		}
+		return entry.then(value => structuredClone(value));
+	};
+	private reports(db: string, q: ReportRequest) {
+		return new HistoryReports(this.connection, db, q, { totals: this.sharedTotals });
 	}
 	private async rows(sql: string, values: DuckDBValue[] = []): Promise<Row[]> {
 		const reader = await this.connection.runAndReadAll(sql, values);
@@ -324,14 +404,14 @@ export class AnalyticsStore {
     return this.serial(async () => {
       const db = await this.catalog(batch.teamId), capture = await this.nativeMigration?.capturing(db);
       return insertBots(this.connection, db, batch, capture ? mutation => this.nativeMigration!.append(db,[mutation]) : undefined);
-    });
+    }, "background");
   }
   async bots(q: ReportRequest, search = '', offset = 0, limit = 25) {
     return this.serial(async () => {
       const db = await this.catalog(q.teamId), timer = setTimeout(() => this.connection.interrupt(), 15000);
       try { return await botReport(this.connection, db, q, search, offset, limit); }
       finally { clearTimeout(timer); }
-    });
+    }, "read");
   }
   async statsQuery(scope: {teamId:string;siteId:string;timezone:string},input:unknown,definitions:GoalDefinition[]=[],now=Date.now()) {
     const query=validStatsQuery(input),range=statsRange(query.date_range,scope.timezone,now),goals=validGoalDefinitions(definitions);
@@ -339,7 +419,7 @@ export class AnalyticsStore {
       const db=await this.catalog(scope.teamId),timer=setTimeout(()=>this.connection.interrupt(),15000);
       try{return await new StatsQueryEngine(this.connection,db,{...scope,...range},query,goals).run();}
       finally{clearTimeout(timer);}
-    });
+    }, "read");
   }
   async statsV1(scope:{teamId:string;siteId:string;timezone:string},endpoint:StatsV1Endpoint,input:unknown,definitions:GoalDefinition[]=[],now=Date.now()) {
     const plan=statsV1Plan(endpoint,input,scope.timezone,now),goals=validGoalDefinitions(definitions);
@@ -354,25 +434,25 @@ export class AnalyticsStore {
         const result=await run(plan.query),comparison=plan.comparison?await run(plan.comparison):undefined;
         return formatStatsV1(plan,result,comparison);
       }finally{clearTimeout(timer);}
-    });
+    }, "read");
   }
 
   async overviewCard(q: ReportRequest): Promise<OverviewCard> {
     return this.serial(async () => {
       const db = await this.catalog(q.teamId);
       const timer = setTimeout(() => this.connection.interrupt(), 15000);
-      try { return await new HistoryReports(this.connection, db, q).overviewCard(); }
+      try { return await this.reports(db, q).overviewCard(); }
       finally { clearTimeout(timer); }
-    });
+    }, "read");
   }
 
   async overviewTotals(q: ReportRequest): Promise<OverviewMetrics> {
     return this.serial(async () => {
       const db = await this.catalog(q.teamId);
       const timer = setTimeout(() => this.connection.interrupt(), 15000);
-      try { return await new HistoryReports(this.connection, db, q).overviewTotals(); }
+      try { return await this.reports(db, q).overviewTotals(); }
       finally { clearTimeout(timer); }
-    });
+    }, "read");
   }
 
   async currentVisitors(q: ReportRequest): Promise<{ currentVisitors: number }> {
@@ -384,16 +464,16 @@ export class AnalyticsStore {
         const counts = await this.rows(`SELECT count(DISTINCT e.visitor_id) AS visitors ${from}`, values);
         return { currentVisitors: Number(counts[0]!.visitors) };
       } finally { clearTimeout(timer); }
-    });
+    }, "light");
   }
 
 	async overview(q: ReportRequest): Promise<Overview> {
     return this.serial(async () => {
       const db = await this.catalog(q.teamId);
       const timer = setTimeout(() => this.connection.interrupt(), 15000);
-      try { return await new HistoryReports(this.connection, db, q).overview(); }
+      try { return await this.reports(db, q).overview(); }
       finally { clearTimeout(timer); }
-    });
+    }, "read");
   }
 
 	async breakdown(
@@ -418,9 +498,9 @@ export class AnalyticsStore {
     return this.serial(async () => {
       const db = await this.catalog(q.teamId);
       const timer = setTimeout(() => this.connection.interrupt(), 15000);
-      try { return await new HistoryReports(this.connection, db, q).breakdown(dimension, limit, search, offset, ordering); }
+      try { return await this.reports(db, q).breakdown(dimension, limit, search, offset, ordering); }
       finally { clearTimeout(timer); }
-    });
+    }, "read");
   }
 
   async details(q: ReportRequest, options: { kind: string; search?: string; offset?: number; limit?: number; sort?: string; direction?: string }): Promise<import('@evumi/shared').DetailReport> {
@@ -460,7 +540,7 @@ export class AnalyticsStore {
         }
         return { hasMore: rows.length > limit, total: Number(rows[0]?.total || 0), rows: rows.slice(0,limit).map(({total,...r})=>({...r,visitors:Number(r.visitors),visits:Number(r.visits),pageviews:Number(r.pageviews),events:Number(r.events),startedAt:r.startedAt == null ? undefined : Number(r.startedAt),duration:r.duration == null ? null : Number(r.duration),bounceRate:r.bounceRate == null ? null : Number(r.bounceRate)})) as import('@evumi/shared').DetailRow[] };
       } finally { clearTimeout(timer); }
-    });
+    }, "read");
   }
   async sessionTimeline(q: ReportRequest, sessionId: unknown): Promise<import('@evumi/shared').TimelineEvent[]> {
     if (typeof sessionId !== 'string' || sessionId.length > 200) throw new HttpError(400,'Invalid session');
@@ -476,7 +556,7 @@ export class AnalyticsStore {
         if(rows.length>500)throw new HttpError(422,'Session contains more than 500 events; narrow the report');
         return rows.map(r=>({...r,time:Number(r.time),props:typeof r.props==='string'?JSON.parse(r.props):r.props})) as import('@evumi/shared').TimelineEvent[];
       }finally{clearTimeout(timer);}
-    });
+    }, "read");
   }
 	async goals(
 		q: ReportRequest,
@@ -486,9 +566,9 @@ export class AnalyticsStore {
     return this.serial(async () => {
       const db = await this.catalog(q.teamId);
       const timer = setTimeout(() => this.connection.interrupt(), 15000);
-      try { return await new HistoryReports(this.connection, db, q).goals(definitions); }
+      try { return await this.reports(db, q).goals(definitions); }
       finally { clearTimeout(timer); }
-    });
+    }, "read");
   }
 
 	async properties(q: ReportRequest): Promise<string[]> {
@@ -503,12 +583,12 @@ export class AnalyticsStore {
 						values,
 					)
 				).map((r) => r.name);
-        const imported = await new HistoryReports(this.connection,db,q).propertyKeys();
+        const imported = await this.reports(db,q).propertyKeys();
         return [...new Set([...native,...imported])].sort().slice(0,100);
 			} finally {
 				clearTimeout(timer);
 			}
-		});
+		}, "read");
 	}
 	private async journeys(
 		q: ReportRequest,
@@ -563,7 +643,7 @@ export class AnalyticsStore {
 			} finally {
 				clearTimeout(timer);
 			}
-		});
+		}, "read");
 	}
 	async explore(q: ReportRequest, input: unknown) {
 		const request = validExplore(input);
@@ -577,7 +657,7 @@ export class AnalyticsStore {
 			} finally {
 				clearTimeout(timer);
 			}
-		});
+		}, "read");
 	}
   async repairDimensions(q: ReportRequest, input: unknown) {
     return this.serial(async () => { const db=await this.catalog(q.teamId); await this.nativeMigration?.fence(db); return repairDimensions(this.connection, db, q, input); });
@@ -590,7 +670,11 @@ export class AnalyticsStore {
 			version: (await this.rows("SELECT version() AS value"))[0]?.value,
 			attachedTeams: this.attached.size,
 			pending: this.pending,
-		}));
+			queued: Object.fromEntries(Object.entries(this.lanes).map(([lane, jobs]) => [lane, jobs.length])),
+			cancelled: this.cancelled,
+			interrupted: this.interrupted,
+			sharedTotals: this.totalHits,
+		}), "light");
 	}
 	async summary(q: ReportRequest) {
 		return this.serial(async () => {
@@ -626,7 +710,7 @@ export class AnalyticsStore {
 					return { hour: String(hour), visitors: countsByHour.get(hour) || 0 };
 				}),
 			};
-		});
+		}, "read");
 	}
   /** Opt-in, authenticated operator transport. Accepts typed commands only, never SQL or paths. */
   async migration(input: unknown) {
@@ -662,7 +746,7 @@ export class AnalyticsStore {
   }
 	async close() {
 		this.closed = true;
-		await this.tail;
+		if (this.running || this.pending) await new Promise<void>(resolve => { this.idle.push(resolve); this.settle(); });
     this.nativeMigration?.close();
 		this.connection.closeSync();
 		this.instance.closeSync();

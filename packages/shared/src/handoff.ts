@@ -14,6 +14,8 @@ export type HandoffOptions = {
   directory: string; port: number; hostname?: string; secret: string; compatibility: string;
   advertiseHost?: string; bootstrap?: boolean; requestTimeoutMs?: number; drainTimeoutMs?: number; maxWaitingRequests?: number;
   handoffTimeoutMs?: number;
+  /** Ownership record poll while no handoff involves this instance. Assignments also wake the target directly. */
+  idlePollMs?: number;
 };
 const controlPath = '/_evumi/handoff';
 const authHeader = 'x-evumi-handoff-auth';
@@ -51,6 +53,16 @@ export function serveWithHandoff(options: HandoffOptions, factory: () => OwnedRu
       await delay(10);
     }
   }
+  /** Liveness only: activation still requires the ownership CAS and the database's own exclusive lock. */
+  function poll() {
+    try { const state = lease.read(); if (state?.phase === 'opening' && state.owner?.id === mine.id) void activate(state); }
+    catch { failure = new Error('Ownership record unavailable'); }
+  }
+  /** Best effort: a lost wake is recovered by the idle poll. */
+  function wake(owner: Owner) {
+    void fetch(new URL('/_evumi/wake', owner.url), { method: 'POST', headers: { [authHeader]: options.secret }, redirect: 'error', signal: AbortSignal.timeout(1000) })
+      .then(response => response.body?.cancel(), () => {});
+  }
   function fence(state: Ownership) {
     failure = new Error('Candidate cleanup failed; operator fencing required');
     // Advertise a failed handoff to every forwarding instance without granting a writer.
@@ -80,7 +92,7 @@ export function serveWithHandoff(options: HandoffOptions, factory: () => OwnedRu
           return;
         }
         if (state.previous) {
-          try { lease.change(state, { phase: 'opening', owner: state.previous }); }
+          try { lease.change(state, { phase: 'opening', owner: state.previous }); wake(state.previous); }
           catch { failure = new Error('Ownership recovery requires operator inspection'); }
         }
       }
@@ -151,6 +163,11 @@ export function serveWithHandoff(options: HandoffOptions, factory: () => OwnedRu
       return runtime && !failure && !shutdownRequested && !closing && !stopping && !transitioning && state?.phase === 'active' && state.owner?.id === mine.id
         ? Response.json({ id: mine.id, compatibility: mine.compatibility })
         : new Response('unavailable', { status: 503 });
+    }
+    if (url.pathname === '/_evumi/wake') {
+      if (!authorized(request)) return new Response('Not found', { status: 404 });
+      poll();
+      return new Response(null, { status: 204 });
     }
     if (url.pathname === '/_evumi/standby') {
       if (!authorized(request)) return new Response('Not found', { status: 404 });
@@ -257,15 +274,18 @@ export function serveWithHandoff(options: HandoffOptions, factory: () => OwnedRu
   if (!host) { server.stop(true); throw new Error('Set EVUMI_HANDOFF_HOST to the private container address'); }
   mine.url = `http://${host}:${server.port}/`;
   if (!validOwner(mine)) { server.stop(true); throw new Error('Invalid handoff address or compatibility identifier'); }
-  const timer = setInterval(() => {
-    try { const state = lease.read(); if (state?.phase === 'opening' && state.owner?.id === mine.id) void activate(state); }
-    catch { failure = new Error('Ownership record unavailable'); }
-  }, 20);
+  const idlePollMs = options.idlePollMs ?? 1000;
+  if (!Number.isSafeInteger(idlePollMs) || idlePollMs < 1) throw new Error('Invalid handoff idle poll interval');
+  const timer = setInterval(poll, idlePollMs);
   const ready = (async () => {
     const deadline = Date.now() + (options.handoffTimeoutMs ?? 60_000);
     while (!shutdownRequested && !closing && !stopping && Date.now() < deadline) {
       if (failure) throw failure;
       // A later candidate may already have taken over after our successful activation.
+      if (served) return;
+      // Admission polls quickly; the owner assigns this instance in the transfer response.
+      poll();
+      if (failure) throw failure;
       if (served) return;
       const state = lease.read();
       if (!state && !options.bootstrap) throw new Error('First handoff deployment requires explicit offline bootstrap');
@@ -327,6 +347,7 @@ export function serveWithHandoff(options: HandoffOptions, factory: () => OwnedRu
       runtime = undefined;
       if (previous) {
         lease.change(draining, { phase: 'opening', owner: previous });
+        wake(previous);
         await waitFor(() => { const current = lease.read(); return current?.phase === 'active' && current.owner?.id === previous.id; }, options.requestTimeoutMs ?? 20_000);
       } else {
         lease.change(draining, { phase: 'vacant', owner: null });

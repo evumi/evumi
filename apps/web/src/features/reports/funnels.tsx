@@ -90,12 +90,12 @@ export function Funnels({
 	const report = useQuery({
 		...reportQueryOptions<FunnelResult>(client, scope, "funnel-result", [funnel?.id, funnel?.version]),
 		enabled: !!funnel,
-		queryFn: () =>
+		queryFn: ({ signal }: { signal: AbortSignal }) =>
 			api<FunnelResult>(`/api/sites/${scope.site.id}/reports/funnel`, {
 				...reportBody(scope),
 				funnelId: funnel!.id,
                 definition: scope.site.publicAccess ? undefined : funnel!.definition,
-			}),
+			}, undefined, signal),
 	});
 	const remove = useMutation({meta:{successMessage:m.archived_82395d()},
 		mutationFn: () =>

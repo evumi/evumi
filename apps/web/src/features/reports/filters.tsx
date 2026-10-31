@@ -81,12 +81,12 @@ export function FilterButton(props: FilterProps) {
 	const properties = useQuery({
 		queryKey: ["filter-properties", props.site.id, props.selection, props.filters, props.includeImported],
 		enabled: menu && canViewSection(props.site,"properties"),
-		queryFn: () =>
+		queryFn: ({ signal }: { signal: AbortSignal }) =>
 			api<string[]>(`/api/sites/${props.site.id}/reports/properties`, {
 				...scope,
                 includeImported: props.includeImported,
 				filters: props.filters,
-			}),
+			}, undefined, signal),
 	});
 	const goals = useQuery({
 		queryKey: ["filter-goals", props.site.id],
@@ -234,7 +234,7 @@ function DimensionFilterEditor({
 			initial.dimension,
 			search,
 		],
-		queryFn: () =>
+		queryFn: ({ signal }: { signal: AbortSignal }) =>
 			api<DimensionReport>(`/api/sites/${props.site.id}${card.path}`, {
 				property: card.property,
 				...scope,
@@ -242,7 +242,7 @@ function DimensionFilterEditor({
 				filters: props.filters.filter((f) => f.dimension !== initial.dimension),
 				limit: 100,
 				search,
-			}),
+			}, undefined, signal),
 	});
 	const toggle = (value: string) =>
 		setValues((v) =>

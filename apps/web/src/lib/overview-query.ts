@@ -29,10 +29,10 @@ export type OverviewCardData = OverviewCurrentData & {
   comparisonFailed: boolean;
 };
 
-type OverviewRequest = (path: string, body: ReturnType<typeof reportBody>) => Promise<OverviewCard>;
-const requestOverview: OverviewRequest = (path, body) => api<OverviewCard>(path, body);
-type ComparisonRequest = (path: string, body: ReturnType<typeof reportBody>) => Promise<OverviewMetrics | OverviewCard>;
-const requestComparison: ComparisonRequest = (path, body) => api<OverviewMetrics | OverviewCard>(path, body);
+type OverviewRequest = (path: string, body: ReturnType<typeof reportBody>, signal?: AbortSignal) => Promise<OverviewCard>;
+const requestOverview: OverviewRequest = (path, body, signal) => api<OverviewCard>(path, body, undefined, signal);
+type ComparisonRequest = (path: string, body: ReturnType<typeof reportBody>, signal?: AbortSignal) => Promise<OverviewMetrics | OverviewCard>;
+const requestComparison: ComparisonRequest = (path, body, signal) => api<OverviewMetrics | OverviewCard>(path, body, undefined, signal);
 let responseVersion = 0;
 
 /** Publish the current metrics and curve as soon as their own request completes. */
@@ -45,8 +45,8 @@ export function overviewCurrentQueryOptions(
   const options = reportQueryOptions<OverviewCurrentData>(client, scope, "overview-card", [selection]);
   return {
     ...options,
-    queryFn: async (): Promise<OverviewCurrentData> => {
-      const data = await request(`/api/sites/${scope.site.id}/reports/overview`, reportBody(scope));
+    queryFn: async ({ signal }: { signal?: AbortSignal } = {}): Promise<OverviewCurrentData> => {
+      const data = await request(`/api/sites/${scope.site.id}/reports/overview`, reportBody(scope), signal);
       const range: TimeRange = { start: scope.start, end: scope.end, interval: data.seriesInterval ?? scope.interval ?? "day" };
       if (selection.period === "all") range.start = data.firstEvent ?? range.end - 86400000;
       return { ...data, range, identity: hashKey(options.queryKey.slice(0, 4)), snapshot: hashKey([options.queryKey, ++responseVersion]) };
@@ -77,11 +77,11 @@ export function overviewComparisonQueryOptions(
     // A retained current snapshot keeps its existing comparison, but must not start
     // a request with the new refresh's filters/cutoff until current data arrives.
     enabled: enabled && !!comparison,
-    queryFn: async (): Promise<OverviewComparisonData> => {
+    queryFn: async ({ signal }: { signal?: AbortSignal } = {}): Promise<OverviewComparisonData> => {
       if (!current || !comparison) throw new Error("No overview comparison range");
       let compare = { ...comparison, interval: current.range.interval };
       try {
-        const previous = await request(`/api/sites/${scope.site.id}/reports/${selection.comparison ? "overview" : "metrics"}`, reportBody({ ...scope, ...compare }));
+        const previous = await request(`/api/sites/${scope.site.id}/reports/${selection.comparison ? "overview" : "metrics"}`, reportBody({ ...scope, ...compare }), signal);
         let alignedCurrent: OverviewCard | undefined;
         let range: TimeRange | undefined;
         if ("seriesInterval" in previous && previous.seriesInterval) compare = { ...compare, interval: previous.seriesInterval };
@@ -89,13 +89,13 @@ export function overviewComparisonQueryOptions(
         // must not requery or coarsen an otherwise valid current hourly curve.
         if (selection.comparison && compare.interval !== current.range.interval) {
           range = { ...current.range, interval: compare.interval };
-          const aligned = await request(`/api/sites/${scope.site.id}/reports/overview`, reportBody({ ...scope, ...range }));
+          const aligned = await request(`/api/sites/${scope.site.id}/reports/overview`, reportBody({ ...scope, ...range }), signal);
           if (!("series" in aligned)) throw new Error("Overview trend is unavailable");
           alignedCurrent = aligned;
         }
         return { current, previous, compare, alignedCurrent, range, comparisonFailed: false };
       } catch (error) {
-        if (error instanceof ApiError && [401, 403].includes(error.status)) throw error;
+        if (signal?.aborted || (error instanceof ApiError && [401, 403].includes(error.status))) throw error;
         return { current, compare, comparisonFailed: true };
       }
     },

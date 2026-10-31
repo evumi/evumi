@@ -13,7 +13,7 @@ export function usePropertyKeys(scope: Scope, enabled = true) {
   return useQuery({
     ...reportQueryOptions<string[]>(client, scope, "properties"),
     enabled: enabled && canViewSection(scope.site, "properties"),
-    queryFn: () => api<string[]>(`/api/sites/${scope.site.id}/reports/properties`, reportBody(scope)),
+    queryFn: ({ signal }: { signal: AbortSignal }) => api<string[]>(`/api/sites/${scope.site.id}/reports/properties`, reportBody(scope), undefined, signal),
   });
 }
 export function PropertyReport({ scope, name, onFilter }: {
@@ -41,10 +41,10 @@ function PropertyValues({
 	const dimension = `prop:${name}` as const;
 	const query = useQuery({
 		...reportQueryOptions<DimensionReport>(client, scope, "property-values", [name]),
-		queryFn: () =>
+		queryFn: ({ signal }: { signal: AbortSignal }) =>
 			api<DimensionReport>(`/api/sites/${scope.site.id}/reports/property-values`, {
 				...reportBody(scope), property: name, limit: 9,
-			}),
+			}, undefined, signal),
 	});
 	return query.isPending ? (
 		<Skeleton className="h-48" />
