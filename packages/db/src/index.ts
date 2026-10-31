@@ -1,6 +1,6 @@
 import { defaultPublicSettings, validPublicSettings } from "@evumi/shared";
 import { RuntimeCleanupError } from '@evumi/shared/runtime-cleanup';
-import { Database } from "bun:sqlite";
+import { OwnedSQLite } from "./owned-sqlite";
 import { drizzle } from "drizzle-orm/bun-sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
@@ -152,11 +152,11 @@ CREATE UNIQUE INDEX sites_public_slug ON sites(public_slug);`,
 ];
 
 export class ControlDatabase {
-	readonly sqlite: Database;
+	readonly sqlite: OwnedSQLite;
 	readonly orm: ReturnType<typeof drizzle<typeof schema>>;
 	constructor(path: string) {
 		if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
-		this.sqlite = new Database(path, { create: true, strict: true });
+		this.sqlite = new OwnedSQLite(path, { create: true, strict: true });
 		try {
 		this.sqlite.exec(
 			"PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;",

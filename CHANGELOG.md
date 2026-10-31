@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.2.14] - 2026-10-31
+
+- Finalize all live SQLite statement handles, including uncached ORM queries, before completing ownership handoff. Use strict database close so a lingering connection cannot be reported as safely released.
+- Cover retained and garbage-collected ORM queries, repeated database reopen, and repeated app cancellation/rollback. This prevents stale owners from retaining WAL resources after a nominal close.
+
 ## [0.2.13] - 2026-10-31
 
 - Release HEAD responses from the handoff drain counter after cancelling their unused response body. Bun does not consume HEAD bodies, which previously left completed requests counted forever and blocked subsequent deployments.

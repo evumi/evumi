@@ -12,7 +12,7 @@ parser.add_argument('--candidate-image', help='Published candidate image ID/dige
 parser.add_argument('--redis-image', required=True, help='Cached Redis image ID/digest')
 args = parser.parse_args()
 r = Path(__file__).resolve().parents[2]
-paths=['packages/shared/src/handoff.ts','packages/shared/src/ownership.ts','packages/shared/src/runtime-cleanup.ts','packages/shared/package.json','packages/db/src/index.ts','packages/analytics/src/index.ts','apps/server/src/index.ts','apps/server/src/runtime.ts','apps/analytics/src/index.ts','apps/analytics/src/runtime.ts','apps/server/src/module/auth.ts','apps/server/src/module/web.ts','apps/server/src/services/retained-assets.ts','apps/server/src/services/origin-gateway.ts','scripts/berth-gateway.ts']
+paths=['packages/shared/src/handoff.ts','packages/shared/src/ownership.ts','packages/shared/src/runtime-cleanup.ts','packages/shared/package.json','packages/db/src/index.ts','packages/db/src/owned-sqlite.ts','packages/analytics/src/index.ts','apps/server/src/index.ts','apps/server/src/runtime.ts','apps/analytics/src/index.ts','apps/analytics/src/runtime.ts','apps/server/src/module/auth.ts','apps/server/src/module/web.ts','apps/server/src/services/retained-assets.ts','apps/server/src/services/origin-gateway.ts','scripts/berth-gateway.ts']
 files={p:base64.b64encode((r/p).read_bytes()).decode() for p in paths}
 code=r'''
 import json,base64,pathlib,tempfile,subprocess,time,uuid,threading,urllib.request,urllib.error,shutil,secrets
@@ -140,9 +140,11 @@ try:
   except urllib.error.HTTPError as error: response=error
   with response:
    assert response.status==404 and response.read()==b''
- rollback=create('app-rollback',['run','apps/server/src/index.ts']);wait(rollback)
- cmd(['docker','stop','--time','15',rollback])
- assert inspect(rollback)['State']['ExitCode']==0,'app graceful rollback failed'
+ for turn in range(3):
+  rollback=create('app-rollback-'+str(turn),['run','apps/server/src/index.ts']);wait(rollback)
+  cmd(['docker','stop','--time','15',rollback])
+  assert inspect(rollback)['State']['ExitCode']==0,'app graceful rollback failed'
+  assert call(base,'/api/me',cookie=cookie)[0]==200,'session lost on repeated rollback'
  cancel_verified=True
  analytics2=create('analytics2',['run','apps/analytics/src/index.ts']);wait(analytics2)
  assert call(analytics_proxy,'/__fixture/route',('http://'+ip(analytics2)+':8788/').encode())[0]==200
