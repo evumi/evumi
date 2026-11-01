@@ -227,17 +227,36 @@ export function serveWithHandoff(options: HandoffOptions, factory: () => OwnedRu
           try {
             const response = await runtime.fetch(request, originalPeer);
             if (!response.body) { release(); return response; }
-            if (request.method === 'HEAD') {
-              // Bun discards HEAD bodies without consuming the wrapper below. Cancel
-              // application resources explicitly or this request blocks every handoff.
+            if (request.method === 'HEAD' || request.signal.aborted) {
+              // Bun may discard HEAD or disconnected responses without consuming them.
+              // Wait for runtime.fetch and body cleanup before allowing DB ownership to move.
               await response.body.cancel();
               release();
               return new Response(null, response);
             }
             const reader = response.body.getReader();
+            let cancellation: Promise<void> | undefined;
+            const finish = () => {
+              request.signal.removeEventListener('abort', onAbort);
+              release();
+            };
+            const cancel = (reason: unknown) => cancellation ??= Promise.resolve()
+              .then(() => reader.cancel(reason)).finally(finish);
+            const onAbort = () => { void cancel(request.signal.reason).catch(() => {}); };
+            request.signal.addEventListener('abort', onAbort, { once: true });
+            if (request.signal.aborted) onAbort();
             return new Response(new ReadableStream({
-              async pull(controller) { try { const value = await reader.read(); if (value.done) { release(); controller.close(); } else controller.enqueue(value.value); } catch (error) { release(); controller.error(error); } },
-              async cancel(reason) { try { await reader.cancel(reason); } finally { release(); } },
+              async pull(controller) {
+                try {
+                  const value = await reader.read();
+                  // cancel() resolves pending reads before asynchronous source cleanup.
+                  // Keep ownership until that cleanup has actually settled.
+                  if (cancellation) await cancellation;
+                  if (value.done) { finish(); controller.close(); }
+                  else controller.enqueue(value.value);
+                } catch (error) { finish(); controller.error(error); }
+              },
+              cancel,
             }), response);
           } catch (error) { release(); throw error; }
         }

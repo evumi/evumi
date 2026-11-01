@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.2.16] - 2026-11-01
+
+### Fixed
+- Release handoff request accounting when a client disconnects before a response is returned or during streaming. Wait for the runtime operation and response-body cancellation to settle before allowing ownership transfer.
+- Add real HTTP disconnect regressions covering delayed response creation and asynchronous stream cleanup. This prevents new leaked request counters; an already-stranded older process still requires operator recovery.
+
 ## [0.2.15] - 2026-10-31
 
 - Schedule analytics work in light, report, write and background lanes on the single DuckDB connection. Current visitors and health no longer wait behind a full page; writes run within 1 s and background bot writes within 10 s.

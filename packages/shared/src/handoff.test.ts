@@ -338,3 +338,56 @@ test('wake requires the handoff secret and never assigns ownership itself', asyn
   expect(woken.status).toBe(204);
   expect(new OwnershipFile(f.directory).read()).toEqual(before);
 });
+
+for (const stage of ['before-response', 'streaming'] as const) {
+  test(`client disconnect ${stage} releases admission only after runtime and body cleanup`, async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'evumi-aborted-handoff-')); directories.push(directory);
+    const options = { directory, port: 0, hostname: '127.0.0.1', advertiseHost: '127.0.0.1',
+      secret: 'abort-handoff-test-only'.repeat(2), compatibility: 'abort-test', bootstrap: true,
+      drainTimeoutMs: 1500, handoffTimeoutMs: 4000 };
+    const entered = Promise.withResolvers<void>(), disconnected = Promise.withResolvers<void>();
+    const runtimeDone = Promise.withResolvers<void>(), cleanupStarted = Promise.withResolvers<void>();
+    const cleanupDone = Promise.withResolvers<void>();
+    let closed = false, cleanups = 0;
+    const old = serveWithHandoff(options, () => ({
+      async open() {},
+      async fetch(request) {
+        request.signal.addEventListener('abort', () => disconnected.resolve(), { once: true });
+        entered.resolve();
+        if (stage === 'before-response') await runtimeDone.promise;
+        return new Response(new ReadableStream({
+          start(controller) { controller.enqueue(new TextEncoder().encode('first chunk')); },
+          async cancel() { cleanups++; cleanupStarted.resolve(); await cleanupDone.promise; },
+        }));
+      },
+      async close() { closed = true; },
+    }));
+    deployments.push(old); await old.ready;
+    const controller = new AbortController();
+    const pending = fetch(old.owner.url, { signal: controller.signal }).then(async response => {
+      if (stage === 'streaming') {
+        await response.body!.getReader().read();
+        controller.abort();
+      }
+    }).catch(() => {});
+    await entered.promise;
+    if (stage === 'before-response') controller.abort();
+    await disconnected.promise;
+    const next = serveWithHandoff(options, () => ({ async open() {}, fetch: () => new Response('new'), async close() {} }));
+    deployments.push(next);
+    try {
+      await Bun.sleep(40);
+      expect(closed).toBe(false);
+      runtimeDone.resolve();
+      await cleanupStarted.promise;
+      await Bun.sleep(40);
+      expect(closed).toBe(false);
+      cleanupDone.resolve();
+      await next.ready;
+      expect(cleanups).toBe(1);
+      expect(closed).toBe(true);
+      expect(await (await fetch(old.owner.url)).text()).toBe('new');
+      await pending;
+    } finally { runtimeDone.resolve(); cleanupDone.resolve(); }
+  }, 6000);
+}
