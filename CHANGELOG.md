@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.2.18] - 2026-11-02
+
+### Fixed
+- Upgrade all Docker stages and CI jobs from Bun 1.3.14 to Bun 1.4.4, retaining the container ownership recovery introduced in v0.2.17.
+
 ## [0.2.17] - 2026-11-02
 
 ### Fixed

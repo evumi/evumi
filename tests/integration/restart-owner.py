@@ -3,7 +3,7 @@
 import json, pathlib, shutil, subprocess, tempfile, time, urllib.request, uuid, os, socket
 root = pathlib.Path(__file__).resolve().parents[2]
 name = 'evumi-restart-' + uuid.uuid4().hex[:10]
-base = os.environ.get('EVUMI_RESTART_TEST_IMAGE', 'oven/bun:1.3.14-slim')
+base = os.environ.get('EVUMI_RESTART_TEST_IMAGE', 'oven/bun:1.4.4-slim')
 containers = []
 def docker(*args):
  return subprocess.check_output(['docker', *args], text=True).strip()

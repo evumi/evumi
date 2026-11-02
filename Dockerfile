@@ -17,7 +17,7 @@ COPY packages/tracker-assets/package.json packages/tracker-assets/package.json
 COPY packages/ui/package.json packages/ui/package.json
 COPY packages/i18n/package.json packages/i18n/package.json
 
-FROM --platform=$BUILDPLATFORM oven/bun:1.3.14-slim AS build
+FROM --platform=$BUILDPLATFORM oven/bun:1.4.4-slim AS build
 WORKDIR /app
 COPY --from=manifests /app/ ./
 RUN --mount=type=cache,target=/root/.bun/install/cache bun install --frozen-lockfile
@@ -29,7 +29,7 @@ RUN bun run build && bun run sdk:verify
 # Required runtime peers are explicit dependencies in the consuming workspaces.
 # Keep this stage on the target platform: DuckDB's native package must match it.
 # CI overrides only the build stage with its already verified JS/static assets.
-FROM oven/bun:1.3.14-slim AS runtime
+FROM oven/bun:1.4.4-slim AS runtime
 WORKDIR /app
 COPY --from=manifests /app/ ./
 ARG TARGETARCH
@@ -39,7 +39,7 @@ COPY --from=build /app/apps/web/dist apps/web/dist
 COPY --from=build /app/packages/i18n/src/paraglide packages/i18n/src/paraglide
 COPY --from=build /app/packages/tracker-assets/public packages/tracker-assets/public
 
-FROM oven/bun:1.3.14-slim
+FROM oven/bun:1.4.4-slim
 WORKDIR /app
 ENV NODE_ENV=production BIND_HOST=0.0.0.0
 COPY --from=runtime --chown=bun:bun /app /app
