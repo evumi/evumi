@@ -2,6 +2,7 @@ import { timingSafeEqual } from 'node:crypto';
 import { networkInterfaces } from 'node:os';
 import { OwnershipConflict, OwnershipFile, validOwner, type Owner, type Ownership } from './ownership';
 import { RuntimeCleanupError } from './runtime-cleanup';
+import { restartOwner } from './restart-owner';
 
 export interface OwnedRuntime {
   /** Must be reusable through a new factory invocation. No resources may be opened by the factory itself. */
@@ -40,7 +41,8 @@ export function serveWithHandoff(options: HandoffOptions, factory: () => OwnedRu
   let attemptedGeneration = 0;
   let activation: Promise<void> | undefined;
   let failure: Error | undefined;
-  const mine: Owner = { id: crypto.randomUUID(), url: '', compatibility: options.compatibility };
+  const identity = restartOwner(options.directory);
+  const mine: Owner = { id: identity.id, url: '', compatibility: options.compatibility };
   function authorized(request: Request) {
     const got = Buffer.from(request.headers.get(authHeader) || '');
     const want = Buffer.from(options.secret);
@@ -55,7 +57,7 @@ export function serveWithHandoff(options: HandoffOptions, factory: () => OwnedRu
   }
   /** Liveness only: activation still requires the ownership CAS and the database's own exclusive lock. */
   function poll() {
-    try { const state = lease.read(); if (state?.phase === 'opening' && state.owner?.id === mine.id) void activate(state); }
+    try { const state = lease.read(); if (state?.phase === 'opening' && state.owner?.id === mine.id && state.owner.compatibility === mine.compatibility) void activate(state); }
     catch { failure = new Error('Ownership record unavailable'); }
   }
   /** Best effort: a lost wake is recovered by the idle poll. */
@@ -293,6 +295,13 @@ export function serveWithHandoff(options: HandoffOptions, factory: () => OwnedRu
   if (!host) { server.stop(true); throw new Error('Set EVUMI_HANDOFF_HOST to the private container address'); }
   mine.url = `http://${host}:${server.port}/`;
   if (!validOwner(mine)) { server.stop(true); throw new Error('Invalid handoff address or compatibility identifier'); }
+  if (identity.canRecover) {
+    const assigned = lease.read();
+    if (assigned?.owner?.id === mine.id && assigned.owner.compatibility === mine.compatibility) {
+      const recovered = lease.recoverOwnProcess(mine);
+      if (recovered) void activate(recovered);
+    }
+  }
   const idlePollMs = options.idlePollMs ?? 1000;
   if (!Number.isSafeInteger(idlePollMs) || idlePollMs < 1) throw new Error('Invalid handoff idle poll interval');
   const timer = setInterval(poll, idlePollMs);

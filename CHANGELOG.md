@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.17] - 2026-11-02
+
+### Fixed
+- Exit app and analytics processes when ownership admission fails so Docker can detect failed startup.
+- Persist a private, per-container writer identity for Linux PID 1; the same restarted container can reclaim its own compatible ownership through the existing CAS lock. Other containers cannot steal a live owner, and fenced or locked records still fail closed.
+- Verify abrupt PID 1 failure and Docker automatic restart with two isolated containers and persisted SQLite writes.
+
 ## [0.2.16] - 2026-11-01
 
 ### Fixed

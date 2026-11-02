@@ -13,7 +13,10 @@ if (process.env.EVUMI_HANDOFF === '1') {
   }, () => createAnalyticsRuntime(cfg));
   process.on('SIGTERM', () => { void deployment.close().catch(() => { process.exitCode = 1; }); });
   process.on('SIGINT', () => { void deployment.close().catch(() => { process.exitCode = 1; }); });
-  void deployment.ready.then(() => console.log('Evumi analytics handoff ready'), () => console.error('Evumi analytics handoff failed; this instance is not ready'));
+  void deployment.ready.then(() => console.log('Evumi analytics handoff ready'), () => {
+    console.error('Evumi analytics handoff failed; exiting so the container can restart');
+    process.exit(1);
+  });
 } else {
   const runtime = createAnalyticsRuntime(cfg);
   await runtime.open();

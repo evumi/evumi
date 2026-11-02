@@ -26,6 +26,14 @@ export class OwnershipFile {
     }
     return state;
   }
+  /** Only a restarted container's PID 1 may call this, for its own durable identity. */
+  recoverOwnProcess(owner: Owner): Ownership | null {
+    const state = this.read();
+    if (!state || state.owner?.id !== owner.id) return null;
+    if (state.owner.compatibility !== owner.compatibility || state.phase === 'fenced') return null;
+    // Use the normal CAS mutex. Never remove a lock another container may be holding.
+    return this.change(state, { phase: 'opening', owner, ...(state.previous ? { previous: state.previous } : {}) });
+  }
   change(expected: Ownership | null, next: Omit<Ownership, 'protocol' | 'generation'>): Ownership {
     // mkdir is an atomic host filesystem operation even when fcntl is sandbox-local.
     // A crash holding this mutex fails closed; only an operator who fenced all owners may remove it.
