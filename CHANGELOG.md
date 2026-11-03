@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.2.19] - 2026-11-03
+
+### Fixed
+- Allow browsers and shared caches to cache public static images, including browser icons, favicons and brand images, for one day. Hashed assets retain their existing one-year immutable cache policy; other unversioned files still require revalidation.
+
 ## [0.2.18] - 2026-11-02
 
 ### Fixed

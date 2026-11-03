@@ -31,7 +31,9 @@ export async function webModule(options: { cacheDirectory?: string } = {}) {
           headers: {
             "cache-control": pathname.startsWith("/assets/")
               ? "public, max-age=31536000, immutable"
-              : "no-cache",
+              : /\.(?:avif|gif|ico|jpe?g|png|svg|webp)$/i.test(pathname)
+                ? "public, max-age=86400"
+                : "no-cache",
           },
         });
       }
