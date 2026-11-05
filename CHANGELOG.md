@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.2.22] - 2026-11-05
+
+### Fixed
+- Multi-node lease owners may advertise a private single-label hostname (such as a host platform's per-instance alias) as `EVUMI_HANDOFF_HOST`, so a standby on another node can reach the holder. Private IPv4 addresses work as before; all-digit labels are refused.
+
 ## [0.2.21] - 2026-11-05
 
 ### Added
