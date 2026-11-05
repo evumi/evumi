@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.2.20] - 2026-11-05
+
+### Added
+- Multi-node mode: with `EVUMI_OWNERSHIP=redis`, a Redis lease (TTL, self-fencing, monotonic generation) replaces the shared ownership file. The holder restores the control database from object storage and replicates it with Litestream, and every app replica answers event intake itself, reading site configuration from the current holder.
+
 ## [0.2.19] - 2026-11-03
 
 ### Fixed
