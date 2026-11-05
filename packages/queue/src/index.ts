@@ -2,9 +2,9 @@ import { DelayedError, Queue, UnrecoverableError, Worker } from 'bullmq';
 import IORedis from 'ioredis';
 import { HttpError, type Receipt, type QueueEvent, type QueueBatch } from '@evumi/shared';
 import { appendOrdered, commitHead, orderKeys, turn } from './order';
-export { ImportQueue, importWorker, type ImportJob } from './imports';
+export { ImportQueue, importWorker, type ImportJob, type ImportSpoolHooks } from './imports';
 export const queueName = 'mizu-ingest-v1';
-export type Options = { flushMs?: number; maxBatchBytes?: number; removeCompleted?: boolean; beforeAppend?: () => Promise<void>; name?: string; attempts?: number; retryDelay?: number; capacity?: number; lockDuration?: number; stalledInterval?: number };
+export type Options = { flushMs?: number; maxBatchBytes?: number; removeCompleted?: boolean; beforeAppend?: () => Promise<void>; name?: string; attempts?: number; retryDelay?: number; capacity?: number; lockDuration?: number; stalledInterval?: number; maxStalledCount?: number };
 export function redis(url: string, worker = false) {
   return new IORedis(url, { maxRetriesPerRequest: worker ? null : 1, enableOfflineQueue: worker, connectTimeout: 5000 });
 }
@@ -47,6 +47,9 @@ export function orderedWorker<T extends QueueEvent = Receipt>(url: string, consu
     await commitHead(queue, connection, job.id!);
     return result;
   }, { connection, concurrency: 1,
+    // Multi-node only: a worker that lost its node mid-batch stalls once, and failing after a single
+    // stall would pause the team queue on every failover. Single-node mode keeps BullMQ's default.
+    ...(options.maxStalledCount ? { maxStalledCount: options.maxStalledCount } : multiNode() ? { maxStalledCount: 3 } : {}),
     ...(options.lockDuration ? { lockDuration: options.lockDuration } : {}),
     ...(options.stalledInterval ? { stalledInterval: options.stalledInterval } : {}),
   });
@@ -57,7 +60,34 @@ export function orderedWorker<T extends QueueEvent = Receipt>(url: string, consu
     void job?.getState().then(state => state === 'failed' ? queue.pause() : undefined)
       .catch(() => console.error('Unable to pause failed ingestion queue'));
   });
-  return { worker, connection, close: async () => { await worker.close(); await queue.close(); await connection.quit(); } };
+  const recovering = (multiNode() ? recoverStalled(queue, connection) : Promise.resolve(0)).catch(() => console.error('Unable to recover stalled ingestion batches'));
+  return { worker, connection, close: async () => { await recovering; await worker.close(); await queue.close(); await connection.quit(); } };
+}
+const multiNode = () => process.env.EVUMI_OWNERSHIP === 'redis';
+const stalledReason = /stalled more than allowable limit/i;
+/**
+ * A new writer retries batches that failed only because earlier writers died under them, and
+ * resumes the queue when nothing else failed. Poison batches and blocked intake still wait for
+ * an operator, as before.
+ */
+export async function recoverStalled(queue: Queue, connection: IORedis) {
+  let retried = 0;
+  // Retried jobs leave the failed set, so only the ones kept advance the page offset.
+  for (let kept = 0; ;) {
+    const failed = await queue.getFailed(kept, kept + 49);
+    if (!failed.length) break;
+    for (const job of failed) {
+      if (!stalledReason.test(job.failedReason || '') || await turn(queue, connection, job.id!) === 'untracked') { kept++; continue; }
+      await job.retry('failed', { resetAttemptsMade: true, resetAttemptsStarted: true });
+      retried++;
+    }
+  }
+  if (!retried) return 0;
+  const counts = await queue.getJobCounts('failed');
+  const blocked = await connection.hget(queue.toKey('meta'), 'evumiIntakeBlocked');
+  if (!counts.failed && !blocked && await queue.isPaused()) await queue.resume();
+  console.log(`Recovered ${retried} stalled ingestion batch(es)`);
+  return retried;
 }
 type Pending<T extends QueueEvent> = { events: T[]; resolve: () => void; reject: (error: unknown) => void };
 export class OrderedIngestQueue<T extends QueueEvent = Receipt> {

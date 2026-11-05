@@ -2,7 +2,27 @@ import { config } from '@evumi/shared';
 import { createAnalyticsRuntime } from './runtime';
 import { join } from 'node:path';
 const cfg = config();
-if (process.env.EVUMI_HANDOFF === '1') {
+if (process.env.EVUMI_OWNERSHIP === 'redis') {
+  // Multi-node mode: team databases live in object storage and the lease holder is their only writer.
+  if (process.env.DUCKDB_STORAGE !== 's3') throw new Error('EVUMI_OWNERSHIP=redis requires DUCKDB_STORAGE=s3; local DuckDB files cannot move between nodes');
+  if (process.env.EVUMI_MIGRATION_MODE) throw new Error('Run native migration with a single analytics instance, not under EVUMI_OWNERSHIP=redis');
+  const [{ serveWithLease }, { redis }] = await Promise.all([import('@evumi/shared/lease'), import('@evumi/queue')]);
+  const leaseRedis = redis(cfg.redisUrl);
+  const deployment = serveWithLease({
+    redis: leaseRedis, name: 'analytics', port: cfg.analyticsPort, hostname: process.env.BIND_HOST || '0.0.0.0',
+    secret: cfg.internalSecret, compatibility: process.env.EVUMI_HANDOFF_COMPATIBILITY || '',
+    advertiseHost: process.env.EVUMI_HANDOFF_HOST,
+  }, () => {
+    const runtime = createAnalyticsRuntime(cfg);
+    let holds: () => boolean = () => false;
+    return { ...runtime, prepare(_generation, check) { holds = check; }, open: () => runtime.open(holds) };
+  });
+  let stopping: Promise<void> | undefined;
+  const stop = () => stopping ??= deployment.close().catch(() => { process.exitCode = 1; }).finally(() => leaseRedis.disconnect());
+  process.on('SIGTERM', () => { void stop(); });
+  process.on('SIGINT', () => { void stop(); });
+  console.log(`Evumi analytics listening on ${cfg.analyticsPort} (Redis lease)`);
+} else if (process.env.EVUMI_HANDOFF === '1') {
   const { serveWithHandoff } = await import('@evumi/shared/handoff');
   const deployment = serveWithHandoff({
     directory: join(cfg.dataDir, '.analytics-ownership'), port: cfg.analyticsPort,

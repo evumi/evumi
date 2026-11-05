@@ -1,0 +1,134 @@
+import { config } from "@evumi/shared";
+import { createApp } from "./server";
+import { createRuntime } from "./runtime";
+import { webModule } from "./module/web";
+
+const cfg = config();
+if (process.env.EVUMI_OWNERSHIP === 'redis') {
+  // Multi-node mode: no shared volume. The lease picks the writer, Litestream carries SQLite.
+  const [{ serveWithLease }, { objectStoreFromEnv }, { redis }, { ControlReplica }, { createIntakeRuntime, intakeRoute }, { mkdtempSync }, { tmpdir }, { join }] = await Promise.all([
+    import('@evumi/shared/lease'), import('@evumi/shared/object-store'), import('@evumi/queue'),
+    import('./storage/control-replica'), import('./intake'), import('node:fs'), import('node:os'), import('node:path'),
+  ]);
+  const store = objectStoreFromEnv();
+  if (!store) throw new Error('EVUMI_OWNERSHIP=redis requires EVUMI_S3_BUCKET for the control database replica');
+  // Each node keeps its own copy of retained assets; they are only a cache of the image's files.
+  const web = await webModule({ cacheDirectory: mkdtempSync(join(tmpdir(), 'evumi-web-assets-')) });
+  const leaseRedis = redis(cfg.redisUrl);
+  let deployment: ReturnType<typeof serveWithLease> | undefined;
+  let intakePeer: (request: Request) => string | undefined = () => undefined;
+  const intake = createIntakeRuntime(cfg, request => intakePeer(request), () => deployment?.holder()?.url, () => deployment?.holder()?.generation);
+  const intakePeers = new WeakMap<Request, string | undefined>();
+  intakePeer = request => intakePeers.get(request);
+  deployment = serveWithLease({
+    redis: leaseRedis, name: 'app', port: cfg.port, hostname: process.env.BIND_HOST || '0.0.0.0', secret: cfg.internalSecret,
+    compatibility: process.env.EVUMI_HANDOFF_COMPATIBILITY || '', advertiseHost: process.env.EVUMI_HANDOFF_HOST,
+    local: {
+      matches: request => intakeRoute(request.method, new URL(request.url).pathname),
+      fetch: (request, peer) => { intakePeers.set(request, peer); return intake.handler(request); },
+      ready: async () => (await intake.handler(new Request('http://intake/_evumi/ready'))).ok,
+    },
+  }, () => {
+    let generation = 0;
+    let holds: () => boolean = () => false;
+    let replica: InstanceType<typeof ControlReplica> | undefined;
+    let runtime: Awaited<ReturnType<typeof createRuntime>> | undefined;
+    let app: { handle(request: Request): Promise<Response> } | undefined;
+    const peers = new WeakMap<Request, string | undefined>();
+    const close = async () => {
+      // The database closes before Litestream takes its final sync.
+      try { await runtime?.close(); } finally {
+        runtime = undefined; app = undefined;
+        const current = replica; replica = undefined;
+        await current?.close();
+      }
+    };
+    return {
+      prepare(next, check) { generation = next; holds = check; },
+      async open() {
+        replica = new ControlReplica(store, cfg.sqlitePath, {
+          bootstrap: process.env.EVUMI_LEASE_BOOTSTRAP === '1', binary: process.env.LITESTREAM_BIN,
+        });
+        await replica.open(generation, holds);
+        runtime = await createRuntime(cfg);
+        app = createApp({ ...runtime.services, getPeer: request => peers.get(request) }).use(web);
+        await runtime.services.queue.health();
+        // Workers write; a holding lost while opening must not start them.
+        if (!holds()) throw new Error('Lease lost while opening');
+        runtime.start();
+      },
+      fetch(request, peer) { peers.set(request, peer); return app!.handle(request); },
+      close,
+    };
+  });
+  let stopping: Promise<void> | undefined;
+  const stop = () => stopping ??= (async () => {
+    try { await deployment!.close(); } finally { await intake.close().catch(() => {}); leaseRedis.disconnect(); }
+  })().catch(() => { process.exitCode = 1; });
+  process.on('SIGTERM', () => { void stop(); });
+  process.on('SIGINT', () => { void stop(); });
+  console.log(`Evumi app listening on ${cfg.port} (Redis lease)`);
+} else if (process.env.EVUMI_HANDOFF === '1') {
+  const { serveWithHandoff } = await import('@evumi/shared/handoff');
+  const { dirname, join } = await import('node:path');
+  const web = await webModule({ cacheDirectory: process.env.EVUMI_ASSET_CACHE_DIR || join(dirname(cfg.sqlitePath), '.web-assets') });
+  const deployment = serveWithHandoff({
+    directory: join(dirname(cfg.sqlitePath), '.app-ownership'), port: cfg.port,
+    hostname: process.env.BIND_HOST || '127.0.0.1', secret: cfg.internalSecret,
+    compatibility: process.env.EVUMI_HANDOFF_COMPATIBILITY || '',
+    advertiseHost: process.env.EVUMI_HANDOFF_HOST,
+    bootstrap: process.env.EVUMI_HANDOFF_BOOTSTRAP === '1',
+  }, () => {
+    let runtime: Awaited<ReturnType<typeof createRuntime>> | undefined;
+    let app: { handle(request: Request): Promise<Response> } | undefined;
+    const peers = new WeakMap<Request, string | undefined>();
+    return {
+      async open() {
+        runtime = await createRuntime(cfg);
+        app = createApp({ ...runtime.services, getPeer: request => peers.get(request) }).use(web);
+        // Validate intake before handing new traffic to this version.
+        await runtime.services.queue.health();
+        runtime.start();
+      },
+      fetch(request, peer) { peers.set(request, peer); return app!.handle(request); },
+      async close() { await runtime?.close(); runtime = undefined; app = undefined; },
+    };
+  });
+  process.on('SIGTERM', () => { void deployment.close().catch(() => { process.exitCode = 1; }); });
+  process.on('SIGINT', () => { void deployment.close().catch(() => { process.exitCode = 1; }); });
+  void deployment.ready.then(() => console.log('Evumi app handoff ready'), () => {
+    console.error('Evumi app handoff failed; exiting so the container can restart');
+    process.exit(1);
+  });
+} else {
+const runtime = await createRuntime(cfg);
+let getPeer: (request: Request) => string | undefined = () => undefined;
+const app = createApp({
+  ...runtime.services,
+  getPeer: (request) => getPeer(request),
+}).use(await webModule());
+app.listen({
+  port: cfg.port,
+  hostname: process.env.BIND_HOST || "127.0.0.1",
+  maxRequestBodySize: 512 * 1024 * 1024,
+  idleTimeout: 60,
+});
+getPeer = (request) => app.server?.requestIP(request)?.address;
+runtime.start();
+console.log(`Evumi app listening on ${cfg.port}`);
+
+let stopping = false;
+async function stop() {
+  if (stopping) return;
+  stopping = true;
+  await app.stop();
+  await runtime.close();
+}
+process.on("SIGTERM", () => {
+  void stop();
+});
+process.on("SIGINT", () => {
+  void stop();
+});
+
+}

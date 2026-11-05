@@ -19,6 +19,7 @@
     "check": "bun run i18n:compile && tsc --noEmit",
     "test": "bun run i18n:compile && bun test packages apps/server apps/analytics apps/web tests/unit",
     "test:integration": "bun test tests/integration",
+    "e2e:multinode": "bun run scripts/e2e-multinode/run.ts",
     "bootstrap": "bun run scripts/bootstrap.ts",
     "ce:migrate": "bun run scripts/ce-migrate.ts",
     "benchmark:setup": "bun run scripts/benchmark.ts setup",

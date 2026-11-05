@@ -5,6 +5,7 @@ import { API_PREFIX } from "../constants";
 import type { ServerServices } from "../services";
 import { authModule } from "./auth";
 import { ingestModule } from "./ingest";
+import { localIngestSource } from "../services/ingest";
 import { adminModule } from "./admin";
 import { accountModule } from "./account";
 import { visibilityModule } from "./visibility";
@@ -23,7 +24,7 @@ export function apiModule(services: ServerServices) {
   return new Elysia({ name: "evumi-api", prefix: API_PREFIX, aot: false })
     .get("/openapi.json", () => apiSpecification(packageInfo.version))
     .use(authModule(services))
-    .use(ingestModule(services))
+    .use(ingestModule({ ...services, source: localIngestSource(services.db) }))
     .use(accountModule(services))
     .use(notificationsModule(services))
     .use(adminModule(services))

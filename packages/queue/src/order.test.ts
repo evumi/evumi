@@ -2,7 +2,7 @@ import { afterEach, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Worker } from 'bullmq';
+import { UnrecoverableError, Worker } from 'bullmq';
 import { AnalyticsStore } from '../../analytics/src/index';
 import type { Receipt } from '@evumi/shared';
 import { IngestQueue, ingestWorker, redis } from './index';
@@ -135,6 +135,26 @@ integration('exhausted head pauses consumption but buffers intake across restart
   await eventually(async () => (await queue.queue.getJobCounts('completed')).completed === 4);
   expect(order).toEqual([1, 2, 3, 4]);
   expect(await db.overview(q)).toMatchObject({visitors:1,visits:1,pageviews:4});
+}, 20000);
+
+integration('a new writer retries a head that failed only by stalling and resumes the queue', async () => {
+  const { queue, name, dir } = fixture(); const db = await database(dir);
+  for (let i = 1; i <= 3; i++) await queue.enqueue([receipt(i)]);
+  // Simulates writers dying under the head until BullMQ gives up on it, and the pause that follows.
+  const dead = new Worker(name, null, { connection: redis(url!, true) });
+  const token = crypto.randomUUID();
+  const head = (await dead.getNextJob(token))!;
+  // BullMQ's own stall failure is final regardless of attempts; this error is too.
+  await head.moveToFailed(new UnrecoverableError('job stalled more than allowable limit'), token, false);
+  await dead.close();
+  await queue.queue.pause();
+  expect((await queue.status()).headState).toBe('failed');
+  const order: number[] = [];
+  consumer(name, async batch => { order.push(Number(batch.events[0]!.sequence)); return db.ingest(batch); });
+  await eventually(async () => (await queue.queue.getJobCounts('completed')).completed === 3);
+  expect(order).toEqual([1, 2, 3]);
+  expect((await queue.status()).paused).toBe(false);
+  await verifySession(db);
 }, 20000);
 
 integration('untracked legacy jobs stop the queue instead of silently bypassing ordering', async () => {

@@ -1,8 +1,7 @@
 import { Elysia } from "elysia";
 import { HttpError } from "@evumi/shared";
 import { eventHeaders } from "../constants";
-import { createIngestService } from "../services/ingest";
-import type { ServerServices } from "../services";
+import { createIngestService, type IngestDependencies } from "../services/ingest";
 
 /** Correlation IDs from nginx/Cloudflare; anything else is dropped rather than logged. */
 const correlation = (value: string | null) => (value && /^[A-Za-z0-9-]{1,64}$/.test(value) ? value : undefined);
@@ -24,7 +23,7 @@ export function intakeLog(request: Request, started: number, entry: { status: nu
     ms: Math.round(performance.now() - started),
   }));
 }
-export function ingestModule(services: ServerServices) {
+export function ingestModule(services: IngestDependencies) {
   const receive = createIngestService(services);
   return new Elysia({ name: "evumi-ingest", prefix: "/event", aot: false })
     .options(

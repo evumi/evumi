@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto";
-import { excludes, sitePreferences, allowsCollection } from "@evumi/db";
+import type { ControlDatabase } from "@evumi/db";
+// The settings entry point avoids loading the ORM schema in intake replicas.
+import { excludes, sitePreferences, allowsCollection } from "@evumi/db/settings";
 import { readEvent } from "@evumi/plausible-compat";
-import { HttpError, type Receipt, type BotReceipt } from "@evumi/shared";
+import { HttpError, type Receipt, type BotReceipt, type SitePreferences } from "@evumi/shared";
 import {
   dimensions,
   clientAddress,
@@ -13,14 +15,39 @@ import {
 import { createTrafficFilter, isSpamReferrer } from "./traffic-filter";
 import { geoLookup } from "./geoip";
 import type { ServerServices } from "./index";
+
+export type IntakeSite = { id: string; teamId: string; domain: string };
+/** Control data one event needs. The primary reads SQLite synchronously, as before replicas existed. */
+export interface IngestSource {
+  resolveDomain(domain: string): IntakeSite | null;
+  preferences(siteId: string): SitePreferences;
+  salts(at: number): [string, string];
+  nextSequence(): string;
+}
+/** A replica loads the source for one event (sites, salts, reserved sequence values) up front. */
+export type IngestSourceLoader = (event: { domains: string[]; occurredAt: number; now: number }) => Promise<IngestSource>;
+export type IngestDependencies = Pick<ServerServices, "config" | "bots" | "getPeer" | "classifier"> & {
+  queue: Pick<ServerServices["queue"], "enqueue">;
+  source: IngestSource | IngestSourceLoader;
+};
+
+export function localIngestSource(db: ControlDatabase): IngestSource {
+  return {
+    resolveDomain: domain => db.resolveDomain(domain),
+    preferences: siteId => sitePreferences(db, siteId),
+    salts: at => db.salts(at),
+    nextSequence: () => db.nextSequence(),
+  };
+}
+
 export function createIngestService({
   config: cfg,
-  db,
+  source: sourceOrLoader,
   queue,
   bots,
   getPeer,
   classifier,
-}: ServerServices) {
+}: IngestDependencies) {
   const locate = geoLookup(process.env.IP_GEOLOCATION_DB);
   const trafficFilter = createTrafficFilter(process.env.BOT_IP_BLOCKLIST_PATH);
   let receiving = 0;
@@ -52,19 +79,20 @@ export function createIngestService({
     const blockedNetwork = trafficFilter.blocked(ip);
     const geo = locate(ip);
     const { domains, browserId, referralSource, deliveryId, queueTime, ...data } = input;
+    const source = typeof sourceOrLoader === "function" ? await sourceOrLoader({ domains, occurredAt, now }) : sourceOrLoader;
     data.referrer = safeReferrer(data.referrer, input.hostname);
     const seen = new Set<string>();
     const receipts: Receipt[] = [];
     const diagnostics: BotReceipt[] = [];
-    const eligible: { site: NonNullable<ReturnType<typeof db.resolveDomain>>; preferences: ReturnType<typeof sitePreferences> }[] = [];
+    const eligible: { site: IntakeSite; preferences: SitePreferences }[] = [];
     // Why nothing was enqueued, for the intake diagnostic log (no IP, User-Agent or URL).
     const reasons = new Set<string>();
     for (const domain of domains) {
-      const site = db.resolveDomain(domain);
+      const site = source.resolveDomain(domain);
       if (!site) { reasons.add("unknown_site"); continue; }
       if (seen.has(site.id)) continue;
       seen.add(site.id);
-      const preferences = sitePreferences(db, site.id);
+      const preferences = source.preferences(site.id);
       if (!preferences.collectionEnabled) { reasons.add("paused"); continue; }
       if (excludes(preferences, { ...input, country: geo.country }, ip)) { reasons.add("excluded"); continue; }
       if (!allowsCollection(preferences, input.hostname, request.headers.get("origin"))) { reasons.add("host_not_allowed"); continue; }
@@ -114,7 +142,7 @@ export function createIngestService({
               browserId,
             )
           : undefined;
-      if (!stableId) salts ??= db.salts(occurredAt);
+      if (!stableId) salts ??= source.salts(occurredAt);
       receipts.push({
         ...data,
         ...dimensions({ ...input, referrer: data.referrer }, ua, request.headers),
@@ -122,13 +150,13 @@ export function createIngestService({
         referrer: data.referrer,
         revenue: preferences.clientRevenue ? data.revenue : null,
         id: receiptId(site.id),
-        sequence: db.nextSequence(),
+        sequence: source.nextSequence(),
         receivedAt: occurredAt,
         siteId: site.id,
         teamId: site.teamId,
         visitorId: stableId ?? visitorId(salts![0], identityDomain, ip, ua),
         ...(occurredAt < Math.floor(now / 86400000) * 86400000 && !stableId
-          ? { followingVisitorId: visitorId(db.salts(now)[0], identityDomain, ip, ua) } : {}),
+          ? { followingVisitorId: visitorId(source.salts(now)[0], identityDomain, ip, ua) } : {}),
         previousVisitorId:
           stableId ?? visitorId(salts![1], identityDomain, ip, ua),
       });

@@ -10,12 +10,23 @@ import { createAgentClassifier } from "./services/ua-classifier";
 import type { ServerConfig } from "./types";
 import { NotificationService } from "./services/notifications";
 import { NotificationEngine } from "./services/notification-engine";
+import { objectStoreFromEnv } from "@evumi/shared/object-store";
+import { remoteSpool } from "@evumi/imports/remote-spool";
+import type { ImportSpoolHooks } from "@evumi/queue";
 /** Owns process resources. Route factories remain side-effect free and testable. */
 export async function createRuntime(config: ServerConfig) {
   const allocated: { close(): void | Promise<void> }[] = [];
   const own = <T extends { close(): void | Promise<void> }>(value: T): T => { allocated.push(value); return value; };
   try {
   const db = own(new ControlDatabase(config.sqlitePath));
+  // With object storage the analytics writer may be on another node, so spools travel through it.
+  // Only multi-node mode: a single node keeps its spools on its volume as before.
+  const store = process.env.EVUMI_OWNERSHIP === "redis" ? objectStoreFromEnv() : null;
+  const spool = store ? remoteSpool(store) : undefined;
+  const spoolHooks: ImportSpoolHooks | undefined = spool && {
+    beforeAdd: job => spool.upload(config.importsDir, job.id),
+    afterRemove: id => spool.remove(id),
+  };
   const queue = own(new IngestQueue(config.redisUrl));
   const bots = own(new BotQueue(config.redisUrl));
   const ga4 = new Ga4Imports(
@@ -26,13 +37,13 @@ export async function createRuntime(config: ServerConfig) {
   );
   const imports = new ImportService(
     db,
-    own(new ImportQueue(config.redisUrl)),
+    own(new ImportQueue(config.redisUrl, spoolHooks)),
     config.importsDir,
     ga4,
   );
   const ceImports = new CeImportService(
     db,
-    own(new ImportQueue(config.redisUrl)),
+    own(new ImportQueue(config.redisUrl, spoolHooks)),
     config.importsDir,
     Number(process.env.CE_IMPORT_SPOOL_BYTES || 8 * 1024 ** 3),
   );

@@ -6,6 +6,8 @@
   "exports": {
     ".": "./src/index.ts",
     "./handoff": "./src/handoff.ts",
+    "./lease": "./src/lease.ts",
+    "./object-store": "./src/object-store.ts",
     "./runtime-cleanup": "./src/runtime-cleanup.ts"
   },
   "dependencies": {},

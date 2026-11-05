@@ -5,8 +5,10 @@ import { tmpdir } from 'node:os';
 import { createHash, randomUUID } from 'node:crypto';
 import type { Receipt } from '@evumi/shared';
 import { AnalyticsStore } from './index';
+import type { StorageOptions } from './storage';
 import { migrationHash, type MigrationOptions, type NativeManifest, type NativeChunk, type NativeFrame } from './native-migration';
 
+const extensionDirectory=process.env.EVUMI_OBJFS_EXTENSIONS;
 const roots:string[]=[],opened=new Set<AnalyticsStore>();
 afterEach(async()=>{for(const s of opened)await s.close();opened.clear();for(const d of roots.splice(0))rmSync(d,{recursive:true,force:true});});
 const teamId='migration-team',migrationId='migration-001',cutoff=Date.UTC(2026,9,30);
@@ -14,9 +16,9 @@ const event=(extra:Partial<Receipt>={}):Receipt=>({id:randomUUID(),teamId,siteId
  visitorId:'visitor',previousVisitorId:'visitor',name:'pageview',hostname:'example.test',pathname:'/old',props:{unicode:'中文',value:'001.230'},interactive:true,
  referrer:'',source:'Old Source',utmSource:'source',utmMedium:'',utmCampaign:'',utmContent:'',utmTerm:'',browser:'Firefox',os:'Linux',device:'Desktop',country:'',
  trackerVersion:1,scrollDepth:null,engagementTime:0,revenue:{amount:'1.234',currency:'USD'},...extra});
-async function open(mode:'source'|'receiver',dir?:string,options:Partial<MigrationOptions>={}){
+async function open(mode:'source'|'receiver',dir?:string,options:Partial<MigrationOptions>={},storage?:StorageOptions){
  if(!dir){dir=mkdtempSync(join(tmpdir(),'evumi-migration-test-'));roots.push(dir);}
- const s=await AnalyticsStore.open(dir,{memoryLimit:'128MB',maxAttached:4,migration:{mode,minFreeBytes:0,...options}});opened.add(s);return {s,dir};
+ const s=await AnalyticsStore.open(dir,{memoryLimit:'128MB',maxAttached:4,migration:{mode,minFreeBytes:0,...options},...storage&&{storage,extensionDirectory}});opened.add(s);return {s,dir};
 }
 async function close(s:AnalyticsStore){await s.close();opened.delete(s);}
 const command=(s:AnalyticsStore,action:string,more:Record<string,unknown>={}):Promise<any>=>s.migration({teamId,migrationId,action,...more});
@@ -171,3 +173,17 @@ test('receiver finalization is explicit and allows the restored installation to 
  ({s:t}=await open('source',dir));await ingest(t,[event()]);
  expect(await command(t,'start',{migrationId:'next-move',cutoff})).toMatchObject({migrationId:'next-move'});
 },10000);
+
+test.skipIf(!extensionDirectory)('a local-volume source migrates into an object-storage receiver that later serves on its own',async()=>{
+ const objects={backend:'object-local'} as const;
+ const {s}=await open('source');let {s:t,dir}=await open('receiver',undefined,{},objects);
+ await ingest(s,[event(),event({pathname:'/two'})]);
+ const m=await begin(s,t);await transfer(s,t,m);
+ // Arrivals during the move reach the receiver through the journal, not the baseline.
+ await ingest(s,[event({receivedAt:cutoff+60000,pathname:'/late'})]);await drain(s,t);await equalData(s,t);
+ const {cursor}=await command(t,'status');await command(t,'end',{cursor});await close(t);
+ t=await AnalyticsStore.open(dir,{memoryLimit:'128MB',maxAttached:4,storage:objects,extensionDirectory});opened.add(t);
+ const scope={teamId,siteId:'site-a',start:cutoff-3600000,end:cutoff+3600000,timezone:'UTC'};
+ expect((await t.overview(scope)).events).toBe(3);
+ expect((await t.overview(scope)).events).toBe((await s.overview(scope)).events);
+},60000);

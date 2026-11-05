@@ -198,3 +198,14 @@ test("site settings preserve domain aliases and enforce admin and site boundarie
     db.close();
   }
 });
+test("replica sequence reservations share the ingress counter with nextSequence", () => {
+  const db = new ControlDatabase(":memory:");
+  try {
+    expect(db.nextSequence()).toBe("1");
+    expect(db.reserveSequence(1000)).toBe(1001);
+    expect(db.nextSequence()).toBe("1002");
+    expect(db.reserveSequence(1)).toBe(1003);
+    for (const bad of [0, -1, 1.5, Number.NaN]) expect(() => db.reserveSequence(bad)).toThrow();
+    expect(db.nextSequence()).toBe("1004");
+  } finally { db.close(); }
+});

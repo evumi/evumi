@@ -5,6 +5,8 @@ import { AnalyticsStore, storageFromEnv } from '@evumi/analytics';
 import { ingestWorker, importWorker, botWorker, IngestQueue } from '@evumi/queue';
 import { loadImportSource } from '@evumi/imports';
 import { loadCeImportSource } from '@evumi/imports/ce';
+import { remoteSpool } from '@evumi/imports/remote-spool';
+import { objectStoreFromEnv } from '@evumi/shared/object-store';
 import { config, HttpError, validateReport, object, string, validDimension, type GoalDefinition, type Receipt, type StatsV1Endpoint } from '@evumi/shared';
 
 export function createAnalyticsRuntime(cfg: ReturnType<typeof config>) {
@@ -19,18 +21,30 @@ export function createAnalyticsRuntime(cfg: ReturnType<typeof config>) {
   let importer: ReturnType<typeof importWorker> | undefined;
   let app: Elysia<any, any, any, any, any, any, any>;
   return {
-    async open() {
+    async open(holds: () => boolean = () => true) {
 store = await AnalyticsStore.open(cfg.dataDir, {
   storage: storageFromEnv(),
   ...(migrationMode ? {migration:{mode:migrationMode as "source"|"receiver"}} : {}),
   extensionDirectory: process.env.DUCKDB_EXTENSION_DIRECTORY,
   memoryLimit: process.env.DUCKDB_MEMORY_LIMIT || '256MB', threads: Number(process.env.DUCKDB_THREADS || 1), maxAttached: Number(process.env.DUCKDB_MAX_ATTACHED || 4),
 });
+// Consumers write; a lease lost while the store opened must not start them.
+if (!holds()) throw new Error('Lease lost while opening');
 if (migrationMode !== 'receiver') {
 consumer = ingestWorker<Receipt>(cfg.redisUrl, batch => store.ingest(batch));
 humanQueue = new IngestQueue(cfg.redisUrl);
 bots = botWorker(cfg.redisUrl, batch => store.ingestBots(batch), async () => (await humanQueue!.status()).pending > 0);
-importer=importWorker(cfg.redisUrl,async job=>{if(job.kind==='ce'){const source=await loadCeImportSource(cfg.importsDir,job);return store.stageCeImport(source.spec,source.directory);}const source=await loadImportSource(cfg.importsDir,job);return store.stageImport(source.spec,source.sources);});
+// Only multi-node mode: a single node keeps its spools on its volume as before.
+const objectStore=process.env.EVUMI_OWNERSHIP==='redis'?objectStoreFromEnv():null;
+const spool=objectStore?remoteSpool(objectStore):undefined;
+const stage=async(job:Parameters<Parameters<typeof importWorker>[1]>[0])=>{if(job.kind==='ce'){const source=await loadCeImportSource(cfg.importsDir,job);return store.stageCeImport(source.spec,source.directory);}const source=await loadImportSource(cfg.importsDir,job);return store.stageImport(source.spec,source.sources);};
+importer=importWorker(cfg.redisUrl,async job=>{
+  if(!spool)return stage(job);
+  // The app uploaded the spool before enqueueing; the local copy is temporary on this node.
+  await spool.download(cfg.importsDir,job.id);
+  try{const result=await stage(job);await spool.remove(job.id).catch(()=>console.error('Unable to remove remote import spool'));return result;}
+  finally{await spool.removeLocal(cfg.importsDir,job.id).catch(()=>{});}
+});
 }
 function importScope(body:unknown){const v=object(body);return {teamId:string(v.teamId,'team',200),siteId:string(v.siteId,'site',200),id:typeof v.id==='string'?v.id:''};}
 function importPolicy(body:unknown){const policy=object(body).nativePolicy;if(policy!==undefined&&policy!=='preserve-sequences')throw new HttpError(422,'Invalid native event policy');return {nativePolicy:policy as 'preserve-sequences'|undefined};}

@@ -452,6 +452,15 @@ export class ControlDatabase {
 				.get()!.value,
 		);
 	}
+	/** Reserves `count` consecutive ingress sequence values for an intake replica; returns the last. */
+	reserveSequence(count: number): number {
+		if (!Number.isSafeInteger(count) || count < 1) throw new Error("Invalid sequence reservation");
+		return this.sqlite
+			.query<{ value: number }, [number]>(
+				"UPDATE counters SET value=value+? WHERE name='ingress' RETURNING value",
+			)
+			.get(count)!.value;
+	}
 	salts(now: number): [string, string] {
     const days = [0, 1].map(offset => new Date(now - offset * 86400000).toISOString().slice(0, 10));
     // Only current and previous UTC day are needed for the 30-minute session bridge.

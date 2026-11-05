@@ -39,9 +39,23 @@ COPY --from=build /app/apps/web/dist apps/web/dist
 COPY --from=build /app/packages/i18n/src/paraglide packages/i18n/src/paraglide
 COPY --from=build /app/packages/tracker-assets/public packages/tracker-assets/public
 
+# Litestream replicates the control database in multi-node mode (EVUMI_OWNERSHIP=redis).
+# Pinned release archives, verified by BuildKit against their published SHA-256.
+FROM scratch AS litestream-amd64
+ADD --checksum=sha256:d3687b9fd0f2e9426bbd3da828429ff3f1dfc5c9b74d54fdf028e4ee510e7dea \
+    https://github.com/benbjohnson/litestream/releases/download/v0.5.18/litestream-0.5.18-linux-x86_64.tar.gz /litestream.tar.gz
+FROM scratch AS litestream-arm64
+ADD --checksum=sha256:922a09e6a7ac67f2095571894dc6382e94e1dd4cdd9674883ddf1a8e74ab982d \
+    https://github.com/benbjohnson/litestream/releases/download/v0.5.18/litestream-0.5.18-linux-arm64.tar.gz /litestream.tar.gz
+FROM litestream-${TARGETARCH} AS litestream-archive
+FROM oven/bun:1.4.4-slim AS litestream
+COPY --from=litestream-archive /litestream.tar.gz /tmp/litestream.tar.gz
+RUN tar -xzf /tmp/litestream.tar.gz -C /usr/local/bin litestream && chmod 0755 /usr/local/bin/litestream
+
 FROM oven/bun:1.4.4-slim
 WORKDIR /app
 ENV NODE_ENV=production BIND_HOST=0.0.0.0
+COPY --from=litestream /usr/local/bin/litestream /usr/local/bin/litestream
 COPY --from=runtime --chown=bun:bun /app /app
 RUN mkdir -p /data/control /data/analytics /data/imports && chown -R bun:bun /data
 USER bun

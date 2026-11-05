@@ -7,6 +7,7 @@ import { healthModule } from "./module/health";
 import { createServices } from "./services";
 import type { ServerOptions } from "./types";
 import { mcpModule } from './module/mcp';
+import { intakeInternalModule } from './module/intake-internal';
 export function createApp(options: ServerOptions) {
   const services = createServices(options);
   return new Elysia({ name: "evumi", aot: false })
@@ -15,5 +16,6 @@ export function createApp(options: ServerOptions) {
     .use(healthModule(services))
     .use(assetsModule())
     .use(mcpModule(services))
+    .use(intakeInternalModule({ secret: options.config.internalSecret, db: options.db }))
     .use(apiModule(services));
 }
