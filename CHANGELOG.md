@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.2.23] - 2026-11-06
+
+### Fixed
+- `@evumi/analytics-react` is built with React's production JSX runtime. It imported `jsxDEV` from `react/jsx-dev-runtime`, which React's production build leaves undefined, so a host's analytics page failed with "(0, x.jsxDEV) is not a function". The build now fails if any output imports the dev runtime. The server images are otherwise unchanged from 0.2.22.
+
 ## [0.2.22] - 2026-11-05
 
 ### Fixed
