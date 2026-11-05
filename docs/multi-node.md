@@ -21,7 +21,7 @@ Without `EVUMI_OWNERSHIP=redis` nothing changes.
 | `EVUMI_S3_ENDPOINT`, `EVUMI_S3_REGION`, `EVUMI_S3_USE_SSL` | app, analytics | Hostname[:port] without scheme (path-style is used when set), region (default `auto`), `false` for plain HTTP to a private endpoint. |
 | `EVUMI_S3_ACCESS_KEY_ID`, `EVUMI_S3_SECRET_ACCESS_KEY` | app, analytics | Credentials scoped to that bucket. Passed to Litestream through its environment only. |
 | `EVUMI_LEASE_BOOTSTRAP` | app | `1` only for a brand-new installation with no data anywhere. See below. |
-| `EVUMI_HANDOFF_HOST` | app | Private address other replicas use to reach this one. Optional when the container has exactly one IPv4 address. |
+| `EVUMI_HANDOFF_HOST` | app, analytics | Private IPv4 address or single-label private name (Berth sets its per-instance alias, `<slug>--i<id>`) other replicas use to reach this one. Optional when the container has exactly one IPv4 address and every replica shares its network. |
 | `EVUMI_HANDOFF_COMPATIBILITY` | app | As for handoff: replicas of incompatible versions never forward to each other. |
 | `LITESTREAM_BIN` | app | Path of the Litestream binary. The image ships v0.5.18 at `/usr/local/bin/litestream`. |
 | `REDIS_URL`, `INTERNAL_API_SECRET`, `BETTER_AUTH_SECRET` | all | Identical on every replica. |

@@ -68,6 +68,8 @@ export function validOwner(value: unknown): value is Owner {
   try {
     const url = new URL(owner.url);
     return url.protocol === 'http:' && !!url.port && url.pathname === '/' && !url.search && !url.hash && !url.username && !url.password &&
-      /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)[\d.]+$/.test(url.hostname);
+      (/^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)[\d.]+$/.test(url.hostname) ||
+        // A single label resolves only on the private network (Berth's per-instance alias).
+        /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(url.hostname) && !/^[\d]+$/.test(url.hostname));
   } catch { return false; }
 }

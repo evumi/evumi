@@ -2,7 +2,7 @@ import { test, expect } from 'bun:test';
 import { mkdtempSync, rmSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { OwnershipFile } from './ownership';
+import { OwnershipFile, validOwner } from './ownership';
 
 test('only the same compatible owner can reclaim after process restart', () => {
  const dir = mkdtempSync(join(tmpdir(), 'owner-restart-'));
@@ -29,4 +29,13 @@ test('restart recovery never removes another mutation lock', () => {
   expect(() => lease.recoverOwnProcess(owner)).toThrow('Ownership update in progress');
   expect(lease.read()).toEqual(initial);
  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('owners are private addresses or single-label private names', () => {
+ const owner = (url: string) => ({ id: 'container-one', url, compatibility: 'v1' });
+ for (const url of ['http://172.18.0.2:8787/', 'http://10.0.0.4:9001/', 'http://analytics--i01jbx7k:9001/'])
+  expect(validOwner(owner(url))).toBeTrue();
+ for (const url of ['http://8.8.8.8:9001/', 'http://evil.example.com:9001/', 'http://analytics--i01:9001/x',
+  'http://-bad:9001/', 'http://analytics--i01/', 'https://analytics--i01:9001/', 'http://12345:9001/'])
+  expect(validOwner(owner(url))).toBeFalse();
 });
