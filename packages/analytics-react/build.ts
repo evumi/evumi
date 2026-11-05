@@ -14,8 +14,13 @@ for (const { file } of Object.values(manifest)) {
   if (!type || basename(file) !== file) throw new Error(`Invalid brand asset: ${file}`);
   icons[file] = `data:${type};base64,${(await readFile(resolve(iconDirectory, file))).toString("base64")}`;
 }
-const built = await Bun.build({ define: { __EVUMI_BRAND_ICONS__: JSON.stringify(icons) }, entrypoints: [resolve(root, "src/index.ts"), resolve(root, "src/connect.ts")], outdir: dist, target: "browser", external, minify: true });
+const built = await Bun.build({ define: { __EVUMI_BRAND_ICONS__: JSON.stringify(icons) }, entrypoints: [resolve(root, "src/index.ts"), resolve(root, "src/connect.ts")], outdir: dist, target: "browser", external, minify: true,
+  // Hosts load React's production build, whose jsx-dev-runtime has no jsxDEV.
+  jsx: { development: false } });
 if (!built.success) throw new Error(built.logs.join("\n"));
+for (const output of built.outputs) {
+  if ((await output.text()).includes("react/jsx-dev-runtime")) throw new Error(`${basename(output.path)} imports react/jsx-dev-runtime`);
+}
 async function tailwind(input: string, output: string, cwd = root) {
   const process = Bun.spawn(["bunx", "tailwindcss", "-i", input, "-o", output, "--minify"], { cwd, stdout: "inherit", stderr: "inherit" });
   if (await process.exited) throw new Error("Tailwind build failed");
