@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.2.21] - 2026-11-05
+
+### Added
+- Analytics SDK for host platforms such as Berth: an audience-bound `/api/sdk/v1` report API, OAuth grants that a team owner or admin approves per site and can edit or revoke from team settings, and the `@evumi/analytics-react` dashboard components.
+- Host enrollment: `/.well-known/evumi` publishes the instance identity and signs enrollment proofs, and an enrolled host's OAuth client is shown as managed. Hosts can only be granted the site that matches their domain.
+
+### Fixed
+- Without `TOKEN_ENCRYPTION_KEY`, discovery and grant lookups answer 503 with the setting to configure instead of failing with 500.
+
 ## [0.2.20] - 2026-11-05
 
 ### Added
