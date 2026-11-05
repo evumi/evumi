@@ -24,7 +24,16 @@ test('patterns cannot become URLs or smuggle queries; literal regex characters a
   expect(reportUrl('https://shop.test/x/y', compileRoutes(['/x.y']))).toBe('https://shop.test/x/y');
 });
 test('core import and invocation are safe during SSR', async () => {
-  const tracker = createTracker({ domain: 'shop.test', apiHost: 'https://stats.test', routePatterns: ['/users/:id'] });
-  expect((await tracker.pageview()).status).toBe('skipped');
-  expect((await tracker.track('Signup')).status).toBe('skipped');
+  // Bun shares globals across test files, and the React SDK tests install a DOM.
+  const globals = globalThis as Record<string, unknown>;
+  const saved = { window: globals.window, document: globals.document };
+  delete globals.window;
+  delete globals.document;
+  try {
+    const tracker = createTracker({ domain: 'shop.test', apiHost: 'https://stats.test', routePatterns: ['/users/:id'] });
+    expect((await tracker.pageview()).status).toBe('skipped');
+    expect((await tracker.track('Signup')).status).toBe('skipped');
+  } finally {
+    for (const [key, value] of Object.entries(saved)) if (value !== undefined) globals[key] = value;
+  }
 });
