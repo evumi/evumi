@@ -3,6 +3,7 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { journeyQuery, reportFilters, reportOptions, requireReportRange } from "./mcp-query";
 import type { ReportService } from "./reports";
+import { userPrincipal } from "./report-principal";
 
 export const cardRange = {
   siteId: z.string().min(1),
@@ -26,6 +27,7 @@ type Result = (action: () => unknown) => Promise<{ content: { type: "text"; text
 
 /** Each tool has one resource and one bounded query; no tool selects a report type. */
 export function registerReportTools(server: McpServer, reports: ReportService, userId: string, requireSite: (id: string) => Site, result: Result) {
+  const principal = userPrincipal(userId);
   const annotations = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
   function register<S extends Record<string, z.ZodType>>(name: string, description: string, inputSchema: S, run: (args: z.infer<z.ZodObject<S>>) => unknown) {
     const schema = z.object(inputSchema);
@@ -37,52 +39,52 @@ export function registerReportTools(server: McpServer, reports: ReportService, u
     }));
   }
   register("query_overview", "Read only overview metrics and trend. No page, source or event rankings. Imported daily data can coarsen the returned series interval.", scope,
-    args => reports.overviewCard(userId, args.siteId, args));
+    args => reports.overviewCard(principal, args.siteId, args));
   register("query_metrics", "Read overview totals only, including history coverage. Use for metric comparisons when no trend is needed; does not calculate a time series or all-time event bounds.", scope,
-    args => reports.overviewMetrics(userId, args.siteId, args));
+    args => reports.overviewMetrics(principal, args.siteId, args));
   for (const [dimension, path] of Object.entries(breakdownCardPaths)) {
     const name = "query_" + path.slice("/reports/".length).replaceAll("-", "_");
     register(name, `Read the ${dimension} ranking only, with filters, search, sorting and pagination. Use separate tools for other cards.`, { ...scope, ...paging,
       sort: dimension === "event" ? z.enum(["name", "visitors"]).default("visitors") : paging.sort,
     },
-      args => reports.breakdown(userId, args.siteId, args, dimension as keyof typeof breakdownCardPaths));
+      args => reports.breakdown(principal, args.siteId, args, dimension as keyof typeof breakdownCardPaths));
   }
   register("query_goals", "Read goal conversion counts and rates only. Use list_goals to discover saved goal IDs.", scope,
-    args => reports.goals(userId, args.siteId, args));
+    args => reports.goals(principal, args.siteId, args));
   register("list_report_properties", "Discover property keys available in this reporting scope. Use query_property_values for a selected property.", scope,
-    args => reports.properties(userId, args.siteId, args));
+    args => reports.properties(principal, args.siteId, args));
   register("query_property_values", "Read values for one property only. Property names are literal keys without the prop: prefix.", {
     ...scope, ...paging, property: z.string().min(1).max(200), sort: z.enum(["name", "visitors"]).default("visitors"),
-  }, args => reports.propertyValues(userId, args.siteId, args));
+  }, args => reports.propertyValues(principal, args.siteId, args));
   const detailPaging = reportOptions.omit({ kind: true }).shape;
   for (const kind of ["pages", "events", "sessions", "realtime"] as const) {
     const session = kind === "sessions" || kind === "realtime";
     register(kind === "realtime" ? "query_realtime_activity" : `query_${kind}_details`, `Read ${kind} details only. Realtime uses native events; other details can include imported raw events. Pagination does not change the visitor total.`, {
       ...scope, ...detailPaging,
       sort: session ? z.enum(["startedAt", "duration", "events", "pageviews"]).optional() : z.enum(["name", "visitors", "visits", "events", "pageviews", "bounceRate", "duration"]).optional(),
-    }, args => reports.details(userId, args.siteId, kind === "realtime" ? { ...args, includeImported: false } : args, kind));
+    }, args => reports.details(principal, args.siteId, kind === "realtime" ? { ...args, includeImported: false } : args, kind));
   }
   register("query_session_timeline", "Read one authorized session timeline, using a sessionId returned by query_sessions_details.", {
     ...scope, sessionId: z.string().min(1).max(200),
-  }, args => reports.sessionTimeline(userId, args.siteId, args));
+  }, args => reports.sessionTimeline(principal, args.siteId, args));
   register("query_explore", "Read a single forward/backward journey expansion from raw events; never returns other dashboard cards. Imported aggregates cannot supply journeys.", {
     ...scope, journey: journeyQuery,
-  }, args => reports.explore(userId, args.siteId, args));
+  }, args => reports.explore(principal, args.siteId, args));
   register("query_bots", "Read retained bot traffic only. Search and pagination are supported; analytics filters do not apply.", {
     ...cardRange, search: z.string().max(200).optional(), limit: z.number().int().min(1).max(100).default(25), offset: z.number().int().min(0).max(10000).default(0),
-  }, args => reports.bots(userId, args.siteId, args));
+  }, args => reports.bots(principal, args.siteId, args));
   register("query_current_visitors", "Read only current visitors over the last five minutes with optional analytics filters. Returns observation time and boundaries; native events only.", {
     siteId: cardRange.siteId, filters: reportFilters.optional(),
   }, async args => {
     const end = Date.now(), site = requireSite(args.siteId);
-    const value = await reports.currentVisitors(userId, args.siteId, args, false, end);
+    const value = await reports.currentVisitors(principal, args.siteId, args, false, end);
     return { ...(value as object), observedAt: end, start: end - 300000, end, timezone: site.timezone, windowMinutes: 5 };
   });
   register("query_realtime_overview", "Read realtime metrics and minute trend only. Call query_realtime_activity or ranking tools separately with these boundaries. Native events only.", {
     siteId: cardRange.siteId, windowMinutes: z.union([z.literal(5), z.literal(30)]).default(30), filters: reportFilters.optional(),
   }, async args => {
     const end = Date.now(), start = end - args.windowMinutes * 60000, site = requireSite(args.siteId);
-    const overview = await reports.overviewCard(userId, args.siteId, { start, end, filters: args.filters, interval: "minute", includeImported: false });
+    const overview = await reports.overviewCard(principal, args.siteId, { start, end, filters: args.filters, interval: "minute", includeImported: false });
     return { ...(overview as object), observedAt: end, start, end, timezone: site.timezone, windowMinutes: args.windowMinutes };
   });
 }

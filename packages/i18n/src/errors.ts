@@ -111,5 +111,11 @@ const translations: Record<string, () => string> = {
   "Forbidden": m.error_ffb047cafd,
   "无法连接，请重试。": m.error_78a0bffa96,
   "Failed to fetch": m.error_78a0bffa96,
+  "Choose sites you have access to.": m.sdk_error_sites_access,
+  "Only the site that matches the host domain can be authorized.": m.sdk_error_host_site_only,
+  "No Evumi site matches the host domain.": m.sdk_error_no_host_site,
+  "The authorization request is invalid or has expired. Reconnect from the client.": m.sdk_error_request_expired,
+  "Authorization did not complete. Reconnect and try again.": m.sdk_error_incomplete,
+  "Configure TOKEN_ENCRYPTION_KEY on the server before connecting hosts.": m.sdk_error_identity_key,
 };
 export function localizeError(value: string) { return translations[value]?.() ?? value; }

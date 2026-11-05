@@ -10,10 +10,18 @@ import { Label } from "@evumi/ui/components/label";
 import { Skeleton } from "@evumi/ui/components/skeleton";
 import { ErrorState } from "@evumi/ui";
 import { api } from "../lib/api";
+import { isSdkConsentSearch } from "../lib/sdk-consent";
+import { SdkConsent } from "../features/sdk-consent/sdk-consent";
 import type { Site } from "@evumi/shared";
 export const Route = createFileRoute("/oauth/consent")({
-  component: () => <AuthGate>{() => <Consent />}</AuthGate>,
+  component: () => <AuthGate>{() => <ConsentRouter />}</AuthGate>,
 });
+function ConsentRouter() {
+  const [search, setSearch] = useState<string | null>(null);
+  useEffect(() => setSearch(window.location.search.slice(1)), []);
+  if (search === null) return <Skeleton className="mx-auto mt-20 h-64 max-w-lg" />;
+  return isSdkConsentSearch(search, window.location.origin) ? <SdkConsent search={search} /> : <Consent />;
+}
 function Consent() {
   const [oauthQuery, setOauthQuery] = useState<string | null>(null),
     [selected, setSelected] = useState<string[]>([]);

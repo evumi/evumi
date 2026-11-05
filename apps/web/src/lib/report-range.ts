@@ -30,19 +30,19 @@ export function calendarStart(end: number, days: number, timezone: string) {
 }
 
 export const periods = [
-	{ id: "today", get label() { return m.today_d5f5a7(); }, key: "D" },
-	{ id: "yesterday", get label() { return m.yesterday_0c1848(); }, key: "E" },
-	{ id: "realtime", get label() { return m.realtime_c69ec2(); }, key: "R" },
-	{ id: "24h", get label() { return m.last_24_hours_f1bb48(); }, key: "H", divider: true },
-	{ id: "7d", get label() { return m.last_7_days_2b39b9(); }, key: "W" },
-	{ id: "28d", get label() { return m.last_28_days_a0dce5(); }, key: "F" },
-	{ id: "91d", get label() { return m.last_91_days_f809c6(); }, key: "N" },
-	{ id: "month", get label() { return m.month_to_date_2bad2a(); }, key: "M", divider: true },
-	{ id: "lastmonth", get label() { return m.last_month_f9e727(); }, key: "P" },
-	{ id: "year", get label() { return m.year_to_date_d3598c(); }, key: "Y", divider: true },
-	{ id: "12mo", get label() { return m.last_12_months_d1925a(); }, key: "L" },
-	{ id: "all", get label() { return m.all_time_b28e21(); }, key: "A", divider: true },
-	{ id: "custom", get label() { return m.custom_dates_a953fd(); }, key: "C" },
+	{ id: "today", get label(): string { return m.today_d5f5a7(); }, key: "D" },
+	{ id: "yesterday", get label(): string { return m.yesterday_0c1848(); }, key: "E" },
+	{ id: "realtime", get label(): string { return m.realtime_c69ec2(); }, key: "R" },
+	{ id: "24h", get label(): string { return m.last_24_hours_f1bb48(); }, key: "H", divider: true },
+	{ id: "7d", get label(): string { return m.last_7_days_2b39b9(); }, key: "W" },
+	{ id: "28d", get label(): string { return m.last_28_days_a0dce5(); }, key: "F" },
+	{ id: "91d", get label(): string { return m.last_91_days_f809c6(); }, key: "N" },
+	{ id: "month", get label(): string { return m.month_to_date_2bad2a(); }, key: "M", divider: true },
+	{ id: "lastmonth", get label(): string { return m.last_month_f9e727(); }, key: "P" },
+	{ id: "year", get label(): string { return m.year_to_date_d3598c(); }, key: "Y", divider: true },
+	{ id: "12mo", get label(): string { return m.last_12_months_d1925a(); }, key: "L" },
+	{ id: "all", get label(): string { return m.all_time_b28e21(); }, key: "A", divider: true },
+	{ id: "custom", get label(): string { return m.custom_dates_a953fd(); }, key: "C" },
 ] as const;
 export type Period = (typeof periods)[number]["id"];
 export type DateSelection = {

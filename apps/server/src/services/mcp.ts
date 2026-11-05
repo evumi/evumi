@@ -4,6 +4,7 @@ import { verifyOAuthQueryParams, MCP_SCOPES } from "@evumi/auth/server";
 import { McpServer, createMcpHandler, isLegacyRequest, WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { ReportService } from "./reports";
+import { userPrincipal } from "./report-principal";
 import { registerReportTools } from "./mcp-reports";
 import { trustedAuthHeaders } from "./auth-request";
 import { version } from "../../../../package.json";
@@ -417,7 +418,7 @@ export class McpService {
             .funnels(userId, args.siteId)
             .find((f) => f.id === args.funnelId) : { definition: validFunnel(args.definition) };
           if (!funnel) throw new HttpError(404, "Funnel not found");
-          return reports.funnel(userId, args.siteId, {
+          return reports.funnel(userPrincipal(userId), args.siteId, {
             ...args,
             includeImported: false,
             definition: funnel.definition,

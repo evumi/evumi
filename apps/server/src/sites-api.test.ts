@@ -522,6 +522,9 @@ test("actual application applies error, authentication and origin guards to moun
       ).status,
     ).toBe(200);
     expect((await get("/unavailable-route")).status).toBe(404);
+    // Better Auth seeds the configured OAuth resources in its async init, which only an auth
+    // route awaits; finish it before the database closes.
+    expect((await get("/api/auth/ok")).status).toBe(200);
   } finally {
     f.db.close();
   }

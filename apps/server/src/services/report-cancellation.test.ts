@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test';
 import type { ControlDatabase } from '@evumi/db';
 import { createAnalyticsClient } from './analytics';
 import { ReportService } from './reports';
+import { userPrincipal } from './report-principal';
 import type { ServerConfig } from '../types';
 const cfg = { analyticsUrl: 'http://analytics.test', internalSecret: 'test-only' } as ServerConfig;
 const site = { id: 'site-a', teamId: 'team-a', timezone: 'UTC', publicAccess: false };
@@ -18,7 +19,7 @@ test('a disconnected dashboard request aborts its forwarded analytics query', as
   });
   const reports = new ReportService(db, analytics);
   const browser = new AbortController();
-  const pending = reports.forRequest(browser.signal).breakdown('user', 'site-a', { start: 0, end: 1000 }, 'source');
+  const pending = reports.forRequest(browser.signal).breakdown(userPrincipal('user'), 'site-a', { start: 0, end: 1000 }, 'source');
   await Bun.sleep(1);
   expect(forwarded[0]!.aborted).toBe(false);
   browser.abort();

@@ -23,6 +23,7 @@ export * from "./settings";
 export * from "./api-keys";
 export * from "./admin";
 export * from "./email-limits";
+export * from "./integration-grants";
 
 const migrations = [
 	String.raw`
@@ -149,7 +150,47 @@ CREATE UNIQUE INDEX sites_public_slug ON sites(public_slug);`,
   notificationMigration,
   notificationOwnershipMigration,
   notificationEmailMigration,
+  String.raw`
+CREATE TABLE IF NOT EXISTS instance_identity (id INTEGER PRIMARY KEY CHECK(id=1), instance_id TEXT NOT NULL, public_jwk TEXT NOT NULL, private_key_sealed TEXT NOT NULL, created_at INTEGER NOT NULL);`,
+  String.raw`
+CREATE TABLE IF NOT EXISTS integration_grants (
+  id TEXT PRIMARY KEY,
+  team_id TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+  client_id TEXT NOT NULL REFERENCES oauthClient(clientId) ON DELETE CASCADE,
+  site_ids TEXT NOT NULL,
+  scopes TEXT NOT NULL,
+  approved_by TEXT REFERENCES user(id) ON DELETE SET NULL,
+  approved_at INTEGER NOT NULL,
+  revoked_at INTEGER,
+  last_used_at INTEGER,
+  UNIQUE(team_id, client_id)
+);`,
+`CREATE TABLE host_enrollments (
+  client_id TEXT PRIMARY KEY REFERENCES oauthClient(clientId) ON DELETE CASCADE,
+  host_kind TEXT NOT NULL,
+  account_id TEXT NOT NULL,
+  account_name TEXT NOT NULL,
+  panel_url TEXT NOT NULL,
+  provider_id TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','deregistered')),
+  last_error TEXT,
+  enrolled_at INTEGER NOT NULL,
+  last_seen_at INTEGER NOT NULL
+);`,
+`CREATE TABLE site_external_refs (
+  client_id TEXT NOT NULL REFERENCES oauthClient(clientId) ON DELETE CASCADE,
+  external_ref TEXT NOT NULL,
+  site_id TEXT NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY(client_id, external_ref)
+);`,
+`ALTER TABLE host_enrollments ADD COLUMN token_hash TEXT;
+CREATE UNIQUE INDEX host_enrollments_token_hash ON host_enrollments(token_hash) WHERE token_hash IS NOT NULL;`,
+`ALTER TABLE integration_grants ADD COLUMN site_hint TEXT;`,
 ];
+
+/** Version of the notification ownership migration; the email migration follows it. Upgrade tests replay these two. */
+export const notificationOwnershipVersion = migrations.indexOf(notificationOwnershipMigration) + 1;
 
 export class ControlDatabase {
 	readonly sqlite: OwnedSQLite;

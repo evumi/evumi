@@ -3,7 +3,7 @@ import { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ControlDatabase } from "@evumi/db";
+import { ControlDatabase, notificationOwnershipVersion } from "@evumi/db";
 import { notificationMigration } from "../../../../packages/db/src/notifications";
 import { NotificationService } from "./notifications";
 import { NotificationEngine } from "./notification-engine";
@@ -517,9 +517,6 @@ for (const original of [true, false])
     let db: ControlDatabase | undefined;
     try {
       db = new ControlDatabase(path);
-      const latest = db.sqlite
-        .query<any, []>("SELECT max(version) version FROM schema_migrations")
-        .get().version;
       db.close();
       db = undefined;
       const raw = new Database(path);
@@ -531,8 +528,10 @@ for (const original of [true, false])
         >("SELECT name FROM sqlite_master WHERE type='table' AND (name LIKE 'notification_%' OR name='team_mcp_grants')")
         .all())
         raw.exec(`DROP TABLE ${name}`);
-      // Replay the ownership and email migrations on top of the earlier notification schema.
-      raw.query("DELETE FROM schema_migrations WHERE version>=?").run(latest - 1);
+      // Replay only the ownership and email migrations on top of the earlier notification schema.
+      raw
+        .query("DELETE FROM schema_migrations WHERE version IN (?, ?)")
+        .run(notificationOwnershipVersion, notificationOwnershipVersion + 1);
       raw.exec(
         "ALTER TABLE email_delivery_settings DROP COLUMN team_email_channels; ALTER TABLE email_delivery_settings DROP COLUMN team_daily_notification_emails",
       );

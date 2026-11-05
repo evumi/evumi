@@ -4,6 +4,7 @@ import { corsPolicy } from "./middleware/cors";
 import { apiModule } from "./module";
 import { assetsModule } from "./module/assets";
 import { healthModule } from "./module/health";
+import { wellKnownModule } from "./module/well-known";
 import { createServices } from "./services";
 import type { ServerOptions } from "./types";
 import { mcpModule } from './module/mcp';
@@ -14,6 +15,7 @@ export function createApp(options: ServerOptions) {
     .use(corsPolicy(options.config.appUrl))
     .use(errorHandler())
     .use(healthModule(services))
+    .use(wellKnownModule(services))
     .use(assetsModule())
     .use(mcpModule(services))
     .use(intakeInternalModule({ secret: options.config.internalSecret, db: options.db }))

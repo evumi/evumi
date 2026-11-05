@@ -45,15 +45,21 @@ type FilterProps = {
 	site: Site;
 	selection: DateSelection;
     includeImported?: boolean;
+    adapter?: {
+      request: (dimension: ReportDimension, filters: ReportFilter[], search: string, signal: AbortSignal) => Promise<DimensionReport>;
+      locale?: "en" | "zh-CN";
+      cacheKey?: unknown;
+      portalContainer?: HTMLElement | null;
+    };
 };
-const operators: Record<ReportFilter["operator"], string> = {
-	get is() { return m.equals_4bc69a(); },
-	get is_not() { return m.does_not_equal_9678e3(); },
-	get contains() { return m.contains_107319(); },
-	get does_not_contain() { return m.does_not_contain_5f60ff(); },
-	get is_set() { return m.is_set_e025f1(); },
-	get is_not_set() { return m.not_set_2f5f1d(); },
-};
+const operatorsFor = (locale?: "en" | "zh-CN"): Record<ReportFilter["operator"], string> => ({
+	get is() { return m.equals_4bc69a({}, { locale }); },
+	get is_not() { return m.does_not_equal_9678e3({}, { locale }); },
+	get contains() { return m.contains_107319({}, { locale }); },
+	get does_not_contain() { return m.does_not_contain_5f60ff({}, { locale }); },
+	get is_set() { return m.is_set_e025f1({}, { locale }); },
+	get is_not_set() { return m.not_set_2f5f1d({}, { locale }); },
+});
 const groups: { label: string; items: ReportDimension[] }[] = [
 	{ get label() { return m.pages_452c7b(); }, items: ["page", "entry_page", "exit_page"] },
 	{ get label() { return m.hostnames_0224c3(); }, items: ["hostname"] },
@@ -223,10 +229,12 @@ function DimensionFilterEditor({
 	const [operator, setOperator] = useState(initial.operator),
 		[values, setValues] = useState(initial.values),
 		[search, setSearch] = useState("");
-	const scope = reportRange(props.selection, Date.now(), props.site.timezone), card = breakdownCard(initial.dimension);
+	const scope = props.adapter ? undefined : reportRange(props.selection, Date.now(), props.site.timezone), card = breakdownCard(initial.dimension);
 	const query = useQuery({
 		queryKey: [
 			"filter-values",
+            props.site.teamId,
+            props.adapter?.cacheKey,
 			props.site.id,
 			props.selection,
             props.includeImported,
@@ -235,6 +243,7 @@ function DimensionFilterEditor({
 			search,
 		],
 		queryFn: ({ signal }: { signal: AbortSignal }) =>
+            props.adapter ? props.adapter.request(initial.dimension, props.filters.filter((f) => f.dimension !== initial.dimension), search, signal) :
 			api<DimensionReport>(`/api/sites/${props.site.id}${card.path}`, {
 				property: card.property,
 				...scope,
@@ -253,24 +262,24 @@ function DimensionFilterEditor({
 					: v,
 		);
 	const exists = operator.endsWith("set"),
-		label = dimensionLabel(initial.dimension);
+		label = dimensionLabel(initial.dimension, props.adapter?.locale);
 	return (
 		<Dialog open onOpenChange={(open) => !open && onClose()}>
-			<DialogContent onCloseAutoFocus={e=>{e.preventDefault();document.querySelector<HTMLButtonElement>('[data-add-filter]')?.focus();}} className="max-h-[85dvh] overflow-y-auto">
+			<DialogContent portalContainer={props.adapter?.portalContainer} onCloseAutoFocus={e=>{e.preventDefault();document.querySelector<HTMLButtonElement>('[data-add-filter]')?.focus();}} className="max-h-[85dvh] overflow-y-auto">
 				<DialogHeader>
-					<DialogTitle>{m.filter_b5f154()}{label}</DialogTitle>
+					<DialogTitle>{m.filter_b5f154({}, { locale: props.adapter?.locale })}{label}</DialogTitle>
 					<DialogDescription>
-						{m.any_value_within_one_condition_af6b1a()}</DialogDescription>
+						{m.any_value_within_one_condition_af6b1a({}, { locale: props.adapter?.locale })}</DialogDescription>
 				</DialogHeader>
 				<Select
 					value={operator}
 					onValueChange={(v) => setOperator(v as ReportFilter["operator"])}
 				>
-					<SelectTrigger aria-label={m.filter_operator_f83e4b()}>
+					<SelectTrigger aria-label={m.filter_operator_f83e4b({}, { locale: props.adapter?.locale })}>
 						<SelectValue />
 					</SelectTrigger>
-					<SelectContent>
-						{Object.entries(operators).map(([v, label]) => (
+					<SelectContent portalContainer={props.adapter?.portalContainer}>
+						{Object.entries(operatorsFor(props.adapter?.locale)).map(([v, label]) => (
 							<SelectItem key={v} value={v}>
 								{label}
 							</SelectItem>
@@ -288,7 +297,7 @@ function DimensionFilterEditor({
 									className="max-w-full"
 									onClick={() => toggle(v)}
 								>
-									<span className="truncate">{v || m.empty_value_3d872b()}</span>
+									<span className="truncate">{v || m.empty_value_3d872b({}, { locale: props.adapter?.locale })}</span>
 									<X className="size-3" />
 								</Button>
 							))}
@@ -296,12 +305,12 @@ function DimensionFilterEditor({
 						<div className="relative">
 							<Search className="absolute top-3 left-3 size-4 text-muted-foreground" />
 							<Input
-								aria-label={m.search_value_ae41bc({p0: label})}
+								aria-label={m.search_value_ae41bc({p0: label}, { locale: props.adapter?.locale })}
 								className="pl-9"
 								value={search}
 								maxLength={2000}
 								onChange={(e) => setSearch(e.target.value)}
-								placeholder={m.search_or_enter_value_5a5eab({p0: label})}
+								placeholder={m.search_or_enter_value_5a5eab({p0: label}, { locale: props.adapter?.locale })}
 								onKeyDown={(e) => {
 									if (e.key === "Enter" && search) {
 										e.preventDefault();
@@ -321,7 +330,7 @@ function DimensionFilterEditor({
 								/>
 							) : query.isPending ? (
 								<p className="py-5 text-center text-sm text-muted-foreground">
-									{m.loading_21bd73()}</p>
+									{m.loading_21bd73({}, { locale: props.adapter?.locale })}</p>
 							) : (
 								query.data.rows
 									.filter((r) => !r.missing)
@@ -341,8 +350,8 @@ function DimensionFilterEditor({
 											<span className="min-w-0 flex-1 truncate text-left">
 												{r.name ||
 													(initial.dimension === "source"
-														? m.direct_none_16a099()
-														: m.empty_value_3d872b())}
+														? m.direct_none_16a099({}, { locale: props.adapter?.locale })
+														: m.empty_value_3d872b({}, { locale: props.adapter?.locale }))}
 											</span>
 											<span className="text-xs text-muted-foreground">
 												{r.visitors}
@@ -360,12 +369,12 @@ function DimensionFilterEditor({
 									}}
 								>
 									<Plus className="size-4" />
-									<span className="truncate">{m.use_be79dc()}{search}”</span>
+									<span className="truncate">{m.use_be79dc({}, { locale: props.adapter?.locale })}{search}”</span>
 								</Button>
 							)}
 							{!search && query.data && !query.data.rows.length && (
 								<p className="py-5 text-center text-sm text-muted-foreground">
-									{m.no_matching_values_you_can_a1c831()}</p>
+									{m.no_matching_values_you_can_a1c831({}, { locale: props.adapter?.locale })}</p>
 							)}
 						</div>
 					</>
@@ -380,13 +389,14 @@ function DimensionFilterEditor({
 						})
 					}
 				>
-					{m.apply_filter_dd0a97()}</Button>
+					{m.apply_filter_dd0a97({}, { locale: props.adapter?.locale })}</Button>
 			</DialogContent>
 		</Dialog>
 	);
 }
 export function FilterChips(props: FilterProps) {
 	const [editing, setEditing] = useState<number | null>(null);
+  const [portalContainer, setPortalContainer] = useState<HTMLElement | null>(null);
   const goals=useQuery({queryKey:['filter-goals',props.site.id],queryFn:()=>api<GoalDefinition[]>(`/api/sites/${props.site.id}/goals`),enabled:props.filters.some(f=>f.dimension==='goal')});
 	return props.filters.length ? (
 		<>
@@ -400,19 +410,19 @@ export function FilterChips(props: FilterProps) {
 							variant="ghost"
 							size="sm"
 							className="min-w-0 rounded-none px-2 text-xs"
-							onClick={() => setEditing(i)}
-							aria-label={m.edit_filter_value_0069b7({p0: dimensionLabel(f.dimension)})}
+							onClick={(event) => { if (props.adapter) setPortalContainer(event.currentTarget.closest<HTMLElement>(".evumi-root")); setEditing(i); }}
+							aria-label={m.edit_filter_value_0069b7({p0: dimensionLabel(f.dimension, props.adapter?.locale)}, { locale: props.adapter?.locale })}
 						>
 							<span className="truncate">
-								{dimensionLabel(f.dimension)} {operators[f.operator]}{" "}
-								{f.values.map((v) => f.dimension==='goal'?(goals.data?.find(g=>g.id===v)?.name||m.goals_57060c()):v || m.empty_value_3d872b()).join(m.or_60ab74())}
+								{dimensionLabel(f.dimension, props.adapter?.locale)} {operatorsFor(props.adapter?.locale)[f.operator]}{" "}
+								{f.values.map((v) => f.dimension==='goal'?(goals.data?.find(g=>g.id===v)?.name||m.goals_57060c({}, { locale: props.adapter?.locale })):v || m.empty_value_3d872b({}, { locale: props.adapter?.locale })).join(m.or_60ab74({}, { locale: props.adapter?.locale }))}
 							</span>
 						</Button>
 						<Button
 							variant="ghost"
 							size="icon"
 							className="size-8 shrink-0 rounded-none"
-							aria-label={m.remove_filter_value_4871b9({p0: dimensionLabel(f.dimension)})}
+							aria-label={m.remove_filter_value_4871b9({p0: dimensionLabel(f.dimension, props.adapter?.locale)}, { locale: props.adapter?.locale })}
 							onClick={() =>
 								props.onChange(props.filters.filter((_, n) => n !== i))
 							}
@@ -427,11 +437,12 @@ export function FilterChips(props: FilterProps) {
 					className="text-xs text-muted-foreground"
 					onClick={() => props.onChange([])}
 				>
-					{m.clear_filters_657d9c()}</Button>
+					{m.clear_filters_657d9c({}, { locale: props.adapter?.locale })}</Button>
 			</div>
 			{editing !== null && props.filters[editing] && (
 				<FilterEditor
 					{...props}
+          adapter={props.adapter ? { ...props.adapter, portalContainer } : undefined}
 					initial={props.filters[editing]!}
 					onClose={() => setEditing(null)}
 					onSave={(f) => {

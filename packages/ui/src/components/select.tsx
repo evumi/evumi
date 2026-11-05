@@ -49,10 +49,11 @@ function SelectContent({
 	className,
 	children,
 	position = "popper",
+  portalContainer,
 	...props
-}: React.ComponentProps<typeof SelectPrimitive.Content>) {
+}: React.ComponentProps<typeof SelectPrimitive.Content> & { portalContainer?: HTMLElement | null }) {
 	return (
-		<SelectPrimitive.Portal>
+		<SelectPrimitive.Portal container={portalContainer}>
 			<SelectPrimitive.Content
 				data-slot="select-content"
 				className={cn(

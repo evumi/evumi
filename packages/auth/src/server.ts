@@ -9,13 +9,35 @@ import { z } from "zod";
 import { organizationPlugin } from "./organization";
 import { organizationReadGuard } from "./organization-guard";
 import { defaultTeamName } from './default-team-name';
+import { SDK_SCOPES, sdkRegistrationPlugin, sdkResourceIdentifier } from "./sdk-oauth";
 import { authEmailConfig, resendOtpSender, resendInvitationSender, emailPlugin, limitEmailDelivery, type OtpSender, type InvitationSender } from "./email";
 export { authEmailConfig, resendNotificationSender, type NotificationEmail, type NotificationEmailOutcome, type NotificationEmailSender } from "./email";
 export {
   verifyOAuthQueryParams,
   oauthProviderAuthServerMetadata,
 } from "@better-auth/oauth-provider";
+export { SDK_SCOPES, sdkResourceIdentifier } from "./sdk-oauth";
 export const MCP_SCOPES = ["analytics:read", "offline_access", ...notificationScopes];
+const MCP_REFRESH_TOKEN_TTL = 30 * 86400;
+const SDK_REFRESH_TOKEN_TTL = 90 * 86400;
+/** Endpoints that authenticate an OAuth client, including by private_key_jwt. */
+const CLIENT_AUTH_PATHS = new Set(["/api/auth/oauth2/token", "/api/auth/oauth2/revoke", "/api/auth/oauth2/introspect"]);
+/**
+ * Panel origins of active Berth enrollments. Their managed clients use a jwks_uri on the panel,
+ * which Better Auth accepts only from a trusted origin. Read per request, so a deregistered or
+ * disabled host stops being trusted at once.
+ */
+export function enrolledHostOrigins(db: ControlDatabase) {
+  const rows = db.sqlite
+    .query<{ panel_url: string }, []>(
+      `SELECT DISTINCT e.panel_url FROM host_enrollments e JOIN "oauthClient" c ON c."clientId"=e.client_id
+       WHERE e.status='active' AND (c."disabled" IS NULL OR c."disabled"=0)`,
+    )
+    .all();
+  return rows.flatMap((row) => {
+    try { return [new URL(row.panel_url).origin]; } catch { return []; }
+  });
+}
 /** Set only by the Evumi server from the socket or trusted proxy address. */
 export const AUTH_CLIENT_IP_HEADER = "x-evumi-client-ip";
 export function createAuth(
@@ -29,11 +51,19 @@ export function createAuth(
   }));
   const deliverInvitation = opts.sendInvitation === null ? undefined : opts.sendInvitation || (mail ? resendInvitationSender(mail) : undefined);
   const sendInvitation = deliverInvitation && limitEmailDelivery(db, deliverInvitation);
+  const mcpResource = new URL("/api/mcp", opts.appUrl).href;
+  const sdkResource = sdkResourceIdentifier(opts.appUrl);
+  const allProviderScopes = [...new Set([...MCP_SCOPES, ...SDK_SCOPES])];
   const oauthOptions = {
     loginPage: "/login",
     consentPage: "/oauth/consent",
-    resource: new URL("/api/mcp", opts.appUrl).href,
-    scopes: MCP_SCOPES,
+    resource: mcpResource,
+    // The global refresh TTL is the ceiling; the MCP resource caps itself at 30 days and the SDK resource inherits 90.
+    resources: [
+      { identifier: mcpResource, name: "Evumi MCP", allowedScopes: MCP_SCOPES, refreshTokenTtl: MCP_REFRESH_TOKEN_TTL },
+      { identifier: sdkResource, name: "Evumi SDK", allowedScopes: SDK_SCOPES },
+    ],
+    scopes: allProviderScopes,
     grantTypes: ["authorization_code", "refresh_token"] as (
       | "authorization_code"
       | "refresh_token"
@@ -42,9 +72,9 @@ export function createAuth(
     allowDynamicClientRegistration: true,
     allowUnauthenticatedClientRegistration: true,
     clientRegistrationDefaultScopes: ["analytics:read", "offline_access"],
-    clientRegistrationAllowedScopes: MCP_SCOPES,
+    clientRegistrationAllowedScopes: allProviderScopes,
     accessTokenExpiresIn: 3600,
-    refreshTokenExpiresIn: 30 * 86400,
+    refreshTokenExpiresIn: SDK_REFRESH_TOKEN_TTL,
     refreshTokenReuseInterval: 0,
     clientPrivileges: async () => false,
   };
@@ -61,7 +91,12 @@ export function createAuth(
       minPasswordLength: 12,
       revokeSessionsOnPasswordReset: true,
     },
-    trustedOrigins: [opts.appUrl],
+    // Enrolled hosts are trusted only where a client authenticates, never for redirects, CSRF or
+    // client registration, so dynamically registered clients cannot point jwks_uri at them.
+    trustedOrigins: async (request?: Request) =>
+      request && CLIENT_AUTH_PATHS.has(new URL(request.url).pathname)
+        ? [opts.appUrl, ...enrolledHostOrigins(db)]
+        : [opts.appUrl],
     hooks: { before: organizationReadGuard(db) },
     databaseHooks: {
       // The address is resolved for rate limiting only; never persist it.
@@ -102,6 +137,7 @@ export function createAuth(
       organizationPlugin({ db, appUrl: opts.appUrl, sendInvitation }),
       ...(sendOtp ? [emailPlugin(opts.allowSignup, sendOtp, db)] : []),
       mcp(oauthOptions),
+      sdkRegistrationPlugin(opts.appUrl, db, MCP_SCOPES),
       {
         id: "evumi-mcp-verification",
         endpoints: {

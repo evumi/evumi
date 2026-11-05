@@ -1,0 +1,21 @@
+{
+  "name": "@evumi/example-minimal-host",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "bun run --cwd ../../packages/analytics-react build && vite build",
+    "check": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@evumi/analytics-react": "workspace:*",
+    "@tanstack/react-query": "5.101.0",
+    "react": "19.2.7",
+    "react-dom": "19.2.7"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^6.2.1",
+    "vite": "^8.3.5"
+  }
+}

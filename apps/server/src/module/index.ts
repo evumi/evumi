@@ -11,6 +11,8 @@ import { accountModule } from "./account";
 import { visibilityModule } from "./visibility";
 import { apiKeysModule } from "./api-keys";
 import { reportsModule } from "./reports";
+import { sdkModule } from "./sdk";
+import { sdkGrantsModule } from "./sdk-grants";
 import { funnelsModule } from "./funnels";
 import { goalsModule } from "./goals";
 import { settingsModule } from "./settings";
@@ -31,6 +33,8 @@ export function apiModule(services: ServerServices) {
     .use(visibilityModule(services))
     .use(apiKeysModule(services))
     .use(reportsModule(services))
+    .use(sdkModule(services))
+    .use(sdkGrantsModule(services))
     .use(funnelsModule(services))
     .use(goalsModule(services))
     .use(settingsModule(services))

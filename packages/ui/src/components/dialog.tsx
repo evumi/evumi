@@ -49,13 +49,14 @@ function DialogOverlay({
 function DialogContent({
 	className,
 	children,
+  portalContainer,
 	...props
-}: React.ComponentPropsWithoutRef<typeof DialogPrimitive.Content>) {
+}: React.ComponentPropsWithoutRef<typeof DialogPrimitive.Content> & { portalContainer?: HTMLElement | null }) {
 	const isPlain =
 		typeof className === "string" && className.includes("dialog-content-plain");
 
 	return (
-		<DialogPortal data-slot="dialog-portal">
+		<DialogPortal data-slot="dialog-portal" container={portalContainer}>
 			<DialogOverlay />
 			<DialogPrimitive.Content
 				data-slot="dialog-content"

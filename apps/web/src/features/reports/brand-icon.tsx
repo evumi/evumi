@@ -5,8 +5,10 @@ import { brandAsset, isInAppBrowser } from "./brand-assets";
 export function BrandIcon({
   name,
   kind,
+  assetUrl,
 }: {
   name: string;
+  assetUrl?: (file: string) => string | undefined;
   kind: "source" | "browser" | "os" | "device";
 }) {
   const [failedSrc, setFailedSrc] = useState<string>();
@@ -19,11 +21,12 @@ export function BrandIcon({
     return <Icon className="size-4 shrink-0 text-muted-foreground" />;
   }
   const asset = brandAsset(kind, name);
-  if (asset && failedSrc !== asset.file)
+  const src = asset ? (assetUrl ? assetUrl(asset.file) : "/icons/brands/" + asset.file) : undefined;
+  if (asset && src && failedSrc !== asset.file)
     return (
       <img
         alt=""
-        src={"/icons/brands/" + asset.file}
+        src={src}
         width={18}
         height={18}
         draggable={false}

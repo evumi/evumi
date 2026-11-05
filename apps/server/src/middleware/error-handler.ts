@@ -2,10 +2,18 @@ import { Elysia } from "elysia";
 import { ApiRateLimitError } from "@evumi/db";
 import { HttpError } from "@evumi/shared";
 import { eventHeaders, isEventPath } from "../constants";
+import { isSdkPath, sdkFailure } from "../module/sdk-errors";
 export function errorHandler() {
   return new Elysia({ name: "evumi-error-handler", aot: false }).onError(
     { as: "global" },
     ({ error, code, set, request }) => {
+      const pathname = new URL(request.url).pathname;
+      if (isSdkPath(pathname)) {
+        const failed = sdkFailure(error, code);
+        set.status = failed.status;
+        if (failed.retryAfter !== undefined) set.headers["retry-after"] = String(failed.retryAfter);
+        return { error: failed.body };
+      }
       if (isEventPath(new URL(request.url).pathname))
         Object.assign(set.headers, eventHeaders);
       set.status =

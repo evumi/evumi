@@ -16,9 +16,9 @@ export function trendDate(value: string, timezone: string) {
   return `${local} ${offset < 0 ? "-" : "+"}${String(Math.floor(abs / 60)).padStart(2, "0")}:${String(abs % 60).padStart(2, "0")}`;
 }
 
-export function trendCsv(data: TrendPoint[], metric: TrendMetric, label: string, timezone: string, comparing: boolean) {
-  const unit = metric === "bounceRate" ? " (%)" : metric === "visitDuration" ? m.seconds_f16c53() : "";
-  const rows: unknown[][] = [[m.date_70d0c1(), m.timezone_b5d72c(), label + unit, ...(comparing ? [m.comparison_period_fce625() + unit] : [])],
+export function trendCsv(data: TrendPoint[], metric: TrendMetric, label: string, timezone: string, comparing: boolean, locale?: "en" | "zh-CN") {
+  const unit = metric === "bounceRate" ? " (%)" : metric === "visitDuration" ? m.seconds_f16c53({}, { locale }) : "";
+  const rows: unknown[][] = [[m.date_70d0c1({}, { locale }), m.timezone_b5d72c({}, { locale }), label + unit, ...(comparing ? [m.comparison_period_fce625({}, { locale }) + unit] : [])],
     ...data.map(point => [trendDate(point.date, timezone), timezone, point[metric], ...(comparing ? [point.comparison] : [])])];
   const cell = (value: unknown) => {
     let text = value == null ? "" : String(value);

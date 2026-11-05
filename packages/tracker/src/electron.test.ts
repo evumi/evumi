@@ -18,8 +18,17 @@ test('Electron handles custom schemes, hashbang and explicit framework routes wi
   expect(() => electronPageUrl('data:text/html,secret', 'desktop.test')).toThrow();
 });
 test('Electron entry is safe to import in main/SSR but sends only from a renderer', async () => {
-  const tracker = createElectronTracker({ domain:'desktop.test', apiHost:'https://stats.test' });
-  expect((await tracker.pageview()).status).toBe('skipped');
-  expect((await tracker.track('Project created')).status).toBe('skipped');
-  expect(() => installElectronHashRouter(tracker)()).not.toThrow();
+  // Bun shares globals across test files, and the React SDK tests install a DOM.
+  const globals = globalThis as Record<string, unknown>;
+  const saved = { window: globals.window, document: globals.document };
+  delete globals.window;
+  delete globals.document;
+  try {
+    const tracker = createElectronTracker({ domain:'desktop.test', apiHost:'https://stats.test' });
+    expect((await tracker.pageview()).status).toBe('skipped');
+    expect((await tracker.track('Project created')).status).toBe('skipped');
+    expect(() => installElectronHashRouter(tracker)()).not.toThrow();
+  } finally {
+    for (const [key, value] of Object.entries(saved)) if (value !== undefined) globals[key] = value;
+  }
 });

@@ -10,6 +10,8 @@ import { createAgentClassifier } from "./services/ua-classifier";
 import type { ServerConfig } from "./types";
 import { NotificationService } from "./services/notifications";
 import { NotificationEngine } from "./services/notification-engine";
+import { HostEnrollment } from "./services/host-enrollment";
+import { identityKey } from "./services/instance-identity";
 import { objectStoreFromEnv } from "@evumi/shared/object-store";
 import { remoteSpool } from "@evumi/imports/remote-spool";
 import type { ImportSpoolHooks } from "@evumi/queue";
@@ -19,6 +21,9 @@ export async function createRuntime(config: ServerConfig) {
   const own = <T extends { close(): void | Promise<void> }>(value: T): T => { allocated.push(value); return value; };
   try {
   const db = own(new ControlDatabase(config.sqlitePath));
+  const enrollment = process.env.BERTH_ENROLL_URL
+    ? own(new HostEnrollment(db, config.appUrl, process.env.BERTH_ENROLL_URL, process.env.BERTH_CONFIG_TOKEN ?? "", identityKey()))
+    : undefined;
   // With object storage the analytics writer may be on another node, so spools travel through it.
   // Only multi-node mode: a single node keeps its spools on its volume as before.
   const store = process.env.EVUMI_OWNERSHIP === "redis" ? objectStoreFromEnv() : null;
@@ -75,6 +80,7 @@ export async function createRuntime(config: ServerConfig) {
     services: { config, db, queue, bots, ga4, imports, ceImports, classifier, notificationEngine },
     start() {
       if (timer) return;
+      enrollment?.start();
       ga4.startWorker(config.redisUrl);
       notificationQueue.start(id=>notificationEngine.deliver(id));
       dispatchNotifications();
@@ -86,6 +92,7 @@ export async function createRuntime(config: ServerConfig) {
       clearInterval(timer);
       clearInterval(notificationTimer);
       timer = undefined;
+      await enrollment?.close();
       await pending;
       await Promise.allSettled([notificationSchedule, notificationDispatch]);
       await notificationQueue.close();
