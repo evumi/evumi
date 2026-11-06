@@ -19,6 +19,7 @@ import { ReportService } from "../services/reports";
 import { ensureInstanceIdentity, identityKey } from "../services/instance-identity";
 import type { ServerServices } from "../services";
 import { InvalidField, RateLimitError } from "./sdk-errors";
+import { correlation } from "./ingest";
 import { siteMatch, type SiteMatch } from "../services/sdk-grants";
 
 const apiVersion = "1.0";
@@ -194,26 +195,43 @@ export function sdkModule({ auth, db, analytics, config }: ServerServices) {
   async function bearerPrincipal(request: Request): Promise<ReportPrincipal> {
     const token = /^Bearer (\S+)$/i.exec(request.headers.get("authorization") ?? "")?.[1];
     if (!token) throw new HttpError(401, "Please sign in");
-    const invalid = () => new HttpError(401, "Invalid access token");
+    // One line per rejected token so an operator can tell why a host is refused; never the token itself.
+    const invalid = (reason: string, clientId?: unknown) => {
+      console.log(JSON.stringify({
+        event: "sdk_auth",
+        outcome: "rejected",
+        reason,
+        clientId: typeof clientId === "string" && clientId.length <= 200 ? clientId : undefined,
+        method: request.method,
+        path: new URL(request.url).pathname,
+        requestId: correlation(request.headers.get("x-request-id")),
+        ray: correlation(request.headers.get("cf-ray")),
+      }));
+      return new HttpError(401, "Invalid access token");
+    };
     let claims;
     try {
       claims = await auth.api.verifyMcpAccessToken({ body: { token } });
     } catch {
-      throw invalid();
+      throw invalid("token_unverified");
     }
     const audiences = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
     const tokenScopes = typeof claims.scope === "string" ? claims.scope.split(" ") : [];
-    if (!audiences.includes(audience) || !tokenScopes.includes("reports:read") || typeof claims.client_id !== "string")
-      throw invalid();
+    if (typeof claims.client_id !== "string") throw invalid("no_client");
+    if (!audiences.includes(audience)) throw invalid("audience", claims.client_id);
+    if (!tokenScopes.includes("reports:read")) throw invalid("scope", claims.client_id);
     const stored = Buffer.from(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token))).toString("base64url");
     const row = db.sqlite
       .query<{ referenceId: string | null; clientId: string }, [string]>(
         'SELECT "referenceId", "clientId" FROM "oauthAccessToken" WHERE "token"=?',
       )
       .get(stored);
-    const grant = row?.referenceId ? integrationGrant(db, row.referenceId) : null;
-    if (!grant || grant.revokedAt || grant.clientId !== row?.clientId || row.clientId !== claims.client_id)
-      throw invalid();
+    if (!row) throw invalid("token_unknown", claims.client_id);
+    if (!row.referenceId) throw invalid("no_grant", claims.client_id);
+    const grant = integrationGrant(db, row.referenceId);
+    if (!grant) throw invalid("grant_missing", claims.client_id);
+    if (grant.revokedAt) throw invalid("grant_revoked", claims.client_id);
+    if (grant.clientId !== row.clientId || row.clientId !== claims.client_id) throw invalid("client_mismatch", claims.client_id);
     touchIntegrationGrant(db, grant.id, Date.now());
     return { kind: "grant", grantId: grant.id, teamId: grant.teamId, siteIds: grant.siteIds, scopes: grant.scopes.filter((scope) => tokenScopes.includes(scope)) };
   }

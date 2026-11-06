@@ -223,6 +223,9 @@ export class SdkGrantService {
       const grantId = upsertIntegrationGrant(db, { ...approval!, clientId, scopes, approvedBy: userId, now: Date.now() });
       db.sqlite.query("UPDATE verification SET value=?, updated_at=? WHERE id=?")
         .run(JSON.stringify({ ...value, referenceId: grantId }), Date.now(), row.id);
+      // Only this page binds a code to a grant. A consent better-auth remembers would let the next
+      // authorization skip it and issue a token with no grant, which every SDK call then rejects.
+      db.sqlite.query('DELETE FROM "oauthConsent" WHERE "clientId"=? AND "userId"=?').run(clientId, userId);
     })();
     return reply;
   }

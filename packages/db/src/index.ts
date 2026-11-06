@@ -50,6 +50,14 @@ function perDomainIntegrationGrants(db: Database) {
   db.exec("DROP TABLE integration_grants; ALTER TABLE integration_grants_v2 RENAME TO integration_grants;");
 }
 
+// SDK consent remembered before the consent page started forgetting it let the next authorization
+// skip that page and issue tokens without a grant. SDK clients are the ones with integration grants.
+function forgetSdkConsent(db: Database) {
+  // Partial schemas in upgrade tests may lack the OAuth tables; there is nothing to forget there.
+  if (!db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='oauthConsent'").get()) return;
+  db.exec('DELETE FROM "oauthConsent" WHERE "clientId" IN (SELECT client_id FROM integration_grants)');
+}
+
 const migrations = [
 	String.raw`
 CREATE TABLE user (id TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL UNIQUE, email_verified INTEGER NOT NULL DEFAULT 0, image TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
@@ -213,7 +221,12 @@ CREATE TABLE IF NOT EXISTS integration_grants (
 CREATE UNIQUE INDEX host_enrollments_token_hash ON host_enrollments(token_hash) WHERE token_hash IS NOT NULL;`,
 `ALTER TABLE integration_grants ADD COLUMN site_hint TEXT;`,
   perDomainIntegrationGrants,
+  forgetSdkConsent,
 ];
+
+/** Versions the integration grant upgrade tests replay. */
+export const perDomainGrantsVersion = migrations.indexOf(perDomainIntegrationGrants) + 1;
+export const forgetSdkConsentVersion = migrations.indexOf(forgetSdkConsent) + 1;
 
 /** Version of the notification ownership migration; the email migration follows it. Upgrade tests replay these two. */
 export const notificationOwnershipVersion = migrations.indexOf(notificationOwnershipMigration) + 1;

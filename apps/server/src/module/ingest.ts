@@ -4,7 +4,7 @@ import { eventHeaders } from "../constants";
 import { createIngestService, type IngestDependencies } from "../services/ingest";
 
 /** Correlation IDs from nginx/Cloudflare; anything else is dropped rather than logged. */
-const correlation = (value: string | null) => (value && /^[A-Za-z0-9-]{1,64}$/.test(value) ? value : undefined);
+export const correlation = (value: string | null) => (value && /^[A-Za-z0-9-]{1,64}$/.test(value) ? value : undefined);
 /**
  * One line per intake request so an operator can tell application rejection, intentional drop
  * (and why), enqueue and the receipt IDs to look up after persistence. Never logs IP addresses,

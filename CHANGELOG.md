@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.28] - 2026-11-06
+
+### Fixed
+- Reconnecting an SDK host (Berth) always shows the consent page again. better-auth remembered the first consent, so later connects of the same client skipped the page that binds the authorization to its per-domain grant; the token then had no grant and `GET /api/sdk/v1/grant` answered 401, which Berth reported as `grant_failed`. Consent is now forgotten once the page has bound the grant, and consent already remembered for SDK clients is cleared on upgrade.
+
+### Added
+- Rejected SDK bearer tokens are logged as one `sdk_auth` line with the reason (unverified token, audience, scope, missing or revoked grant, client mismatch), the client ID, method and path. The token itself is never logged.
+
 ## [0.2.27] - 2026-11-06
 
 ### Fixed

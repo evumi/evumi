@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, test, expect } from "bun:test";
+import { afterAll, beforeAll, test, expect, spyOn } from "bun:test";
 import { createHash } from "node:crypto";
 import { ControlDatabase } from "@evumi/db";
 import { createApp } from "./server";
@@ -600,4 +600,35 @@ test("editing a hinted grant only allows the site that matches its host domain",
     expect((await patch([f.site.id])).status).toBe(400);
     expect(JSON.parse(f.db.sqlite.query<{ site_ids: string }, [string]>("SELECT site_ids FROM integration_grants WHERE id=?").get(grant.id)!.site_ids)).toEqual([f.site.id]);
   } finally { f.close(); }
+});
+
+test("reconnecting shows the consent page again, so every token is bound to a grant", async () => {
+  const f = await fixture();
+  try {
+    await f.issueSdk([f.site.id]);
+    // The fixture's authorize clears remembered consent; a host reconnecting does not.
+    const params = new URLSearchParams({
+      response_type: "code", client_id: f.sdkClient.client_id, redirect_uri: redirectUri, scope: "reports:read offline_access",
+      state: "s", code_challenge: challenge, code_challenge_method: "S256", resource: audience, evumi_site_hint: f.site.domain,
+    });
+    const response = await f.request("/api/auth/oauth2/authorize?" + params, { headers: { cookie: f.cookie }, redirect: "manual" });
+    expect(response.headers.get("location")).toContain("/oauth/consent?");
+  } finally {
+    f.close();
+  }
+});
+
+test("a rejected SDK token is logged with its reason and never its value", async () => {
+  const f = await fixture();
+  const lines: string[] = [];
+  const log = spyOn(console, "log").mockImplementation((line: unknown) => { lines.push(String(line)); });
+  try {
+    expect((await f.sdk("/sdk/v1/grant", "not-a-token")).status).toBe(401);
+  } finally {
+    log.mockRestore();
+    f.close();
+  }
+  const entry = lines.map((line) => { try { return JSON.parse(line); } catch { return null; } }).find((e) => e?.event === "sdk_auth");
+  expect(entry).toMatchObject({ outcome: "rejected", reason: "token_unverified", method: "GET", path: "/api/sdk/v1/grant" });
+  expect(lines.join("\n")).not.toContain("not-a-token");
 });
