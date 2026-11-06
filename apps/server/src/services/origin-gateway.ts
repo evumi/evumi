@@ -12,6 +12,7 @@ const serverCalls: { method: string; path: string | RegExp; bearer?: true }[] = 
   { method: 'POST', path: '/api/auth/oauth2/token' },
   { method: 'POST', path: '/api/auth/oauth2/revoke' },
   { method: 'GET', path: '/api/sdk/v1/grant', bearer: true },
+  { method: 'GET', path: /^\/api\/sdk\/v1\/sites\/[^/]+$/, bearer: true },
   { method: 'POST', path: /^\/api\/sdk\/v1\/sites(?:\/[^/]+\/reports\/.+)?$/, bearer: true },
 ];
 

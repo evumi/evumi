@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.2.27] - 2026-11-06
+
+### Fixed
+- Embedded analytics hosts can read an authorized site summary with their SDK bearer token. The origin gateway now admits single-site GET requests to token validation, and the endpoint enforces the grant's site and team scope. Previously Berth showed a permission error despite successful authorization because the gateway blocked the request and the endpoint required an Evumi browser session.
+
 ## [0.2.26] - 2026-11-06
 
 ### Fixed

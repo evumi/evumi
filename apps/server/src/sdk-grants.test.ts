@@ -2,6 +2,7 @@ import { afterAll, beforeAll, test, expect } from "bun:test";
 import { createHash } from "node:crypto";
 import { ControlDatabase } from "@evumi/db";
 import { createApp } from "./server";
+import { originGatewayPolicy } from "./services/origin-gateway";
 import { ensureInstanceIdentity } from "./services/instance-identity";
 import type { ServerConfig } from "./types";
 import type { IngestQueue } from "@evumi/queue";
@@ -250,6 +251,54 @@ test("SDK grant consent issues tokens bound to the grant and enforces site, revo
   }
 });
 
+test("single-site SDK summaries accept sessions or exact bearer grants", async () => {
+  const f = await fixture();
+  try {
+    const issued = await f.issueSdk([f.site.id]);
+    const path = `/sdk/v1/sites/${f.site.id}`;
+    const gateway = originGatewayPolicy({ secret: "gateway-fixture-secret-".repeat(2), appUrl: origin });
+    const throughGateway = async (token: string) => {
+      const decision = gateway(new Request(origin + "/api" + path, {
+        headers: { authorization: "Bearer " + token },
+      }));
+      expect(decision.kind).toBe("application");
+      if (decision.kind === "reject") throw new Error("SDK site request rejected by gateway");
+      return f.request("/api" + path, { headers: decision.headers });
+    };
+    const summary = await throughGateway(issued.access_token);
+    expect(summary.status).toBe(200);
+    expect(await summary.json()).toEqual({
+      id: f.site.id, domain: f.site.domain, timezone: f.site.timezone, goals: [], features: {},
+    });
+    expect(summary.headers.get("cache-control")).toBe("private, no-store");
+    expect(summary.headers.get("evumi-api-version")).toBe("1.0");
+    for (const id of [f.other.id, f.foreignSite.id, "missing-site"]) {
+      const hidden = await f.sdk(`/sdk/v1/sites/${id}`, issued.access_token);
+      expect(hidden.status).toBe(404);
+      expect(await hidden.json()).toEqual({ error: { code: "not_found", message: "Site not found" } });
+    }
+    expect((await f.sdk("/sdk/v1/sites", issued.access_token)).status).toBe(401);
+    expect((await f.request("/api" + path)).status).toBe(401);
+    expect((await throughGateway("invalid-token")).status).toBe(401);
+    // A cookie must not rescue an invalid bearer credential.
+    expect((await f.sdk(path, "invalid-token", { headers: { cookie: f.cookie } })).status).toBe(401);
+    const session = await f.request("/api" + path, { headers: { cookie: f.cookie } });
+    expect(session.status).toBe(200);
+    expect(await session.json()).toEqual({
+      id: f.site.id, domain: f.site.domain, timezone: f.site.timezone, goals: [], features: {},
+    });
+    expect((await f.request("/api/sdk/v1/sites", { headers: { cookie: f.cookie } })).status).toBe(200);
+    const grant = await (await f.sdk("/sdk/v1/grant", issued.access_token)).json();
+    const revoke = await f.request(`/api/teams/${f.team.id}/integrations/${grant.grantId}`, {
+      method: "DELETE", headers: { cookie: f.cookie, origin },
+    });
+    expect(revoke.status).toBe(200);
+    expect((await throughGateway(issued.access_token)).status).toBe(401);
+  } finally {
+    f.close();
+  }
+});
+
 test("MCP and SDK tokens are rejected by each other's endpoints", async () => {
   const f = await fixture();
   try {
@@ -266,6 +315,7 @@ test("MCP and SDK tokens are rejected by each other's endpoints", async () => {
     })).json()) as { access_token: string };
 
     expect((await f.sdk("/sdk/v1/grant", mcp.access_token)).status).toBe(401);
+    expect((await f.sdk(`/sdk/v1/sites/${f.site.id}`, mcp.access_token)).status).toBe(401);
     expect((await f.reportPost(mcp.access_token, f.site.id)).status).toBe(401);
 
     const sdk = await f.issueSdk([f.site.id]);

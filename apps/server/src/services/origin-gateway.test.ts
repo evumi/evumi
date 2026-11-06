@@ -52,6 +52,21 @@ test('hosting panel calls pass without the gateway secret, pages and session req
   if (forged.kind === 'reject') throw new Error('discovery rejected');
   expect(forged.headers.get('x-forwarded-for')).toBe('192.0.2.30');
 });
+test('only bearer GET requests to a single SDK site bypass the gateway secret', () => {
+  const policy = originGatewayPolicy({ secret, appUrl: 'https://evumi.test' });
+  const kind = (path: string, authorization?: string, method = 'GET') =>
+    policy(new Request('https://evumi.test' + path, {
+      method, headers: authorization === undefined ? {} : { authorization },
+    })).kind;
+  expect(kind('/api/sdk/v1/sites/s1', 'Bearer token')).toBe('application');
+  expect(kind('/api/sdk/v1/sites/s1', 'bearer invalid-token')).toBe('application');
+  for (const authorization of [undefined, 'Basic token', 'Bearer', 'Bearer token extra'])
+    expect(kind('/api/sdk/v1/sites/s1', authorization)).toBe('reject');
+  for (const path of ['/api/sdk/v1/sites', '/api/sdk/v1/sites/', '/api/sdk/v1/sites/s1/settings', '/api/me'])
+    expect(kind(path, 'Bearer token')).toBe('reject');
+  for (const method of ['POST', 'PUT', 'PATCH', 'DELETE'])
+    expect(kind('/api/sdk/v1/sites/s1', 'Bearer token', method)).toBe('reject');
+});
 test('preview login origin must match the configured application origin', () => {
   expect(() => originGatewayPolicy({ secret, appUrl: 'https://evumi.test', previewOrigin: 'https://preview.test' })).toThrow('must equal');
 });

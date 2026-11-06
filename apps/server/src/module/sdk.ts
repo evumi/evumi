@@ -1,5 +1,5 @@
 import { Elysia } from "elysia";
-import { grantSites, integrationGrant, setIntegrationGrantSites, siteGoals, touchIntegrationGrant } from "@evumi/db";
+import { grantSite, grantSites, integrationGrant, setIntegrationGrantSites, siteGoals, touchIntegrationGrant } from "@evumi/db";
 import { sdkResourceIdentifier } from "@evumi/auth/server";
 import {
   HttpError,
@@ -301,6 +301,14 @@ export function sdkModule({ auth, db, analytics, config }: ServerServices) {
             return { id: site.id, domain: site.domain, timezone: site.timezone };
           })();
         })
+        .get("/sites/:id", ({ principal, params }) => {
+          limit.take(principal.kind === "user" ? principal.userId ?? "anonymous" : principal.grantId);
+          const site = principal.kind === "grant"
+            ? grantSite(db, principal, params.id)
+            : siteFor(principal.userId!, params.id);
+          if (!site) throw new HttpError(404, "Site not found");
+          return summary(site);
+        })
         .post("/sites/:id/reports/*", ({ principal, params, body }) => {
           limit.take(principal.kind === "user" ? principal.userId ?? "anonymous" : principal.grantId);
           const run = card(params["*"]);
@@ -314,9 +322,5 @@ export function sdkModule({ auth, db, analytics, config }: ServerServices) {
     .get("/sites", ({ user, query }) => {
       limit.take(user.id);
       return sites(user.id, query.domain);
-    })
-    .get("/sites/:id", ({ user, params }) => {
-      limit.take(user.id);
-      return summary(siteFor(user.id, params.id));
     });
 }
