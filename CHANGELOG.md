@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.2.26] - 2026-11-06
+
+### Fixed
+- An SDK host now gets one grant per host domain instead of one per team. Berth connects each service separately with its own domain, so connecting a second service of a team replaced the first service's sites and cut off its reports. Existing grants and their tokens are kept. A host whose sites were replaced this way reconnects once to get its own grant again.
+
 ## [0.2.25] - 2026-11-06
 
 ### Fixed

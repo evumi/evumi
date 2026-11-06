@@ -1,5 +1,6 @@
 import { defaultPublicSettings, validPublicSettings } from "@evumi/shared";
 import { RuntimeCleanupError } from '@evumi/shared/runtime-cleanup';
+import type { Database } from "bun:sqlite";
 import { OwnedSQLite } from "./owned-sqlite";
 import { drizzle } from "drizzle-orm/bun-sqlite";
 import { mkdirSync } from "node:fs";
@@ -24,6 +25,30 @@ export * from "./api-keys";
 export * from "./admin";
 export * from "./email-limits";
 export * from "./integration-grants";
+
+// One grant per host domain: a client that serves several domains of a team (Berth services) gets
+// a grant for each, so consenting for one domain no longer replaces the sites of another. Rows and
+// ids are kept, so tokens issued against them stay valid.
+function perDomainIntegrationGrants(db: Database) {
+  db.exec(`CREATE TABLE integration_grants_v2 (
+  id TEXT PRIMARY KEY,
+  team_id TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+  client_id TEXT NOT NULL REFERENCES oauthClient(clientId) ON DELETE CASCADE,
+  site_ids TEXT NOT NULL,
+  scopes TEXT NOT NULL,
+  approved_by TEXT REFERENCES user(id) ON DELETE SET NULL,
+  approved_at INTEGER NOT NULL,
+  revoked_at INTEGER,
+  last_used_at INTEGER,
+  site_hint TEXT,
+  UNIQUE(team_id, client_id, site_hint)
+)`);
+  // The copy is prepared against every parent table; skipping it when empty keeps partial schemas upgradable.
+  if (db.query("SELECT 1 FROM integration_grants LIMIT 1").get())
+    db.exec(`INSERT INTO integration_grants_v2(id,team_id,client_id,site_ids,scopes,approved_by,approved_at,revoked_at,last_used_at,site_hint)
+  SELECT id,team_id,client_id,site_ids,scopes,approved_by,approved_at,revoked_at,last_used_at,site_hint FROM integration_grants`);
+  db.exec("DROP TABLE integration_grants; ALTER TABLE integration_grants_v2 RENAME TO integration_grants;");
+}
 
 const migrations = [
 	String.raw`
@@ -187,6 +212,7 @@ CREATE TABLE IF NOT EXISTS integration_grants (
 `ALTER TABLE host_enrollments ADD COLUMN token_hash TEXT;
 CREATE UNIQUE INDEX host_enrollments_token_hash ON host_enrollments(token_hash) WHERE token_hash IS NOT NULL;`,
 `ALTER TABLE integration_grants ADD COLUMN site_hint TEXT;`,
+  perDomainIntegrationGrants,
 ];
 
 /** Version of the notification ownership migration; the email migration follows it. Upgrade tests replay these two. */

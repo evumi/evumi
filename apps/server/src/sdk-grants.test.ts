@@ -377,10 +377,35 @@ test("a host that names its domain is granted only that domain's site", async ()
     expect((await f.sdkConsent(await hinted("new.test"), f.team.id, [f.site.id], ["reports:read", "sites:write"])).status).toBe(400);
     expect((await f.sdkConsent(await hinted("new.test"), f.team.id, [], ["reports:read", "sites:write"])).status).toBe(200);
     const grant = f.db.sqlite.query<{ site_ids: string; scopes: string }, [string]>(
-      "SELECT site_ids, scopes FROM integration_grants WHERE team_id=?",
+      "SELECT site_ids, scopes FROM integration_grants WHERE team_id=? AND site_hint='new.test'",
     ).get(f.team.id)!;
     expect(JSON.parse(grant.site_ids)).toEqual([]);
     expect(grant.scopes.split(" ")).toContain("sites:write");
+  } finally {
+    f.close();
+  }
+});
+
+test("hosts for different domains of one team keep separate grants", async () => {
+  const f = await fixture();
+  try {
+    const first = await f.issueSdk([f.site.id]);
+    const second = await f.issueSdk([f.other.id]);
+    const grants = f.db.sqlite.query<{ site_hint: string; site_ids: string }, [string]>(
+      "SELECT site_hint, site_ids FROM integration_grants WHERE team_id=? ORDER BY site_hint",
+    ).all(f.team.id);
+    expect(grants.map((g) => [g.site_hint, JSON.parse(g.site_ids)])).toEqual([
+      ["private.test", [f.other.id]],
+      ["sdk.test", [f.site.id]],
+    ]);
+    // Consenting for the second domain leaves the first host's access as it was.
+    expect((await f.reportPost(first.access_token, f.site.id)).status).toBe(200);
+    expect((await f.reportPost(first.access_token, f.other.id)).status).toBe(404);
+    expect((await f.reportPost(second.access_token, f.other.id)).status).toBe(200);
+    expect((await f.reportPost(second.access_token, f.site.id)).status).toBe(404);
+    // Reconnecting the first domain updates its own grant instead of adding one.
+    await f.issueSdk([f.site.id]);
+    expect(f.db.sqlite.query("SELECT 1 FROM integration_grants WHERE team_id=?").all(f.team.id)).toHaveLength(2);
   } finally {
     f.close();
   }

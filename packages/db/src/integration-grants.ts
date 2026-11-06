@@ -67,7 +67,7 @@ export function upsertIntegrationGrant(
     .query(
       `INSERT INTO integration_grants(id,team_id,client_id,site_ids,scopes,approved_by,approved_at,site_hint)
        VALUES (?,?,?,?,?,?,?,?)
-       ON CONFLICT(team_id,client_id) DO UPDATE SET site_ids=excluded.site_ids, scopes=excluded.scopes,
+       ON CONFLICT(team_id,client_id,site_hint) DO UPDATE SET site_ids=excluded.site_ids, scopes=excluded.scopes,
          approved_by=excluded.approved_by, approved_at=excluded.approved_at, site_hint=excluded.site_hint, revoked_at=NULL`,
     )
     .run(
@@ -81,8 +81,10 @@ export function upsertIntegrationGrant(
       input.siteHint,
     );
   return db.sqlite
-    .query<{ id: string }, [string, string]>("SELECT id FROM integration_grants WHERE team_id=? AND client_id=?")
-    .get(input.teamId, input.clientId)!.id;
+    .query<{ id: string }, [string, string, string]>(
+      "SELECT id FROM integration_grants WHERE team_id=? AND client_id=? AND site_hint=?",
+    )
+    .get(input.teamId, input.clientId, input.siteHint)!.id;
 }
 
 export function setIntegrationGrantSites(db: ControlDatabase, id: string, siteIds: string[]) {
