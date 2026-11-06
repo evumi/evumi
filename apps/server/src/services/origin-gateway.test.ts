@@ -28,6 +28,30 @@ test('production gateway keeps authentication and only authenticates the trusted
   expect(policy(new Request('https://evumi.test/_evumi/ready')).kind).toBe('health');
   expect(policy(new Request('https://evumi.test/_evumi/handoff', { headers: { 'x-evumi-gateway': secret } }))).toEqual({ kind: 'reject', status: 404 });
 });
+test('hosting panel calls pass without the gateway secret, pages and session requests do not', () => {
+  const policy = originGatewayPolicy({ secret, appUrl: 'https://evumi.test' });
+  const bearer = { authorization: 'Bearer token' };
+  const kind = (path: string, init?: RequestInit) => policy(new Request('https://evumi.test' + path, init), '192.0.2.30').kind;
+  expect(kind('/.well-known/evumi?enrollment_nonce=n')).toBe('application');
+  expect(kind('/.well-known/oauth-authorization-server/api/auth')).toBe('application');
+  expect(kind('/api/auth/oauth2/token', { method: 'POST' })).toBe('application');
+  expect(kind('/api/auth/oauth2/revoke', { method: 'POST' })).toBe('application');
+  expect(kind('/api/sdk/v1/grant', { headers: bearer })).toBe('application');
+  expect(kind('/api/sdk/v1/sites', { method: 'POST', headers: bearer })).toBe('application');
+  expect(kind('/api/sdk/v1/sites/s1/reports/summary', { method: 'POST', headers: bearer })).toBe('application');
+
+  expect(kind('/api/sdk/v1/grant')).toBe('reject');
+  expect(kind('/api/sdk/v1/sites', { method: 'POST' })).toBe('reject');
+  expect(kind('/api/sdk/v1/sites', { headers: bearer })).toBe('reject');
+  expect(kind('/api/auth/oauth2/token')).toBe('reject');
+  expect(kind('/api/auth/oauth2/authorize')).toBe('reject');
+  expect(kind('/api/auth/oauth2/register', { method: 'POST' })).toBe('reject');
+  expect(kind('/api/sdk/v1/sites/s1/reports/../../../../api/me', { method: 'POST', headers: bearer })).toBe('reject');
+  expect(kind('/api/me', { headers: bearer })).toBe('reject');
+  const forged = policy(new Request('https://evumi.test/.well-known/evumi', { headers: { 'x-evumi-client-ip': '198.51.100.7' } }), '192.0.2.30');
+  if (forged.kind === 'reject') throw new Error('discovery rejected');
+  expect(forged.headers.get('x-forwarded-for')).toBe('192.0.2.30');
+});
 test('preview login origin must match the configured application origin', () => {
   expect(() => originGatewayPolicy({ secret, appUrl: 'https://evumi.test', previewOrigin: 'https://preview.test' })).toThrow('must equal');
 });

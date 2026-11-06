@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.2.25] - 2026-11-06
+
+### Fixed
+- Berth enrollment and analytics reports work behind the origin gateway. Berth reaches the instance through its own ingress, not the CDN that adds `x-evumi-gateway`, so the gateway refused the enrollment check and Evumi never appeared as the team's analytics provider. Discovery, OAuth metadata, the token and revocation endpoints, and bearer-authenticated SDK grant, site and report calls now pass without the gateway secret; pages and session requests still need it.
+
 ## [0.2.24] - 2026-11-06
 
 ### Added

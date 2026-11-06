@@ -34,7 +34,10 @@ Use the example Wrangler configuration, set your existing custom domain and
 `ORIGIN_URL`, and retain `ORIGIN_SECRET` as a Worker secret. The origin must reject
 requests without that secret and use `x-evumi-client-ip` from this gateway only.
 Caller-supplied alternative IP headers are removed. Do not expose an unprotected
-origin or accept the custom header directly from the Internet.
+origin or accept the custom header directly from the Internet. The one exception is
+the calls a hosting panel makes through its own ingress, which carry their own proof:
+discovery (`/.well-known/evumi`, OAuth metadata), the OAuth token and revocation
+endpoints, and bearer-authenticated `/api/sdk/v1` grant, site and report calls.
 
 Only collection requests emit `gateway_intake` logs: `received`, `forwarding`,
 and `completed`. Join their `requestId` to the application's intake log. The
