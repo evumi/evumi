@@ -1,4 +1,5 @@
 import { config } from "@evumi/shared";
+import { advertiseHost } from "@evumi/shared/host-platform";
 import { createApp } from "./server";
 import { createRuntime } from "./runtime";
 import { webModule } from "./module/web";
@@ -22,7 +23,7 @@ if (process.env.EVUMI_OWNERSHIP === 'redis') {
   intakePeer = request => intakePeers.get(request);
   deployment = serveWithLease({
     redis: leaseRedis, name: 'app', port: cfg.port, hostname: process.env.BIND_HOST || '0.0.0.0', secret: cfg.internalSecret,
-    compatibility: process.env.EVUMI_HANDOFF_COMPATIBILITY || '', advertiseHost: process.env.EVUMI_HANDOFF_HOST,
+    compatibility: process.env.EVUMI_HANDOFF_COMPATIBILITY || '', advertiseHost: advertiseHost(),
     local: {
       matches: request => intakeRoute(request.method, new URL(request.url).pathname),
       fetch: (request, peer) => { intakePeers.set(request, peer); return intake.handler(request); },
@@ -76,7 +77,7 @@ if (process.env.EVUMI_OWNERSHIP === 'redis') {
     directory: join(dirname(cfg.sqlitePath), '.app-ownership'), port: cfg.port,
     hostname: process.env.BIND_HOST || '127.0.0.1', secret: cfg.internalSecret,
     compatibility: process.env.EVUMI_HANDOFF_COMPATIBILITY || '',
-    advertiseHost: process.env.EVUMI_HANDOFF_HOST,
+    advertiseHost: advertiseHost(),
     bootstrap: process.env.EVUMI_HANDOFF_BOOTSTRAP === '1',
   }, () => {
     let runtime: Awaited<ReturnType<typeof createRuntime>> | undefined;

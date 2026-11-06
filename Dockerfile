@@ -53,6 +53,8 @@ COPY --from=litestream-archive /litestream.tar.gz /tmp/litestream.tar.gz
 RUN tar -xzf /tmp/litestream.tar.gz -C /usr/local/bin litestream && chmod 0755 /usr/local/bin/litestream
 
 FROM oven/bun:1.4.4-slim
+# DuckDB writer protocols analytics implements (Berth checks this before overlapping writers).
+LABEL dev.berth.duckdb.writer="handoff-v1"
 WORKDIR /app
 ENV NODE_ENV=production BIND_HOST=0.0.0.0
 COPY --from=litestream /usr/local/bin/litestream /usr/local/bin/litestream

@@ -292,7 +292,7 @@ export function serveWithHandoff(options: HandoffOptions, factory: () => OwnedRu
   });
   const addresses = Object.values(networkInterfaces()).flat().filter(i => i && !i.internal && i.family === 'IPv4');
   const host = options.advertiseHost ?? (addresses.length === 1 ? addresses[0]!.address : undefined);
-  if (!host) { server.stop(true); throw new Error('Set EVUMI_HANDOFF_HOST to the private container address'); }
+  if (!host) { server.stop(true); throw new Error('Set BERTH_INSTANCE_HOST or EVUMI_HANDOFF_HOST to the private container address'); }
   mine.url = `http://${host}:${server.port}/`;
   if (!validOwner(mine)) { server.stop(true); throw new Error('Invalid handoff address or compatibility identifier'); }
   if (identity.canRecover) {

@@ -1,6 +1,8 @@
 # Build the current source as evumi:local first. Use this optional image for experimental S3/R2 storage.
 ARG EVUMI_IMAGE=evumi:local
 FROM ${EVUMI_IMAGE}
+# Object storage adds the multi-node lease protocol to the base image's handoff.
+LABEL dev.berth.duckdb.writer="handoff-v1,lease-v1"
 ENV DUCKDB_EXTENSION_DIRECTORY=/app/extensions
 USER root
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \

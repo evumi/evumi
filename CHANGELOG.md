@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.2.24] - 2026-11-06
+
+### Added
+- The images declare the DuckDB writer protocols analytics implements in the `dev.berth.duckdb.writer` label: `handoff-v1` on the plain image, `handoff-v1,lease-v1` on the object-storage image. Berth checks the label before it overlaps old and new analytics containers.
+- Analytics reads `DUCKDB_DATA_DIR` (falling back to `ANALYTICS_DATA_DIR`), and app and analytics advertise `BERTH_INSTANCE_HOST` (falling back to `EVUMI_HANDOFF_HOST`), the generic names Berth sets.
+
+### Changed
+- When the host platform sets `DUCKDB_WRITER`, analytics refuses to start unless it runs that protocol (`handoff-v1` needs `EVUMI_HANDOFF=1`, `lease-v1` needs `EVUMI_OWNERSHIP=redis`), so a misconfigured instance never becomes a second writer.
+
 ## [0.2.23] - 2026-11-06
 
 ### Fixed

@@ -1,7 +1,11 @@
 import { config } from '@evumi/shared';
 import { createAnalyticsRuntime } from './runtime';
 import { join } from 'node:path';
+import { advertiseHost, writerModeError } from '@evumi/shared/host-platform';
 const cfg = config();
+// Running another mode than the platform deployed would let two instances write the database.
+const writerError = writerModeError();
+if (writerError) throw new Error(writerError);
 if (process.env.EVUMI_OWNERSHIP === 'redis') {
   // Multi-node mode: team databases live in object storage and the lease holder is their only writer.
   if (process.env.DUCKDB_STORAGE !== 's3') throw new Error('EVUMI_OWNERSHIP=redis requires DUCKDB_STORAGE=s3; local DuckDB files cannot move between nodes');
@@ -11,7 +15,7 @@ if (process.env.EVUMI_OWNERSHIP === 'redis') {
   const deployment = serveWithLease({
     redis: leaseRedis, name: 'analytics', port: cfg.analyticsPort, hostname: process.env.BIND_HOST || '0.0.0.0',
     secret: cfg.internalSecret, compatibility: process.env.EVUMI_HANDOFF_COMPATIBILITY || '',
-    advertiseHost: process.env.EVUMI_HANDOFF_HOST,
+    advertiseHost: advertiseHost(),
   }, () => {
     const runtime = createAnalyticsRuntime(cfg);
     let holds: () => boolean = () => false;
@@ -28,7 +32,7 @@ if (process.env.EVUMI_OWNERSHIP === 'redis') {
     directory: join(cfg.dataDir, '.analytics-ownership'), port: cfg.analyticsPort,
     hostname: process.env.BIND_HOST || '127.0.0.1', secret: cfg.internalSecret,
     compatibility: process.env.EVUMI_HANDOFF_COMPATIBILITY || '',
-    advertiseHost: process.env.EVUMI_HANDOFF_HOST,
+    advertiseHost: advertiseHost(),
     bootstrap: process.env.EVUMI_HANDOFF_BOOTSTRAP === '1',
   }, () => createAnalyticsRuntime(cfg));
   process.on('SIGTERM', () => { void deployment.close().catch(() => { process.exitCode = 1; }); });

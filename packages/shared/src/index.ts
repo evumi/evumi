@@ -196,7 +196,7 @@ export function config() {
 		redisUrl: process.env.REDIS_URL || "redis://localhost:6379/0",
 		analyticsUrl: process.env.ANALYTICS_URL || "http://localhost:8788",
 		analyticsPort: Number(process.env.ANALYTICS_PORT || 8788),
-		dataDir: process.env.ANALYTICS_DATA_DIR || "./data/analytics",
+		dataDir: process.env.DUCKDB_DATA_DIR || process.env.ANALYTICS_DATA_DIR || "./data/analytics",
 		importsDir: process.env.IMPORTS_DATA_DIR || "./data/imports",
 		authSecret: secret("BETTER_AUTH_SECRET"),
 		internalSecret: secret("INTERNAL_API_SECRET"),
