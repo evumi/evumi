@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { appendAcrossQueues } from "./order";
+import { outage } from "./outage";
 import type { QueueBatch, QueueEvent, Receipt } from "@evumi/shared";
 import { HttpError } from "@evumi/shared";
 import {
@@ -411,11 +412,19 @@ export function ingestWorker<T extends QueueEvent = Receipt>(
       active.set(name, { owner, since: now, busyAt: now });
     }
   }
+  // While Redis is down every pass fails: back off and log the outage once, not every 100 ms.
+  const scheduling = outage("Team queue scheduling", options.pollMs || 100);
   function poll() {
+    let delay = options.pollMs || 100;
     tick = schedule()
-      .catch(() => console.error("Team queue scheduling failed"))
+      .then(() => {
+        delay = scheduling.ok();
+      })
+      .catch((error) => {
+        delay = scheduling.fail(error);
+      })
       .finally(() => {
-        if (!stopping) timer = setTimeout(poll, options.pollMs || 100);
+        if (!stopping) timer = setTimeout(poll, delay);
       });
   }
   poll();

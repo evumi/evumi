@@ -2,6 +2,7 @@ import { DelayedError, Queue, UnrecoverableError, Worker } from 'bullmq';
 import IORedis from 'ioredis';
 import { HttpError, type Receipt, type QueueEvent, type QueueBatch } from '@evumi/shared';
 import { appendOrdered, commitHead, orderKeys, turn } from './order';
+import { outage } from './outage';
 export { ImportQueue, importWorker, type ImportJob, type ImportSpoolHooks } from './imports';
 export const queueName = 'mizu-ingest-v1';
 export type Options = { flushMs?: number; maxBatchBytes?: number; removeCompleted?: boolean; beforeAppend?: () => Promise<void>; name?: string; attempts?: number; retryDelay?: number; capacity?: number; lockDuration?: number; stalledInterval?: number; maxStalledCount?: number };
@@ -53,7 +54,10 @@ export function orderedWorker<T extends QueueEvent = Receipt>(url: string, consu
     ...(options.lockDuration ? { lockDuration: options.lockDuration } : {}),
     ...(options.stalledInterval ? { stalledInterval: options.stalledInterval } : {}),
   });
-  worker.on('error', () => console.error('Ingestion worker connection error'));
+  // Every reconnect attempt is an error event: log the outage, not each attempt.
+  const down = outage('Ingestion worker connection', 0);
+  worker.on('error', error => down.fail(error));
+  connection.on('ready', () => down.ok());
   worker.on('failed', job => {
     console.error('Ingestion batch failed', job?.id);
     // A poison head stops consumption, not durable intake. Retry explicitly after repair.

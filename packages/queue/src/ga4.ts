@@ -1,5 +1,6 @@
 import { Queue, Worker, UnrecoverableError } from 'bullmq';
 import { redis } from './index';
+import { outage } from './outage';
 import { HttpError } from '@evumi/shared';
 export type Ga4Job={id:string;siteId:string;teamId:string};
 const name='mizu-ga4-download-v1';
@@ -15,6 +16,6 @@ export class Ga4Queue {
 export function ga4Worker(url:string,consume:(job:Ga4Job)=>Promise<unknown>){
  const connection=redis(url,true);connection.on('error',()=>{});
  const worker=new Worker<Ga4Job>(name,async job=>{try{return await consume(job.data);}catch(e){if(e instanceof HttpError&&[400,401,403,409,413,422].includes(e.status))throw new UnrecoverableError(e.message);throw e;}},{connection,concurrency:1,settings:{backoffStrategy:(attempts,_type,error)=>Math.min(3600000,Math.max(60000*2**Math.min(attempts-1,5),Number((error as Error&{retryAfter?:number}).retryAfter)||0))}});
- worker.on('error',()=>console.error('GA4 worker connection error'));worker.on('failed',job=>console.error('GA4 import failed',job?.id));
+ const down=outage('GA4 worker connection',0);worker.on('error',error=>down.fail(error));connection.on('ready',()=>down.ok());worker.on('failed',job=>console.error('GA4 import failed',job?.id));
  return {close:async()=>{await worker.close();connection.disconnect();}};
 }

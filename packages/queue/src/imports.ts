@@ -1,5 +1,6 @@
 import { Queue, Worker } from 'bullmq';
 import { redis } from './index';
+import { outage } from './outage';
 import { HttpError } from '@evumi/shared';
 export type ImportJob = { id:string; teamId:string; siteId:string; manifestSha256:string; kind?:'ce' };
 const name = 'mizu-imports-v1';
@@ -32,7 +33,8 @@ export class ImportQueue {
 export function importWorker(url:string,consume:(job:ImportJob)=>Promise<unknown>) {
   const connection=redis(url,true);connection.on('error',()=>{});
   const worker=new Worker<ImportJob>(name,job=>consume(job.data),{connection,concurrency:1});
-  worker.on('error',()=>console.error('Import worker connection error'));
+  const down=outage('Import worker connection',0);
+  worker.on('error',error=>down.fail(error));connection.on('ready',()=>down.ok());
   worker.on('failed',job=>console.error('Import job failed',job?.id));
   return {close:async()=>{await worker.close();connection.disconnect();}};
 }

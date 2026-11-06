@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.2.29] - 2026-11-07
+
+### Fixed
+- A short Redis outage (a primary switchover, a restart) no longer floods the log. The team queue scheduler retried every 100 ms and logged every failed pass; it now backs off up to 5 s while Redis fails and logs one line when the outage starts and one when it recovers. The ingestion, import and GA4 workers log one line per outage instead of one per reconnect attempt. Each line names the error code or class, never the Redis message, which can carry connection addresses.
+
 ## [0.2.28] - 2026-11-06
 
 ### Fixed
