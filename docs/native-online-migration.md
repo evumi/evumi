@@ -52,11 +52,15 @@ Rerun the **same configuration and migration ID** after a relay or receiver inte
 
 ## Capacity and completion
 
+The coordinated app/analytics barrier and S3 cutover are described in
+[online storage migration](online-storage-migration.md). The transport below remains available
+for independently managed source and receiver installations.
+
 Defaults: 10-minute snapshot lifetime, 32 MiB of unacknowledged journal per team, 4 MiB maximum delta frame, and at least 128 MiB source free disk. Snapshot lifetime/journal/disk limits invalidate migration without dropping accepted ingestion. The receiver must not cut over after invalidation. Limits are internal store options for tests; they are not arbitrary HTTP inputs.
 
 Inspect authenticated `status` for `phase`, `cursor`, `ack`, `journalBytes` and failure reason. The relay reports observed cursor lag, not a guarantee that the source is permanently idle. For a consistent final comparison, first establish an application/queue write barrier and stop unsupported scheduled mutations; then reconcile all accepted queue work and refresh mutable control/static data. `fingerprints` supplies a cursor and all native table fingerprints for that barrier. Do not compare two moving snapshots and call mismatched totals corruption.
 
-This release does not implement the final application write barrier, copy current control database changes, enumerate newly-created teams automatically, change production secrets/callbacks, transfer Redis queue ownership, change Worker/DNS, or activate the receiver. Those are separately verified operator steps. Keep the source owning writes until they are complete. After the final source write barrier, exact reconciliation and operator approval, finalize the receiver with `end` and its exact durable `cursor` before disabling migration mode and activating it. This marks the transfer complete without starting consumers or changing traffic. It also permits that data directory to become a source for a later move; an unfinished receiver cannot change owner modes. After target writes begin, pointing back at a stale source is not a safe rollback.
+This transport does not perform the application write barrier, copy control state, switch routing or activate the receiver. The `scripts/storage-cutover.ts` workflow adds the app and analytics barrier, complete-team checks, control-replica preparation and target admission. Deployment configuration, credentials, receiver shutdown and public routing remain explicit operator steps in that runbook. Keep the source owning writes until they are complete. After the final source write barrier, exact reconciliation and operator approval, finalize the receiver with `end` and its exact durable `cursor` before disabling migration mode and activating it. This marks the transfer complete without starting consumers or changing traffic. It also permits that data directory to become a source for a later move; an unfinished receiver cannot change owner modes. After target writes begin, pointing back at a stale source is not a safe rollback.
 
 ## Verification
 

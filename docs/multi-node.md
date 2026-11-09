@@ -103,9 +103,9 @@ Site configuration, salts and event sequence values come from the holder's inter
 - `POST sequence?count=`: reserves `count` (at most 10,000) consecutive event sequence values.
 
 All three require the `X-Evumi-Intake-Auth` token, an HMAC derived from `INTERNAL_API_SECRET`,
-compared in constant time; anything else gets the same `404` as an unknown path. The origin gateway
-rejects every `/_evumi/*` path except `/_evumi/ready`, so replicas reach the holder's internal
-listener directly.
+compared in constant time; anything else gets the same `404` as an unknown path. The origin gateway accepts runtime forwarding authenticated with `INTERNAL_API_SECRET` on
+its service port. Other callers can reach only `/_evumi/ready` under that prefix. Gateway
+deployments advertise their reachable service port through `EVUMI_HANDOFF_PORT`.
 
 | Data | Fresh | While no holder is reachable |
 |---|---|---|
@@ -148,6 +148,9 @@ These run with `EVUMI_OBJFS_EXTENSIONS` pointing at an installed signed extensio
 yet been repeated against a real S3 service.
 
 ### Moving existing local DuckDB data
+
+For the complete SQLite and DuckDB workflow, configuration, commands and recovery steps, see
+[the online storage migration runbook](online-storage-migration.md).
 
 A deployment whose DuckDB files are on a volume moves them with
 [native online migration](native-online-migration.md), using an object-storage receiver:
@@ -197,3 +200,69 @@ checksum and asks the user to upload again. It never imports partial data.
   within half the TTL. With fewer members that holder keeps renewing until the partition heals.
 - The same setting means Redis refuses writes, and so intake and the queue stop, while the
   primary has no replica connected (two of three members lost).
+
+
+## Online conversion from local volumes
+
+The source runs the new release under its existing `handoff-v1` ownership protocol. Configure
+`EVUMI_CUTOVER_ID` with a new installation-specific identifier, `EVUMI_MIGRATION_SECRET` with
+a separate random secret, and `EVUMI_S3_*` with a new private destination prefix. Source analytics
+also runs with `EVUMI_MIGRATION_MODE=source`. The app continues using its current local SQLite
+file during preparation. When the selected bucket equals `BERTH_S3_BUCKET`, app and analytics
+can use the matching `BERTH_S3_ACCESS_KEY_ID` and `BERTH_S3_SECRET_ACCESS_KEY` binding credentials.
+Explicit application credentials take precedence. A binding for another bucket is never used.
+
+Start one object-storage receiver and use `scripts/native-migrate.ts` to copy every team's
+baseline and follow its journal. Preserve the source's complete team set and account for teams
+created during copying. Check pending import spools and move them to the configured S3 import
+prefix before allowing their workers to run on another node.
+
+Start the target app and analytics under `EVUMI_OWNERSHIP=redis`, with the same cutover ID and
+object-store prefix. Analytics uses the completed receiver's `DUCKDB_S3_*` target. These processes
+listen while awaiting a durable admission object. They cannot acquire a lease or open their
+writer before the source grants admission. Keep their public routes inactive during preparation.
+The authenticated `/_evumi/owner` response supplies each target's identity, reachable URL and
+compatibility identifier. The gateway advertises its service port, including when its internal
+application listener uses another port.
+
+The active source owner's `POST /_evumi/cutover` accepts JSON with `id`, `action` and, for commit,
+`target` from that authenticated identity response. Every request requires both
+`X-Evumi-Handoff-Auth` with `INTERNAL_API_SECRET` and `X-Evumi-Migration-Token` with
+`EVUMI_MIGRATION_SECRET`. Responses use `Cache-Control: no-store`. The operations are as follows.
+
+- `status` reports the durable phase, preparation state and target.
+- `prepare` seeds and verifies the app's live SQLite replica in S3. Repeating it in the same
+  runtime reuses that replica. Analytics checks that its source migration configuration is active.
+- `pause` persists a source fence, waits for accepted HTTP responses to finish, and stops its
+  background writers. SQLite finishes its last Litestream sync. Analytics retains the authenticated
+  `/migration` transport for the final delta and fingerprint comparison. Ordinary requests wait.
+- `resume` reopens the local source before commit. A process restarted during a pause stays fenced
+  for operator recovery. It never automatically restores the old writer.
+- `commit` authenticates the nominated target, closes the source, persists its permanent retirement,
+  then publishes the target's S3 admission object with a conditional PUT. A lost publication response
+  can be retried with the same target. The source confirms the actual holder is ready, including through a nominated standby, before forwarding
+  queued requests. Restarted retired sources continue forwarding without opening their old databases.
+
+Prepare both sources while they still serve. For the final barrier, pause the app first so control
+state and team topology stop changing, then pause analytics. Drain the journal for every team,
+compare exact native fingerprints and cursors, finalize the receiver with `end`, and stop the
+receiver cleanly to release its object-store writer. Only then commit analytics and the app to
+their staged targets. Confirm control data, retained sessions, queued events and reports before
+moving public routes and retiring source instances. Source retirement is permanent after commit.
+Recovery after that point moves forward with the migrated state.
+
+The first target consumes a separate one-use S3 admission proof with a conditional PUT. This
+proof lets that first holder skip the crash-fencing delay because the source has already closed.
+Later holders use the ordinary lease fencing rules, including after Redis loses a lease record.
+
+Waiting requests retain their original bodies and are forwarded once. Existing request deadlines
+and queue capacity still apply. Rehearse the barrier with realistic data and measured S3 latency
+before production so that the final sync, restore and target opening fit those bounds.
+
+The disposable `scripts/e2e-online-cutover/run.ts` fixture exercises local SQLite and DuckDB
+sources, real VaultS3, a native migration receiver, gated lease targets, the origin gateway and
+continuous event requests. It checks table fingerprints before commit, the latest control write,
+accepted-event totals and retired-source restart behavior. Images default to
+`evumi:online-cutover-test` and `evumi:online-cutover-object-test`; the
+`EVUMI_CUTOVER_TEST_IMAGE` and `EVUMI_CUTOVER_OBJECT_IMAGE` variables select other locally built
+images. Its private artifacts contain only isolated fixture data.

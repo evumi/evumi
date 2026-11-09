@@ -20,7 +20,29 @@ export function createAnalyticsRuntime(cfg: ReturnType<typeof config>) {
   let bots: ReturnType<typeof botWorker> | undefined;
   let importer: ReturnType<typeof importWorker> | undefined;
   let app: Elysia<any, any, any, any, any, any, any>;
+  async function stopConsumers() {
+    await importer?.close(); importer = undefined;
+    await bots?.close(); bots = undefined;
+    await humanQueue?.close(); humanQueue = undefined;
+    await consumer?.close(); consumer = undefined;
+  }
+  let closed = false;
   return {
+    async prepareCutover() {
+      if (migrationMode !== 'source') throw new Error('Online cutover requires a migration source');
+      const { storageCutoverFromEnv } = await import('@evumi/shared/storage-cutover');
+      const cutover = storageCutoverFromEnv('analytics');
+      if (!cutover) throw new Error('Storage cutover is not configured');
+      await cutover.assertPreparing();
+    },
+    async quiesce() {
+      await stopConsumers();
+      await store.health();
+    },
+    cutoverRequest(request: Request) {
+      if (new URL(request.url).pathname !== '/migration' || migrationMode !== 'source' || closed) return;
+      return migrationRequest(request, store, cfg.internalSecret, migrationSecret);
+    },
     async open(holds: () => boolean = () => true) {
 store = await AnalyticsStore.open(cfg.dataDir, {
   storage: storageFromEnv(),
@@ -99,11 +121,8 @@ app = new Elysia({ aot: false })
     },
     async close() {
       // Wait for committed work before releasing the persistent owner catalog.
-      await importer?.close(); importer = undefined;
-      await bots?.close(); bots = undefined;
-      await humanQueue?.close(); humanQueue = undefined;
-      await consumer?.close(); consumer = undefined;
-      if (store) await store.close();
+      await stopConsumers();
+      if (store && !closed) { await store.close(); closed = true; }
     },
   };
 }

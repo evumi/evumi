@@ -19,7 +19,8 @@ holder.token = ARGV[3]
 local value = cjson.encode(holder)
 redis.call('SET', KEYS[1], value, 'PX', ARGV[2])
 local clean = 0
-if tonumber(redis.call('GET', KEYS[3]) or '0') == holder.generation - 1 then clean = 1 end
+local previous = redis.call('GET', KEYS[3])
+if previous and tonumber(previous) == holder.generation - 1 then clean = 1 end
 return {value, clean}`;
 const renewScript = `
 local value = redis.call('GET', KEYS[1])
@@ -74,6 +75,13 @@ export class RedisLease {
   async renew() { return await this.redis.eval(renewScript, 1, this.key, this.token, this.ttlMs) === 1; }
   /** `planned` tells the next holder this one stopped writing, so it need not wait out a fence. */
   async release(planned = false) { return await this.redis.eval(releaseScript, 2, this.key, this.released, this.token, planned ? '1' : '0') === 1; }
+  async reserveGeneration(): Promise<number> {
+    const value = await this.redis.eval(`if redis.call('EXISTS', KEYS[1]) == 1 then return 0 end
+return redis.call('INCR', KEYS[2])`, 2, this.key, this.counter);
+    const generation = Number(value);
+    if (!Number.isSafeInteger(generation) || generation < 1) throw new Error('A lease holder already exists');
+    return generation;
+  }
   /** The next holder gets a generation above minimum. */
   async advance(minimum: number) { await this.redis.eval(advanceScript, 1, this.counter, minimum); }
 }
@@ -98,11 +106,15 @@ export interface LeasedRuntime extends OwnedRuntime {
 }
 export type LeaseServeOptions = {
   redis: LeaseRedis; name: string; port: number; hostname?: string; secret: string; compatibility: string;
-  advertiseHost?: string; ttlMs?: number; requestTimeoutMs?: number; drainTimeoutMs?: number; maxWaitingRequests?: number;
+  advertiseHost?: string; advertisePort?: number; ttlMs?: number; requestTimeoutMs?: number; drainTimeoutMs?: number; maxWaitingRequests?: number;
   /** Requests every instance answers itself, holder or not (public event intake). */
   local?: { matches(request: Request): boolean; fetch(request: Request, peer: string | undefined): Response | Promise<Response>; ready(): Promise<boolean> };
   /** A holder that cannot renew stops serving and calls this; the default exits so the platform restarts it. */
   onFenced?: () => void;
+  /** A staged migration target cannot elect a writer before the source commits. */
+  canAcquire?: () => Promise<boolean>;
+  /** Consumes a durable, one-use proof that the volume source finished closing. */
+  initialAdmission?: () => Promise<boolean>;
 };
 const authHeader = 'x-evumi-handoff-auth';
 const peerHeader = 'x-evumi-handoff-peer';
@@ -175,6 +187,7 @@ export function serveWithLease(options: LeaseServeOptions, factory: () => Leased
         if (await bounded(lease.renew())) renewedAt = Date.now();
         else return fence();
       } else if (!opening && !stopping) {
+        if (options.canAcquire && !await bounded(options.canAcquire())) return;
         const result = await bounded(lease.acquire(mine));
         known = result.holder;
         if (known) observedHolder = true;
@@ -182,7 +195,14 @@ export function serveWithLease(options: LeaseServeOptions, factory: () => Leased
           holding = result.holder;
           renewedAt = Date.now();
           const generation = result.holder.generation;
-          opening = (result.clean ? Promise.resolve() : delay(settleMs)).then(() => open(generation)).finally(() => { opening = undefined; });
+          opening = (async () => {
+            // Consume the proof even on a clean acquisition, so a later Redis rollback
+            // cannot use an untouched proof to skip fencing an existing holder.
+            const initial = options.initialAdmission
+              ? await bounded(options.initialAdmission()).catch(() => false) : false;
+            if (!result.clean && !initial) await delay(settleMs);
+            await open(generation);
+          })().finally(() => { opening = undefined; });
         }
       }
     } catch {
@@ -252,8 +272,28 @@ export function serveWithLease(options: LeaseServeOptions, factory: () => Leased
     // A replica is useful once a holder exists, or for intake on its own.
     return observedHolder || (options.local ? await options.local.ready() : false);
   }
+  async function ownerReady() {
+    if (holding) return !!runtime && holds() && !stopping;
+    const holder = known;
+    if (!holder || holder.id === mine.id || fenced || stopping) return false;
+    try {
+      const response = await fetch(new URL('/_evumi/owner', holder.url), {
+        headers: { [authHeader]: options.secret, 'x-evumi-require-holder': '1' },
+        redirect: 'error', signal: AbortSignal.timeout(1000),
+      });
+      const identity = response.ok ? await response.json() : undefined;
+      await response.body?.cancel().catch(() => {});
+      return identity?.id === holder.id && identity?.compatibility === mine.compatibility && identity?.ready === true;
+    } catch { return false; }
+  }
   async function handle(request: Request, peer: string | undefined): Promise<Response> {
     const url = new URL(request.url);
+    if (url.pathname === '/_evumi/owner') {
+      if (!authorized(request)) return new Response('Not found', { status: 404 });
+      const confirmed = request.headers.get('x-evumi-require-holder') === '1'
+        ? !!runtime && holds() && !stopping : await ownerReady();
+      return Response.json({ ...mine, ready: confirmed }, { headers: { 'cache-control': 'no-store' } });
+    }
     if (url.pathname === '/_evumi/ready') {
       const ok = await ready();
       return new Response(ok ? 'ok' : 'not ready', { status: ok ? 200 : 503, headers: { 'cache-control': 'no-store' } });
@@ -286,7 +326,7 @@ export function serveWithLease(options: LeaseServeOptions, factory: () => Leased
   const addresses = Object.values(networkInterfaces()).flat().filter(i => i && !i.internal && i.family === 'IPv4');
   const host = options.advertiseHost ?? (addresses.length === 1 ? addresses[0]!.address : undefined);
   if (!host) { server.stop(true); throw new Error('Set BERTH_INSTANCE_HOST or EVUMI_HANDOFF_HOST to the private container address'); }
-  mine.url = `http://${host}:${server.port}/`;
+  mine.url = `http://${host}:${options.advertisePort ?? server.port}/`;
   if (!validOwner(mine)) { server.stop(true); throw new Error('Invalid lease address or compatibility identifier'); }
   const timer = setInterval(() => { void tick(); }, Math.max(250, Math.floor(ttl / 5)));
   void tick();

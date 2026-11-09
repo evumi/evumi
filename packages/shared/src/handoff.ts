@@ -1,8 +1,9 @@
 import { timingSafeEqual } from 'node:crypto';
 import { networkInterfaces } from 'node:os';
-import { OwnershipConflict, OwnershipFile, validOwner, type Owner, type Ownership } from './ownership';
+import { OwnershipConflict, OwnershipFile, validOwner, sameOwner, type Owner, type Ownership } from './ownership';
 import { RuntimeCleanupError } from './runtime-cleanup';
 import { restartOwner } from './restart-owner';
+import { CutoverFile, cutoverAuthorized, cutoverCommand, validCutoverID, type CutoverOptions } from './cutover';
 
 export interface OwnedRuntime {
   /** Must be reusable through a new factory invocation. No resources may be opened by the factory itself. */
@@ -10,13 +11,20 @@ export interface OwnedRuntime {
   fetch(request: Request, peer: string | undefined): Response | Promise<Response>;
   /** Must also close partially opened resources after open() fails. */
   close(): Promise<void>;
+  /** Prepare a remote replica while the current writer continues serving. */
+  prepareCutover?(): Promise<void>;
+  cutoverMetadata?(): Promise<unknown>;
+  /** Stop background writers, retaining read-only migration transport until close(). */
+  quiesce?(): Promise<void>;
+  cutoverRequest?(request: Request): Response | undefined | Promise<Response | undefined>;
 }
 export type HandoffOptions = {
   directory: string; port: number; hostname?: string; secret: string; compatibility: string;
-  advertiseHost?: string; bootstrap?: boolean; requestTimeoutMs?: number; drainTimeoutMs?: number; maxWaitingRequests?: number;
+  advertiseHost?: string; advertisePort?: number; bootstrap?: boolean; requestTimeoutMs?: number; drainTimeoutMs?: number; maxWaitingRequests?: number;
   handoffTimeoutMs?: number;
   /** Ownership record poll while no handoff involves this instance. Assignments also wake the target directly. */
   idlePollMs?: number;
+  cutover?: CutoverOptions;
 };
 const controlPath = '/_evumi/handoff';
 const authHeader = 'x-evumi-handoff-auth';
@@ -28,6 +36,12 @@ const delay = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, m
 export function serveWithHandoff(options: HandoffOptions, factory: () => OwnedRuntime) {
   if (options.secret.length < 32) throw new Error('Handoff requires an internal secret of at least 32 characters');
   const lease = new OwnershipFile(options.directory);
+  const cutover = new CutoverFile(options.directory);
+  if (options.cutover && (!validCutoverID(options.cutover.id) || options.cutover.secret.length < 32 || options.cutover.secret === options.secret))
+    throw new Error('Cutover requires its own ID and separate migration secret');
+  let cutoverBusy = false;
+  let prepared = false;
+  let quiesced = false;
   let runtime: OwnedRuntime | undefined;
   let active = 0;
   let waiting = 0;
@@ -57,6 +71,7 @@ export function serveWithHandoff(options: HandoffOptions, factory: () => OwnedRu
   }
   /** Liveness only: activation still requires the ownership CAS and the database's own exclusive lock. */
   function poll() {
+    if (cutover.read()) return;
     try { const state = lease.read(); if (state?.phase === 'opening' && state.owner?.id === mine.id && state.owner.compatibility === mine.compatibility) void activate(state); }
     catch { failure = new Error('Ownership record unavailable'); }
   }
@@ -72,7 +87,7 @@ export function serveWithHandoff(options: HandoffOptions, factory: () => OwnedRu
     catch { failure = new Error('Ownership recovery requires operator inspection'); }
   }
   async function activate(state: Ownership) {
-    if (attemptedGeneration === state.generation || runtime || activation || closing || stopping) return;
+    if (cutover.read() || attemptedGeneration === state.generation || runtime || activation || closing || stopping) return;
     attemptedGeneration = state.generation;
     activation = (async () => {
       let next: OwnedRuntime | undefined;
@@ -103,7 +118,7 @@ export function serveWithHandoff(options: HandoffOptions, factory: () => OwnedRu
   }
   async function transfer(candidate: Owner) {
     const before = lease.read();
-    if (transitioning || shutdownRequested || closing || stopping || !runtime || before?.phase !== 'active' || before.owner?.id !== mine.id) return new Response('Owner unavailable', { status: 409 });
+    if (cutoverBusy || cutover.read() || transitioning || shutdownRequested || closing || stopping || !runtime || before?.phase !== 'active' || before.owner?.id !== mine.id) return new Response('Owner unavailable', { status: 409 });
     if (candidate.compatibility !== mine.compatibility || candidate.id === mine.id) return new Response('Incompatible candidate', { status: 409 });
     transitioning = true;
     let draining: Ownership;
@@ -126,8 +141,29 @@ export function serveWithHandoff(options: HandoffOptions, factory: () => OwnedRu
       return new Response('Handoff failed', { status: 503 });
     } finally { transitioning = false; }
   }
+  let targetProbe: Promise<boolean> | undefined;
+  let targetCheckedAt = 0;
+  let targetWasReady = false;
+  function targetReady(target: Owner): Promise<boolean> {
+    if (targetProbe) return targetProbe;
+    if (Date.now() - targetCheckedAt < 100) return Promise.resolve(targetWasReady);
+    targetProbe = (async () => {
+      try {
+        const response = await fetch(new URL('/_evumi/owner', target.url), {
+          headers: { [authHeader]: options.secret }, redirect: 'error', signal: AbortSignal.timeout(1000),
+        });
+        const value = response.ok ? await response.json() : undefined;
+        await response.body?.cancel().catch(() => {});
+        return value?.ready === true && value?.compatibility === mine.compatibility;
+      } catch { return false; }
+    })().then(ready => { targetWasReady = ready; targetCheckedAt = Date.now(); return ready; })
+      .finally(() => { targetProbe = undefined; });
+    return targetProbe;
+  }
   async function isReady() {
-    // Forwarding a health request cannot admit an instance that never opened its runtime.
+    const migration = cutover.read();
+    if (migration?.phase === 'committed' && migration.target) return targetReady(migration.target);
+    if (migration?.phase === 'paused') return !failure && !closing && !stopping;
     if (!served || failure || shutdownRequested || closing || stopping) return false;
     const deadline = Date.now() + 1000;
     while (Date.now() < deadline) {
@@ -157,12 +193,96 @@ export function serveWithHandoff(options: HandoffOptions, factory: () => OwnedRu
     }
     return false;
   }
+  async function controlCutover(request: Request): Promise<Response> {
+    const config = options.cutover;
+    const reply = (value: unknown, status = 200) => Response.json(value, { status, headers: { 'cache-control': 'no-store' } });
+    if (!config || !cutoverAuthorized(request, options.secret, config.secret)) return reply({ error: 'Not found' }, 404);
+    let command: Awaited<ReturnType<typeof cutoverCommand>>;
+    try { command = await cutoverCommand(request); } catch { return reply({ error: 'Invalid cutover command' }, 422); }
+    if (command.id !== config.id) return reply({ error: 'Cutover ID mismatch' }, 409);
+    const record = cutover.read();
+    if (record && record.id !== config.id) return reply({ error: 'Another cutover owns this source' }, 409);
+    if (command.action === 'status') return reply({ phase: record?.phase || 'serving', prepared, busy: cutoverBusy, target: record?.target, metadata: await runtime?.cutoverMetadata?.() });
+    if (cutoverBusy || transitioning || shutdownRequested || closing || stopping) return reply({ error: 'Owner busy' }, 409);
+    cutoverBusy = true;
+    try {
+      if (record?.phase === 'committed') {
+        if (command.action !== 'commit' || !sameOwner(record.target, command.target)) return reply({ error: 'Source already committed' }, 409);
+        await config.publish(record.target!);
+        return reply({ phase: 'committed' });
+      }
+      const state = lease.read();
+      if (state?.owner?.id !== mine.id || (!record && state.phase !== 'active') || !runtime) return reply({ error: 'Call the active source owner' }, 409);
+      if (command.action === 'prepare') {
+        if (record) return reply({ error: 'Source is paused' }, 409);
+        await runtime.prepareCutover?.();
+        prepared = true;
+        return reply({ phase: 'serving', prepared });
+      }
+      if (command.action === 'pause') {
+        if (record && quiesced) return reply({ phase: record.phase });
+        if (!prepared) return reply({ error: 'Prepare the source first' }, 409);
+        // Persist before closing writers. A restarted source must never resume implicitly.
+        if (!record) {
+          lease.change(state, { phase: 'paused', owner: mine });
+          cutover.write({ id: config.id, phase: 'paused' });
+        }
+        await waitFor(() => active === 0, options.drainTimeoutMs ?? 10_000);
+        if (runtime.quiesce) await runtime.quiesce();
+        else await runtime.close();
+        quiesced = true;
+        return reply({ phase: 'paused' });
+      }
+      if (!record || record.phase !== 'paused') return reply({ error: 'Pause the source first' }, 409);
+      if (command.action === 'resume') {
+        await waitFor(() => active === 0, options.drainTimeoutMs ?? 10_000);
+        await runtime.close();
+        runtime = undefined;
+        const next = factory();
+        try { await next.open(); } catch (error) { await next.close(); throw error; }
+        runtime = next;
+        lease.change(lease.read(), { phase: 'active', owner: mine });
+        cutover.clear();
+        quiesced = false;
+        prepared = false;
+        failure = undefined;
+        return reply({ phase: 'serving' });
+      }
+      if (command.action === 'commit') {
+        if (!quiesced) return reply({ error: 'Source has not finished pausing' }, 409);
+        const target = command.target!;
+        if (target.compatibility !== mine.compatibility || target.id === mine.id) return reply({ error: 'Incompatible target' }, 409);
+        // Authenticate the nominated listener before retiring the source permanently.
+        const response = await fetch(new URL('/_evumi/owner', target.url), {
+          headers: { [authHeader]: options.secret }, redirect: 'error', signal: AbortSignal.timeout(5000),
+        });
+        const identity = response.ok ? await response.json() : undefined;
+        await response.body?.cancel().catch(() => {});
+        if (identity?.id !== target.id || identity?.compatibility !== mine.compatibility) return reply({ error: 'Target identity unavailable' }, 409);
+        await runtime.close();
+        runtime = undefined;
+        // There is no rollback after this record. A failed publication is safely retried.
+        cutover.write({ id: config.id, phase: 'committed', target });
+        lease.change(lease.read(), { phase: 'retired', owner: target });
+        await config.publish(target);
+        return reply({ phase: 'committed' });
+      }
+      return reply({ error: 'Invalid cutover action' }, 422);
+    } catch {
+      return reply({ error: 'Cutover did not complete; inspect status before retrying' }, 503);
+    } finally { cutoverBusy = false; }
+  }
   async function handle(request: Request, peer: string | undefined): Promise<Response> {
     const url = new URL(request.url);
+    if (url.pathname === '/_evumi/cutover') return controlCutover(request);
+    if (cutover.read()?.phase === 'paused' && runtime?.cutoverRequest) {
+      const response = await runtime.cutoverRequest(request);
+      if (response) return response;
+    }
     if (url.pathname === '/_evumi/owner') {
       if (!authorized(request)) return new Response('Not found', { status: 404 });
       const state = lease.read();
-      return runtime && !failure && !shutdownRequested && !closing && !stopping && !transitioning && state?.phase === 'active' && state.owner?.id === mine.id
+      return !cutover.read() && runtime && !failure && !shutdownRequested && !closing && !stopping && !transitioning && state?.phase === 'active' && state.owner?.id === mine.id
         ? Response.json({ id: mine.id, compatibility: mine.compatibility })
         : new Response('unavailable', { status: 503 });
     }
@@ -200,12 +320,15 @@ export function serveWithHandoff(options: HandoffOptions, factory: () => OwnedRu
       let candidate: unknown;
       try { candidate = JSON.parse(body); } catch { return new Response('Invalid candidate', { status: 400 }); }
       // Only the directly connected candidate can receive ownership, never a supplied arbitrary host.
-      if (!validOwner(candidate) || new URL(candidate.url).hostname !== peer?.replace(/^::ffff:/, '')) return new Response('Invalid candidate', { status: 400 });
+      const directPeer = peer?.replace(/^::ffff:/, '');
+      const candidatePeer = directPeer === '127.0.0.1' || directPeer === '::1'
+        ? request.headers.get('x-evumi-gateway-peer') || directPeer : directPeer;
+      if (!validOwner(candidate) || new URL(candidate.url).hostname !== candidatePeer) return new Response('Invalid candidate', { status: 400 });
       return transfer(candidate);
     }
     if (url.pathname === '/_evumi/ready' || url.pathname === '/health/ready') {
       const ready = await isReady();
-      if (!ready || url.pathname === '/_evumi/ready')
+      if (!ready || url.pathname === '/_evumi/ready' || cutover.read()?.phase === 'paused')
         return new Response(ready ? 'ok' : 'not ready', { status: ready ? 200 : 503, headers: { 'cache-control': 'no-store' } });
     }
     const deadline = Date.now() + (options.requestTimeoutMs ?? 20_000);
@@ -213,7 +336,10 @@ export function serveWithHandoff(options: HandoffOptions, factory: () => OwnedRu
     const leaveQueue = () => { if (queued) { waiting--; queued = false; } };
     try {
     while (!stopping && !request.signal.aborted && Date.now() < deadline) {
-      const state = lease.read();
+      const migration = cutover.read();
+      const state = migration?.phase === 'committed' && migration.target && await targetReady(migration.target)
+        ? { phase: 'active', owner: migration.target }
+        : migration ? null : lease.read();
       if (state?.phase === 'fenced') return new Response('Owner requires operator recovery', { status: 503 });
       if (state?.phase === 'active' && state.owner) {
         leaveQueue();
@@ -225,7 +351,7 @@ export function serveWithHandoff(options: HandoffOptions, factory: () => OwnedRu
           // streamed POST bodies. These transport-only headers never reach application code.
           const headers = request.headers;
           const originalPeer = authorized(request) ? headers.get(peerHeader) || peer : peer;
-          headers.delete(authHeader); headers.delete(peerHeader); headers.delete(hopHeader);
+          headers.delete(authHeader); headers.delete(peerHeader); headers.delete(hopHeader); headers.delete('x-evumi-gateway-peer');
           try {
             const response = await runtime.fetch(request, originalPeer);
             if (!response.body) { release(); return response; }
@@ -293,9 +419,9 @@ export function serveWithHandoff(options: HandoffOptions, factory: () => OwnedRu
   const addresses = Object.values(networkInterfaces()).flat().filter(i => i && !i.internal && i.family === 'IPv4');
   const host = options.advertiseHost ?? (addresses.length === 1 ? addresses[0]!.address : undefined);
   if (!host) { server.stop(true); throw new Error('Set BERTH_INSTANCE_HOST or EVUMI_HANDOFF_HOST to the private container address'); }
-  mine.url = `http://${host}:${server.port}/`;
+  mine.url = `http://${host}:${options.advertisePort ?? server.port}/`;
   if (!validOwner(mine)) { server.stop(true); throw new Error('Invalid handoff address or compatibility identifier'); }
-  if (identity.canRecover) {
+  if (identity.canRecover && !cutover.read()) {
     const assigned = lease.read();
     if (assigned?.owner?.id === mine.id && assigned.owner.compatibility === mine.compatibility) {
       const recovered = lease.recoverOwnProcess(mine);
@@ -306,6 +432,8 @@ export function serveWithHandoff(options: HandoffOptions, factory: () => OwnedRu
   if (!Number.isSafeInteger(idlePollMs) || idlePollMs < 1) throw new Error('Invalid handoff idle poll interval');
   const timer = setInterval(poll, idlePollMs);
   const ready = (async () => {
+    // A retired source only forwards. It never re-enters the volume ownership protocol.
+    if (cutover.read()) { served = true; return; }
     const deadline = Date.now() + (options.handoffTimeoutMs ?? 60_000);
     while (!shutdownRequested && !closing && !stopping && Date.now() < deadline) {
       if (failure) throw failure;
@@ -349,11 +477,12 @@ export function serveWithHandoff(options: HandoffOptions, factory: () => OwnedRu
     // An already accepted request can assign ownership after shutdown was requested.
     // Settle admission while activation still runs, then return its resources safely.
     await ready.catch(() => {});
-    await waitFor(() => !transitioning, options.requestTimeoutMs ?? 20_000);
+    await waitFor(() => !transitioning && !cutoverBusy, options.handoffTimeoutMs ?? 120_000);
     const assigned = lease.read();
     if (assigned?.phase === 'opening' && assigned.owner?.id === mine.id) await activate(assigned);
     await activation;
     closing = true; clearInterval(timer);
+    if (runtime && cutover.read()) { await runtime.close(); runtime = undefined; }
     if (runtime) {
       const state = lease.read();
       if (state?.owner?.id !== mine.id) throw new Error('Unexpected ownership; operator fencing required');

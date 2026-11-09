@@ -45,7 +45,7 @@ function memoryStore() {
  * Stands in for Litestream: `replicate` records the config it was given and runs until SIGTERM;
  * `restore -o out` copies the seed database (if any) to out. Logs every argv to calls.log.
  */
-function fakeLitestream(dir: string, seed?: string) {
+function fakeLitestream(dir: string, seed?: string, shutdownCode = 0) {
   const script = join(dir, 'litestream');
   writeFileSync(script, `#!${process.execPath}
 const fs = require('node:fs');
@@ -53,10 +53,18 @@ const args = process.argv.slice(2);
 fs.appendFileSync(${JSON.stringify(join(dir, 'calls.log'))}, JSON.stringify({ args, key: process.env.LITESTREAM_ACCESS_KEY_ID }) + '\\n');
 if (args[0] === 'replicate') {
   fs.copyFileSync(args[2], ${JSON.stringify(join(dir, 'replicate.yml'))});
-  process.on('SIGTERM', () => process.exit(0));
+  process.on('SIGTERM', () => process.exit(${shutdownCode}));
+  fs.writeFileSync(args[2] + '.ready', 'ready');
   setInterval(() => {}, 1000);
 } else if (args[0] === 'restore') {
   const out = args[args.indexOf('-o') + 1];
+  if (require('node:path').basename(out).startsWith('verify-')) {
+    const deadline = Date.now() + 5000;
+    while (!fs.existsSync(args[2] + '.ready')) {
+      if (Date.now() >= deadline) process.exit(2);
+      await Bun.sleep(1);
+    }
+  }
   const seed = ${JSON.stringify(seed ?? '')};
   if (seed && fs.existsSync(seed)) fs.copyFileSync(seed, out);
   else if (!seed) { const db = new (require('bun:sqlite').Database)(out, { create: true }); db.close(); }
@@ -165,4 +173,30 @@ test('a holding lost before publishing never moves the pointer', async () => {
   await expect(replica.open(2, () => false)).rejects.toThrow('Lease lost');
   expect(objects.has('p/control/CURRENT')).toBe(false);
   await replica.close();
+});
+
+test('repeated online seeding never restores a prior replica over the live source file', async () => {
+  const dir = scratch(), dbPath = join(dir, 'source.sqlite');
+  const db = new Database(dbPath, { create: true });
+  db.exec("CREATE TABLE t(v TEXT); INSERT INTO t VALUES ('source-latest')");
+  db.close();
+  const { store, objects, fetch } = memoryStore();
+  objects.set('p/control/CURRENT', JSON.stringify({ generation: 3 }));
+  const replica = new ControlReplica(store, dbPath, { fetch, bootstrap: false, binary: fakeLitestream(dir) });
+  await replica.seed(4);
+  const verify = new Database(dbPath, { readonly: true });
+  expect(verify.query('SELECT v FROM t').get()).toEqual({ v: 'source-latest' });
+  verify.close();
+  expect(calls(dir).filter(c => c.args[0] === 'restore').every(c => c.args[c.args.indexOf('-o') + 1] !== dbPath)).toBe(true);
+  await replica.close();
+});
+
+
+test('a failed final replication sync prevents clean completion', async () => {
+  const dir = scratch(), dbPath = join(dir, 'source.sqlite');
+  new Database(dbPath, { create: true }).close();
+  const { store, fetch } = memoryStore();
+  const replica = new ControlReplica(store, dbPath, { fetch, bootstrap: false, binary: fakeLitestream(dir, undefined, 7) });
+  await replica.seed(1);
+  await expect(replica.close()).rejects.toThrow('final sync failed');
 });

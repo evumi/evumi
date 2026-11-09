@@ -57,12 +57,13 @@ export class ControlReplica {
   }
 
   /** Restores the newest replica, starts replicating as `generation`, and proves it restorable. */
-  async open(generation: number, holds: () => boolean = () => true) {
+  async open(generation: number, holds: () => boolean = () => true, seed = false) {
     const current = await this.current();
     if (current && current.generation >= generation) throw new GenerationBehind(current.generation);
     // Another process already replicates as this generation (Redis lost the counter): skip it.
     if (await this.hasObjects(this.generationPath(generation) + '/')) throw new GenerationBehind(generation);
-    if (current) {
+    if (seed && !existsSync(this.dbPath)) throw new Error('The source database is missing');
+    if (current && !seed) {
       // A leftover local file may predate the last holder's writes; the replica is authoritative.
       this.removeLocal();
       await this.litestream(['restore', '-config', this.config(current.generation, this.dbPath), '-if-replica-exists', '-integrity-check', 'quick', '-o', this.dbPath, this.dbPath]);
@@ -83,14 +84,19 @@ export class ControlReplica {
     if (current) void this.prune(current.generation).catch(() => console.error('Unable to prune old control replica generations'));
   }
 
+  /** Stream the live local source without ever restoring over its writable SQLite file. */
+  async seed(generation: number) { await this.open(generation, () => true, true); }
+
   /** Stops writing first (the caller closed the database), then lets Litestream finish its last sync. */
   async close() {
     const child = this.child;
     this.child = undefined;
+    if (child && child.exitCode !== null && child.exitCode !== 0) throw new Error('Litestream exited before final sync');
     if (child && child.exitCode === null) {
       child.kill('SIGTERM');
       const exited = await Promise.race([child.exited.then(() => true), delay(20_000).then(() => false)]);
       if (!exited) { child.kill('SIGKILL'); await child.exited; throw new Error('Litestream did not finish its final sync'); }
+      if (child.exitCode !== 0) throw new Error('Litestream final sync failed');
     }
     rmSync(this.work, { recursive: true, force: true });
   }

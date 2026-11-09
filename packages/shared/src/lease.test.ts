@@ -32,6 +32,7 @@ function fixture() {
   const generations: number[] = [];
   let failOpen: unknown;
   let closeMs = 0;
+  let beforeOpen: Promise<void> | undefined;
   function start(overrides: Partial<LeaseServeOptions> = {}) {
     const { lease, control } = client();
     const fenced = { at: 0 };
@@ -42,6 +43,7 @@ function fixture() {
       return {
         prepare(generation) { generations.push(generation); },
         async open() {
+          if (beforeOpen) await beforeOpen;
           if (failOpen) { const e = failOpen; failOpen = undefined; throw e; }
           open = true; maximum = Math.max(maximum, ++holders);
         },
@@ -52,7 +54,7 @@ function fixture() {
     cleanup.push(() => d.close().catch(() => d.server.stop(true)));
     return { d, control, fenced, base: `http://127.0.0.1:${d.server.port}` };
   }
-  return { name, start, generations, maximum: () => maximum, failNextOpen: (e: unknown) => { failOpen = e; }, slowClose: (ms: number) => { closeMs = ms; } };
+  return { name, start, generations, maximum: () => maximum, failNextOpen: (e: unknown) => { failOpen = e; }, slowClose: (ms: number) => { closeMs = ms; }, blockOpen: (promise?: Promise<void>) => { beforeOpen = promise; } };
 }
 async function until(predicate: () => boolean | Promise<boolean>, ms = 10_000) {
   const deadline = Date.now() + ms;
@@ -162,20 +164,58 @@ integration('a stopping holder keeps its lease while it closes for longer than t
   expect(f.maximum()).toBe(1);
 });
 
-integration('after a lease vanishes without a release, the next holder waits out the fence', async () => {
+integration('after Redis loses a lease and counter, an initial admission cannot bypass fencing', async () => {
   const f = fixture();
-  const a = f.start();
+  let initialClaimed = false;
+  const initialAdmission = async () => {
+    if (initialClaimed) return false;
+    initialClaimed = true; return true;
+  };
+  const a = f.start({ initialAdmission });
   await until(() => !!a.d.holding());
-  const b = f.start();
+  const b = f.start({ initialAdmission });
   await until(async () => (await fetch(`${b.base}/_evumi/ready`)).ok);
   // As after a Redis failover that lost the record while the holder cannot reach the new primary:
   // without a wait the next holder would open while the old one still writes.
   a.control.hung = true;
   const redis = new RedisClient(url!);
   cleanup.push(() => redis.close());
-  await redis.send('DEL', [`evumi:lease:${f.name}`]);
+  await redis.send('DEL', [`evumi:lease:${f.name}`, `evumi:lease:${f.name}:generation`]);
   await until(() => !!b.d.holding(), 15_000);
   expect(a.fenced.at).toBeGreaterThan(0);
   expect(f.maximum()).toBe(1);
-  expect(f.generations.at(-1)).toBeGreaterThan(1);
+  expect(f.generations).toEqual([1, 1]);
+});
+
+integration('a staged storage target cannot acquire or open before its source grants admission', async () => {
+  const f = fixture();
+  let admitted = false;
+  const target = f.start({ canAcquire: async () => admitted });
+  await Bun.sleep(800);
+  expect(target.d.holding()).toBeUndefined();
+  expect(f.generations).toEqual([]);
+  const identity = await fetch(`${target.base}/_evumi/owner`, { headers: { 'x-evumi-handoff-auth': 'test-secret-'.repeat(4) } });
+  // The ordinary endpoint still requires the deployment's internal credential.
+  expect(identity.status).toBe(404);
+  admitted = true;
+  await until(() => !!target.d.holding());
+  expect(f.maximum()).toBe(1);
+});
+
+
+integration('a forwarding target confirms its holder opened before advertising cutover readiness', async () => {
+  const f = fixture(), secret = 'owner-confirmation-'.repeat(3);
+  let release!: () => void;
+  f.blockOpen(new Promise<void>(resolve => { release = resolve; }));
+  const a = f.start({ secret, initialAdmission: async () => true });
+  await until(() => f.generations.length === 1);
+  const b = f.start({ secret });
+  try {
+    await until(async () => (await fetch(`${b.base}/_evumi/ready`)).ok);
+    const metadata = () => fetch(`${b.base}/_evumi/owner`, { headers: { 'x-evumi-handoff-auth': secret } }).then(r => r.json());
+    expect((await metadata()).ready).toBe(false);
+    f.blockOpen(); release();
+    await until(() => !!a.d.holding());
+    expect((await metadata()).ready).toBe(true);
+  } finally { f.blockOpen(); release(); }
 });

@@ -65,7 +65,7 @@ AWS S3 使用实际 region；endpoint 可省略。自建 S3 兼容服务可设�
 
 凭证仅给 analytics，使用内存 DuckDB Secret，不写持久 secret 文件。部署者必须保证同一 bucket/prefix 只有一个写入 owner。扩展的 fencing 是防损坏后备机制，第二个写者会抢占并导致旧写者随后出错，不能当成自动扩容或正常 HA。
 
-仍需要本地持久目录存放 owner 配置与写锁，以及有界 spill 临时磁盘。数据缓存 32MiB + 元数据缓存 8MiB 独立于 DuckDB `memory_limit`，并非进程 RSS 上限；还存在运行时、SlateDB memtable、HTTP 和查询分配。无凭证、扩展加载失败或后端配置错误时启动失败，不切回本地空库。owner 持久记录存储目标；已有本地团队文件或目标变更会拒绝直接切换。正式迁移工具尚未实现，须独立设计与验收。
+仍需要本地持久目录存放 owner 配置与写锁，以及有界 spill 临时磁盘。数据缓存 32MiB + 元数据缓存 8MiB 独立于 DuckDB `memory_limit`，并非进程 RSS 上限；还存在运行时、SlateDB memtable、HTTP 和查询分配。无凭证、扩展加载失败或后端配置错误时启动失败，不切回本地空库。owner 持久记录存储目标；已有本地团队文件或目标变更会拒绝直接切换。已有本地安装使用[在线存储迁移流程](online-storage-migration.md)复制基线和增量、核对指纹并交接写入权。
 
 ## 验证命令
 

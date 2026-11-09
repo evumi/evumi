@@ -20,3 +20,11 @@ export const writerModeError = (env: Record<string, string | undefined> = proces
     ? 'DUCKDB_WRITER=lease-v1 requires EVUMI_OWNERSHIP=redis'
     : 'DUCKDB_WRITER=handoff-v1 requires EVUMI_HANDOFF=1 and no EVUMI_OWNERSHIP=redis';
 };
+
+/** Gateway deployments advertise the externally reachable service port to other instances. */
+export function advertisePort(env: Record<string, string | undefined> = process.env): number | undefined {
+  if (!env.EVUMI_HANDOFF_PORT) return;
+  const port = Number(env.EVUMI_HANDOFF_PORT);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid EVUMI_HANDOFF_PORT');
+  return port;
+}

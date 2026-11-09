@@ -1,5 +1,6 @@
 import { timingSafeEqual } from 'node:crypto';
 import { isIP } from 'node:net';
+import { intakeAuthHeader, intakeToken } from './intake-directory';
 
 type Decision = { kind: 'health' | 'application'; headers: Headers } | { kind: 'reject'; status: number };
 
@@ -22,7 +23,7 @@ function serverCall(request: Request, pathname: string) {
     (typeof c.path === 'string' ? c.path === pathname : c.path.test(pathname)));
 }
 
-export function originGatewayPolicy(options: { secret: string; appUrl: string; previewOrigin?: string }) {
+export function originGatewayPolicy(options: { secret: string; appUrl: string; previewOrigin?: string; internalSecret?: string }) {
   if (options.secret.length < 32) throw new Error('Origin gateway requires a secret of at least 32 characters');
   const app = new URL(options.appUrl);
   const preview = options.previewOrigin ? new URL(options.previewOrigin) : undefined;
@@ -32,7 +33,31 @@ export function originGatewayPolicy(options: { secret: string; appUrl: string; p
   }
   return (request: Request, peer?: string): Decision => {
     const url = new URL(request.url);
-    // Ownership controls are private to the service network, never exposed at the gateway.
+    // Per-instance aliases reach this gateway port. Only authenticated runtime peers may
+    // bypass the public-origin policy, and their original peer proof stays intact.
+    if (options.internalSecret && options.internalSecret.length >= 32) {
+      const actual = Buffer.from(request.headers.get('x-evumi-handoff-auth') || '');
+      const expected = Buffer.from(options.internalSecret);
+      if (actual.length === expected.length && timingSafeEqual(actual, expected)) {
+        const headers = new Headers(request.headers);
+        headers.delete('connection');
+        headers.delete('x-evumi-gateway-peer');
+        if (peer && isIP(peer)) headers.set('x-evumi-gateway-peer', peer);
+        return { kind: 'application', headers };
+      }
+    }
+    const intakePath = request.method === 'GET' && ['/_evumi/intake/site', '/_evumi/intake/salts'].includes(url.pathname)
+      || request.method === 'POST' && url.pathname === '/_evumi/intake/sequence';
+    if (intakePath && options.internalSecret && options.internalSecret.length >= 32) {
+      const supplied = Buffer.from(request.headers.get(intakeAuthHeader) || '');
+      const expected = Buffer.from(intakeToken(options.internalSecret));
+      if (supplied.length === expected.length && timingSafeEqual(supplied, expected)) {
+        const headers = new Headers(request.headers);
+        for (const name of ['x-evumi-handoff-auth', 'x-evumi-handoff-peer', 'x-evumi-handoff-hop', 'x-evumi-gateway-peer', 'connection']) headers.delete(name);
+        return { kind: 'application', headers };
+      }
+    }
+    // Other callers cannot reach private runtime controls through the public gateway.
     if (url.pathname.startsWith('/_evumi/') && url.pathname !== '/_evumi/ready') return { kind: 'reject', status: 404 };
     const supplied = Buffer.from(request.headers.get('x-evumi-gateway') || '');
     const expected = Buffer.from(options.secret);
@@ -43,7 +68,7 @@ export function originGatewayPolicy(options: { secret: string; appUrl: string; p
     const headers = new Headers(request.headers);
     const forwardedIP = authenticated ? headers.get('x-evumi-client-ip') || '' : peer || '';
     for (const key of ['forwarded', 'x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto', 'x-real-ip', 'cf-connecting-ip', 'true-client-ip',
-      'x-plausible-ip', 'b-forwarded-for', 'x-evumi-client-ip', 'x-evumi-gateway', 'x-evumi-handoff-auth', 'x-evumi-handoff-peer', 'x-evumi-handoff-hop', 'connection']) headers.delete(key);
+      'x-plausible-ip', 'b-forwarded-for', 'x-evumi-client-ip', 'x-evumi-gateway', 'x-evumi-handoff-auth', 'x-evumi-handoff-peer', 'x-evumi-handoff-hop', 'x-evumi-gateway-peer', 'connection']) headers.delete(key);
     if (isIP(forwardedIP)) {
       headers.set('x-forwarded-for', forwardedIP);
       headers.set('x-real-ip', forwardedIP);

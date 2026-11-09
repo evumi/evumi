@@ -2,7 +2,7 @@ import { mkdirSync, openSync, closeSync, writeFileSync, readFileSync, renameSync
 import { join } from 'node:path';
 
 export type Owner = { id: string; url: string; compatibility: string };
-export type Ownership = { protocol: 1; generation: number; phase: 'vacant' | 'opening' | 'active' | 'draining' | 'fenced'; owner: Owner | null; previous?: Owner };
+export type Ownership = { protocol: 1; generation: number; phase: 'vacant' | 'opening' | 'active' | 'draining' | 'fenced' | 'paused' | 'retired'; owner: Owner | null; previous?: Owner };
 export class OwnershipConflict extends Error {}
 
 /** No clock-based expiry: a slow/partitioned writer must never lose its files to a second writer. */
@@ -20,7 +20,7 @@ export class OwnershipFile {
     catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; throw error; }
     const state = JSON.parse(text) as Ownership;
     if (state.protocol !== 1 || !Number.isSafeInteger(state.generation) || state.generation < 1 ||
-      !['vacant', 'opening', 'active', 'draining', 'fenced'].includes(state.phase) ||
+      !['vacant', 'opening', 'active', 'draining', 'fenced', 'paused', 'retired'].includes(state.phase) ||
       (state.phase === 'vacant' ? state.owner !== null : !validOwner(state.owner)) || (state.previous !== undefined && !validOwner(state.previous))) {
       throw new Error('Invalid ownership record; operator recovery required');
     }
@@ -30,7 +30,7 @@ export class OwnershipFile {
   recoverOwnProcess(owner: Owner): Ownership | null {
     const state = this.read();
     if (!state || state.owner?.id !== owner.id) return null;
-    if (state.owner.compatibility !== owner.compatibility || state.phase === 'fenced') return null;
+    if (state.owner.compatibility !== owner.compatibility || ['fenced', 'paused', 'retired'].includes(state.phase)) return null;
     // Use the normal CAS mutex. Never remove a lock another container may be holding.
     return this.change(state, { phase: 'opening', owner, ...(state.previous ? { previous: state.previous } : {}) });
   }
@@ -72,4 +72,8 @@ export function validOwner(value: unknown): value is Owner {
         // A single label resolves only on the private network (Berth's per-instance alias).
         /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(url.hostname) && !/^[\d]+$/.test(url.hostname));
   } catch { return false; }
+}
+
+export function sameOwner(left: Owner | undefined, right: Owner | undefined) {
+  return !!left && !!right && left.id === right.id && left.url === right.url && left.compatibility === right.compatibility;
 }

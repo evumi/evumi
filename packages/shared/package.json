@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./storage-cutover": "./src/storage-cutover.ts",
     "./handoff": "./src/handoff.ts",
     "./host-platform": "./src/host-platform.ts",
     "./lease": "./src/lease.ts",

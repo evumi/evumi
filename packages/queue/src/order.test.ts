@@ -137,7 +137,13 @@ integration('exhausted head pauses consumption but buffers intake across restart
   expect(await db.overview(q)).toMatchObject({visitors:1,visits:1,pageviews:4});
 }, 20000);
 
-integration('a new writer retries a head that failed only by stalling and resumes the queue', async () => {
+integration('a new Redis lease writer retries a stalled head and resumes the queue', async () => {
+  const ownership = process.env.EVUMI_OWNERSHIP;
+  process.env.EVUMI_OWNERSHIP = 'redis';
+  cleanup.push(() => {
+    if (ownership === undefined) delete process.env.EVUMI_OWNERSHIP;
+    else process.env.EVUMI_OWNERSHIP = ownership;
+  });
   const { queue, name, dir } = fixture(); const db = await database(dir);
   for (let i = 1; i <= 3; i++) await queue.enqueue([receipt(i)]);
   // Simulates writers dying under the head until BullMQ gives up on it, and the pause that follows.

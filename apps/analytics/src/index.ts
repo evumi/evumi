@@ -1,8 +1,10 @@
 import { config } from '@evumi/shared';
 import { createAnalyticsRuntime } from './runtime';
 import { join } from 'node:path';
-import { advertiseHost, writerModeError } from '@evumi/shared/host-platform';
+import { advertiseHost, advertisePort, writerModeError } from '@evumi/shared/host-platform';
 const cfg = config();
+const { storageCutoverFromEnv } = await import('@evumi/shared/storage-cutover');
+const cutover = storageCutoverFromEnv('analytics');
 // Running another mode than the platform deployed would let two instances write the database.
 const writerError = writerModeError();
 if (writerError) throw new Error(writerError);
@@ -15,7 +17,9 @@ if (process.env.EVUMI_OWNERSHIP === 'redis') {
   const deployment = serveWithLease({
     redis: leaseRedis, name: 'analytics', port: cfg.analyticsPort, hostname: process.env.BIND_HOST || '0.0.0.0',
     secret: cfg.internalSecret, compatibility: process.env.EVUMI_HANDOFF_COMPATIBILITY || '',
-    advertiseHost: advertiseHost(),
+    advertiseHost: advertiseHost(), advertisePort: advertisePort(),
+    canAcquire: cutover ? () => cutover.canAcquire() : undefined,
+    initialAdmission: cutover ? () => cutover.claimInitial() : undefined,
   }, () => {
     const runtime = createAnalyticsRuntime(cfg);
     let holds: () => boolean = () => false;
@@ -32,7 +36,8 @@ if (process.env.EVUMI_OWNERSHIP === 'redis') {
     directory: join(cfg.dataDir, '.analytics-ownership'), port: cfg.analyticsPort,
     hostname: process.env.BIND_HOST || '127.0.0.1', secret: cfg.internalSecret,
     compatibility: process.env.EVUMI_HANDOFF_COMPATIBILITY || '',
-    advertiseHost: advertiseHost(),
+    advertiseHost: advertiseHost(), advertisePort: advertisePort(),
+    cutover: cutover?.source(process.env.EVUMI_MIGRATION_SECRET || ''),
     bootstrap: process.env.EVUMI_HANDOFF_BOOTSTRAP === '1',
   }, () => createAnalyticsRuntime(cfg));
   process.on('SIGTERM', () => { void deployment.close().catch(() => { process.exitCode = 1; }); });

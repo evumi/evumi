@@ -51,3 +51,10 @@ test("storage fails closed on missing credentials, ambiguous endpoints and inval
   expect(() => storageFromEnv({ DUCKDB_STORAGE: "r2" })).toThrow("local or s3");
   expect(storageFromEnv({}).backend).toBe("local");
 });
+
+test('DuckDB only inherits platform credentials for the selected bucket', () => {
+  const env = { DUCKDB_STORAGE: 's3', DUCKDB_S3_BUCKET: 'migration-data', BERTH_S3_BUCKET: 'migration-data',
+    BERTH_S3_ACCESS_KEY_ID: 'fixture-access', BERTH_S3_SECRET_ACCESS_KEY: 'fixture-secret' };
+  expect(storageFromEnv(env).accessKeyId).toBe('fixture-access');
+  expect(storageFromEnv({ ...env, BERTH_S3_BUCKET: 'other-data' }).accessKeyId).toBeUndefined();
+});

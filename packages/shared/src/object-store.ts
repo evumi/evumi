@@ -19,7 +19,9 @@ export function objectStoreFromEnv(env: Record<string, string | undefined> = pro
   const endpoint = env.EVUMI_S3_ENDPOINT || undefined;
   if (endpoint && !/^[a-zA-Z0-9.-]+(?::\d{1,5})?$/.test(endpoint))
     throw new Error('EVUMI_S3_ENDPOINT must be a hostname with optional port, without scheme or path');
-  const accessKeyId = env.EVUMI_S3_ACCESS_KEY_ID, secretAccessKey = env.EVUMI_S3_SECRET_ACCESS_KEY;
+  const bound = env.BERTH_S3_BUCKET === bucket;
+  const accessKeyId = env.EVUMI_S3_ACCESS_KEY_ID || (bound ? env.BERTH_S3_ACCESS_KEY_ID : undefined);
+  const secretAccessKey = env.EVUMI_S3_SECRET_ACCESS_KEY || (bound ? env.BERTH_S3_SECRET_ACCESS_KEY : undefined);
   if (!accessKeyId || !secretAccessKey) throw new Error('EVUMI_S3_BUCKET requires scoped credentials');
   const config: ObjectStoreConfig = {
     bucket, prefix, endpoint, region: env.EVUMI_S3_REGION || 'auto', useSsl: env.EVUMI_S3_USE_SSL !== 'false', accessKeyId, secretAccessKey,

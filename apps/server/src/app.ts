@@ -1,10 +1,12 @@
 import { config } from "@evumi/shared";
-import { advertiseHost } from "@evumi/shared/host-platform";
+import { advertiseHost, advertisePort } from "@evumi/shared/host-platform";
 import { createApp } from "./server";
 import { createRuntime } from "./runtime";
 import { webModule } from "./module/web";
 
 const cfg = config();
+const { storageCutoverFromEnv } = await import('@evumi/shared/storage-cutover');
+const cutover = storageCutoverFromEnv('app');
 if (process.env.EVUMI_OWNERSHIP === 'redis') {
   // Multi-node mode: no shared volume. The lease picks the writer, Litestream carries SQLite.
   const [{ serveWithLease }, { objectStoreFromEnv }, { redis }, { ControlReplica }, { createIntakeRuntime, intakeRoute }, { mkdtempSync }, { tmpdir }, { join }] = await Promise.all([
@@ -23,7 +25,9 @@ if (process.env.EVUMI_OWNERSHIP === 'redis') {
   intakePeer = request => intakePeers.get(request);
   deployment = serveWithLease({
     redis: leaseRedis, name: 'app', port: cfg.port, hostname: process.env.BIND_HOST || '0.0.0.0', secret: cfg.internalSecret,
-    compatibility: process.env.EVUMI_HANDOFF_COMPATIBILITY || '', advertiseHost: advertiseHost(),
+    compatibility: process.env.EVUMI_HANDOFF_COMPATIBILITY || '', advertiseHost: advertiseHost(), advertisePort: advertisePort(),
+    canAcquire: cutover ? () => cutover.canAcquire() : undefined,
+    initialAdmission: cutover ? () => cutover.claimInitial() : undefined,
     local: {
       matches: request => intakeRoute(request.method, new URL(request.url).pathname),
       fetch: (request, peer) => { intakePeers.set(request, peer); return intake.handler(request); },
@@ -77,13 +81,51 @@ if (process.env.EVUMI_OWNERSHIP === 'redis') {
     directory: join(dirname(cfg.sqlitePath), '.app-ownership'), port: cfg.port,
     hostname: process.env.BIND_HOST || '127.0.0.1', secret: cfg.internalSecret,
     compatibility: process.env.EVUMI_HANDOFF_COMPATIBILITY || '',
-    advertiseHost: advertiseHost(),
+    advertiseHost: advertiseHost(), advertisePort: advertisePort(),
+    cutover: cutover?.source(process.env.EVUMI_MIGRATION_SECRET || ''),
     bootstrap: process.env.EVUMI_HANDOFF_BOOTSTRAP === '1',
   }, () => {
     let runtime: Awaited<ReturnType<typeof createRuntime>> | undefined;
     let app: { handle(request: Request): Promise<Response> } | undefined;
     const peers = new WeakMap<Request, string | undefined>();
+    let replica: import('./storage/control-replica').ControlReplica | undefined;
+    let seedRedis: ReturnType<typeof import('@evumi/queue').redis> | undefined;
+    let closePromise: Promise<void> | undefined;
     return {
+      async cutoverMetadata() {
+        const { Database } = await import('bun:sqlite');
+        const database = new Database(cfg.sqlitePath, { readonly: true });
+        try { return { teamIds: database.query('SELECT id FROM teams ORDER BY id').all().map(row => (row as { id: string }).id) }; }
+        finally { database.close(); }
+      },
+      async prepareCutover() {
+        if (!cutover) throw new Error('Storage cutover is not configured');
+        await cutover.assertPreparing();
+        if (replica) return;
+        const [{ ControlReplica }, { RedisLease }, { redis }] = await Promise.all([
+          import('./storage/control-replica'), import('@evumi/shared/lease'), import('@evumi/queue'),
+        ]);
+        const connection = redis(cfg.redisUrl);
+        connection.on('error', () => {});
+        seedRedis = connection;
+        try {
+          if (connection.status !== 'ready') await new Promise<void>((resolve, reject) => {
+            const finish = (error?: Error) => {
+              clearTimeout(timer); connection.off('ready', onReady); connection.off('error', onError);
+              error ? reject(error) : resolve();
+            };
+            const onReady = () => finish(), onError = (error: Error) => finish(error);
+            const timer = setTimeout(() => finish(new Error('Migration Redis unavailable')), 5000);
+            connection.once('ready', onReady); connection.once('error', onError);
+          });
+          const generation = await new RedisLease(connection, 'app', 15_000).reserveGeneration();
+          replica = new ControlReplica(cutover.store, cfg.sqlitePath, { bootstrap: false, binary: process.env.LITESTREAM_BIN });
+          await replica.seed(generation);
+        } catch (error) {
+          try { await replica?.close(); } finally { replica = undefined; connection.disconnect(); seedRedis = undefined; }
+          throw error;
+        }
+      },
       async open() {
         runtime = await createRuntime(cfg);
         app = createApp({ ...runtime.services, getPeer: request => peers.get(request) }).use(web);
@@ -92,7 +134,13 @@ if (process.env.EVUMI_OWNERSHIP === 'redis') {
         runtime.start();
       },
       fetch(request, peer) { peers.set(request, peer); return app!.handle(request); },
-      async close() { await runtime?.close(); runtime = undefined; app = undefined; },
+      close() {
+        return closePromise ??= (async () => {
+          await runtime?.close(); runtime = undefined; app = undefined;
+          await replica?.close(); replica = undefined;
+          seedRedis?.disconnect(); seedRedis = undefined;
+        })();
+      },
     };
   });
   process.on('SIGTERM', () => { void deployment.close().catch(() => { process.exitCode = 1; }); });

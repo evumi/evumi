@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.2.30] - 2026-11-10
+
+### Added
+- Online migration from local SQLite and DuckDB to S3 with Litestream seeding, native analytics capture, complete-team verification and durable writer handoff. The operator command records a receipt and coordinates the final write barrier, receiver shutdown and target admission. The migration guide covers single-node installations, incomplete synchronization, fresh S3 deployments and recovery after interruptions.
+- Pre-commit resume and abandonment commands keep failed attempts recoverable. A committed source remains retired across restarts and forwards requests after the actual target writer becomes ready. The final handoff can make requests wait within the configured timeout and capacity limits.
+
+### Fixed
+- Instance gateways accept authenticated runtime handoff requests and derived collection tokens on the three intake configuration endpoints, allowing additional app replicas to serve ingestion.
+- Final Litestream synchronization failures block migration commitment. One-use target admission and persisted generation checks prevent a stale local writer from reopening after cutover.
+- Explicitly selected S3 buckets can use matching Berth storage bindings. Berth v0.1.16 adds the runtime binding validation and server-side service-variable copying used by the deployment guide.
+
 ## [0.2.29] - 2026-11-07
 
 ### Fixed

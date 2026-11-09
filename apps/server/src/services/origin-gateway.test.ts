@@ -1,3 +1,4 @@
+import { intakeToken, intakeAuthHeader } from './intake-directory';
 import { test, expect } from 'bun:test';
 import { originGatewayPolicy } from './origin-gateway';
 
@@ -69,4 +70,35 @@ test('only bearer GET requests to a single SDK site bypass the gateway secret', 
 });
 test('preview login origin must match the configured application origin', () => {
   expect(() => originGatewayPolicy({ secret, appUrl: 'https://evumi.test', previewOrigin: 'https://preview.test' })).toThrow('must equal');
+});
+
+test('authenticated runtime peers reach the instance port with their peer envelope preserved', () => {
+  const internalSecret = 'runtime-proof-'.repeat(4);
+  const policy = originGatewayPolicy({ secret: 'origin-proof-'.repeat(4), internalSecret, appUrl: 'https://example.test' });
+  const request = new Request('http://app-instance:8797/_evumi/owner', { headers: {
+    'x-evumi-handoff-auth': internalSecret, 'x-evumi-handoff-peer': '198.51.100.4', 'x-evumi-gateway-peer': 'fake',
+  } });
+  const result = policy(request, '172.18.0.3');
+  expect(result.kind).toBe('application');
+  if (result.kind === 'reject') throw new Error('Expected authenticated peer');
+  expect(result.headers.get('x-evumi-handoff-auth')).toBe(internalSecret);
+  expect(result.headers.get('x-evumi-handoff-peer')).toBe('198.51.100.4');
+  expect(result.headers.get('x-evumi-gateway-peer')).toBe('172.18.0.3');
+  expect(policy(new Request('http://app-instance:8797/_evumi/owner', { headers: { 'x-evumi-handoff-auth': 'wrong' } })).kind).toBe('reject');
+});
+
+
+test('the derived intake token only passes the three internal collection endpoints', () => {
+  const internalSecret = 'intake-gateway-proof-'.repeat(3);
+  const policy = originGatewayPolicy({ secret: 'origin-proof-'.repeat(4), internalSecret, appUrl: 'https://example.test' });
+  const headers = { [intakeAuthHeader]: intakeToken(internalSecret), 'x-evumi-handoff-auth': 'forged' };
+  for (const [method, path] of [['GET', 'site'], ['GET', 'salts'], ['POST', 'sequence']]) {
+    const result = policy(new Request('http://instance/_evumi/intake/' + path, { method, headers }));
+    expect(result.kind).toBe('application');
+    if (result.kind !== 'reject') expect(result.headers.get('x-evumi-handoff-auth')).toBeNull();
+  }
+  for (const [method, path] of [['GET', '/_evumi/intake/sequence'], ['POST', '/_evumi/intake/site'], ['POST', '/_evumi/cutover'], ['GET', '/_evumi/owner'], ['GET', '/settings']]) {
+    expect(policy(new Request('http://instance' + path, { method, headers })).kind).toBe('reject');
+  }
+  expect(policy(new Request('http://instance/_evumi/intake/site', { headers: { [intakeAuthHeader]: 'wrong' } })).kind).toBe('reject');
 });

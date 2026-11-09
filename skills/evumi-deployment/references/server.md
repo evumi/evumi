@@ -247,3 +247,14 @@ above the configured maximum. HTTP 429 reports daily exhaustion separately from
 provider failures. UTC midnight (08:00 Beijing) starts a new allowance. Counters
 older than 30 days are pruned on sending. Do not validate production limits by
 sending unsolicited mail; use an injected sender and an isolated control database.
+
+
+## Existing local data and S3 migration
+
+Use [the online storage migration runbook](../../../docs/online-storage-migration.md) for an
+existing installation. It covers local-only and incompletely synchronized sources, server-side
+credential copies on Berth, SQLite/Litestream seeding, native DuckDB capture, final fingerprints,
+receiver shutdown, committed-source recovery and the `storage-cutover.ts` operator command.
+Check GeoIP and other local dependencies before target admission. A storage binding alone does
+not move existing databases. Fresh multi-node installations use the separate bootstrap procedure
+in that runbook.
