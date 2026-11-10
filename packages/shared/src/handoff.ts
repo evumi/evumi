@@ -1,6 +1,7 @@
 import { timingSafeEqual } from 'node:crypto';
 import { networkInterfaces } from 'node:os';
 import { OwnershipConflict, OwnershipFile, validOwner, sameOwner, type Owner, type Ownership } from './ownership';
+import { controlSource, namesSource, type HostResolver } from './candidate-peer';
 import { RuntimeCleanupError } from './runtime-cleanup';
 import { restartOwner } from './restart-owner';
 import { CutoverFile, cutoverAuthorized, cutoverCommand, validCutoverID, type CutoverOptions } from './cutover';
@@ -25,6 +26,10 @@ export type HandoffOptions = {
   /** Ownership record poll while no handoff involves this instance. Assignments also wake the target directly. */
   idlePollMs?: number;
   cutover?: CutoverOptions;
+  /** Resolves a candidate's per-instance alias; the system resolver by default. */
+  resolveHost?: HostResolver;
+  /** Stage durations of a handoff, one line each. Never request data, addresses or credentials. */
+  log?: (line: string) => void;
 };
 const controlPath = '/_evumi/handoff';
 const authHeader = 'x-evumi-handoff-auth';
@@ -57,6 +62,9 @@ export function serveWithHandoff(options: HandoffOptions, factory: () => OwnedRu
   let failure: Error | undefined;
   const identity = restartOwner(options.directory);
   const mine: Owner = { id: identity.id, url: '', compatibility: options.compatibility };
+  // Timing only. A failing logger never changes the outcome of a handoff.
+  const note = (line: string) => { try { (options.log ?? console.log)('Evumi handoff ' + line); } catch { /* ignored */ } };
+  const since = (start: number) => Math.round(performance.now() - start);
   function authorized(request: Request) {
     const got = Buffer.from(request.headers.get(authHeader) || '');
     const want = Buffer.from(options.secret);
@@ -91,6 +99,7 @@ export function serveWithHandoff(options: HandoffOptions, factory: () => OwnedRu
     attemptedGeneration = state.generation;
     activation = (async () => {
       let next: OwnedRuntime | undefined;
+      const opening = performance.now();
       try {
         next = factory();
         await next.open();
@@ -99,7 +108,9 @@ export function serveWithHandoff(options: HandoffOptions, factory: () => OwnedRu
         runtime = next;
         served = true;
         failure = undefined;
+        note(`took ownership generation=${state.generation} openMs=${since(opening)}`);
       } catch (error) {
+        note(`activation failed generation=${state.generation} openMs=${since(opening)}`);
         failure = new Error('Candidate activation failed');
         // Never return ownership until every resource from a partial open is closed.
         try { await next?.close(); }
@@ -124,16 +135,21 @@ export function serveWithHandoff(options: HandoffOptions, factory: () => OwnedRu
     let draining: Ownership;
     try { draining = lease.change(before, { phase: 'draining', owner: mine }); }
     catch { transitioning = false; return new Response('Ownership conflict', { status: 409 }); }
+    // From here until the candidate reports "took ownership", requests wait instead of being served.
+    const drainStart = performance.now();
     try {
       try { await waitFor(() => active === 0, options.drainTimeoutMs ?? 10_000); }
       catch {
         lease.change(draining, { phase: 'active', owner: mine });
+        note(`kept ownership generation=${draining.generation} drainMs=${since(drainStart)} reason=drain-deadline`);
         return new Response('Drain deadline exceeded; old version retained', { status: 409 });
       }
+      const drainMs = since(drainStart), closeStart = performance.now();
       // HTTP stays listening. New requests wait while existing operations/workers finish.
       await runtime.close();
       runtime = undefined;
       lease.change(draining, { phase: 'opening', owner: candidate, previous: mine });
+      note(`released ownership generation=${draining.generation} drainMs=${drainMs} closeMs=${since(closeStart)}`);
       return new Response('Ownership released');
     } catch {
       fence(draining);
@@ -320,10 +336,8 @@ export function serveWithHandoff(options: HandoffOptions, factory: () => OwnedRu
       let candidate: unknown;
       try { candidate = JSON.parse(body); } catch { return new Response('Invalid candidate', { status: 400 }); }
       // Only the directly connected candidate can receive ownership, never a supplied arbitrary host.
-      const directPeer = peer?.replace(/^::ffff:/, '');
-      const candidatePeer = directPeer === '127.0.0.1' || directPeer === '::1'
-        ? request.headers.get('x-evumi-gateway-peer') || directPeer : directPeer;
-      if (!validOwner(candidate) || new URL(candidate.url).hostname !== candidatePeer) return new Response('Invalid candidate', { status: 400 });
+      if (!validOwner(candidate) || !await namesSource(candidate.url, controlSource(peer, request.headers.get('x-evumi-gateway-peer')), options.resolveHost))
+        return new Response('Invalid candidate', { status: 400 });
       return transfer(candidate);
     }
     if (url.pathname === '/_evumi/ready' || url.pathname === '/health/ready') {

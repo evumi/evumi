@@ -60,6 +60,8 @@ export class OwnershipFile {
     }
   }
 }
+/** Loopback and RFC 1918 ranges: the only addresses an owner may advertise. */
+export const privateIPv4 = (address: string) => /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)[\d.]+$/.test(address);
 export function validOwner(value: unknown): value is Owner {
   if (!value || typeof value !== 'object') return false;
   const owner = value as Owner;
@@ -68,7 +70,7 @@ export function validOwner(value: unknown): value is Owner {
   try {
     const url = new URL(owner.url);
     return url.protocol === 'http:' && !!url.port && url.pathname === '/' && !url.search && !url.hash && !url.username && !url.password &&
-      (/^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)[\d.]+$/.test(url.hostname) ||
+      (privateIPv4(url.hostname) ||
         // A single label resolves only on the private network (Berth's per-instance alias).
         /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(url.hostname) && !/^[\d]+$/.test(url.hostname));
   } catch { return false; }

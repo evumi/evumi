@@ -8,6 +8,7 @@ import { assetsModule } from './module/assets';
 import { ingestModule } from './module/ingest';
 import { remoteIntakeDirectory } from './services/intake-directory';
 import type { IngestDependencies } from './services/ingest';
+import { readiness, type ReadinessOptions } from './services/readiness';
 import { createAgentClassifier } from './services/ua-classifier';
 import { version } from '../../../package.json';
 
@@ -21,8 +22,9 @@ export function intakeRoute(method: string, pathname: string) {
 }
 
 export type IntakeOptions = Omit<IngestDependencies, 'source'> & {
-  queue: IngestDependencies['queue'] & { health(): Promise<unknown> };
+  queue: IngestDependencies['queue'] & { health(connectMs?: number): Promise<unknown> };
   directory: Pick<ReturnType<typeof remoteIntakeDirectory>, 'load' | 'ready'>;
+  readiness?: Pick<ReadinessOptions, 'deadlineMs' | 'log'>;
 };
 
 /**
@@ -30,12 +32,7 @@ export type IntakeOptions = Omit<IngestDependencies, 'source'> & {
  * readiness, answered locally so visitors are never relayed across regions to the writer.
  */
 export function createIntakeHandler(options: IntakeOptions) {
-  const ready = async () => {
-    try {
-      await options.queue.health();
-      return await options.directory.ready();
-    } catch { return false; }
-  };
+  const ready = readiness({ role: 'intake', queue: options.queue, directory: options.directory, ...options.readiness });
   const app = new Elysia({ name: 'evumi-intake', aot: false })
     .use(corsPolicy(options.config.appUrl))
     // The app's error handler pulls in the control database; intake only needs HttpError mapping.
@@ -47,12 +44,13 @@ export function createIntakeHandler(options: IntakeOptions) {
     })
     .get('/health/live', () => ({ status: 'ok', service: 'evumi', role: 'intake', version }))
     .get('/health/ready', async ({ set }) => {
-      if (await ready()) return { status: 'ready', role: 'intake' };
+      const result = await ready();
+      if (result.ready) return { status: 'ready', role: 'intake' };
       set.status = 503;
-      return { status: 'not-ready', role: 'intake' };
+      return { status: 'not-ready', role: 'intake', reason: result.reason };
     })
     .get('/_evumi/ready', async () => {
-      const ok = await ready();
+      const ok = (await ready()).ready;
       return new Response(ok ? 'ok' : 'not ready', { status: ok ? 200 : 503, headers: noStore });
     })
     .use(assetsModule())

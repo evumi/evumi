@@ -2,7 +2,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { statSync, writeFileSync, renameSync, openSync, fsyncSync, closeSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { MigrationClient, prepareTeam, catchUpTeam, type Peer } from './native-migrate';
+import { MigrationClient, prepareTeam, catchUpTeam, catchUpThrottle, validateTuning, type Peer, type RelayTuning } from './native-migrate';
 import { validOwner, type Owner } from '../packages/shared/src/ownership';
 import { validCutoverID } from '../packages/shared/src/cutover';
 
@@ -17,7 +17,13 @@ export type StorageMigrationConfig = {
   targetAnalytics: ControlPeer;
   receiverContainer?: string;
   receiverDockerContext?: string;
+  /** Optional baseline transport settings; see the native migration runbook. */
+  relay?: RelayTuning;
 };
+/** Stage timings go to stderr as JSON lines; stdout keeps the single final result line. Sizes and durations only. */
+export type CutoverLog = (event: Record<string, unknown>) => void;
+const stderrLog: CutoverLog = event => console.error(JSON.stringify(event));
+const elapsed = (since: number) => Math.round(performance.now() - since) / 1000;
 type SourceStatus = { phase: string; target?: Owner; metadata?: { teamIds?: string[] } };
 export type MigrationReceipt = {
   id: string;
@@ -64,47 +70,59 @@ function teams(status: SourceStatus) {
   return [...result].sort();
 }
 function clients(config: StorageMigrationConfig) {
+  const { requestTimeoutMs } = validateTuning(config.relay ?? {});
   return {
     source: new MigrationClient({ url: endpoint(config.sourceAnalytics, '/migration').href,
-      internalSecret: config.sourceAnalytics.internalSecret, migrationSecret: config.sourceAnalytics.migrationSecret || '' }),
-    receiver: new MigrationClient(config.receiver),
+      internalSecret: config.sourceAnalytics.internalSecret, migrationSecret: config.sourceAnalytics.migrationSecret || '' }, fetch, requestTimeoutMs),
+    receiver: new MigrationClient(config.receiver, fetch, requestTimeoutMs),
   };
 }
 function validateReceipt(config: StorageMigrationConfig, receipt: MigrationReceipt) {
   if (receipt.id !== config.id || !isDeepStrictEqual(receipt.peers, peers(config))) throw new Error('Receipt belongs to another migration or peer set');
   if (receipt.abandoned) throw new Error('This migration was abandoned; use a new ID, receipt and empty receiver');
 }
-export async function prepareStorageMigration(config: StorageMigrationConfig, previous?: MigrationReceipt): Promise<MigrationReceipt> {
+export async function prepareStorageMigration(config: StorageMigrationConfig, previous?: MigrationReceipt, log: CutoverLog = stderrLog): Promise<MigrationReceipt> {
   if (!validCutoverID(config.id) || !/^\d{4}-\d{2}-\d{2}T00:00:00(?:\.000)?Z$/.test(config.cutoffUtc) || !Number.isSafeInteger(Date.parse(config.cutoffUtc)))
     throw new Error('Invalid migration ID or fixed UTC cutoff');
   if (previous) { validateReceipt(config, previous); if (previous.verified) throw new Error('This migration already reached its final barrier'); }
   const sourceStatus = await cutoverControl(config.sourceApp, config.id, 'status');
   if (sourceStatus.phase !== 'serving') throw new Error('The source must be serving during preparation');
   const allTeams = teams(sourceStatus);
+  const tuning = validateTuning(config.relay ?? {}), started = performance.now();
   const { source, receiver } = clients(config);
   const prepared: string[] = [];
+  const drain = catchUpThrottle(source, receiver, config.id, prepared, tuning.catchUpIntervalMs);
   for (const team of allTeams) {
-    await prepareTeam(source, receiver, team, config.id, Date.parse(config.cutoffUtc), async () => {
-      for (const prior of prepared) await catchUpTeam(source, receiver, prior, config.id);
-    });
+    await prepareTeam(source, receiver, team, config.id, Date.parse(config.cutoffUtc), async event => {
+      // Per-chunk positions stay out of the log; the stage summaries carry the durations.
+      if (event.stage !== 'baseline') log(event);
+      await drain();
+    }, tuning);
     prepared.push(team);
   }
   for (const team of allTeams) await catchUpTeam(source, receiver, team, config.id);
   await cutoverControl(config.sourceApp, config.id, 'prepare');
   await cutoverControl(config.sourceAnalytics, config.id, 'prepare');
+  log({ stage: 'prepared', teams: allTeams.length, seconds: elapsed(started), source: source.stats, receiver: receiver.stats });
   return { id: config.id, peers: peers(config), teams: allTeams };
 }
 
 /** Keep accepted HTTP requests waiting while the final source state is compared exactly. */
-export async function verifyStorageMigration(config: StorageMigrationConfig, receipt: MigrationReceipt): Promise<MigrationReceipt> {
+export async function verifyStorageMigration(config: StorageMigrationConfig, receipt: MigrationReceipt, log: CutoverLog = stderrLog): Promise<MigrationReceipt> {
   validateReceipt(config, receipt);
+  // Writes stop with this pause. Every later duration is time the installation spends behind the barrier.
+  const barrier = performance.now();
+  let mark = barrier;
+  const lap = () => { const seconds = elapsed(mark); mark = performance.now(); return seconds; };
   await cutoverControl(config.sourceApp, config.id, 'pause');
   const appStatus = await cutoverControl(config.sourceApp, config.id, 'status');
   if (!isDeepStrictEqual(teams(appStatus), receipt.teams)) {
     await cutoverControl(config.sourceApp, config.id, 'resume');
     throw new Error('The team list changed; run prepare again while the source serves');
   }
+  log({ stage: 'app_paused', seconds: lap() });
   await cutoverControl(config.sourceAnalytics, config.id, 'pause');
+  log({ stage: 'analytics_paused', seconds: lap() });
   const { source, receiver } = clients(config);
   const verified: NonNullable<MigrationReceipt['verified']> = {};
   for (const team of receipt.teams) {
@@ -116,15 +134,20 @@ export async function verifyStorageMigration(config: StorageMigrationConfig, rec
       verified[team] = expected;
       continue;
     }
+    let rounds = 0;
     for (let attempt = 0; ; attempt++) {
+      rounds++;
       if ((await catchUpTeam(source, receiver, team, config.id)).lag === 0) break;
       if (attempt >= 255) throw new Error('Final delta did not drain within the request budget');
     }
-    const expected = await source.call(team, config.id, 'fingerprints');
-    const actual = await receiver.call(team, config.id, 'fingerprints');
+    const drainSeconds = lap();
+    // Both sides are quiescent and are separate processes, so their full-table hashes run side by side.
+    const [expected, actual] = await Promise.all([source.call(team, config.id, 'fingerprints'), receiver.call(team, config.id, 'fingerprints')]);
     if (!isDeepStrictEqual(actual, expected)) throw new Error('Final native fingerprints do not match');
     verified[team] = expected;
+    log({ stage: 'team_verified', team, drainRounds: rounds, drainSeconds, fingerprintSeconds: lap() });
   }
+  log({ stage: 'barrier_verified', teams: receipt.teams.length, secondsSincePause: elapsed(barrier) });
   return { ...receipt, verified };
 }
 export async function finalizeReceiver(config: StorageMigrationConfig, receipt: MigrationReceipt) {
@@ -196,19 +219,27 @@ export async function abandonStorageMigration(config: StorageMigrationConfig, re
   const { source } = clients(config);
   for (const team of receipt.teams) await source.call(team, config.id, 'end');
 }
-export async function runStorageCutover(config: StorageMigrationConfig, receipt: MigrationReceipt, save: (receipt: MigrationReceipt) => void) {
+export async function runStorageCutover(config: StorageMigrationConfig, receipt: MigrationReceipt, save: (receipt: MigrationReceipt) => void, log: CutoverLog = stderrLog) {
   validateReceipt(config, receipt);
+  const started = performance.now();
   const receiver = await controlReceiver(config, false);
   if (!receiver.running && (!receipt.verified || !receiver.clean)) throw new Error('The receiver stopped before verified, clean completion');
   const states = await Promise.all([cutoverControl(config.sourceApp, config.id, 'status'), cutoverControl(config.sourceAnalytics, config.id, 'status')]);
   try {
     if (receiver.running && !states.some(state => state.phase === 'committed')) {
-      receipt = await verifyStorageMigration(config, receipt);
+      receipt = await verifyStorageMigration(config, receipt, log);
       save(receipt);
+      let at = performance.now();
       await finalizeReceiver(config, receipt);
+      log({ stage: 'receiver_finalized', seconds: elapsed(at) });
     }
+    let at = performance.now();
     await controlReceiver(config, true);
+    log({ stage: 'receiver_stopped', seconds: elapsed(at) });
+    at = performance.now();
     await commitStorageMigration(config, receipt, save, true);
+    // Requests still wait at the old entrance until the target reports ready; that part is in the target's own logs.
+    log({ stage: 'sources_committed', seconds: elapsed(at), secondsSinceStart: elapsed(started) });
     return receipt;
   } catch (error) {
     // Recovery never crosses a committed source. The source endpoints enforce this as well.

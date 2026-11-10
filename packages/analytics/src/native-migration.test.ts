@@ -18,7 +18,7 @@ const event=(extra:Partial<Receipt>={}):Receipt=>({id:randomUUID(),teamId,siteId
  trackerVersion:1,scrollDepth:null,engagementTime:0,revenue:{amount:'1.234',currency:'USD'},...extra});
 async function open(mode:'source'|'receiver',dir?:string,options:Partial<MigrationOptions>={},storage?:StorageOptions){
  if(!dir){dir=mkdtempSync(join(tmpdir(),'evumi-migration-test-'));roots.push(dir);}
- const s=await AnalyticsStore.open(dir,{memoryLimit:'128MB',maxAttached:4,migration:{mode,minFreeBytes:0,...options},...storage&&{storage,extensionDirectory}});opened.add(s);return {s,dir};
+ const s=await AnalyticsStore.open(dir,{memoryLimit:'128MB',maxAttached:4,migration:{mode,minFreeBytes:0,log:()=>{},...options},...storage&&{storage,extensionDirectory}});opened.add(s);return {s,dir};
 }
 async function close(s:AnalyticsStore){await s.close();opened.delete(s);}
 const command=(s:AnalyticsStore,action:string,more:Record<string,unknown>={}):Promise<any>=>s.migration({teamId,migrationId,action,...more});
@@ -120,6 +120,87 @@ test('baseline expiration releases pinned snapshot and reports failure',async()=
  await Bun.sleep(180);expect((await command(s,'status')).phase).toBe('invalid');expect(await ingest(s,[event()])).toMatchObject({written:1});
 },10000);
 
+
+test('a baseline that keeps progressing outlives the idle window, and a stalled one expires',async()=>{
+ const lines:string[]=[];
+ const {s}=await open('source',undefined,{snapshotIdleMs:400,log:line=>lines.push(line)}),{s:t}=await open('receiver');
+ await ingest(s,Array.from({length:6},(_,n)=>event({visitorId:'v'+n,previousVisitorId:'v'+n})));
+ const m=await begin(s,t),started=Date.now();
+ // One row per chunk with a pause: the whole copy takes several idle windows but never stalls for one.
+ const status=await command(t,'status');let stoppedAt:{plan:number;offset:number}|undefined;
+ for(let plan=0;plan<m.plans.length&&!stoppedAt;plan++){
+  let offset=status.offsets[plan] as number;
+  while(offset<m.plans[plan]!.count){
+   if(Date.now()-started>1300){stoppedAt={plan,offset};break;}
+   const chunk=await command(s,'chunk',{plan,offset,limit:1}) as NativeChunk;offset=(await command(t,'receive-chunk',{chunk})).offset;await Bun.sleep(150);
+  }
+ }
+ expect(stoppedAt).toBeDefined();expect(Date.now()-started).toBeGreaterThan(1200);
+ const live=await command(s,'status');
+ expect(live.phase).toBe('baseline');expect(live.baseline).toMatchObject({plan:expect.any(Number),chunks:expect.any(Number)});
+ expect(live.baseline.idleRemainingMs).toBeLessThanOrEqual(400);
+ // Asking for the same position again proves nothing was accepted, so it does not renew the snapshot.
+ for(let n=0;n<5;n++){await Bun.sleep(120);await command(s,'chunk',{...stoppedAt!,limit:1}).catch(()=>{});}
+ const stalled=await command(s,'status');
+ expect(stalled.phase).toBe('invalid');expect(stalled.reason).toContain('no baseline progress');expect(stalled.baseline).toBeUndefined();
+ await expect(command(s,'chunk',{...stoppedAt!,limit:1})).rejects.toThrow('no baseline progress');
+ expect(await ingest(s,[event()])).toMatchObject({written:1});
+ expect(lines.some(line=>line.includes('baseline started')&&line.includes('idleWindowMs=400'))).toBe(true);
+ expect(lines.some(line=>line.includes('baseline expired')&&/chunks=\d+ rows=\d+/.test(line))).toBe(true);
+ expect(lines.join('\n')).not.toContain('example.test');
+},15000);
+
+test('the absolute snapshot lifetime ends a baseline even while it progresses',async()=>{
+ const {s}=await open('source',undefined,{snapshotIdleMs:300,snapshotMaxMs:500}),{s:t}=await open('receiver');
+ await ingest(s,Array.from({length:6},(_,n)=>event({visitorId:'v'+n,previousVisitorId:'v'+n})));
+ const m=await begin(s,t),plan=m.plans.findIndex(p=>p.table==='events'&&p.partition==='history');
+ for(let offset=0;offset<6;offset++){
+  const chunk=await command(s,'chunk',{plan,offset,limit:1}).catch(()=>undefined) as NativeChunk|undefined;if(!chunk)break;
+  await command(t,'receive-chunk',{chunk});await Bun.sleep(130);
+ }
+ const ended=await command(s,'status');
+ expect(ended.phase).toBe('invalid');expect(ended.reason).toContain('absolute snapshot lifetime');
+ await expect(command(s,'seal',{manifestHash:migrationHash(m)})).rejects.toThrow('absolute snapshot lifetime');
+},10000);
+
+test('snapshot limits come from the environment and reject malformed values',async()=>{
+ const {migrationLimitsFromEnv}=await import('./native-migration');
+ expect(migrationLimitsFromEnv({})).toEqual({});
+ expect(migrationLimitsFromEnv({EVUMI_MIGRATION_SNAPSHOT_IDLE_MS:'900000',EVUMI_MIGRATION_SNAPSHOT_MAX_MS:'7200000'})).toEqual({snapshotIdleMs:900000,snapshotMaxMs:7200000});
+ expect(()=>migrationLimitsFromEnv({EVUMI_MIGRATION_SNAPSHOT_IDLE_MS:'10m'})).toThrow('whole number of milliseconds');
+ // Out of range fails here, at startup, not later inside the store.
+ for(const env of [{EVUMI_MIGRATION_SNAPSHOT_IDLE_MS:'50'},{EVUMI_MIGRATION_SNAPSHOT_IDLE_MS:'0'},{EVUMI_MIGRATION_SNAPSHOT_IDLE_MS:'90000000'},{EVUMI_MIGRATION_SNAPSHOT_MAX_MS:'700000000'}])
+  expect(()=>migrationLimitsFromEnv(env)).toThrow('must be between 100 and');
+ await expect(open('source',undefined,{snapshotIdleMs:50})).rejects.toThrow('Invalid migration capacity limit');
+ await expect(open('source',undefined,{snapshotMaxMs:8*86400000})).rejects.toThrow('Invalid migration capacity limit');
+});
+
+test('seeked chunks carry exactly the rows of their offsets across retries, resumes, limits and deleted rows',async()=>{
+ const {s}=await open('source'),{s:t}=await open('receiver');
+ // Sessions merge and are deleted during ingestion, which leaves gaps in rowid order.
+ for(let batch=0;batch<4;batch++)await ingest(s,Array.from({length:60},(_,n)=>event({visitorId:'v'+(n%23),previousVisitorId:'v'+((n+batch)%23),receivedAt:cutoff-3600000+batch*600000+n*7000,pathname:'/p'+n})));
+ const m=await begin(s,t);
+ for(let plan=0;plan<m.plans.length;plan++){
+  const total=m.plans[plan]!.count;if(!total||m.plans[plan]!.table==='schema_migrations')continue;
+  // One request for everything reads from offset zero and never seeks: the reference order.
+  const whole=await command(s,'chunk',{plan,offset:0,limit:8192}) as NativeChunk;expect(whole.rows.length).toBe(total);
+  const walked:(string|null)[][]=[];let offset=0;
+  while(offset<total){
+   const chunk=await command(s,'chunk',{plan,offset,limit:7}) as NativeChunk;
+   expect(chunk.rows).toEqual(whole.rows.slice(offset,offset+7));
+   // The retry of a lost response is byte-identical.
+   expect(await command(s,'chunk',{plan,offset,limit:7})).toEqual(chunk);
+   const {hash,...body}=chunk;expect(hash).toBe(migrationHash(body));
+   walked.push(...chunk.rows);offset+=chunk.rows.length;
+  }
+  expect(walked).toEqual(whole.rows);
+  // A resumed relay starts in the middle with no remembered position, then continues with another chunk size.
+  const middle=Math.floor(total/2);
+  const resumed=await command(s,'chunk',{plan,offset:middle,limit:5}) as NativeChunk;expect(resumed.rows).toEqual(whole.rows.slice(middle,middle+5));
+  if(middle+resumed.rows.length<total)expect((await command(s,'chunk',{plan,offset:middle+resumed.rows.length,limit:11}) as NativeChunk).rows).toEqual(whole.rows.slice(middle+resumed.rows.length,middle+resumed.rows.length+11));
+ }
+ await transfer(s,t,m,13);await equalData(s,t);
+},30000);
 
 test('baseline validates native values independently of transport checksums',async()=>{
  const {s}=await open('source'),{s:t}=await open('receiver');await ingest(s,[event()]);

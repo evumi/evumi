@@ -1,7 +1,7 @@
 import { migrationRequest } from './migration-http';
 import { Elysia } from 'elysia';
 import { timingSafeEqual } from 'node:crypto';
-import { AnalyticsStore, storageFromEnv } from '@evumi/analytics';
+import { AnalyticsStore, storageFromEnv, migrationLimitsFromEnv } from '@evumi/analytics';
 import { ingestWorker, importWorker, botWorker, IngestQueue } from '@evumi/queue';
 import { loadImportSource } from '@evumi/imports';
 import { loadCeImportSource } from '@evumi/imports/ce';
@@ -14,6 +14,8 @@ export function createAnalyticsRuntime(cfg: ReturnType<typeof config>) {
   const migrationSecret = process.env.EVUMI_MIGRATION_SECRET || '';
   if (migrationMode && !['source','receiver'].includes(migrationMode)) throw new Error('Invalid EVUMI_MIGRATION_MODE');
   if (migrationMode && (migrationSecret.length < 32 || migrationSecret === cfg.internalSecret)) throw new Error('A separate migration secret of at least 32 characters is required');
+  // Malformed limits stop startup here, before any database is opened.
+  const migrationLimits = migrationMode ? migrationLimitsFromEnv() : {};
   let store: AnalyticsStore;
   let consumer: ReturnType<typeof ingestWorker<Receipt>> | undefined;
   let humanQueue: IngestQueue | undefined;
@@ -46,7 +48,7 @@ export function createAnalyticsRuntime(cfg: ReturnType<typeof config>) {
     async open(holds: () => boolean = () => true) {
 store = await AnalyticsStore.open(cfg.dataDir, {
   storage: storageFromEnv(),
-  ...(migrationMode ? {migration:{mode:migrationMode as "source"|"receiver"}} : {}),
+  ...(migrationMode ? {migration:{mode:migrationMode as "source"|"receiver",...migrationLimits}} : {}),
   extensionDirectory: process.env.DUCKDB_EXTENSION_DIRECTORY,
   memoryLimit: process.env.DUCKDB_MEMORY_LIMIT || '256MB', threads: Number(process.env.DUCKDB_THREADS || 1), maxAttached: Number(process.env.DUCKDB_MAX_ATTACHED || 4),
 });

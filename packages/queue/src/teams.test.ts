@@ -100,10 +100,12 @@ integration(
         (await queue.status()).blockedQueues === 1,
     );
     expect(seen.broken).toBeUndefined();
-    expect(await queue.health()).toMatchObject({
+    expect(await queue.status()).toMatchObject({
       blockedQueues: 1,
       pending: 3,
     });
+    // A blocked team is reported by status(), but does not take the API out of service.
+    await expect(queue.health()).resolves.toBeUndefined();
     await queue.enqueue([event("broken", "site", 4)]);
     expect((await queue.teamStatus("broken")).partitions[0]?.pending).toBe(4);
     await queue.enqueue([event("healthy", "site", 4)]);

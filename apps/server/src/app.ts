@@ -57,7 +57,9 @@ if (process.env.EVUMI_OWNERSHIP === 'redis') {
         await replica.open(generation, holds);
         runtime = await createRuntime(cfg);
         app = createApp({ ...runtime.services, getPeer: request => peers.get(request) }).use(web);
+        // The full queue inspection stays a start condition; readiness probes only run health().
         await runtime.services.queue.health();
+        await runtime.services.queue.status();
         // Workers write; a holding lost while opening must not start them.
         if (!holds()) throw new Error('Lease lost while opening');
         runtime.start();
@@ -129,8 +131,10 @@ if (process.env.EVUMI_OWNERSHIP === 'redis') {
       async open() {
         runtime = await createRuntime(cfg);
         app = createApp({ ...runtime.services, getPeer: request => peers.get(request) }).use(web);
-        // Validate intake before handing new traffic to this version.
+        // Validate intake before handing new traffic to this version. The full queue inspection
+        // stays a start condition; readiness probes only run health().
         await runtime.services.queue.health();
+        await runtime.services.queue.status();
         runtime.start();
       },
       fetch(request, peer) { peers.set(request, peer); return app!.handle(request); },

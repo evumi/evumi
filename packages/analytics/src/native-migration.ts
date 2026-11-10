@@ -5,7 +5,39 @@ import { HttpError } from '@evumi/shared';
 import { schemas } from '@evumi/imports';
 import { applyMutations, validateMutations, MAX_FRAME_BYTES, type NativeMutation } from './native-mutations';
 
-export type MigrationOptions = { mode: 'source' | 'receiver'; maxJournalBytes?: number; snapshotMaxMs?: number; minFreeBytes?: number };
+export type MigrationOptions = {
+  mode: 'source' | 'receiver'; maxJournalBytes?: number; minFreeBytes?: number;
+  /** A baseline snapshot expires after this long WITHOUT progress. Each newly reached chunk position renews it. */
+  snapshotIdleMs?: number;
+  /** Absolute snapshot lifetime, a safety net far above any expected baseline. Progress never extends it. */
+  snapshotMaxMs?: number;
+  /** One line per baseline stage; never row values, credentials or endpoints. */
+  log?: (line: string) => void;
+};
+export const SNAPSHOT_IDLE_MS = 600_000, SNAPSHOT_MAX_MS = 86_400_000;
+/** Reads the optional snapshot limits. Unset variables keep the defaults; malformed ones fail startup. */
+export function migrationLimitsFromEnv(env: Record<string, string | undefined> = process.env): Pick<MigrationOptions, 'snapshotIdleMs' | 'snapshotMaxMs'> {
+  // The range is checked here, before a database is opened: an out-of-range value used to pass
+  // and fail later inside the store, where a handoff reports only that activation failed.
+  const read = (name: string, max: number) => {
+    const raw = env[name];
+    if (raw === undefined || raw === '') return undefined;
+    if (!/^\d{1,12}$/.test(raw)) throw new Error(`${name} must be a whole number of milliseconds`);
+    const value = Number(raw);
+    if (value < 100 || value > max) throw new Error(`${name} must be between 100 and ${max} milliseconds`);
+    return value;
+  };
+  const snapshotIdleMs = read('EVUMI_MIGRATION_SNAPSHOT_IDLE_MS', 86_400_000), snapshotMaxMs = read('EVUMI_MIGRATION_SNAPSHOT_MAX_MS', 604_800_000);
+  return { ...(snapshotIdleMs !== undefined ? { snapshotIdleMs } : {}), ...(snapshotMaxMs !== undefined ? { snapshotMaxMs } : {}) };
+}
+/** In-memory only: a snapshot is a connection of this process, so its progress dies with it. */
+type Baseline = {
+  id: string; started: number; idleDeadline: number; hardDeadline: number; lastProgress: number;
+  /** Highest chunk position a relay has asked for. Only a later position proves the receiver accepted more. */
+  plan: number; offset: number; chunks: number; rows: number; bytes: number; readMs: number;
+  /** plan:offset -> rowid of the row just before it, so the next chunk seeks instead of rescanning. */
+  seek: Map<string, bigint>;
+};
 type Column = { name: string; type: string };
 type Table = { name: string; columns: Column[]; count: number; fingerprint?: string };
 type Plan = { table: string; partition: 'all' | 'history' | 'hot'; count: number };
@@ -79,12 +111,40 @@ export class NativeMigration {
   private initialized=new Set<string>();
   private manifests=new Map<string,NativeManifest>();
   private timers=new Map<string,ReturnType<typeof setTimeout>>();
+  private baselines=new Map<string,Baseline>();
   readonly pinned=new Set<string>();
+  private idleMs:number;
+  private maxMs:number;
   constructor(private c:DuckDBConnection,private instance:DuckDBInstance,private dir:string,readonly options:MigrationOptions,
     private enqueue:(fn:()=>Promise<void>)=>Promise<unknown>) {
-    for (const [value,min,max] of [[options.maxJournalBytes??32*1024**2,1024,128*1024**2],[options.snapshotMaxMs??600000,100,1800000],[options.minFreeBytes??128*1024**2,0,1024**3]] as const) {
+    this.idleMs=options.snapshotIdleMs??SNAPSHOT_IDLE_MS;this.maxMs=options.snapshotMaxMs??SNAPSHOT_MAX_MS;
+    for (const [value,min,max] of [[options.maxJournalBytes??32*1024**2,1024,128*1024**2],[this.idleMs,100,SNAPSHOT_MAX_MS],[this.maxMs,100,7*SNAPSHOT_MAX_MS],[options.minFreeBytes??128*1024**2,0,1024**3]] as const) {
       if (!Number.isSafeInteger(value)||value<min!||value>max!) throw new Error('Invalid migration capacity limit');
     }
+  }
+  private log(line:string){try{(this.options.log??console.log)('Evumi migration '+line);}catch{/* Logging never fails a migration command. */}}
+  /** The earlier of the no-progress deadline and the absolute lifetime. A record from before a restart has neither snapshot nor progress. */
+  private deadline(db:string,s:State){const b=this.baselines.get(db);return b&&b.id===s.id?Math.min(b.idleDeadline,b.hardDeadline):s.expires;}
+  private arm(db:string,id:string){
+    const b=this.baselines.get(db);if(!b||b.id!==id)return;
+    clearTimeout(this.timers.get(db));
+    const timer=setTimeout(()=>{void this.enqueue(async()=>{
+      const current=this.baselines.get(db);if(!current||current.id!==id)return;
+      // Progress recorded while this callback waited for the owner's serial gate re-armed the timer.
+      if(Date.now()<Math.min(current.idleDeadline,current.hardDeadline)){this.arm(db,id);return;}
+      const s=await this.state(db);
+      if(s?.id===id&&s.phase==='baseline'){s.phase='invalid';s.reason=this.expiry(current);await this.save(db,s);this.log(`baseline expired team=${s.team} ${this.summary(current)}`);}
+      this.closeSnapshot(db);
+    }).catch(()=>{});},Math.max(0,Math.min(b.idleDeadline,b.hardDeadline)-Date.now()));
+    timer.unref();this.timers.set(db,timer);
+  }
+  private expiry(b:Baseline){
+    return Date.now()>=b.hardDeadline?'Baseline expired: absolute snapshot lifetime reached; start a new migration'
+      :'Baseline expired: no baseline progress within the idle window; start a new migration';
+  }
+  private summary(b:Baseline){
+    const now=Date.now();
+    return `elapsedMs=${now-b.started} idleMs=${now-b.lastProgress} chunks=${b.chunks} rows=${b.rows} bytes=${b.bytes} readMs=${Math.round(b.readMs)} plan=${b.plan} offset=${b.offset}`;
   }
   async initialize(db:string) {
     if(this.initialized.has(db))return;
@@ -144,7 +204,8 @@ export class NativeMigration {
     const payload=JSON.stringify(mutations),bytes=Buffer.byteLength(payload);
     const disk=statfsSync(this.dir);
     if(bytes>MAX_FRAME_BYTES || s.bytes+bytes>(this.options.maxJournalBytes??32*1024**2)
-      || disk.bavail*disk.bsize<(this.options.minFreeBytes??128*1024**2) || (s.phase==='baseline'&&Date.now()>s.expires)) {
+      || disk.bavail*disk.bsize<(this.options.minFreeBytes??128*1024**2) || (s.phase==='baseline'&&Date.now()>this.deadline(db,s))) {
+      this.log(`invalidated team=${s.team} phase=${s.phase} journalBytes=${s.bytes} frameBytes=${bytes} cursor=${s.cursor} ack=${s.ack}`);
       s.phase='invalid';s.reason='Migration capacity or baseline lifetime exceeded; restart from a new baseline';
       await this.save(db,s);setImmediate(()=>{void this.enqueue(async()=>{if((await this.state(db))?.id===s.id)this.closeSnapshot(db);}).catch(()=>{});});return;
     }
@@ -157,7 +218,7 @@ export class NativeMigration {
   }
   private closeSnapshot(db:string) {
     clearTimeout(this.timers.get(db));this.timers.delete(db);
-    this.snapshots.get(db)?.closeSync();this.snapshots.delete(db);this.pinned.delete(db);
+    this.snapshots.get(db)?.closeSync();this.snapshots.delete(db);this.pinned.delete(db);this.baselines.delete(db);
   }
   async sourceStart(db:string,team:string,id:string,cutoff:number) {
     if(!ident(team)||!ident(id)||!natural(cutoff))fail('Invalid migration identity or cutoff',422);
@@ -167,7 +228,7 @@ export class NativeMigration {
     this.closeSnapshot(db);
     // Starting new IDs never silently overwrites a partially restored receiver.
     await tx(this.c,async()=>{await this.c.run(`DELETE FROM ${db}.evumi_migration_journal`);await this.c.run(`DELETE FROM ${db}.evumi_migration_state`);});
-    const reader=await this.instance.connect();this.pinned.add(db);
+    const reader=await this.instance.connect();this.pinned.add(db);const started=Date.now();
     try {
       await reader.run('BEGIN');
       const names=(await rows(reader,`SELECT table_name FROM information_schema.tables WHERE table_catalog=? AND table_schema='main' AND table_type='BASE TABLE' ORDER BY table_name`,[db]))
@@ -185,34 +246,55 @@ export class NativeMigration {
         } else manifest.plans.push({table:name,partition:'all',count:t.count});
       }
       manifest.plans.sort((a,b)=>(a.partition==='history'?-1:a.partition==='hot'?1:0)-(b.partition==='history'?-1:b.partition==='hot'?1:0));
-      const expires=Date.now()+(this.options.snapshotMaxMs??600000);
+      // The persisted value is the absolute lifetime. The no-progress deadline lives with the snapshot in memory,
+      // so renewing it never rewrites state under the pinned snapshot.
+      const now=Date.now(),expires=now+this.maxMs;
       await this.save(db,{mode:'source',id,team,phase:'baseline',cursor:0,ack:0,bytes:0,expires,manifest,offsets:[]});
       this.snapshots.set(db,reader);
-      const timer=setTimeout(()=>{void this.enqueue(async()=>{
-        const s=await this.state(db);if(s?.id===id&&s.phase==='baseline'){s.phase='invalid';s.reason='Baseline expired';await this.save(db,s);}this.closeSnapshot(db);
-      }).catch(()=>{});},expires-Date.now());timer.unref();this.timers.set(db,timer);
+      this.baselines.set(db,{id,started,idleDeadline:now+this.idleMs,hardDeadline:expires,lastProgress:now,plan:-1,offset:0,chunks:0,rows:0,bytes:0,readMs:0,seek:new Map()});
+      this.arm(db,id);
+      this.log(`baseline started team=${team} tables=${manifest.tables.length} rows=${manifest.tables.reduce((n,t)=>n+t.count,0)} manifestMs=${now-started} idleWindowMs=${this.idleMs} maxLifetimeMs=${this.maxMs}`);
       return manifest;
     }catch(error){reader.closeSync();this.pinned.delete(db);throw error;}
   }
   async sourceChunk(db:string,id:string,planIndex:number,offset:number,limit=1024):Promise<NativeChunk> {
     const s=await this.require(db,id);this.active(s);
-    const reader=this.snapshots.get(db),plan=s.manifest.plans[planIndex];
-    if(s.phase!=='baseline'||!reader||Date.now()>s.expires)fail('Baseline snapshot unavailable; start a new migration');
+    const reader=this.snapshots.get(db),plan=s.manifest.plans[planIndex],progress=this.baselines.get(db);
+    if(s.phase!=='baseline'||!reader||!progress||progress.id!==id||Date.now()>this.deadline(db,s))fail('Baseline snapshot unavailable; start a new migration');
     if(!natural(planIndex)||!plan||!natural(offset)||offset>plan.count||!natural(limit)||limit<1||limit>8192)fail('Invalid snapshot chunk position',422);
-    const table=s.manifest.tables.find(t=>t.name===plan.table)!;
-    const where=plan.partition==='all'?'':` WHERE received_at${plan.partition==='history'?'<':'>='}?`;
-    const data=(await rows(reader!,`SELECT [${table.columns.map(c=>`${q(c.name)}::VARCHAR`).join(',')}] AS cells,hash(${table.columns.map(c=>q(c.name)).join(',')})::VARCHAR fp FROM ${db}.${q(table.name)}${where} ORDER BY rowid LIMIT ? OFFSET ?`,
-      [...(where?[BigInt(s.manifest.cutoff)]:[]),limit,offset]));
+    const table=s.manifest.tables.find(t=>t.name===plan.table)!,at=performance.now();
+    const filters=plan.partition==='all'?[]:[`received_at${plan.partition==='history'?'<':'>='}?`],args:(bigint|number)[]=plan.partition==='all'?[]:[BigInt(s.manifest.cutoff)];
+    // The snapshot fixes rowid order, so the rows after a known rowid are exactly the rows from that offset on.
+    // Seeking keeps every chunk proportional to its own size; OFFSET rescans the table for each chunk.
+    const after=offset===0?undefined:progress!.seek.get(planIndex+':'+offset);
+    if(after!==undefined){filters.push('rowid>?');args.push(after);}
+    const data=(await rows(reader!,`SELECT [${table.columns.map(c=>`${q(c.name)}::VARCHAR`).join(',')}] AS cells,hash(${table.columns.map(c=>q(c.name)).join(',')})::VARCHAR fp,rowid::VARCHAR AS rid FROM ${db}.${q(table.name)}${filters.length?' WHERE '+filters.join(' AND '):''} ORDER BY rowid LIMIT ?${after===undefined&&offset>0?' OFFSET ?':''}`,
+      [...args,limit,...(after===undefined&&offset>0?[offset]:[])]));
     const body={migrationId:id,teamId:s.team,plan:planIndex,offset,rows:data.map(r=>r.cells as (string|null)[]),fingerprint:'0'};
-    while(Buffer.byteLength(JSON.stringify(body))>MAX_CHUNK_BYTES&&body.rows.length>1)body.rows.splice(Math.ceil(body.rows.length/2));
-    if(Buffer.byteLength(JSON.stringify(body))>MAX_CHUNK_BYTES)fail('Source row exceeds migration chunk size',413);
-    body.fingerprint=data.slice(0,body.rows.length).reduce((fp,r)=>fp^BigInt(r.fp),0n).toString();
-    return {...body,hash:migrationHash(body)};
+    const seal=()=>{body.fingerprint=data.slice(0,body.rows.length).reduce((fp,r)=>fp^BigInt(r.fp),0n).toString();return JSON.stringify(body);};
+    // Size and hash both cover the final body, fingerprint included, exactly as the receiver checks it.
+    let text=seal();
+    while(Buffer.byteLength(text)>MAX_CHUNK_BYTES&&body.rows.length>1){body.rows.splice(Math.ceil(body.rows.length/2));text=seal();}
+    if(Buffer.byteLength(text)>MAX_CHUNK_BYTES)fail('Source row exceeds migration chunk size',413);
+    const b=progress!,now=Date.now();
+    if(body.rows.length){
+      b.seek.set(planIndex+':'+(offset+body.rows.length),BigInt(data[body.rows.length-1]!.rid));
+      // A retried or resumed request still finds its position; older ones are never asked for again.
+      while(b.seek.size>4)b.seek.delete(b.seek.keys().next().value!);
+    }
+    // A relay only moves to a later position after the receiver durably accepted everything before it.
+    if(planIndex>b.plan||(planIndex===b.plan&&offset>b.offset)){
+      b.plan=planIndex;b.offset=offset;b.lastProgress=now;b.idleDeadline=now+this.idleMs;this.arm(db,id);
+    }
+    b.chunks++;b.rows+=body.rows.length;b.bytes+=Buffer.byteLength(text);b.readMs+=performance.now()-at;
+    return {...body,hash:sha(text)};
   }
   async sourceSeal(db:string,id:string,manifestHash:string) {
     const s=await this.require(db,id);this.active(s);
     if(migrationHash(s.manifest)!==manifestHash)fail('Manifest acknowledgement mismatch');
-    if(s.phase==='baseline'&&(!this.snapshots.has(db)||Date.now()>s.expires))fail('Source baseline no longer available');
+    if(s.phase==='baseline'&&(!this.snapshots.has(db)||Date.now()>this.deadline(db,s)))fail('Source baseline no longer available');
+    const b=this.baselines.get(db);
+    if(s.phase==='baseline'&&b)this.log(`baseline sealed team=${s.team} ${this.summary(b)} journalBytes=${s.bytes} cursor=${s.cursor}`);
     s.phase='streaming';await this.save(db,s);this.closeSnapshot(db);return this.status(db,id);
   }
   async readFrames(db:string,id:string,after:number,limit=8) {
@@ -253,8 +335,8 @@ export class NativeMigration {
     if(s.phase!=='baseline'||!b||b.migrationId!==id||b.teamId!==s.team||!natural(b.plan)||!natural(b.offset)||!validFingerprint(b.fingerprint)||!Array.isArray(b.rows)||!b.rows.length||b.rows.length>8192)fail('Invalid baseline chunk',422);
     const plan=s.manifest.plans[b.plan],table=s.manifest.tables.find(t=>t.name===plan?.table);
     if(!plan||!table||table.name==='schema_migrations'||b.offset+b.rows.length>plan.count)fail('Chunk outside manifest',422);
-    const body={migrationId:id,teamId:s.team,plan:b.plan,offset:b.offset,rows:b.rows,fingerprint:b.fingerprint};
-    if(Buffer.byteLength(JSON.stringify(body))>MAX_CHUNK_BYTES||migrationHash(body)!==b.hash)fail('Snapshot checksum mismatch',422);
+    const text=JSON.stringify({migrationId:id,teamId:s.team,plan:b.plan,offset:b.offset,rows:b.rows,fingerprint:b.fingerprint});
+    if(Buffer.byteLength(text)>MAX_CHUNK_BYTES||sha(text)!==b.hash)fail('Snapshot checksum mismatch',422);
     for(const row of b.rows)if(!Array.isArray(row)||row.length!==table.columns.length||row.some(v=>v!==null&&typeof v!=='string'))fail('Invalid snapshot cells',422);
     return tx(this.c,async()=>{
       const old=(await rows(this.c,`SELECT hash FROM ${db}.evumi_migration_chunks WHERE plan=? AND row_offset=?`,[b.plan,b.offset]))[0];
@@ -305,7 +387,12 @@ export class NativeMigration {
     });
   }
   async status(db:string,id:string) {
-    const s=await this.require(db,id);const cursorHash=s.mode==='receiver'&&s.cursor>0?(await rows(this.c,`SELECT hash FROM ${db}.evumi_migration_applied WHERE cursor=?`,[s.cursor]))[0]?.hash:undefined;return {cursorHash,mode:s.mode,migrationId:s.id,teamId:s.team,phase:s.phase,cursor:s.cursor,ack:s.ack,journalBytes:s.bytes,offsets:s.offsets,reason:s.reason,manifest:s.manifest};
+    const s=await this.require(db,id);const cursorHash=s.mode==='receiver'&&s.cursor>0?(await rows(this.c,`SELECT hash FROM ${db}.evumi_migration_applied WHERE cursor=?`,[s.cursor]))[0]?.hash:undefined;
+    const b=this.baselines.get(db),now=Date.now();
+    // Source only, while its snapshot is open: what an operator needs to tell a slow baseline from a stalled one.
+    const baseline=b&&b.id===s.id?{elapsedMs:now-b.started,sinceProgressMs:now-b.lastProgress,idleRemainingMs:Math.max(0,b.idleDeadline-now),lifetimeRemainingMs:Math.max(0,b.hardDeadline-now),
+      plan:b.plan,offset:b.offset,chunks:b.chunks,rows:b.rows,bytes:b.bytes,readMs:Math.round(b.readMs)}:undefined;
+    return {cursorHash,mode:s.mode,migrationId:s.id,teamId:s.team,phase:s.phase,cursor:s.cursor,ack:s.ack,journalBytes:s.bytes,offsets:s.offsets,reason:s.reason,manifest:s.manifest,baseline};
   }
   async fingerprints(db:string,id:string) {
     const s=await this.require(db,id);this.active(s);const result:Record<string,unknown>={};

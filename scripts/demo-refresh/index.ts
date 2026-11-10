@@ -16,7 +16,7 @@ try {
   const checkpoint = new DemoCheckpoint(db.sqlite, site.id, start);
   let count = 0, minutes = 0;
   while (checkpoint.state().next_minute < end && Date.now() - now < 40_000) {
-    const health = await queue.health();
+    const health = await queue.status();
     if ((health.wait || 0) + (health.active || 0) + (health.delayed || 0) > 50 || (health.failed || 0) > 0)
       throw new Error("Demo refresh deferred while the ingestion queue is busy");
     const batch = checkpoint.prepare(time => demoMinute(site, time));

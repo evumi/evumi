@@ -172,6 +172,8 @@ receiver 的 `DUCKDB_STORAGE=s3`、bucket、endpoint、region 与前缀必须和
 }
 ```
 
+可选的 `relay` 对象调整基线传输，例如 `"relay":{"chunkRows":4096,"requestTimeoutMs":120000}`。字段、默认值和范围见[原生迁移文档](native-online-migration.md#relay-settings)。不填时沿用原有行为。
+
 `cutoffUtc` 选择本次迁移的固定 UTC 分区边界。它不承担复制游标的作用，跨午夜也保持原值。配置中的 ID 必须和服务的 `EVUMI_CUTOVER_ID` 一致。
 
 准备阶段自动读取完整团队清单，复制基线、跟进增量，并准备控制 SQLite 的在线副本。
@@ -213,6 +215,26 @@ env EVUMI_CUTOVER_CONFIG=/private/operator/config.json EVUMI_CUTOVER_RECEIPT=/pr
 ```
 
 该确认表示运维方已核实 receiver 完全退出。命令会重新检查源是否仍在屏障内、团队清单与数据指纹是否变化，保存目标身份，然后依次提交 Analytics 与 app。源在磁盘上退休之后才发布 S3 准入。目标实际就绪前，源继续等待请求；目标就绪后转发，每个请求只发送一次。
+
+## 超时与耗时日志
+
+基线快照的过期规则：
+
+- 连续 10 分钟没有新进展才过期。只要 relay 推进到新的分块位置就续期。重复请求同一位置不续期。
+- 绝对上限 24 小时，进展不会延长它。
+- 源 Analytics 可用 `EVUMI_MIGRATION_SNAPSHOT_IDLE_MS` 和 `EVUMI_MIGRATION_SNAPSHOT_MAX_MS` 调整，单位毫秒。
+- 32 MiB 未确认日志和 128 MiB 剩余磁盘的限制不变。写入繁忙时，基线期间的全部写入都要放进这 32 MiB，它会先于时钟终止过慢的基线。
+
+过期后 `status.reason` 会写明是无进展还是到达绝对上限。两种情况都需要新的迁移 ID 和空 receiver。
+
+`storage-cutover.ts` 把各阶段耗时按 JSON 行写到 stderr，stdout 仍只有最后一行结果。日志只含行数、字节数和时长。
+
+- `baseline_copied`：单个团队的基线。`sourceSeconds` 是读取加下载，`receiverSeconds` 是上传加导入，`bytes / seconds` 是实际吞吐。
+- `prepared`：准备阶段总耗时，以及每种命令的调用次数、重试次数、耗时和收发字节。
+- `app_paused` 起进入写入屏障。`team_verified` 给出每个团队的尾部追平和指纹比较耗时。`barrier_verified.secondsSincePause` 是到验证完成为止请求已等待的时间。
+- `receiver_finalized`、`receiver_stopped`、`sources_committed` 是屏障内剩余步骤。目标启动耗时看目标自己的日志。
+
+源 Analytics 的日志以 `Evumi migration` 开头，记录基线开始、封存、过期和失效。同卷交接的日志以 `Evumi handoff` 开头，`drainMs + closeMs + openMs` 就是请求等待的时间。字段说明见[原生迁移文档](native-online-migration.md#reading-the-timing-logs)。
 
 ## 在 Berth 上完成生产路由切换
 

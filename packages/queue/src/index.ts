@@ -9,6 +9,47 @@ export type Options = { flushMs?: number; maxBatchBytes?: number; removeComplete
 export function redis(url: string, worker = false) {
   return new IORedis(url, { maxRetriesPerRequest: worker ? null : 1, enableOfflineQueue: worker, connectTimeout: 5000 });
 }
+/** Consumption stopped and waits for an operator; intake may still be buffering. */
+export class RecoveryRequired extends HttpError { constructor() { super(503, 'Ingestion requires recovery'); } }
+/** No Redis connection became ready in time. */
+export class RedisUnavailable extends HttpError { constructor() { super(503, 'Event routing unavailable'); } }
+/** Waits for a connection that is still being established; commands fail at once without one. */
+export async function connected(connection: IORedis, waitMs = 5000) {
+  if (connection.status === 'ready') return;
+  await new Promise<void>((resolve, reject) => {
+    const finish = (error?: Error) => {
+      clearTimeout(timer); connection.off('ready', onReady); connection.off('error', onError);
+      error ? reject(error) : resolve();
+    };
+    const onReady = () => finish(), onError = (error: Error) => finish(error);
+    const timer = setTimeout(() => finish(new RedisUnavailable()), waitMs);
+    connection.once('ready', onReady); connection.once('error', onError);
+  });
+}
+export type QueueFault = 'redis_unreachable' | 'queue_requires_recovery' | 'unknown';
+/** Why health() failed, as a category that is safe to log: never the error's message. */
+export function queueFault(error: unknown): QueueFault {
+  if (error instanceof RecoveryRequired) return 'queue_requires_recovery';
+  if (error instanceof RedisUnavailable) return 'redis_unreachable';
+  const { name, code, message } = (error ?? {}) as { name?: unknown; code?: unknown; message?: unknown };
+  // Redis answered, so it is reachable; what it refused is not a connection fault.
+  if (name === 'ReplyError') return 'unknown';
+  return name === 'MaxRetriesPerRequestError' || typeof code === 'string' && /^E[A-Z]+$/.test(code) ||
+    typeof message === 'string' && /^(Stream isn't writeable|Connection is closed)/.test(message) ? 'redis_unreachable' : 'unknown';
+}
+// Same verdict as status(): failed count, the paused flag, and whether the head still has its batch.
+const verdict = `
+local head = redis.call('LINDEX', KEYS[1], 0)
+local present = 1
+if head then
+  present = 0
+  local data = redis.call('HGET', ARGV[1] .. head, 'data')
+  if data then
+    local ok, batch = pcall(cjson.decode, data)
+    if ok and type(batch) == 'table' and batch.id and batch.id ~= cjson.null and batch.id ~= '' and batch.id ~= 0 then present = 1 end
+  end
+end
+return { redis.call('ZCARD', KEYS[2]), redis.call('HEXISTS', KEYS[3], 'paused'), present }`;
 export function orderedWorker<T extends QueueEvent = Receipt>(url: string, consume: (batch: QueueBatch<NoInfer<T>>) => Promise<unknown>, options: Options = {}) {
   const connection = redis(url, true);
   connection.on('error', () => {});
@@ -161,10 +202,16 @@ export class OrderedIngestQueue<T extends QueueEvent = Receipt> {
       pending, headId, headState: head?.data?.id ? await head.getState() : headId ? 'missing' : null, paused,
       processingProgress: { lastCommittedBatch: progress[0], lastCommittedAt: progress[1] ? Number(progress[1]) : null, observedAt: Date.now() } };
   }
-  async health() {
-    const status = await this.status();
-    if (status.paused || status.failed || status.headState === 'missing') throw new HttpError(503, 'Ingestion requires recovery');
-    return status;
+  /**
+   * The recovery verdict of status() without its counts, in one round trip: readiness runs this on
+   * every probe. Paused, failed jobs, or a head whose job data is gone all need an operator.
+   */
+  async health(connectMs?: number) {
+    await connected(this.connection, connectMs);
+    const keys = orderKeys(this.queue);
+    const [failed, paused, head] = await this.connection.eval(verdict, 3, keys.pending, this.queue.toKey('failed'),
+      this.queue.toKey('meta'), this.queue.toKey('')) as [number, number, number];
+    if (paused || failed || !head) throw new RecoveryRequired();
   }
   async retryFailed() {
     const status = await this.status();

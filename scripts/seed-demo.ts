@@ -284,7 +284,7 @@ try {
   let sent = 0;
   for (let at = 0; at < events.length; at += 64 * 16) {
     while (true) {
-      const counts = await queue.health();
+      const counts = await queue.status();
       if (
         (counts.wait || 0) + (counts.active || 0) + (counts.delayed || 0) <
         1400

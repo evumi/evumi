@@ -12,7 +12,7 @@ import { Skeleton } from '@evumi/ui/components/skeleton';
 import { ErrorState } from '@evumi/ui';
 import type { Site } from '@evumi/shared';
 import { CeConfigurationDialog } from './ce-configuration';
-import { api, ApiError } from '../../lib/api';
+import { api, ApiError, apiErrorMessage, readJson } from '../../lib/api';
 
 type Package = { files: Map<string, File>; text: string; checksum: string; manifest: { snapshotId: string; files: { filename: string; bytes: number; siteId: string; day: string; table: string }[]; config: { bytes: number }; createdAt: string }; sites: { id: string; domain: string; timezone: string }[] };
 type Summary = { events: string; sessions: string; uncertain_order_sessions: string; excludedHistorySources: number; configuration: string };
@@ -85,7 +85,7 @@ export function CeImport({ site, canManage }: { site: Site; canManage: boolean }
         const file = pkg.files.get(f.filename)!; let offset = f.received;
         while (offset < file.size) {
           const response = await fetch(`${base}/${run.id}/files/${encodeURIComponent(f.filename)}?offset=${offset}`, { method: 'PUT', credentials: 'same-origin', headers: { 'content-type': 'application/octet-stream' }, body: file.slice(offset, offset + run.chunkBytes) });
-          const data = await response.json(); if (!response.ok) throw new ApiError(response.status, data.error || m.upload_interrupted_select_the_same_7e259c());
+          const data = await readJson(response) as { received: number } | undefined; if (!response.ok || !data) throw new ApiError(response.status, apiErrorMessage(response.status, data, m.upload_interrupted_select_the_same_7e259c()));
           if (data.received <= offset) throw new Error(m.unexpected_upload_progress_please_retry_f4cfa6());
           received += data.received - offset; offset = data.received; setProgress(Math.round(received / total * 100));
         }

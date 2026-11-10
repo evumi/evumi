@@ -8,6 +8,7 @@ import type { BotReceipt, QueueBatch } from "@evumi/shared";
 import { insertReceipts } from './ingest-batch';
 import { initializeStorage, type StorageOptions } from './storage';
 export { storageFromEnv, installObjectStorage } from './storage';
+export { migrationLimitsFromEnv } from './native-migration';
 import { StatsQueryEngine } from './stats-query';
 import { validStatsQuery, statsRange, statsV1Plan, formatStatsV1, type StatsV1Endpoint, type StatsQuery } from '@evumi/shared';
 import { HistoryReports, type SharedTotals } from './history-reports';

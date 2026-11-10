@@ -4,6 +4,7 @@ import { outage } from "./outage";
 import type { QueueBatch, QueueEvent, Receipt } from "@evumi/shared";
 import { HttpError } from "@evumi/shared";
 import {
+  connected,
   OrderedIngestQueue,
   orderedWorker,
   redis,
@@ -72,24 +73,8 @@ export class IngestQueue<T extends QueueEvent = Receipt> {
   get queue() {
     return this.legacy.queue;
   }
-  private async ready() {
-    if (this.connection.status === "ready") return;
-    await new Promise<void>((resolve, reject) => {
-      const finish = (error?: Error) => {
-        clearTimeout(timer);
-        this.connection.off("ready", onReady);
-        this.connection.off("error", onError);
-        error ? reject(error) : resolve();
-      };
-      const onReady = () => finish(),
-        onError = (error: Error) => finish(error);
-      const timer = setTimeout(
-        () => finish(new HttpError(503, "Event routing unavailable")),
-        5000,
-      );
-      this.connection.once("ready", onReady);
-      this.connection.once("error", onError);
-    });
+  private ready(waitMs?: number) {
+    return connected(this.connection, waitMs);
   }
   private async route(teamId: string, siteId: string) {
     let count = this.routes.get(teamId);
@@ -294,12 +279,15 @@ export class IngestQueue<T extends QueueEvent = Receipt> {
     totals.paused = totals.blockedQueues > 0;
     return totals;
   }
-  async health() {
-    if (this.options.name) return this.legacy.health();
-    // A blocked team is reported, but must not remove healthy teams' API from service.
-    await this.ready();
+  /**
+   * Readiness: is Redis usable for intake. No counts: status() scans every team queue and its
+   * result never decided readiness, because a blocked team must not remove healthy teams' API
+   * from service. An explicitly named single queue keeps its recovery verdict.
+   */
+  async health(connectMs?: number) {
+    if (this.options.name) return this.legacy.health(connectMs);
+    await this.ready(connectMs);
     await this.connection.ping();
-    return this.status();
   }
   async retryFailed(teamId?: string) {
     if (this.options.name || !teamId) return this.legacy.retryFailed();

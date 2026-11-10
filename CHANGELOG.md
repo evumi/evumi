@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.2.32] - 2026-11-10
+
+Version 0.2.31 was tagged and its tracker package published, then its change was reverted; this release follows 0.2.30 in content.
+
+### Fixed
+- `/health/ready` answers within a 1.5 s deadline from one Redis round trip instead of scanning the queues, and names the reason when it is not ready. Under a Redis slowdown the old check ran past a platform health probe's timeout, which took a healthy instance out of rotation.
+- A handoff candidate accepts its peer under the platform's alias address. The address check compared literal addresses and refused a peer that the platform reached through an alias, so a move to another node could not complete.
+- The console reports a failed request as what it was. An HTML error page, an empty body or invalid JSON from a proxy used to surface as `Unexpected token '<'`; it now shows the HTTP status and a readable message, and an aborted request stays an abort.
+- The online migration's baseline snapshot expires after 600 s without progress instead of 600 s after it began, with an absolute limit of 24 h. A large or slow copy no longer expires halfway and starts over.
+- Baseline chunks continue from the previous row instead of rescanning the table for every chunk; the copy of 300,000 events dropped from about 78 s to about 17 s on a synthetic local data set.
+- The receiver's request body limit is a stall limit of 15 s, not a total of 15 s, and the relay retries a response body cut short. A large chunk over a slow link used to time out on every retry.
+- With several teams, prepared teams are caught up on an interval (`catchUpIntervalMs`, default 1000) and drained each round, instead of after every chunk of another team's baseline.
+
+### Added
+- Stage timings for the online migration and for same-volume handoffs (`Evumi migration`, `Evumi handoff` log lines; relay stage lines on stderr). They carry team IDs and durations, never row values, addresses or credentials.
+- `EVUMI_MIGRATION_SNAPSHOT_IDLE_MS` and `EVUMI_MIGRATION_SNAPSHOT_MAX_MS` on the source analytics; out-of-range values fail at startup. Relay settings `chunkRows`, `requestTimeoutMs` and `catchUpIntervalMs`.
+- `docs/native-online-migration.md` describes the stages, timeouts, settings and how to read the timings.
+
 ## [0.2.30] - 2026-11-10
 
 ### Added

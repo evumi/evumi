@@ -65,3 +65,25 @@ test('abandon cannot resume or end capture after a source commits', async () => 
   expect(f.actions).toEqual(['status', 'status']);
   expect(f.receipt.abandoned).toBeUndefined();
 });
+
+test('verification reports how long each stage of the write barrier took', async () => {
+  const f = fixture();
+  f.receipt.teams = ['new-team', 'team'];
+  const events: Record<string, any>[] = [];
+  // The fixture's source and receiver agree, with nothing left to drain.
+  const original = fetch;
+  globalThis.fetch = Object.assign(async (input: any, init: any) => {
+    const body = JSON.parse(init.body);
+    if (body.action === 'status' && new URL(String(input)).pathname === '/migration') return Response.json({ phase: 'streaming', cursor: 2 });
+    if (body.action === 'read') return Response.json({ frames: [], tail: 2, phase: 'streaming' });
+    if (body.action === 'ack') return Response.json({ ack: 2 });
+    return original(input, init);
+  }, { preconnect: original.preconnect }) as typeof fetch;
+  cleanup.push(() => { globalThis.fetch = original; });
+  const receipt = await verifyStorageMigration(f.config, f.receipt, event => events.push(event));
+  expect(Object.keys(receipt.verified!)).toEqual(['new-team', 'team']);
+  expect(events.map(event => event.stage)).toEqual(['app_paused', 'analytics_paused', 'team_verified', 'team_verified', 'barrier_verified']);
+  expect(events[2]).toMatchObject({ team: 'new-team', drainRounds: 1, drainSeconds: expect.any(Number), fingerprintSeconds: expect.any(Number) });
+  expect(events.at(-1)).toMatchObject({ teams: 2, secondsSincePause: expect.any(Number) });
+  expect(JSON.stringify(events)).not.toContain('proof');
+});

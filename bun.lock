@@ -112,12 +112,10 @@
     "packages/analytics-react": {
       "name": "@evumi/analytics-react",
       "version": "0.1.0",
-      "dependencies": {
+      "devDependencies": {
         "@evumi/data-table": "workspace:*",
         "@evumi/shared": "workspace:*",
         "@evumi/ui": "workspace:*",
-      },
-      "devDependencies": {
         "@tailwindcss/cli": "4.3.1",
         "@tanstack/react-query": "5.101.0",
         "@testing-library/dom": "^10.4.2",
@@ -206,7 +204,7 @@
     },
     "packages/tracker": {
       "name": "@evumi/tracker",
-      "version": "0.2.30",
+      "version": "0.2.32",
       "devDependencies": {
         "@tanstack/react-router": "1.170.41",
         "esbuild": "0.25.12",
