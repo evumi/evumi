@@ -258,3 +258,11 @@ receiver shutdown, committed-source recovery and the `storage-cutover.ts` operat
 Check GeoIP and other local dependencies before target admission. A storage binding alone does
 not move existing databases. Fresh multi-node installations use the separate bootstrap procedure
 in that runbook.
+
+For app replicas without local volumes (Evumi v0.2.31+), upload the verified MMDB
+under the configured S3 state prefix and set `EVUMI_GEOIP_OBJECT_KEY`,
+`EVUMI_GEOIP_SHA256`, and a writable temporary `IP_GEOLOCATION_DB`. Startup downloads
+and verifies the file before opening any app runtime; every new replica gets its
+own verified cache. Keep the original object and checksum for recovery. See
+[online storage migration](../../../docs/online-storage-migration.md) for the
+Berth workflow that preserves the original service ID and removes its volume pin.

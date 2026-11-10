@@ -25,3 +25,7 @@ Bun 1.3 在 mmap 时需要可写文件描述符。对于只读挂载，启动时
 磁盘紧张的 Bun 部署可以使用专用的、仅 app 可写的 MMDB bind mount：仍然通过 `shared:false` 私有映射，避免只读挂载产生的第二份 127 MB 工作副本。容器运行时不要覆盖/截断文件，更新使用新文件校验、原子替换及 app 重建。
 
 缺失的历史位置不能从匿名访客 ID 反推出。若保留双采集源，可用同站点、相同事件名/路径、唯一时间匹配和一致会话序列生成修复清单。内部 `/maintenance/dimensions` 接口只补空位置和经源记录证实的 `Mobile App` 分类，先预览再应用，记录原值，幂等执行；不增加事件、不改访客身份、不覆盖已知位置。没有可靠匹配的数据保留未知。
+
+## S3 缓存与跨节点迁移
+
+v0.2.31 支持在 app 启动时从绑定 S3 恢复 GeoIP，避免本地 GeoIP 卷将服务固定到旧节点。配置 `EVUMI_GEOIP_OBJECT_KEY`（相对于 `EVUMI_S3_PREFIX`）、`EVUMI_GEOIP_SHA256` 和可写的临时 `IP_GEOLOCATION_DB` 路径。每个副本校验下载结果，失败不会接受流量。已有本地卷配置不变。操作和验证步骤见[在线迁移文档](online-storage-migration.md#不依赖本地卷的-geoip)。
