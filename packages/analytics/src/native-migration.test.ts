@@ -187,15 +187,3 @@ test.skipIf(!extensionDirectory)('a local-volume source migrates into an object-
  expect((await t.overview(scope)).events).toBe(3);
  expect((await t.overview(scope)).events).toBe((await s.overview(scope)).events);
 },60000);
-
-test('full 8192-row baseline batches preserve native table fingerprints',async()=>{
- const {s}=await open('source'),{s:t}=await open('receiver');
- const events=Array.from({length:8205},(_,i)=>event({id:`batch-size-${i}`,sequence:String(i+1),receivedAt:cutoff-60000+i,pathname:`/event-${i}`}));
- for(let i=0;i<events.length;i+=128)await ingest(s,events.slice(i,i+128));
- const manifest=await begin(s,t);
- const plan=manifest.plans.findIndex(p=>p.table==='events'&&p.partition==='history');
- const chunk=await command(s,'chunk',{plan,offset:0,limit:8192});
- expect(chunk.rows.length).toBe(8192);
- await transfer(s,t,manifest,8192);
- await equalData(s,t);
-},30000);

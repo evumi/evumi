@@ -47,8 +47,7 @@ export async function prepareTeam(source:MigrationClient,receiver:MigrationClien
     for(let plan=0;plan<manifest.plans.length;plan++) {
       let offset=state.offsets[plan]!;
       while(offset<manifest.plans[plan]!.count) {
-        // Bound cross-region round trips; the source also caps wide chunks at 16 MiB.
-        const chunk=await source.call(team,id,'chunk',{plan,offset,limit:8192});
+        const chunk=await source.call(team,id,'chunk',{plan,offset,limit:1024});
         const accepted=await receiver.call(team,id,'receive-chunk',{chunk});
         if(!Number.isSafeInteger(accepted.offset)||accepted.offset<=offset)throw new Error('Receiver made no baseline progress');
         offset=accepted.offset;await onProgress({stage:'baseline',team,table:manifest.plans[plan]!.table,partition:manifest.plans[plan]!.partition,offset,total:manifest.plans[plan]!.count});

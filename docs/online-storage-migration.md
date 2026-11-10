@@ -43,20 +43,8 @@ berth help variable
 2. S3 支持条件写入，应用绑定具有 bucket 的写权限。选择的 bucket、endpoint 和前缀相互匹配，并为控制数据与 DuckDB 分配独立前缀。
 3. 保留源卷和可恢复备份，检查目标节点容量、架构与网络。目标必须能通过实例地址连接其他副本的实际服务端口。
 4. 暂停导入创建、发布、撤销、修复及相关定时任务，等待正在执行的导入完成。仍有待处理或失败导入时，先处理其本地 spool，或通过已配置的 S3 import spool 路径迁移。团队 DuckDB 的迁移包含已经落库的导入历史。
-5. 准备 GeoIP MMDB、保留静态资源等本地依赖。将所需文件放入目标镜像或在目标启动前完成校验和缓存准备。v0.2.31 起也可从绑定 S3 自动恢复 GeoIP，见下文。仅复制路径或检查 `geolocation: configured` 不足以证明定位正确，还要用已知公共测试地址验证 MMDB 并核对采集结果。
+5. 准备 GeoIP MMDB、保留静态资源等本地依赖。将所需文件放入目标镜像或在目标启动前完成校验和缓存准备。仅复制 `IP_GEOLOCATION_DB` 路径不会把文件搬到新节点。目标的 `/health/ready` 应维持原来的定位能力。
 6. 在代表性数据和负载下演练，确认最后同步、指纹比较和目标恢复能在实际请求期限内完成。默认等待时间有界。复制大基线应在源继续服务时进行。
-
-## 不依赖本地卷的 GeoIP
-
-v0.2.31 起，把现有 MMDB 上传至状态 bucket 的 `EVUMI_S3_PREFIX/assets/geoip/city.mmdb`，记录源文件的 SHA256，源和目标使用同一已验证文件。目标 app 设置：
-
-```dotenv
-IP_GEOLOCATION_DB=/tmp/evumi-geoip/city.mmdb
-EVUMI_GEOIP_OBJECT_KEY=assets/geoip/city.mmdb
-EVUMI_GEOIP_SHA256=<源 MMDB 的 64 位小写 SHA256>
-```
-
-每个副本在启动服务之前下载、限制文件大小并校验完整文件；重启时校验已有缓存。失败会阻止新实例就绪，不会静默关闭定位。下载使用已有 S3 绑定，无须额外暴露凭据。验证新实例后，原 app 可以移除包括 GeoIP 在内的全部本地卷，并按最后一节保留服务 ID 和域名迁移。不要仅复制 GeoIP 卷后仍将它挂载到原服务：Berth 会继续把该服务固定到旧卷节点。
 
 ## 新部署直接使用 S3
 
@@ -134,10 +122,6 @@ ANALYTICS_URL=http://TARGET_ANALYTICS_INTERNAL_HOST:8788
 receiver 使用新的空 owner 目录、同版本 object-storage 镜像、一个副本和 recreate 策略。它需要持久化自己的迁移标记以支持恢复。设置 `EVUMI_MIGRATION_MODE=receiver`、`EVUMI_HANDOFF=0`，保持 `EVUMI_OWNERSHIP` 与 `DUCKDB_WRITER` 未设置。它不会启动事件或导入消费者。
 
 receiver 的 `DUCKDB_STORAGE=s3`、bucket、endpoint、region 与前缀必须和目标 Analytics 一致。Berth 会给目标 Analytics 的 `duckdb.r2.prefix` 自动追加 `/production`，所以 receiver 的 `DUCKDB_S3_PREFIX` 也必须使用这个最终值。预览环境使用各自的预览前缀。
-
-托管 S3 与目标在同一区域时，先检查实际连接路径；公网域名可能仍指向另一地区的 ingress。使用环境内 S3 时，app 配置 `EVUMI_S3_ENDPOINT=实际内部主机名:端口`、`EVUMI_S3_USE_SSL=false`，仅通过受信任环境网络或加密 mesh 访问 HTTP。receiver 与目标 Analytics 显式设置相同的 `DUCKDB_S3_*`（含 `DUCKDB_S3_USE_SSL=false` 及完整前缀），不配置强制 HTTPS 的 Berth `duckdb.r2` 附件；目标仍设置 `DUCKDB_WRITER=lease-v1`、`EVUMI_OWNERSHIP=redis`、`instance_addressing=true`，使用 object-storage 镜像、可写 bucket 绑定及空 owner 目录，不挂载旧数据库卷。一次迁移内不得混用不同 endpoint、bucket 或前缀。
-
-升级源的本地卷 handoff 版本时，保持原有实例地址模式：它会校验候选连接的实际 IP，不应同时首次启用实例 DNS 别名。跨节点的目标使用 Redis lease 与实例地址。
 
 目标 Analytics 的配置示例如下，镜像和区域按实际环境替换。
 

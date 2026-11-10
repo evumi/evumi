@@ -1,14 +1,5 @@
 # Changelog
 
-## [0.2.31] - 2026-11-10
-
-### Added
-- App replicas can restore a GeoIP MMDB cache from their scoped S3 binding before startup, verify its SHA256, and reuse a verified cache after restart. Failed or incomplete downloads never replace an existing file or silently disable geolocation.
-- The migration guide covers removing the GeoIP volume while preserving the app service ID and domain, private S3 endpoints, and the source handoff address requirement.
-
-### Improved
-- Native online migration uses bounded 8,192-row baseline batches, retaining the 16 MiB payload limit, to reduce cross-region round trips on existing datasets.
-
 ## [0.2.30] - 2026-11-10
 
 ### Added

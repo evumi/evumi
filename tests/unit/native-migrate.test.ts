@@ -26,33 +26,3 @@ test('relay recovers a committed delta group after its response is lost',async()
  loseResponse=false;expect(await catchUpTeam(s,t,'team','id')).toMatchObject({cursor:3,lag:0});
  expect(acknowledged).toEqual([3]);
 });
-
-test('baseline relay handles several large batches and follows the accepted offset',async()=>{
- const {prepareTeam}=await import('../../scripts/native-migrate');
- const peer={url:'http://127.0.0.1/migration',internalSecret:'i'.repeat(32),migrationSecret:'m'.repeat(32)};
- const manifest={plans:[{table:'events',partition:'all',count:20000}],tables:[{name:'events'}]};
- const batches:number[]=[];let accepted=0,sealed=false;
- class Source extends MigrationClient {
-  override async call<T=any>(_team:string,_id:string,action:string,fields:any={}):Promise<T>{
-   if(action==='start')return manifest as T;
-   if(action==='chunk'){
-    expect(fields.offset).toBe(accepted);expect(fields.limit).toBeLessThanOrEqual(8192);
-    // Wide rows may make the source return less than the requested batch.
-    const count=Math.min(fields.limit,accepted===0?3000:20000-accepted);
-    batches.push(count);return {offset:fields.offset,rows:new Array(count).fill(['value'])} as T;
-   }
-   if(action==='seal'){expect(sealed).toBe(true);return {} as T;}
-   throw Error('Unexpected action');
-  }
- }
- class Receiver extends MigrationClient {
-  override async call<T=any>(_team:string,_id:string,action:string,fields:any={}):Promise<T>{
-   if(action==='receive-start')return {phase:'baseline',offsets:[0]} as T;
-   if(action==='receive-chunk'){expect(fields.chunk.offset).toBe(accepted);accepted+=fields.chunk.rows.length;return {offset:accepted} as T;}
-   if(action==='receive-seal'){expect(accepted).toBe(20000);sealed=true;return {} as T;}
-   throw Error('Unexpected action');
-  }
- }
- await prepareTeam(new Source(peer),new Receiver(peer),'team','migration',0);
- expect(batches).toEqual([3000,8192,8192,616]);
-});
