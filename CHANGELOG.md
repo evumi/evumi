@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.2.34] - 2026-11-12
+
+### Changed
+- Report time buckets no longer call DuckDB's `timezone()` for every row. The UTC offsets of the query range are resolved once and inlined, with identical results across daylight-saving, half-hour and fractional zones. On 3M synthetic events, bucketing alone takes 127 ms instead of 484 ms and a 365-day daily series with unique visitors 201 ms instead of 377 ms (Stats API time dimensions and the dashboard's daily and monthly series).
+- The analytics `events` table no longer has an `id` primary key. Its index had to stay in memory for every insert and, at the default 256MB limit, made the first write fail at about 3M events. At 1M events the file is 59 MB instead of 203 MB and memory after writes 9.4 MB instead of 107 MB. Queue replays are still rejected by batch id; a repeated receipt is checked within ±10 minutes of its time, twice the tracker's delivery limit, now a shared constant. Writes are slightly slower per batch (p50 2.32 ms vs 1.52 ms at 1M events), since that check scans the window rather than an index.
+- Plausible CE publish rejects a repeated source receipt explicitly instead of relying on the removed key.
+
+### Upgrade
+- On first access after upgrading, each team's existing `events` table is rebuilt once without the key, as background analytics work rather than inside a request. A 3M-event table takes about 2 s; reports and intake go first, and the rebuild holds the analytics connection while it runs. If it fails, the team keeps using its keyed table and a warning is logged; the next start retries. The rebuild waits while the team has an active native migration. The DuckDB file does not shrink; free space is reused. No `schema_migrations` version is added, so native online migration between releases is unaffected. Deploy with `--upgrade-analytics`.
+- Align application and tracker artifacts at 0.2.34. Tracker collection and the event format are unchanged.
+
+### Docs
+- Record the DuckDB storage micro-benchmark in the README and the benchmark guide, with a reproducible script (`packages/analytics/benchmarks/storage.ts`) and its evidence.
+
 ## [0.2.33] - 2026-11-12
 
 ### Changed
