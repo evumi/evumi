@@ -1,4 +1,4 @@
-import { HttpError, normalizeDomain, object, type EventInput, type Properties } from '@evumi/shared';
+import { DELIVERY_QUEUE_LIMIT_MS, HttpError, normalizeDomain, object, type EventInput, type Properties } from '@evumi/shared';
 
 const fail = (message: string): never => { throw new HttpError(400, message, 'invalid_event'); };
 const byteLength = (s: string) => Buffer.byteLength(s, 'utf8');
@@ -28,7 +28,7 @@ export function parseEvent(payload: unknown): EventInput {
   const queueTime = v.evumi_qt;
   if (deliveryId !== undefined || queueTime !== undefined) {
     if (typeof deliveryId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(deliveryId)
-      || typeof queueTime !== 'number' || !Number.isSafeInteger(queueTime) || queueTime < 0 || queueTime > 300_000)
+      || typeof queueTime !== 'number' || !Number.isSafeInteger(queueTime) || queueTime < 0 || queueTime > DELIVERY_QUEUE_LIMIT_MS)
       fail('Invalid delivery identity or queue time');
   }
   const rawName = v.n ?? v.name;

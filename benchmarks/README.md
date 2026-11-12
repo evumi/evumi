@@ -40,6 +40,18 @@ The outage test took **146.821 s to send** 10,000 events at 68.11/s with 256 con
 
 These are verified operating points, not a measured absolute maximum. The tests retain an accumulated fixture between runs; starting counts are explicit rather than assuming an empty database. Redis capacity, a prolonged database outage and extreme concurrent HTTP load still bound acceptance. No result establishes that a 1 GiB server can accept one million simultaneous events.
 
+## DuckDB storage micro-benchmark — 2026-11-12
+
+`packages/analytics/benchmarks/storage.ts` measures DuckDB alone, in process, with the analytics limits (1 thread, 256MB) on synthetic rows in a temporary directory. It does not use the App, Redis, HTTP or container quotas above, so its numbers must not be compared with the sustained runs. The [evidence](results/2026-11-12-duckdb-storage.json) was recorded on darwin arm64 (Apple Silicon), Bun 1.4.3.
+
+- **Writes:** 300 transactions of 128 rows after reopening at 256MB, each with the receipt probe the store uses (a keyed `id IN` lookup with the key; a ±10 minute `received_at` window plus `id IN` without). Keyed tables larger than the limit are built at 4GB first. At 1M events the key costs 203 MB vs 59 MB of file and 107 MB vs 9.4 MB of memory. The window probe is slower per batch (p50 2.32 vs 1.52 ms) because it scans events inside the window, about 120,000 at this density. At 3M events the keyed table fails its first batch with out-of-memory; without the key it uses 177 MB of file, 10 MB of memory and 2.18 ms p50.
+- **Rebuild:** the production `dropEventsPrimaryKey` rebuilds a keyed 3M-event table at 256MB in 2.1 s. The file stays at 509 MB; free blocks are reused, not returned.
+- **Buckets:** one year of New York time, three runs each, median. Bucketing alone takes 484 ms with per-row `timezone()` vs 127 ms with inlined offsets. A 365-day series with unique visitors takes 377 vs 201 ms, and 30 days 61 vs 47 ms. The script checks that both return identical rows.
+
+```sh
+bun run packages/analytics/benchmarks/storage.ts --out benchmarks/results/<date>-duckdb-storage.json
+```
+
 ## Reproduce
 
 Build the current checkout first; `BENCH_IMAGE` is persisted in the fixture environment so later Compose recreations use the same image. The harness checks that App and analytics image IDs match.

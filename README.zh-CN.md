@@ -112,6 +112,26 @@ docker compose exec -e BOOTSTRAP_EMAIL=owner@example.com -e BOOTSTRAP_PASSWORD='
 
 独立停机测试在 analytics 关闭期间向 Redis 缓冲 **10,000 / 10,000 条事件**，数据库仍停机时重启接收端，再恢复 analytics，**4.49 秒全部补写**且逐站数量一致。发送耗时 146.82 秒，最多 256 个并发请求，接收 P95 为 5.42 秒。该结果证明有界队列的故障缓冲与恢复，不代表能瞬间接收一万或一百万个请求；Redis 内存仍有容量上限。
 
+### DuckDB 存储微基准
+
+进程内 DuckDB 1.5.6，使用 analytics 进程的限制（单线程、256MB）和合成数据，在 Apple Silicon（darwin arm64）上运行。不含 HTTP、队列和容器限制，不是容量结论。证据见 [2026-11-12-duckdb-storage.json](benchmarks/results/2026-11-12-duckdb-storage.json)。
+
+| 事件表 | 带 `id` 主键 | 无主键（当前） |
+| --- | --- | --- |
+| 100 万事件：文件 / 写入后内存 | 203MB / 107MB | 59MB / 9.4MB |
+| 100 万事件：每批 128 条（含去重）p50 / p95 | 1.52 / 2.20ms | 2.32 / 2.59ms |
+| 300 万事件 | 首个批次内存不足失败 | 177MB / 10MB，p50 2.18ms |
+
+无主键时去重只扫描 ±10 分钟回执窗口，成本随窗口内事件数增长（本基准约 12 万行，每 10ms 一条），因此每批比索引点查略慢，但不再受内存上限约束。已有带主键的 300 万事件表在 256MB 下 2.1 秒重建完成；DuckDB 文件保持历史最大体积（694 → 509MB），空闲块供后续写入复用。
+
+| 按日分桶，America/New_York，300 万事件 | 逐行 `timezone()` | 内联偏移 |
+| --- | --- | --- |
+| 仅分桶 | 484ms | 127ms |
+| 365 天序列（含独立访客） | 377ms | 201ms |
+| 30 天序列（含独立访客） | 61ms | 47ms |
+
+两种分桶结果逐行一致。复现命令：`bun run packages/analytics/benchmarks/storage.ts`。
+
 完整方法、限制、证据和复现命令见 [压测文档](benchmarks/README.md)。
 
 ## 验证

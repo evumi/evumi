@@ -3,7 +3,7 @@ import { HttpError, statsFilterHasDimension, statsDate, statsDayStart, shiftStat
 import { HistoryReports } from './history-reports';
 import type { ReportDimension, ReportFilter, HistoryCoverage } from '@evumi/shared';
 import { goalSQL, goalJSON } from './goal-sql';
-import { channelFallbackSQL, nativePrecedenceSQL } from './report-sql';
+import { channelFallbackSQL, localTimestampSQL, nativePrecedenceSQL } from './report-sql';
 
 type SQL={sql:string;values:DuckDBValue[]};
 type Row=Record<string,any>;
@@ -21,7 +21,7 @@ export class StatsQueryEngine {
   private interval(d:string){return d==='time'?(this.scope.end-this.scope.start<=2*86400000?'hour':this.scope.end-this.scope.start>366*86400000?'month':'day'):d.slice(5);}
   private expr(d:StatsDimension,alias='e'):SQL {
     const e=alias,entry='sm.entry_event',exit='sm.exit_event';
-    if(d.startsWith('time'))return {sql:`strftime(date_trunc('${this.interval(d)}',timezone(?,to_timestamp(${e}.received_at/1000.0))),'${['hour','minute'].includes(this.interval(d))?'%Y-%m-%d %H:%M:00':'%Y-%m-%d'}')`,values:[this.scope.timezone]};
+    if(d.startsWith('time'))return {sql:`strftime(date_trunc('${this.interval(d)}',${localTimestampSQL(`${e}.received_at`,this.scope.start,this.scope.end,this.scope.timezone)}),'${['hour','minute'].includes(this.interval(d))?'%Y-%m-%d %H:%M:00':'%Y-%m-%d'}')`,values:[]};
     if(d.startsWith('event:props:'))return {sql:`coalesce(json_extract_string(${e}.props,?),'(none)')`,values:['/'+d.slice(12).replaceAll('~','~0').replaceAll('/','~1')]};
     const column=d.split(':')[1]!;
     const eventFields:Record<string,string>={page:'pathname',hostname:'hostname',name:'name'};

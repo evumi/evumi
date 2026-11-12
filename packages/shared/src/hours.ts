@@ -1,3 +1,10 @@
+/**
+ * Longest a tracker may hold an event before delivering it (evumi_qt). The tracker
+ * bundle keeps its own DELIVERY_TTL with the same value; a test keeps them equal.
+ * Receipt deduplication windows are derived from it.
+ */
+export const DELIVERY_QUEUE_LIMIT_MS = 300_000;
+
 // Hourly chart buckets shared by the analytics service and the dashboard.
 //
 // A bucket starts at every local hour mark and at every UTC-offset change, so a
@@ -58,6 +65,25 @@ export function hourBuckets(start: number, end: number, timezone: string, limit 
     buckets.push(at);
   }
   return buckets;
+}
+
+/**
+ * UTC offsets in effect over [start, end), as [from instant, offset ms] segments in
+ * ascending order. The first segment also applies before `start`, the last after `end`.
+ * Zones change offset at most once a day, so this steps daily and pins each change
+ * to the second, like offsetChange.
+ */
+export function zoneOffsetSegments(start: number, end: number, timezone: string, limit = 10_000) {
+  const day = 86_400_000;
+  const segments: Array<[number, number]> = [[start, zoneOffset(start, timezone)]];
+  for (let at = start; at < end; at += day) {
+    const next = Math.min(at + day, end);
+    if (zoneOffset(next, timezone) === segments.at(-1)![1]) continue;
+    const change = offsetChange(at, next, timezone);
+    if (segments.length >= limit) throw new Error("Too many offset changes for this range");
+    segments.push([change, zoneOffset(change, timezone)]);
+  }
+  return segments;
 }
 
 /** True when the local wall-clock time of `at` also occurs at another instant. */

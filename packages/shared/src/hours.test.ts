@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { ambiguousLocalTime, hourBucketStart, hourBuckets, zoneOffset } from "./hours";
+import { ambiguousLocalTime, hourBucketStart, hourBuckets, zoneOffset, zoneOffsetSegments } from "./hours";
 
 const z = (iso: string) => Date.parse(iso);
 const utc = (keys: number[]) => keys.map((k) => new Date(k).toISOString().slice(11, 16));
@@ -62,5 +62,20 @@ test("every instant belongs to the latest bucket start, and buckets never exceed
       const local = (k + zoneOffset(k, timezone)) % 3_600_000;
       expect(local === 0 || zoneOffset(k - 1000, timezone) !== zoneOffset(k, timezone)).toBe(true);
     }
+  }
+});
+
+test("offset segments match zoneOffset at every instant of the range", () => {
+  for (const [timezone, from, days, changes] of [
+    ["America/New_York", "2026-01-01T00:00:00Z", 365, 2], ["Australia/Lord_Howe", "2026-01-01T00:00:00Z", 730, 4],
+    ["Europe/London", "2026-03-29T00:59:59Z", 1, 1], ["Asia/Shanghai", "2020-01-01T00:00:00Z", 3650, 0],
+    ["Asia/Kathmandu", "2026-01-01T00:00:00Z", 30, 0],
+  ] as const) {
+    const start = z(from), end = start + days * 86_400_000, segments = zoneOffsetSegments(start, end, timezone);
+    expect(segments.length - 1).toBe(changes);
+    const at = (t: number) => segments.filter(([from]) => from <= t).at(-1)?.[1] ?? segments[0]![1];
+    for (let t = start; t < end; t += 3_600_000 + 17_000) expect(at(t)).toBe(zoneOffset(t, timezone));
+    // Each change is pinned to the second it happens.
+    for (const [from] of segments.slice(1)) expect(zoneOffset(from - 1000, timezone)).not.toBe(zoneOffset(from, timezone));
   }
 });

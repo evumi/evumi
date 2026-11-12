@@ -1,5 +1,5 @@
 import type { DuckDBConnection, DuckDBValue } from "@duckdb/node-api";
-import type { Receipt } from "@evumi/shared";
+import { DELIVERY_QUEUE_LIMIT_MS, type Receipt } from "@evumi/shared";
 
 import type { NativeMutation } from "./native-mutations";
 type Row = Record<string, any>;
@@ -96,6 +96,50 @@ export const eventTypes = {
   os_version: "VARCHAR",
 };
 const jsonRows = "SELECT r.* FROM (SELECT unnest(from_json(?, ?)) r)";
+/**
+ * Copies of one receipt carry receivedAt = server time - queue age, so they differ only
+ * by delivery latency, and the tracker stops retrying at DELIVERY_QUEUE_LIMIT_MS.
+ * Twice that limit leaves margin without scanning more history than needed.
+ */
+export const receiptWindow = 2 * DELIVERY_QUEUE_LIMIT_MS;
+
+/**
+ * Events once had a VARCHAR primary key. Its ART index grows with every event,
+ * must stay in memory for inserts and exhausted a 256MB limit at about 3M events.
+ * The constraint itself marks the pending rebuild, so no schema_migrations version
+ * is added: native online migration compares that table between releases.
+ */
+export async function eventsHavePrimaryKey(connection: DuckDBConnection, db: string) {
+  return (await connection.runAndReadAll(`SELECT 1 FROM duckdb_constraints() WHERE database_name=? AND schema_name='main' AND table_name='events' AND constraint_type='PRIMARY KEY'`, [db])).getRows().length > 0;
+}
+
+/**
+ * Rebuilds events once without the primary key, keeping every column, default and
+ * NOT NULL, in one transaction. Returns the rows copied, or null when already done.
+ */
+export async function dropEventsPrimaryKey(connection: DuckDBConnection, db: string): Promise<number | null> {
+  const rows = async (sql: string, values: DuckDBValue[] = []) =>
+    (await connection.runAndReadAll(sql, values)).getRowObjectsJson() as Row[];
+  if (!(await eventsHavePrimaryKey(connection, db))) return null;
+  const columns = await rows(`SELECT column_name,data_type,column_default,is_nullable FROM duckdb_columns() WHERE database_name=? AND schema_name='main' AND table_name='events' ORDER BY column_index`, [db]);
+  const ident = (name: string) => '"' + name.replaceAll('"', '""') + '"';
+  const ddl = columns.map((c) => `${ident(c.column_name)} ${c.data_type}${c.column_default === null ? "" : ` DEFAULT ${c.column_default}`}${c.is_nullable ? "" : " NOT NULL"}`).join(",");
+  const names = columns.map((c) => ident(c.column_name)).join(",");
+  await connection.run("BEGIN TRANSACTION");
+  try {
+    await connection.run(`DROP TABLE IF EXISTS ${db}.events_rebuild`);
+    await connection.run(`CREATE TABLE ${db}.events_rebuild (${ddl})`);
+    await connection.run(`INSERT INTO ${db}.events_rebuild (${names}) SELECT ${names} FROM ${db}.events`);
+    await connection.run(`DROP TABLE ${db}.events`);
+    await connection.run(`ALTER TABLE ${db}.events_rebuild RENAME TO events`);
+    const copied = Number((await rows(`SELECT count(*)::VARCHAR n FROM ${db}.events`))[0]!.n);
+    await connection.run("COMMIT");
+    return copied;
+  } catch (error) {
+    await connection.run("ROLLBACK").catch(() => {});
+    throw error;
+  }
+}
 export async function writeNativeRows(
   connection: DuckDBConnection,
   db: string,
@@ -129,11 +173,20 @@ export async function insertReceipts(
   if (!input.length) return 0;
   const rows = async (sql: string, values: DuckDBValue[] = []) =>
     (await connection.runAndReadAll(sql, values)).getRowObjectsJson() as Row[];
+  // Queue replays are stopped by ingest_batches. A repeated receipt id can only
+  // come from a tracker re-delivery, whose receivedAt stays within receiptWindow
+  // of the original, so only that window is probed. Row groups are
+  // time-ordered, so zone maps skip the rest and no id index is needed.
+  const inputTimes = input.map((e) => e.receivedAt);
   const existing = new Set(
     (
       await rows(
-        `SELECT id FROM ${db}.events WHERE id IN (${input.map(() => "?").join(",")})`,
-        input.map((e) => e.id),
+        `SELECT id FROM ${db}.events WHERE received_at>=? AND received_at<=? AND id IN (${input.map(() => "?").join(",")})`,
+        [
+          BigInt(Math.min(...inputTimes) - receiptWindow),
+          BigInt(Math.max(...inputTimes) + receiptWindow),
+          ...input.map((e) => e.id),
+        ],
       )
     ).map((r) => r.id),
   );

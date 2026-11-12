@@ -5,7 +5,7 @@ import { RuntimeCleanupError } from '@evumi/shared/runtime-cleanup';
 import { repairClock } from "./clock-repair";
 import { createBotTable, insertBots, botReport } from "./bots";
 import type { BotReceipt, QueueBatch } from "@evumi/shared";
-import { insertReceipts } from './ingest-batch';
+import { dropEventsPrimaryKey, eventsHavePrimaryKey, insertReceipts } from './ingest-batch';
 import { initializeStorage, type StorageOptions } from './storage';
 export { storageFromEnv, installObjectStorage } from './storage';
 export { migrationLimitsFromEnv } from './native-migration';
@@ -68,6 +68,8 @@ export class AnalyticsStore {
 	private closed = false;
 	private importRunning = false;
   private nativeMigration?: NativeMigration;
+  /** Teams whose keyed events table has a rebuild queued or attempted in this process. */
+  private keyRebuilds = new Set<string>();
 	private constructor(
 		private instance: DuckDBInstance,
 		private connection: DuckDBConnection,
@@ -200,6 +202,28 @@ export class AnalyticsStore {
 		const reader = await this.connection.runAndReadAll(sql, values);
 		return reader.getRowObjectsJson() as Row[];
 	}
+	/**
+	 * Rebuilds an events table that still has the old primary key as background work.
+	 * It never runs inside a request, so a cancelled read cannot interrupt and roll it
+	 * back, and interactive reads and queued writes go first. If it fails, the keyed
+	 * table stays in use (it is still valid, only larger) and the next process start
+	 * retries. It is deferred while a native migration is active for the team.
+	 */
+	private queueKeyRebuild(alias: string, teamId: string) {
+		if (this.keyRebuilds.has(alias)) return;
+		this.keyRebuilds.add(alias);
+		this.serial(async () => {
+			if (this.closed) return;
+			const db = await this.catalog(teamId);
+			if (this.nativeMigration) {
+				try { await this.nativeMigration.fence(db); }
+				catch { console.warn(`Events key rebuild deferred for ${db} until restart: native migration is active`); return; }
+			}
+			const started = performance.now(), copied = await dropEventsPrimaryKey(this.connection, db);
+			if (copied !== null) console.info(`Rebuilt events without primary key for ${db}: ${copied} rows in ${Math.round(performance.now() - started)} ms`);
+		}, "background").catch(error =>
+			console.warn(`Events key rebuild failed for ${alias}; the keyed table stays in use until restart: ${error instanceof Error ? error.message : String(error)}`));
+	}
 	private async catalog(teamId: string): Promise<string> {
 		const alias = teamAlias(teamId);
 		if (this.attached.has(alias)) {
@@ -222,7 +246,7 @@ export class AnalyticsStore {
         CREATE TABLE IF NOT EXISTS ${alias}.schema_migrations (version INTEGER PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS ${alias}.ingest_batches (id VARCHAR PRIMARY KEY, committed_at BIGINT NOT NULL, event_count INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS ${alias}.events (
-          id VARCHAR PRIMARY KEY, site_id VARCHAR NOT NULL, received_at BIGINT NOT NULL, sequence BIGINT NOT NULL,
+          id VARCHAR NOT NULL, site_id VARCHAR NOT NULL, received_at BIGINT NOT NULL, sequence BIGINT NOT NULL,
           visitor_id VARCHAR NOT NULL, session_id VARCHAR NOT NULL, name VARCHAR NOT NULL,
           hostname VARCHAR NOT NULL, pathname VARCHAR NOT NULL, props JSON NOT NULL, interactive BOOLEAN NOT NULL,
           referrer VARCHAR NOT NULL, source VARCHAR NOT NULL, utm_source VARCHAR NOT NULL, utm_medium VARCHAR NOT NULL,
@@ -252,6 +276,7 @@ export class AnalyticsStore {
       await createBotTable(this.connection, alias);
       await this.connection.run(`ALTER TABLE ${alias}.sessions ADD COLUMN IF NOT EXISTS attribution JSON;
         INSERT INTO ${alias}.schema_migrations VALUES (6) ON CONFLICT DO NOTHING;`);
+      if (await eventsHavePrimaryKey(this.connection, alias)) this.queueKeyRebuild(alias, teamId);
       if (this.initialized.size >= 4096) this.initialized.delete(this.initialized.values().next().value!);
       if (this.nativeMigration) await this.nativeMigration.initialize(alias);
       this.initialized.add(alias);

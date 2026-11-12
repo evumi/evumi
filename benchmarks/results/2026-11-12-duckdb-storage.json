@@ -1,0 +1,65 @@
+{
+  "createdAt": "2026-11-12T04:56:19.952Z",
+  "duckdb": "1.5.6",
+  "memoryLimit": "256MB",
+  "threads": 1,
+  "host": "darwin arm64",
+  "bun": "1.4.3",
+  "writes": [
+    {
+      "rows": 1000000,
+      "primaryKey": true,
+      "fileMB": 203,
+      "batchP50Ms": 1.52,
+      "batchP95Ms": 2.2,
+      "memoryAfterMB": 107
+    },
+    {
+      "rows": 1000000,
+      "primaryKey": false,
+      "fileMB": 59,
+      "batchP50Ms": 2.32,
+      "batchP95Ms": 2.59,
+      "memoryAfterMB": 9.4
+    },
+    {
+      "rows": 3000000,
+      "primaryKey": true,
+      "fileMB": 695,
+      "error": "Error: Out of Memory Error: could not allocate block of size 256.0 KiB (244.1 MiB/244.1 MiB used)"
+    },
+    {
+      "rows": 3000000,
+      "primaryKey": false,
+      "fileMB": 177,
+      "batchP50Ms": 2.18,
+      "batchP95Ms": 2.45,
+      "memoryAfterMB": 10
+    }
+  ],
+  "rebuild": {
+    "rows": 3000000,
+    "ms": 2146,
+    "fileBeforeMB": 694,
+    "fileAfterMB": 509,
+    "primaryKeysAfter": 0
+  },
+  "buckets": {
+    "rows": 3000000,
+    "timezone": "America/New_York",
+    "bucketOnlyMs": {
+      "timezone": 484,
+      "inlinedOffsets": 127
+    },
+    "dailySeries30dMs": {
+      "timezone": 61,
+      "inlinedOffsets": 47,
+      "identical": true
+    },
+    "dailySeries365dMs": {
+      "timezone": 377,
+      "inlinedOffsets": 201,
+      "identical": true
+    }
+  }
+}

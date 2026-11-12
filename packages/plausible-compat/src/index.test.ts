@@ -32,3 +32,12 @@ test('delivery metadata is optional for legacy clients and strictly bounded for 
   for (const extra of [{ evumi_qt: 0 }, { evumi_event_id: id }, { evumi_event_id: 'visitor' , evumi_qt: 0 }, ...[-1, 300001, 0.5, '1000', null].map(evumi_qt => ({ evumi_event_id: id, evumi_qt }))])
     expect(() => parseEvent({ ...event, ...extra })).toThrow();
 });
+
+test('the accepted queue time equals the tracker delivery TTL that receipt deduplication relies on', async () => {
+  const { DELIVERY_QUEUE_LIMIT_MS } = await import('@evumi/shared');
+  const { DELIVERY_TTL } = await import('../../tracker-assets/src/reliable-transport');
+  expect(DELIVERY_TTL).toBe(DELIVERY_QUEUE_LIMIT_MS);
+  const event = (qt: number) => ({ n: 'pageview', u: 'https://example.com/', d: 'example.com', evumi_event_id: '0b1f0c2e-6a4b-4c8e-9d2f-3a5b7c9d1e2f', evumi_qt: qt });
+  expect(parseEvent(event(DELIVERY_QUEUE_LIMIT_MS)).queueTime).toBe(DELIVERY_QUEUE_LIMIT_MS);
+  expect(() => parseEvent(event(DELIVERY_QUEUE_LIMIT_MS + 1))).toThrow();
+});

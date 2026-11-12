@@ -1,6 +1,6 @@
 import type { DuckDBValue } from "@duckdb/node-api";
 import {
-	validDimension, HttpError, type GoalDefinition,
+	validDimension, HttpError, zoneOffsetSegments, type GoalDefinition,
 	type ReportDimension,
 	type ReportFilter,
 	type ReportRequest,
@@ -26,6 +26,26 @@ const fields: Record<string, string> = {
 	utm_term: "e.utm_term",
 	channel: `CASE WHEN lower(e.utm_medium) IN ('cpc','ppc','paidsearch','paid-search') THEN 'Paid Search' WHEN lower(e.utm_medium) IN ('paid-social','paidsocial') THEN 'Paid Social' WHEN lower(e.utm_medium) IN ('email','newsletter') THEN 'Email' WHEN lower(e.utm_medium) IN ('display','banner','cpm') THEN 'Display' WHEN lower(e.source) IN ('google','google.com','bing','bing.com','duckduckgo','duckduckgo.com','baidu.com','yahoo.com') THEN 'Organic Search' WHEN lower(e.source) IN ('facebook.com','instagram.com','twitter.com','x.com','linkedin.com','t.co') THEN 'Organic Social' WHEN e.source='' THEN 'Direct' ELSE 'Referral' END`,
 };
+/** Recently used offset segments; one request resolves the same range several times. */
+const offsetCache = new Map<string, Array<[number, number]>>();
+/**
+ * Local wall-clock TIMESTAMP of an epoch-ms column, equal to
+ * timezone(tz, to_timestamp(column/1000.0)) for instants in [start, end].
+ * DuckDB's ICU timezone() runs per row and costs several times the scan, so the
+ * offsets are resolved here and inlined as integer literals (never client input).
+ */
+export function localTimestampSQL(column: string, start: number, end: number, timezone: string) {
+	const key = `${start}:${end}:${timezone}`;
+	let segments = offsetCache.get(key);
+	if (segments) offsetCache.delete(key);
+	// One day of margin keeps rows at the range edges on the right offset.
+	else segments = zoneOffsetSegments(start - 86_400_000, end + 86_400_000, timezone);
+	offsetCache.set(key, segments);
+	if (offsetCache.size > 64) offsetCache.delete(offsetCache.keys().next().value!);
+	const shift = segments.length === 1 ? String(segments[0]![1])
+		: `CASE ${segments.slice(1).reverse().map(([at, ms]) => `WHEN ${column}>=${at} THEN ${ms}`).join(" ")} ELSE ${segments[0]![1]} END`;
+	return `make_timestamp((${column}+${shift})*1000)`;
+}
 export const channelFallbackSQL = fields.channel!;
 fields.channel = `coalesce(nullif(e.acquisition_channel,''),${channelFallbackSQL})`;
 export function field(dimension: ReportDimension): {

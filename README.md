@@ -188,6 +188,26 @@ The sustained runs used **three teams, six sites and distinct simulated visitors
 
 With analytics stopped, a separate test buffered **10,000 / 10,000 events** in Redis, restarted the collector while the database remained offline, and persisted all events after recovery in **4.49 s**. Sending took 146.82 s at up to 256 concurrent requests (ingest P95 5.42 s). This verifies bounded outage buffering, not instant acceptance of 10,000 or one million requests. Redis memory is finite.
 
+### DuckDB storage micro-benchmark
+
+In-process DuckDB 1.5.6 with the analytics process's limits (1 thread, 256MB) on synthetic rows, run on Apple Silicon (darwin arm64). No HTTP, queue or container limits are involved, so these are not capacity results. Evidence: [2026-11-12-duckdb-storage.json](benchmarks/results/2026-11-12-duckdb-storage.json).
+
+| Events table | With `id` primary key | Without (current) |
+| --- | --- | --- |
+| 1M events: file / memory after writes | 203 MB / 107 MB | 59 MB / 9.4 MB |
+| 1M events: 128-event batch incl. dedupe, p50 / p95 | 1.52 / 2.20 ms | 2.32 / 2.59 ms |
+| 3M events | First batch fails: out of memory | 177 MB / 10 MB, 2.18 ms p50 |
+
+Without the key, deduplication scans only the ±10 minute receipt window. Its cost grows with events inside that window (about 120,000 here, one every 10 ms), so it is slightly slower per batch than an index lookup but no longer bounded by memory. An existing keyed 3M-event table is rebuilt in 2.1 s at 256MB; DuckDB keeps the file at its high-water size (694 → 509 MB) and reuses the free blocks.
+
+| Daily buckets, America/New_York, 3M events | Per-row `timezone()` | Inlined offsets |
+| --- | --- | --- |
+| Bucketing only | 484 ms | 127 ms |
+| 365-day series with unique visitors | 377 ms | 201 ms |
+| 30-day series with unique visitors | 61 ms | 47 ms |
+
+Both bucket forms return identical rows. Reproduce with `bun run packages/analytics/benchmarks/storage.ts`.
+
 See [methodology, resource limits, evidence and reproduction](benchmarks/README.md).
 
 ## Validation

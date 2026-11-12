@@ -2,7 +2,7 @@ import type { DuckDBConnection, DuckDBValue } from '@duckdb/node-api';
 import { hourBuckets, hasBreakdownSessionMetrics, type BreakdownOrder } from '@evumi/shared';
 import type { DimensionReport, GoalDefinition, GoalReport, HistoryCoverage, HistoryExclusion, HistoryRange, Overview, OverviewCard, OverviewMetrics, ReportDimension, ReportRequest } from '@evumi/shared';
 import { goalJSON } from './goal-sql';
-import { field, filterSQL, reportScope, channelFallbackSQL, bounceEligibility } from './report-sql';
+import { field, filterSQL, reportScope, channelFallbackSQL, bounceEligibility, localTimestampSQL } from './report-sql';
 
 type Row = Record<string, any>;
 type File = HistoryRange & { filename: string; columns: string[]; first: string; until: string };
@@ -133,7 +133,7 @@ export class HistoryReports {
     // repeated and shortened DST hours stay distinct and match the dashboard's keys.
     const hourly=group==='date'&&interval==='hour';
     if(hourly){from=from.replace(' WHERE ',` ASOF JOIN (SELECT unnest(from_json(?, '["BIGINT"]')) AS at) hb ON e.received_at>=hb.at WHERE `);values=[JSON.stringify(hourBuckets(q.start,q.end,q.timezone)),...values];}
-    const bucket=interval==='minute'?{sql:`CAST(CAST(floor(e.received_at/60000)*60000 AS BIGINT) AS VARCHAR)`,values:[]}:interval==='hour'?{sql:`CAST(hb.at AS VARCHAR)`,values:[]}: {sql:`strftime(timezone(?,to_timestamp(e.received_at/1000.0)),'${interval==='month'?'%Y-%m-01':'%Y-%m-%d'}')`,values:[q.timezone]};
+    const bucket=interval==='minute'?{sql:`CAST(CAST(floor(e.received_at/60000)*60000 AS BIGINT) AS VARCHAR)`,values:[]}:interval==='hour'?{sql:`CAST(hb.at AS VARCHAR)`,values:[]}: {sql:`strftime(${localTimestampSQL('e.received_at',q.start,q.end,q.timezone)},'${interval==='month'?'%Y-%m-01':'%Y-%m-%d'}')`,values:[]};
     const bounce=bounceEligibility(q,group==='all'||group==='date'?undefined:group);
     const expr=group==='all'?{sql:"'all'",values:[]}:group==='date'?bucket:field(group);
     const extra=group==='page'?" AND e.name IN ('pageview','engagement')":group==='event'&&!includePageviewEvents?" AND e.name NOT IN ('pageview','engagement')":'';
