@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.2.33] - 2026-11-12
+
+### Changed
+- The analytics SDK (`@evumi/analytics-react`) bundle hosts ship drops from about 720 KB to about 223 KB gzip. The report panels never show the map tab, so the SDK no longer bundles the world map; `@tanstack/charts` and `tailwind-merge` are now peer dependencies the host provides; brand icons are inlined compactly.
+- Brand icons are smaller: `aitoolbox.png` is 64 px instead of 1024 px, 21 multi-size `.ico` icons hold a single 36 px image (same file names), PNGs over 36 px are scaled down. Every icon renders at 18 px, so nothing looks different.
+
+### Fixed
+- The SDK's type declarations build again (`apiErrorMessage` failed with TS2883).
+
+### Added
+- CI builds the SDK and checks its size budget: 235 KB gzip as shipped, 110 KB for code without icons. The build fails on a brand icon over 16 KB.
+
 ## [0.2.32] - 2026-11-10
 
 Version 0.2.31 was tagged and its tracker package published, then its change was reverted; this release follows 0.2.30 in content.
