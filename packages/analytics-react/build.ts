@@ -1,22 +1,11 @@
 import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { basename, extname, resolve } from "node:path";
+import { basename, resolve } from "node:path";
+import { bundleOptions } from "./bundle";
 
 const root = import.meta.dir;
 const dist = resolve(root, "dist");
 await mkdir(dist, { recursive: true });
-const external = ["react", "react-dom", "react/jsx-runtime", "@tanstack/react-query"];
-const iconDirectory = resolve(root, "../../apps/web/public/icons/brands");
-const manifest = JSON.parse(await readFile(resolve(iconDirectory, "sources.json"), "utf8")) as Record<string, { file: string }>;
-const mime: Record<string, string> = { ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon", ".webp": "image/webp", ".jpg": "image/jpeg", ".jpeg": "image/jpeg" };
-const icons: Record<string, string> = {};
-for (const { file } of Object.values(manifest)) {
-  const type = mime[extname(file).toLowerCase()];
-  if (!type || basename(file) !== file) throw new Error(`Invalid brand asset: ${file}`);
-  icons[file] = `data:${type};base64,${(await readFile(resolve(iconDirectory, file))).toString("base64")}`;
-}
-const built = await Bun.build({ define: { __EVUMI_BRAND_ICONS__: JSON.stringify(icons) }, entrypoints: [resolve(root, "src/index.ts"), resolve(root, "src/connect.ts")], outdir: dist, target: "browser", external, minify: true,
-  // Hosts load React's production build, whose jsx-dev-runtime has no jsxDEV.
-  jsx: { development: false } });
+const built = await Bun.build({ ...(await bundleOptions()), entrypoints: [resolve(root, "src/index.ts"), resolve(root, "src/connect.ts")], outdir: dist });
 if (!built.success) throw new Error(built.logs.join("\n"));
 for (const output of built.outputs) {
   if ((await output.text()).includes("react/jsx-dev-runtime")) throw new Error(`${basename(output.path)} imports react/jsx-dev-runtime`);

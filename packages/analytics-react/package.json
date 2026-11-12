@@ -27,9 +27,11 @@
     "test": "bun test"
   },
   "peerDependencies": {
+    "@tanstack/charts": "^1.1.0",
     "@tanstack/react-query": "^5",
     "react": "^19.0.0",
-    "react-dom": "^19.0.0"
+    "react-dom": "^19.0.0",
+    "tailwind-merge": "^3.4.0"
   },
   "devDependencies": {
     "@tailwindcss/cli": "4.3.1",

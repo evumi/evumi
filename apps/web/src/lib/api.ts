@@ -41,7 +41,7 @@ async function readBody(response: Response): Promise<{ data: unknown; notJson: b
  * the API's JSON; a page or other content from a gateway never reaches the user. Without one,
  * gateway statuses say the service is unavailable and can be retried.
  */
-export function apiErrorMessage(status: number, data: unknown, fallback = m.request_failed_126fbf()): string {
+export function apiErrorMessage(status: number, data: unknown, fallback: string = m.request_failed_126fbf()): string {
 	if (data && typeof data === "object" && !Array.isArray(data)) {
 		const { error, message } = data as { error?: unknown; message?: unknown };
 		const text = typeof error === "string" && error ? error : typeof message === "string" && message ? message : "";
