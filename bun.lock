@@ -128,9 +128,11 @@
         "tailwindcss": "4.3.1",
       },
       "peerDependencies": {
+        "@tanstack/charts": "^1.1.0",
         "@tanstack/react-query": "^5",
         "react": "^19.0.0",
         "react-dom": "^19.0.0",
+        "tailwind-merge": "^3.4.0",
       },
     },
     "packages/auth": {
@@ -204,7 +206,7 @@
     },
     "packages/tracker": {
       "name": "@evumi/tracker",
-      "version": "0.2.34",
+      "version": "0.2.35",
       "devDependencies": {
         "@tanstack/react-router": "1.170.41",
         "esbuild": "0.25.12",
