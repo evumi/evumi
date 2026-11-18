@@ -17,7 +17,7 @@ import {
 } from "@evumi/shared";
 import * as schema from "./schema";
 import { migrateSiteDirectory, uniqueSlug } from "./slugs";
-import { notificationMigration, notificationOwnershipMigration, notificationEmailMigration } from "./notifications";
+import { notificationMigration, notificationOwnershipMigration, notificationEmailMigration, notificationHonkMigration } from "./notifications";
 export { uniqueSlug, validateTeamSlug } from "./slugs";
 export { schema };
 export * from "./settings";
@@ -222,6 +222,7 @@ CREATE UNIQUE INDEX host_enrollments_token_hash ON host_enrollments(token_hash) 
 `ALTER TABLE integration_grants ADD COLUMN site_hint TEXT;`,
   perDomainIntegrationGrants,
   forgetSdkConsent,
+  notificationHonkMigration,
 ];
 
 /** Versions the integration grant upgrade tests replay. */

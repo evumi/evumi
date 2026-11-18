@@ -1,7 +1,8 @@
 import { request } from "node:https";
 import { lookup } from "node:dns/promises";
 import { BlockList, isIP } from "node:net";
-import { createHmac } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
+import { renderHonkCard } from "./notification-honk";
 import {
   validProviderParameters,
   type NotificationProvider,
@@ -255,6 +256,19 @@ export async function sendNotification(
           }
         : {}),
     };
+  } else if (provider === "honk") {
+    // Honk replaces a message with the same id, so a retried delivery never adds a duplicate.
+    const card = renderHonkCard(message),
+      data = (message.data ?? {}) as { alert?: { recovered?: boolean } };
+    url = `${new URL(String(p.serverUrl)).origin}/bot${p.token}/sendMessage`;
+    payload = {
+      title: card.title,
+      body: card.body,
+      ...(card.html ? { html: card.html } : {}),
+      ...(data.alert && !data.alert.recovered ? { level: "timeSensitive" } : {}),
+      id: `evumi-${createHash("sha256").update(id).digest("hex").slice(0, 40)}`,
+      ...(message.reportUrl.startsWith("https://") ? { url: message.reportUrl } : {}),
+    };
   } else if (provider === "bark") {
     url = new URL("/push", String(p.serverUrl)).href;
     payload = {
@@ -323,7 +337,7 @@ export async function sendNotification(
     ),
   );
   const code =
-    provider === "telegram"
+    provider === "telegram" || provider === "honk"
       ? data?.error_code
       : provider === "feishu"
         ? (data?.code ?? data?.StatusCode)
@@ -336,8 +350,13 @@ export async function sendNotification(
     (provider === "feishu" && [11232, 11233, 99991400].includes(code))
   )
     return { status: "retrying", code: "provider_rate_limited", retryAfterMs };
-  // A gateway timeout after the body was written may hide an accepted message; only webhooks dedupe by delivery id.
-  if (provider !== "webhook" && [502, 504].includes(response.status))
+  // A gateway timeout after the body was written may hide an accepted message. Webhooks dedupe
+  // by delivery id and Honk replaces a message with the same id, so those two retry safely.
+  if (
+    provider !== "webhook" &&
+    provider !== "honk" &&
+    [502, 504].includes(response.status)
+  )
     return { status: "ambiguous", code: "provider_gateway_uncertain" };
   if (
     response.status >= 500 ||
@@ -368,7 +387,7 @@ export async function sendNotification(
     return { status: "ambiguous", code: "invalid_provider_receipt" };
   const success =
     provider === "webhook" ||
-    (provider === "telegram" && data.ok === true) ||
+    ((provider === "telegram" || provider === "honk") && data.ok === true) ||
     (provider === "feishu" && code === 0) ||
     (provider === "bark" && code === 200);
   if (!success) return { status: "failed", code: "provider_business_error" };
@@ -379,6 +398,13 @@ export async function sendNotification(
       acceptedAt: now,
       ...(provider === "telegram" &&
       Number.isSafeInteger(data.result?.message_id)
+        ? { messageId: String(data.result.message_id) }
+        : {}),
+      // Honk message ids are integers or short opaque strings.
+      ...(provider === "honk" &&
+      (Number.isSafeInteger(data.result?.message_id) ||
+        (typeof data.result?.message_id === "string" &&
+          /^[A-Za-z0-9_-]{1,128}$/.test(data.result.message_id)))
         ? { messageId: String(data.result.message_id) }
         : {}),
     },

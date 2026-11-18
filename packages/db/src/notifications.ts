@@ -124,3 +124,18 @@ DROP TABLE notification_credentials_copy;
 ALTER TABLE email_delivery_settings ADD COLUMN team_email_channels INTEGER NOT NULL DEFAULT 3 CHECK(team_email_channels BETWEEN 0 AND 100);
 ALTER TABLE email_delivery_settings ADD COLUMN team_daily_notification_emails INTEGER NOT NULL DEFAULT 20 CHECK(team_daily_notification_emails BETWEEN 0 AND 10000);
 `;
+
+/** Accept Honk destinations: rebuild the credentials CHECK as the email migration does. */
+export const notificationHonkMigration = `
+PRAGMA defer_foreign_keys = ON;
+CREATE TABLE notification_credentials_copy AS SELECT * FROM notification_credentials;
+DROP TABLE notification_credentials;
+CREATE TABLE notification_credentials (
+ id TEXT PRIMARY KEY, team_id TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+ provider TEXT NOT NULL CHECK(provider IN ('telegram','feishu','bark','webhook','email','honk')), ciphertext TEXT NOT NULL,
+ version INTEGER NOT NULL DEFAULT 1, created_by TEXT NOT NULL REFERENCES user(id), created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+);
+INSERT INTO notification_credentials(id,team_id,provider,ciphertext,version,created_by,created_at,updated_at)
+ SELECT id,team_id,provider,ciphertext,version,created_by,created_at,updated_at FROM notification_credentials_copy;
+DROP TABLE notification_credentials_copy;
+`;

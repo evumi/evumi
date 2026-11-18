@@ -4,9 +4,10 @@ import { notificationEmailLogo } from "./notification-email-brand";
 
 // Render only the persisted snapshot. Charts are local PNG attachments, not remote
 // requests or SVG markup (which common mail clients remove).
-type Delta = { change: number | null; unit?: string } | null | undefined;
-type Ranked = { results: { dimensions: unknown[]; metrics: unknown[] }[] } | null;
-type SiteReport = {
+export type Delta = { change: number | null; unit?: string } | null | undefined;
+export type Ranked = { results: { dimensions: unknown[]; metrics: unknown[] }[] } | null;
+export type SiteReport = {
+  siteId?: string;
   domain: string;
   timezone: string;
   start: number;
@@ -18,7 +19,7 @@ type SiteReport = {
   series?: { label: string; visitors: number }[];
   seo?: { date: string; timezone: string; data: { summary: { clicks?: number; impressions?: number; ctr?: number; position?: number } } };
 };
-type ReportData = {
+export type ReportData = {
   sites?: SiteReport[];
   template?: NotificationReportTemplate;
   kind?: string;
@@ -31,7 +32,7 @@ type ReportData = {
 export type NotificationEmailAttachment = { filename: string; content: Buffer; contentType: string; contentId: string };
 const ink = "#18181b", muted = "#71717a", action = "#4f46e5", line = "#e4e4e7", page = "#fafafa";
 const font = "-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',Helvetica,Arial,sans-serif";
-const copy = {
+export const copy = {
   en: {
     visitors: "Unique visitors", visits: "Visits", pageviews: "Pageviews", bounce_rate: "Bounce rate", visit_duration: "Visit duration", views_per_visit: "Views per visit", events: "Events",
     daily: "Daily report", weekly: "Weekly report", previousDay: "vs previous day", previousWeek: "vs previous 7 days",
@@ -51,11 +52,12 @@ const copy = {
     overview: "简洁概览", trendTemplate: "趋势分析", sitesTemplate: "多站点汇总",
   },
 };
-type Copy = typeof copy.en;
+export type Copy = typeof copy.en;
 export function escapeHtml(value: unknown) {
-  return String(value).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
+  // Braces too: the same text feeds Honk cards, whose client fills {{key}} placeholders.
+  return String(value).replace(/[&<>"'{}]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;", "{": "&#123;", "}": "&#125;" })[c]!);
 }
-function formatValue(metric: string, value: number | null | undefined, t: Copy) {
+export function formatValue(metric: string, value: number | null | undefined, t: Copy) {
   if (value === null || value === undefined || !Number.isFinite(value)) return t.unavailable;
   if (metric === "bounce_rate") return `${Math.round(value * 10) / 10}%`;
   if (metric === "visit_duration") {
@@ -65,18 +67,18 @@ function formatValue(metric: string, value: number | null | undefined, t: Copy) 
   if (metric === "views_per_visit") return value.toFixed(2);
   return Math.round(value).toLocaleString("en-US");
 }
-function formatDelta(value: Delta) {
+export function formatDelta(value: Delta) {
   if (!value || value.change === null || !Number.isFinite(value.change)) return "—";
   return `${value.change > 0 ? "+" : value.change < 0 ? "−" : ""}${Math.abs(value.change).toFixed(1)}${value.unit === "percentage_points" ? " pp" : "%"}`;
 }
 function formatDate(at: number, timezone: string, language: "en" | "zh") {
   return new Intl.DateTimeFormat(language === "zh" ? "zh-CN" : "en-US", { timeZone: timezone, year: "numeric", month: language === "zh" ? "long" : "short", day: "numeric" }).format(at);
 }
-function periodLabel(site: SiteReport, kind: string, language: "en" | "zh") {
+export function periodLabel(site: SiteReport, kind: string, language: "en" | "zh") {
   const start = formatDate(site.start, site.timezone, language);
   return kind === "weekly" ? `${start} – ${formatDate(site.end - 1, site.timezone, language)}` : start;
 }
-function delta(site: SiteReport, metric: string) {
+export function delta(site: SiteReport, metric: string) {
   return site.comparison.results[0]?.deltas[site.comparison.metrics.indexOf(metric)];
 }
 const text = (size: number, color = ink, weight = 400) => `font-family:${font};font-size:${size}px;line-height:1.45;color:${color};font-weight:${weight};`;
@@ -132,7 +134,7 @@ function siteSection(site: SiteReport, template: NotificationReportTemplate, met
 function sitesSection(sites: SiteReport[], metrics: string[], t: Copy, compare: string, kind: string, language: "en" | "zh", attachments: NotificationEmailAttachment[]) {
   return `<div style="${text(14, ink, 500)}padding-bottom:4px;">${escapeHtml(t.sites)}</div>${sites.map((site, i) => `${i ? separator : '<div style="height:20px;"></div>'}${table(`<tr><td class="stack site-identity" width="28%" valign="top" style="padding-right:20px;">${siteHeading(site, kind, language)}${metrics[0] ? `<div style="${text(12, muted)}"><span style="color:${ink};">${escapeHtml(formatDelta(delta(site, metrics[0])))}</span> ${escapeHtml(t[metrics[0] as keyof Copy] ?? metrics[0])}<div>${escapeHtml(compare)}</div></div>` : ""}</td><td class="stack" width="40%" valign="top" style="padding-right:12px;">${metricGrid(site, metrics.slice(0, 2), t, compare, 2, false)}${metrics.slice(2).map(metric => `<div style="${text(12, muted)}padding-top:6px;">${escapeHtml(t[metric as keyof Copy] ?? metric)}: <span style="color:${ink};">${escapeHtml(formatValue(metric, site.values[metric], t))} (${escapeHtml(formatDelta(delta(site, metric)))})</span></div>`).join("")}</td><td class="stack" width="32%" valign="top">${chart(site, t, kind, attachments, "sites")}</td></tr>`)}`).join("")}<div style="${text(12, muted)}padding-top:12px;">${escapeHtml(t.siteNote)}</div>`;
 }
-function scopeValue(value: unknown): string {
+export function scopeValue(value: unknown): string {
   if (!Array.isArray(value)) return typeof value === "string" ? value : String(value);
   if (value.length === 3 && typeof value[0] === "string" && typeof value[1] === "string" && Array.isArray(value[2])) {
     const operators: Record<string, string> = { is: "=", is_not: "≠", contains: "contains", does_not_contain: "does not contain" };
@@ -152,7 +154,7 @@ function seoSection(sites: SiteReport[], t: Copy) {
     return `${separator}<div style="${text(14, ink, 600)}padding-bottom:6px;">Search Console${sites.length > 1 ? ` · ${escapeHtml(site.domain)}` : ""}</div><div style="${text(12, muted)}padding-bottom:12px;">${escapeHtml(seo.date)} · ${escapeHtml(seo.timezone)}</div>${table(`<tr><td style="${text(13)}">${escapeHtml(t.clicks)} <b>${escapeHtml(formatValue("clicks", seo.data.summary.clicks, t))}</b></td><td style="${text(13)}">${escapeHtml(t.impressions)} <b>${escapeHtml(formatValue("impressions", seo.data.summary.impressions, t))}</b></td></tr>`)}`;
   }).join("");
 }
-function safeLink(url: string) {
+export function safeLink(url: string) {
   try { const parsed = new URL(url); return ["http:", "https:"].includes(parsed.protocol) ? escapeHtml(parsed.href) : ""; } catch { return ""; }
 }
 export function renderNotificationEmail(message: NotificationMessage) {

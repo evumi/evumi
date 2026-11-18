@@ -14,6 +14,7 @@ a schedule. The Agents and MCP section shows team grants and can revoke them.
 | Feishu | Custom bot webhook at `https://open.feishu.cn/open-apis/bot/v2/hook/...` | Signing secret |
 | Bark | Device key | HTTPS server override (defaults to `https://api.day.app`), group |
 | Webhook | Public HTTPS endpoint, Standard Webhooks signing key | Bearer credential |
+| Honk | Bot token from the Honk app | HTTPS gateway override (defaults to `https://honk.bunship.site`) |
 | Email | Recipient address | — (uses the deployment's `RESEND_API_KEY` and `EMAIL_FROM`) |
 
 Telegram defaults to `https://api.telegram.org`; its prefilled server URL is editable
@@ -46,6 +47,20 @@ per-recipient allowance used by sign-in, verification and invitation mail.
 Disabled or exhausted deliveries are skipped before calling Resend and do not
 consume more quota. Each delivery uses a stable Resend idempotency key within
 the report's bounded lifetime. Quotas count attempts rather than read receipts.
+
+For Honk, create a bot in the Honk app and paste its token (`<bot id>:<secret>`).
+The token travels in the gateway URL path, so changing the gateway requires
+re-entering it. Reports arrive as cards that follow the email layout: lead metric,
+an inline SVG visitor trend with a one-line range and peak caption, supporting metrics, and (Trend) source/page rankings;
+alerts show the condition, a triggered/recovered badge and each site's value.
+Colors follow the app's light/dark theme. Cards stay under Honk's 32 KB / 4 KB
+(zlib) limits by dropping later charts, rankings and scope first, then falling back
+to the plain-text body. A retried delivery reuses its message id, so Honk replaces
+rather than duplicates it; triggered alerts are sent as time-sensitive. Honk
+apps draw inline SVG from evumi/honk#25; older builds show the card without its
+charts, and each chart has an accessible title. The design
+preview is `docs/design/honk-card-preview.html`
+(`bun scripts/honk-card-preview.ts > docs/design/honk-card-preview.html`).
 
 Select the sites whose reports may use the channel. A rule's sites must be a
 subset of every selected channel's sites. Credentials are encrypted with

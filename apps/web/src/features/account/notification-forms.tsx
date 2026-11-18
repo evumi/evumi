@@ -240,7 +240,9 @@ export function ChannelForm({
     serverUrl:
       provider === "telegram"
         ? m.notification_telegram_server()
-        : m.notification_server(),
+        : provider === "honk"
+          ? m.notification_honk_server()
+          : m.notification_server(),
     deviceKey: m.notification_device_key(),
     group: m.notification_group(),
     bearerToken: m.notification_bearer(),
@@ -257,6 +259,7 @@ export function ChannelForm({
     bark: m.notification_bark_help(),
     webhook: m.notification_webhook_help(),
     email: m.notification_email_help(),
+    honk: m.notification_honk_help(),
   };
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -283,6 +286,17 @@ export function ChannelForm({
     }
     if (channel && provider === "bark" && values.serverUrl && !values.deviceKey)
       errors.deviceKey = m.notification_bark_rotation_help();
+    // The bot token travels in the endpoint URL: a new endpoint needs the token again.
+    if (
+      channel &&
+      (provider === "honk" || provider === "telegram") &&
+      values.serverUrl &&
+      !values.token
+    )
+      errors.token =
+        provider === "honk"
+          ? m.notification_honk_rotation_help()
+          : m.notification_telegram_rotation_help();
     setFieldErrors(errors);
     if (Object.keys(errors).length) {
       document.getElementById(`channel-${Object.keys(errors)[0]}`)?.focus();
@@ -458,11 +472,13 @@ export function ChannelForm({
             <p className="text-xs leading-5 text-muted-foreground">
               {providerHelp[provider]}
             </p>
-            {channel && (provider === "bark" || provider === "telegram") && (
+            {channel && (provider === "bark" || provider === "telegram" || provider === "honk") && (
               <p className="text-xs leading-5 text-muted-foreground">
                 {provider === "bark"
                   ? m.notification_bark_rotation_help()
-                  : m.notification_telegram_rotation_help()}
+                  : provider === "honk"
+                    ? m.notification_honk_rotation_help()
+                    : m.notification_telegram_rotation_help()}
               </p>
             )}
             {descriptor.fields

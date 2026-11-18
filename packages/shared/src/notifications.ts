@@ -22,6 +22,7 @@ export const notificationProviders = [
   "bark",
   "webhook",
   "email",
+  "honk",
 ] as const;
 export type NotificationProvider = (typeof notificationProviders)[number];
 export type ProviderField = {
@@ -169,6 +170,34 @@ export const notificationProviderDescriptors: {
         required: false,
         secret: true,
         maxLength: 4096,
+      },
+    ],
+  },
+  {
+    // Honk (github.com/evumi/honk): a Telegram-style bot gateway that pushes to
+    // the Honk app and renders an HTML card. The token travels in the URL path.
+    id: "honk",
+    name: "Honk",
+    fields: [
+      {
+        key: "serverUrl",
+        label: "Gateway URL",
+        type: "string",
+        inputType: "url",
+        required: true,
+        secret: true,
+        default: "https://honk.bunship.site",
+        maxLength: 2048,
+      },
+      {
+        key: "token",
+        label: "Bot token",
+        type: "string",
+        required: true,
+        secret: true,
+        // "<bot id>:<secret>"; placed in the URL path, so no path or query syntax.
+        pattern: "^[A-Za-z0-9]{1,32}:[^\\s/?#%\\\\]{8,190}$",
+        maxLength: 224,
       },
     ],
   },

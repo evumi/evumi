@@ -547,7 +547,7 @@ for(const modern of [false,true])test(`MCP notification setup and web round trip
       const value=await response.json();return value.result;
     };
     const read=async(name:string,args:Record<string,unknown>)=>{const result=await invoke(name,args);if(result?.isError)throw new Error(name+': '+result.content?.[0]?.text);return JSON.parse(result.content[0].text);};
-    expect((await read('list_notification_providers',{teamId:f.team.id})).map((p:any)=>p.id)).toEqual(['telegram','feishu','bark','webhook','email']);
+    expect((await read('list_notification_providers',{teamId:f.team.id})).map((p:any)=>p.id)).toEqual(['telegram','feishu','bark','webhook','honk','email']);
     expect((await read('query_analytics',{siteId:f.site.id,metrics:['visitors'],date_range:'day'})).results[0].metrics).toEqual([12]);
     expect((await invoke('query_analytics',{siteId:f.other.id,metrics:['visitors'],date_range:'day'})).isError).toBe(true);
     const providers=[

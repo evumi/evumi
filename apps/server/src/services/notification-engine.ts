@@ -1163,6 +1163,8 @@ export class NotificationEngine {
             ? (JSON.parse(previousEvidence.evidence).alertBaselines ?? {})
             : {};
         const alertBaselines: Record<string, AlertBaseline> = {};
+        // The value each site was judged on (a held-baseline change may differ from the rolling delta).
+        const alertValues: Record<string, number> = {};
         let qualifies = summary;
         if (!summary) {
           // Any breaching site qualifies; otherwise one unreadable site defers instead of reporting healthy.
@@ -1202,6 +1204,7 @@ export class NotificationEngine {
                   : base?.deltas[index]?.change
                 : r.values[rule.config.metric];
             if (typeof value !== "number") return "deferred";
+            alertValues[r.siteId] = value;
             const breached =
               rule.config.operator === "above"
                 ? value > rule.config.threshold
@@ -1243,6 +1246,15 @@ export class NotificationEngine {
           report.message.data = {
             ...object(report.message.data),
             alertBaselines,
+            // The condition that fired (or cleared), for structured cards such as Honk.
+            alert: {
+              metric: rule.config.metric,
+              operator: rule.config.operator,
+              threshold: rule.config.threshold,
+              windowMinutes: rule.config.windowMinutes,
+              recovered: recovery,
+              values: alertValues,
+            },
           };
           for (const r of report.reports) {
             const held = priorBaselines[r.siteId];

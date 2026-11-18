@@ -330,8 +330,9 @@ export class NotificationService {
         400,
         "Changing the Bark endpoint requires re-entering the device key",
       );
+    // The bot token travels in the endpoint's URL path: never send it to a new origin unasked.
     if (
-      row.provider === "telegram" &&
+      (row.provider === "telegram" || row.provider === "honk") &&
       patch.serverUrl &&
       new URL(String(patch.serverUrl)).origin !==
         new URL(String(previous.serverUrl)).origin &&
@@ -339,7 +340,7 @@ export class NotificationService {
     )
       throw new HttpError(
         400,
-        "Changing the Telegram endpoint requires re-entering the bot token",
+        `Changing the ${row.provider === "honk" ? "Honk" : "Telegram"} endpoint requires re-entering the bot token`,
       );
     if (raw.clear !== undefined) {
       const fields = notificationProviderDescriptors.find(

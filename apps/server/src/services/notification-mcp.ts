@@ -82,7 +82,7 @@ export function registerNotificationTools(
     "list_notification_providers",
     {
       description:
-        "Discover Telegram/TG, Feishu, Bark and Webhook fields, defaults, required parameters, validation and write-only secret markers. Supports setup entirely through MCP. Users may alternatively enter secrets in the web UI and provide a credential reference.",
+        "Discover Telegram/TG, Feishu, Bark, Webhook, Honk and Email fields, defaults, required parameters, validation and write-only secret markers. Supports setup entirely through MCP. Users may alternatively enter secrets in the web UI and provide a credential reference.",
       inputSchema: team,
       annotations: read,
     },
