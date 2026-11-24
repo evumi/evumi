@@ -1,21 +1,30 @@
-import { expect, test } from "bun:test";
+import { expect, setSystemTime, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ControlDatabase, resetTwoFactor, twoFactorVersion } from "@evumi/db";
+import { ControlDatabase, resetTwoFactor, twoFactorHardeningVersion, twoFactorVersion } from "@evumi/db";
 import { createAuth } from "./server";
-import type { OtpMessage } from "./email";
+import type { OtpMessage, TwoFactorLockoutMessage } from "./email";
+import { assertTwoFactorPluginOrder } from "./two-factor";
 import { totpCode } from "../../../tests/test-fixtures/totp";
 
 const origin = "http://localhost:8787";
 const randomIp = () => `198.18.${(Math.random() * 256) | 0}.${(Math.random() * 256) | 0}`;
 type Jar = Map<string, string>;
+/** A code from the next 30-second step: each step is accepted once, so a second use in a test needs the next one. */
+const later = (totpURI: string) => totpCode(totpURI, Date.now() + 30_000);
+/** A six-digit code that matches none of the steps the server accepts now or in the next step. */
+function wrongCode(totpURI: string) {
+  const valid = new Set([-30_000, 0, 30_000, 60_000].map(offset => totpCode(totpURI, Date.now() + offset)));
+  for (let n = 123456; ; n++) if (!valid.has(String(n))) return String(n);
+}
 
-function fixture(options: { email?: boolean; path?: string; authSecret?: string } = {}) {
-  const db = new ControlDatabase(options.path ?? ":memory:"), sent: OtpMessage[] = [];
+function fixture(options: { email?: boolean; path?: string; authSecret?: string; alerts?: boolean } = {}) {
+  const db = new ControlDatabase(options.path ?? ":memory:"), sent: OtpMessage[] = [], alerts: TwoFactorLockoutMessage[] = [];
   const authSecret = options.authSecret ?? crypto.randomUUID() + crypto.randomUUID();
   const auth = createAuth(db, { appUrl: origin, authSecret, allowSignup: true, sendInvitation: null,
-    sendOtp: options.email ? async (message) => { sent.push(message); } : null });
+    sendOtp: options.email ? async (message) => { sent.push(message); } : null,
+    sendTwoFactorLockout: options.alerts === false ? null : async (message) => { alerts.push(message); } });
   /** Requests carry and update a cookie jar like a browser. */
   const request = async (path: string, body?: unknown, jar: Jar = new Map(), ip = randomIp()) => {
     const response = await auth.handler(new Request(origin + "/api/auth" + path, {
@@ -50,12 +59,13 @@ function fixture(options: { email?: boolean; path?: string; authSecret?: string 
     expect(enabled.status).toBe(200);
     const { totpURI, backupCodes } = await enabled.json() as { totpURI: string; backupCodes: string[] };
     expect((await session(jar))!.user.twoFactorEnabled).toBe(false);
-    const confirmed = await request("/two-factor/verify-totp", { code: totpCode(totpURI) }, jar);
+    const code = totpCode(totpURI);
+    const confirmed = await request("/two-factor/verify-totp", { code }, jar);
     expect(confirmed.status).toBe(200);
     expect((await session(jar))!.user.twoFactorEnabled).toBe(true);
-    return { totpURI, backupCodes };
+    return { totpURI, backupCodes, code };
   }
-  return { db, auth, sent, request, session, sessions, signUp, emailSignIn, enable, authSecret };
+  return { db, auth, sent, alerts, request, session, sessions, signUp, emailSignIn, enable, authSecret };
 }
 
 test("password sign-in withholds the session until a TOTP code is verified", async () => {
@@ -79,9 +89,9 @@ test("password sign-in withholds the session until a TOTP code is verified", asy
     expect(f.sessions(owner.user.id)).toBe(before);
     // The pending challenge is no session for session-guarded endpoints either.
     expect((await f.request("/organization/list", undefined, jar)).status).toBe(401);
-    expect((await f.request("/two-factor/verify-totp", { code: "000000" === totpCode(totpURI) ? "111111" : "000000" }, jar)).status).toBe(401);
+    expect((await f.request("/two-factor/verify-totp", { code: wrongCode(totpURI) }, jar)).status).toBe(401);
     expect(await f.session(jar)).toBeNull();
-    const verified = await f.request("/two-factor/verify-totp", { code: totpCode(totpURI) }, jar);
+    const verified = await f.request("/two-factor/verify-totp", { code: later(totpURI) }, jar);
     expect(verified.status).toBe(200);
     expect((await f.session(jar))!.user.id).toBe(owner.user.id);
     expect(f.sessions(owner.user.id)).toBe(before + 1);
@@ -110,7 +120,7 @@ test("email-code sign-in requires the second factor and accepts each backup code
     expect((await f.session(pending.jar))!.user.id).toBe(userId);
     const again = await f.emailSignIn("passwordless@example.test");
     expect((await f.request("/two-factor/verify-backup-code", { code: backupCodes[0] }, again.jar)).status).toBe(401);
-    expect((await f.request("/two-factor/verify-totp", { code: totpCode(totpURI) }, again.jar)).status).toBe(200);
+    expect((await f.request("/two-factor/verify-totp", { code: later(totpURI) }, again.jar)).status).toBe(200);
   } finally { f.db.close(); }
 });
 
@@ -130,7 +140,7 @@ test("new accounts from sign-up, email-code registration and invitations start w
     expect(pending.body.twoFactorRedirect).toBe(true);
     expect((await f.request("/organization/accept-invitation", { invitationId: invitation.id }, pending.jar)).status).toBe(401);
     expect(() => f.db.teamRole(invitee.body.user.id, team.id)).toThrow();
-    expect((await f.request("/two-factor/verify-totp", { code: totpCode(totpURI) }, pending.jar)).status).toBe(200);
+    expect((await f.request("/two-factor/verify-totp", { code: later(totpURI) }, pending.jar)).status).toBe(200);
     expect((await f.request("/organization/accept-invitation", { invitationId: invitation.id }, pending.jar)).status).toBe(200);
     expect(f.db.teamRole(invitee.body.user.id, team.id)).toBe("viewer");
     // No social or other sign-in providers are configured.
@@ -162,7 +172,7 @@ test("a trusted device skips the challenge for 30 days until the factor is disab
     const { totpURI } = await f.enable(owner.jar, owner.password);
     const device: Jar = new Map();
     await f.request("/sign-in/email", { email: owner.user.email, password: owner.password }, device);
-    const trusted = await f.request("/two-factor/verify-totp", { code: totpCode(totpURI), trustDevice: true }, device);
+    const trusted = await f.request("/two-factor/verify-totp", { code: later(totpURI), trustDevice: true }, device);
     expect(trusted.headers.getSetCookie().find(c => c.includes("trust_device"))).toMatch(/Max-Age=2592000/);
     await f.request("/sign-out", {}, device);
     const skipped = await f.request("/sign-in/email", { email: owner.user.email, password: owner.password }, device);
@@ -233,13 +243,13 @@ test("second-factor guesses are rate limited per address and locked per challeng
   try {
     const owner = await f.signUp("limits@example.test");
     const { totpURI } = await f.enable(owner.jar, owner.password);
-    const ip = randomIp(), jar: Jar = new Map(), wrong = totpCode(totpURI) === "123456" ? "654321" : "123456";
+    const ip = randomIp(), jar: Jar = new Map(), wrong = wrongCode(totpURI);
     await f.request("/sign-in/email", { email: owner.user.email, password: owner.password }, jar);
     const statuses = [];
     for (let i = 0; i < 6; i++) statuses.push((await f.request("/two-factor/verify-totp", { code: wrong }, jar, ip)).status);
     expect(statuses).toEqual([401, 401, 401, 401, 401, 429]);
     // Five wrong codes spent this challenge even from a fresh address.
-    expect((await f.request("/two-factor/verify-totp", { code: totpCode(totpURI) }, jar)).status).toBe(400);
+    expect((await f.request("/two-factor/verify-totp", { code: later(totpURI) }, jar)).status).toBe(400);
     expect(await f.session(jar)).toBeNull();
   } finally { f.db.close(); }
 });
@@ -250,7 +260,7 @@ test("existing sessions keep working after the two-factor migration", async () =
     const before = fixture({ path });
     const owner = await before.signUp("upgrade@example.test");
     // Roll the database back to the release before this migration.
-    before.db.sqlite.exec(`DROP TABLE two_factor; ALTER TABLE user DROP COLUMN two_factor_enabled; DELETE FROM schema_migrations WHERE version=${twoFactorVersion};`);
+    before.db.sqlite.exec(`DROP TABLE two_factor; ALTER TABLE user DROP COLUMN two_factor_enabled; DELETE FROM schema_migrations WHERE version IN (${twoFactorVersion},${twoFactorHardeningVersion});`);
     before.db.close();
     const after = fixture({ path, authSecret: before.authSecret });
     try {
@@ -260,4 +270,230 @@ test("existing sessions keep working after the two-factor migration", async () =
       await after.enable(owner.jar, owner.password);
     } finally { after.db.close(); }
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("each TOTP time step is accepted once per account, including the step that confirmed enrollment", async () => {
+  const f = fixture();
+  try {
+    const owner = await f.signUp("replay@example.test");
+    const { totpURI, code: enrollmentCode } = await f.enable(owner.jar, owner.password);
+    const challenge = async () => {
+      const jar: Jar = new Map();
+      expect((await (await f.request("/sign-in/email", { email: owner.user.email, password: owner.password }, jar)).json()).twoFactorRedirect).toBe(true);
+      return jar;
+    };
+    const verify = async (code: string, jar: Jar) => {
+      const response = await f.request("/two-factor/verify-totp", { code }, jar);
+      return { status: response.status, code: (await response.json() as { code?: string }).code };
+    };
+    const first = await challenge();
+    // The code that confirmed enrollment cannot also complete a sign-in.
+    expect(await verify(enrollmentCode, first)).toEqual({ status: 401, code: "INVALID_CODE" });
+    expect(await f.session(first)).toBeNull();
+    const next = later(totpURI);
+    expect((await verify(next, first)).status).toBe(200);
+    // The same code does not pass a second, separate challenge, nor does a code from an earlier step.
+    const second = await challenge();
+    expect(await verify(next, second)).toEqual({ status: 401, code: "INVALID_CODE" });
+    expect((await verify(totpCode(totpURI), second)).status).toBe(401);
+    expect(await f.session(second)).toBeNull();
+    // Two challenges racing with the same fresh code: exactly one wins.
+    setSystemTime(new Date(Date.now() + 90_000));
+    const [a, b] = [await challenge(), await challenge()];
+    const fresh = totpCode(totpURI);
+    const results = await Promise.all([verify(fresh, a), verify(fresh, b)]);
+    expect(results.map(result => result.status).sort()).toEqual([200, 401]);
+  } finally { setSystemTime(); f.db.close(); }
+});
+
+test("repeated lockouts escalate until a code is verified, and the owner is emailed once per lockout", async () => {
+  const f = fixture();
+  try {
+    const owner = await f.signUp("lockout@example.test");
+    const { totpURI } = await f.enable(owner.jar, owner.password);
+    const lockedFor = () => {
+      const row = f.db.sqlite.query<{ until: number | null }, [string]>("SELECT locked_until AS until FROM two_factor WHERE user_id=?").get(owner.user.id)!;
+      return row.until === null ? 0 : Math.round((row.until - Date.now()) / 60_000);
+    };
+    const signIn = async () => {
+      const jar: Jar = new Map();
+      await f.request("/sign-in/email", { email: owner.user.email, password: owner.password }, jar);
+      return jar;
+    };
+    /** Ten consecutive wrong codes across two challenges, each from a fresh address. */
+    async function failTenTimes() {
+      for (let challenge = 0; challenge < 2; challenge++) {
+        const jar = await signIn();
+        for (let i = 0; i < 5; i++) expect((await f.request("/two-factor/verify-totp", { code: wrongCode(totpURI) }, jar)).status).toBe(401);
+      }
+      const locked = await f.request("/two-factor/verify-totp", { code: totpCode(totpURI) }, await signIn());
+      expect(locked.status).toBe(429);
+      expect((await locked.json()).code).toBe("ACCOUNT_TEMPORARILY_LOCKED");
+    }
+    const wait = (minutes: number) => setSystemTime(new Date(Date.now() + minutes * 60_000));
+    await failTenTimes();
+    expect(lockedFor()).toBe(15);
+    expect(f.alerts).toHaveLength(1);
+    expect(f.alerts[0]!.email).toBe(owner.user.email);
+    expect(JSON.stringify(f.alerts)).not.toContain(totpCode(totpURI));
+    // An expired lock does not reset the escalation: the next lockouts last an hour, then a day.
+    wait(16);
+    await failTenTimes();
+    expect(lockedFor()).toBe(60);
+    wait(61);
+    await failTenTimes();
+    expect(lockedFor()).toBe(24 * 60);
+    expect(f.alerts).toHaveLength(3);
+    wait(24 * 60 + 1);
+    await failTenTimes();
+    expect(lockedFor()).toBe(24 * 60);
+    // Only a verified code resets it.
+    wait(24 * 60 + 1);
+    const jar = await signIn();
+    expect((await f.request("/two-factor/verify-totp", { code: totpCode(totpURI) }, jar)).status).toBe(200);
+    await failTenTimes();
+    expect(lockedFor()).toBe(15);
+    expect(f.alerts).toHaveLength(5);
+  } finally { setSystemTime(); f.db.close(); }
+});
+
+test("lockouts still apply when no mailer is configured", async () => {
+  const f = fixture({ alerts: false });
+  try {
+    const owner = await f.signUp("nomail@example.test");
+    const { totpURI } = await f.enable(owner.jar, owner.password);
+    for (let challenge = 0; challenge < 2; challenge++) {
+      const jar: Jar = new Map();
+      await f.request("/sign-in/email", { email: owner.user.email, password: owner.password }, jar);
+      for (let i = 0; i < 5; i++) expect((await f.request("/two-factor/verify-totp", { code: wrongCode(totpURI) }, jar)).status).toBe(401);
+    }
+    const until = f.db.sqlite.query<{ until: number }, [string]>("SELECT locked_until AS until FROM two_factor WHERE user_id=?").get(owner.user.id)!.until;
+    expect(Math.round((until - Date.now()) / 60_000)).toBe(15);
+  } finally { f.db.close(); }
+});
+
+test("a signed-in session cannot verify codes once two-factor authentication is on", async () => {
+  const f = fixture();
+  try {
+    const owner = await f.signUp("session-verify@example.test");
+    const { totpURI, backupCodes } = await f.enable(owner.jar, owner.password);
+    for (const [path, code] of [["/two-factor/verify-totp", later(totpURI)], ["/two-factor/verify-totp", wrongCode(totpURI)], ["/two-factor/verify-backup-code", backupCodes[0]!]] as const) {
+      const response = await f.request(path, { code }, owner.jar);
+      expect(response.status).toBe(403);
+      expect((await response.json()).code).toBe("TWO_FACTOR_ALREADY_VERIFIED");
+    }
+    // Nothing was spent: the backup code and the next TOTP step still sign in.
+    const jar: Jar = new Map();
+    await f.request("/sign-in/email", { email: owner.user.email, password: owner.password }, jar);
+    expect((await f.request("/two-factor/verify-backup-code", { code: backupCodes[0] }, jar)).status).toBe(200);
+    const other: Jar = new Map();
+    await f.request("/sign-in/email", { email: owner.user.email, password: owner.password }, other);
+    expect((await f.request("/two-factor/verify-totp", { code: later(totpURI) }, other)).status).toBe(200);
+  } finally { f.db.close(); }
+});
+
+test("confirming enrollment signs out the account's other sessions and keeps the current one", async () => {
+  const f = fixture();
+  try {
+    const owner = await f.signUp("others@example.test");
+    const laptop: Jar = new Map();
+    await f.request("/sign-in/email", { email: owner.user.email, password: owner.password }, laptop);
+    expect((await f.session(laptop))!.user.id).toBe(owner.user.id);
+    const bystander = await f.signUp("bystander@example.test");
+    await f.enable(owner.jar, owner.password);
+    expect(await f.session(laptop)).toBeNull();
+    expect((await f.session(owner.jar))!.user.twoFactorEnabled).toBe(true);
+    expect(f.sessions(owner.user.id)).toBe(1);
+    expect((await f.session(bystander.jar))!.user.id).toBe(bystander.user.id);
+  } finally { f.db.close(); }
+});
+
+test("a trusted device keeps the expiry of its second-factor verification", async () => {
+  const f = fixture();
+  try {
+    const owner = await f.signUp("expiry@example.test");
+    const { totpURI } = await f.enable(owner.jar, owner.password);
+    const trust = () => f.db.sqlite.query<{ identifier: string; expiresAt: number }, [string]>(
+      "SELECT identifier, expires_at AS expiresAt FROM verification WHERE value=? AND identifier LIKE 'trust-device-%'").all(owner.user.id);
+    const signIn = (jar: Jar) => f.request("/sign-in/email", { email: owner.user.email, password: owner.password }, jar);
+    const device: Jar = new Map();
+    await signIn(device);
+    expect((await f.request("/two-factor/verify-totp", { code: later(totpURI), trustDevice: true }, device)).status).toBe(200);
+    const [original] = trust();
+    // Ten days later a trusted sign-in rotates the record but does not extend it.
+    setSystemTime(new Date(Date.now() + 10 * 86400_000));
+    await f.request("/sign-out", {}, device);
+    const skipped = await signIn(device);
+    expect((await skipped.json()).twoFactorRedirect).toBeUndefined();
+    const rotated = trust();
+    expect(rotated).toHaveLength(1);
+    expect(rotated[0]!.identifier).not.toBe(original!.identifier);
+    expect(rotated[0]!.expiresAt).toBe(original!.expiresAt);
+    const maxAge = Number(/Max-Age=(\d+)/i.exec(skipped.headers.getSetCookie().find(c => c.includes("trust_device"))!)![1]);
+    expect(Math.abs(maxAge - 20 * 86400)).toBeLessThan(5);
+    // Thirty days after the verification the device is challenged again.
+    setSystemTime(new Date(original!.expiresAt + 1000));
+    await f.request("/sign-out", {}, device);
+    expect((await (await signIn(device)).json()).twoFactorRedirect).toBe(true);
+  } finally { setSystemTime(); f.db.close(); }
+});
+
+test("trusted devices are forgotten after a password change or reset, signing out everywhere, or on request", async () => {
+  const f = fixture();
+  const mail = fixture({ email: true });
+  try {
+    /** A browser trusted for the account, proven to skip the challenge; returns a check that it no longer does. */
+    async function trustedDevice(fx: typeof f, signIn: (jar: Jar) => Promise<unknown>, totpURI: string) {
+      const device: Jar = new Map();
+      await signIn(device);
+      expect((await fx.request("/two-factor/verify-totp", { code: later(totpURI), trustDevice: true }, device)).status).toBe(200);
+      await fx.request("/sign-out", {}, device);
+      await signIn(device);
+      expect((await fx.session(device))).not.toBeNull();
+      await fx.request("/sign-out", {}, device);
+      return device;
+    }
+    const cases: [string, (owner: Awaited<ReturnType<typeof f.signUp>>) => Promise<Response>, string?][] = [
+      ["change-password", owner => f.request("/change-password", { currentPassword: owner.password, newPassword: "another long password" }, owner.jar), "another long password"],
+      ["revoke-sessions", owner => f.request("/revoke-sessions", {}, owner.jar)],
+      ["revoke-other-sessions", owner => f.request("/revoke-other-sessions", {}, owner.jar)],
+      ["forget-trusted-devices", owner => f.request("/two-factor/forget-trusted-devices", {}, owner.jar)],
+      ["reset-password", async owner => {
+        f.db.sqlite.query("INSERT INTO verification(id,identifier,value,expires_at,created_at,updated_at) VALUES (?,?,?,?,?,?)")
+          .run(crypto.randomUUID(), "reset-password:reset-token-" + owner.user.id, owner.user.id, Date.now() + 600_000, Date.now(), Date.now());
+        return f.request("/reset-password", { token: "reset-token-" + owner.user.id, newPassword: "a reset long password" });
+      }, "a reset long password"],
+    ];
+    for (const [name, forget, newPassword] of cases) {
+      const owner = await f.signUp(`${name}@example.test`);
+      const { totpURI } = await f.enable(owner.jar, owner.password);
+      const device = await trustedDevice(f, jar => f.request("/sign-in/email", { email: owner.user.email, password: owner.password }, jar), totpURI);
+      const forgotten = await forget(owner);
+      expect(forgotten.status).toBe(200);
+      if (name === "forget-trusted-devices") expect(await forgotten.json()).toEqual({ forgotten: 1 });
+      const again = await f.request("/sign-in/email", { email: owner.user.email, password: newPassword ?? owner.password }, device);
+      expect((await again.json()).twoFactorRedirect).toBe(true);
+    }
+    // The email-code password reset forgets them too (this flow sends more codes than the default daily limit).
+    mail.db.sqlite.query("UPDATE email_delivery_settings SET daily_limit=20").run();
+    const passwordless = await mail.emailSignIn("reset-otp@example.test", new Map(), "Reset");
+    const { totpURI } = await mail.enable(passwordless.jar);
+    const device = await trustedDevice(mail, jar => mail.emailSignIn("reset-otp@example.test", jar), totpURI);
+    expect((await mail.request("/email-otp/request-password-reset", { email: "reset-otp@example.test" })).status).toBe(200);
+    expect(mail.sent.at(-1)!.type).toBe("forget-password");
+    expect((await mail.request("/email-otp/reset-password", { email: "reset-otp@example.test", otp: mail.sent.at(-1)!.otp, password: "a brand new password" })).status).toBe(200);
+    expect((await mail.emailSignIn("reset-otp@example.test", device)).body.twoFactorRedirect).toBe(true);
+  } finally { f.db.close(); mail.db.close(); }
+});
+
+test("the two-factor plugin must be registered before the OAuth provider", async () => {
+  expect(() => assertTwoFactorPluginOrder([{ id: "oauth-provider" }, { id: "two-factor" }])).toThrow(/before/);
+  expect(() => assertTwoFactorPluginOrder([{ id: "organization" }, { id: "oauth-provider" }])).toThrow();
+  expect(() => assertTwoFactorPluginOrder([{ id: "organization" }, { id: "two-factor" }, { id: "oauth-provider" }])).not.toThrow();
+  const f = fixture();
+  try {
+    expect(() => assertTwoFactorPluginOrder(f.auth.options.plugins)).not.toThrow();
+    // Let Better Auth finish initializing before the database closes.
+    expect(await f.session(new Map())).toBeNull();
+  } finally { f.db.close(); }
 });

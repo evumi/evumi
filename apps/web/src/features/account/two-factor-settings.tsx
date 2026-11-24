@@ -39,16 +39,28 @@ export function TwoFactorSettings({ me }: { me: Me }) {
   const hasPassword = !!accounts.data?.some(account => account.providerId === "credential");
   const signedInAt = session.data ? new Date(session.data.session.createdAt).getTime() : 0;
   const open = (next: Action) => { setStartAt(Date.now()); setAction(next); };
+  const [forgetting, setForgetting] = useState(false);
+  async function forgetDevices() {
+    if (forgetting) return;
+    setForgetting(true);
+    try {
+      const result = await authClient.$fetch("/two-factor/forget-trusted-devices", { method: "POST" });
+      if (result.error) toast.error(m.two_factor_error_generic()); else toast.success(m.two_factor_devices_forgotten_toast());
+    } catch { toast.error(m.could_not_connect_please_try_7877d3()); }
+    finally { setForgetting(false); }
+  }
   return <SettingsSection id="two-factor" title={m.two_factor_title()} description={m.two_factor_description()}>
     {accounts.isPending || !session.data ? <Skeleton className="h-16 w-full max-w-lg"/> : accounts.error ? <ErrorState error={accounts.error} retry={() => void accounts.refetch()}/> : <>
       <div className="flex flex-col gap-5 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0 max-w-lg">
           <p className="flex items-center gap-2 text-sm font-medium"><span aria-hidden className={`size-2 shrink-0 rounded-full ${enabled ? "bg-success" : "bg-muted-foreground/50"}`}/>{enabled ? m.two_factor_status_enabled() : m.two_factor_status_disabled()}</p>
           <p className="mt-2 text-sm leading-6 text-muted-foreground">{enabled ? m.two_factor_enabled_summary() : m.two_factor_disabled_summary()}</p>
+          {enabled && <p className="mt-2 text-sm leading-6 text-muted-foreground">{m.two_factor_trusted_devices_summary()}</p>}
         </div>
         <div className="flex flex-wrap gap-2">
           {enabled ? <>
             <Button variant="outline" onClick={() => open("regenerate")}>{m.two_factor_regenerate()}</Button>
+            <Button variant="outline" disabled={forgetting} aria-busy={forgetting} iconLeft={forgetting ? <LoaderCircle className="animate-spin"/> : undefined} onClick={() => void forgetDevices()}>{m.two_factor_forget_devices()}</Button>
             <Button variant="outline" className="text-destructive hover:text-destructive" onClick={() => open("disable")}>{m.two_factor_disable()}</Button>
           </> : <Button iconLeft={<ShieldCheck/>} onClick={() => open("enable")}>{m.two_factor_enable()}</Button>}
         </div>
@@ -136,6 +148,7 @@ function TwoFactorDialog({ action, email, hasPassword, recent, onClose }: { acti
         </DialogFooter>
       </form> : step === "scan" ? <form onSubmit={confirm} className="space-y-5">
         <Enrollment totpURI={totpURI}/>
+        <p className="text-xs leading-5 text-muted-foreground">{m.two_factor_enable_signs_out_others()}</p>
         <div className="space-y-2">
           <Label htmlFor="two-factor-confirm-code">{m.two_factor_code_label()}</Label>
           <Input id="two-factor-confirm-code" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} required className="text-center text-lg tracking-[0.4em]" value={code} onChange={e => setCode(e.target.value.replace(/\D/g, ""))} disabled={pending} aria-invalid={!!error} aria-describedby={error ? "two-factor-dialog-error" : undefined}/>

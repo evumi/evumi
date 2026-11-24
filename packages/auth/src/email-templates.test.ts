@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { invitationEmail, otpEmail } from './email-templates';
+import { invitationEmail, otpEmail, twoFactorLockoutEmail } from './email-templates';
 test('English authentication templates distinguish signup, login, verification and reset', () => {
   const subjects = new Set<string>();
   for (const type of ['sign-up', 'sign-in', 'email-verification', 'forget-password']) {
@@ -24,4 +24,13 @@ test('invitation mail preserves recipient binding, role, expiry and safely escap
   expect(message.html).toContain('&lt;img src=x&gt; &amp;');
   expect(message.html).not.toContain('<script>');
   expect(message.html).not.toContain('10 minutes');
+});
+test('two-factor lockout mail tells the owner the first factor was used, without codes', () => {
+  const message = twoFactorLockoutEmail({ email: 'owner@example.test', lockedUntil: new Date('2026-11-24T05:15:00Z') });
+  expect(message.subject).toContain('two-factor');
+  expect(message.text).toContain('correct password or email sign-in code');
+  expect(message.text).toContain('24 Nov 2026 05:15:00 GMT');
+  expect(message.html).toContain('lang="en"');
+  expect(JSON.stringify(message)).not.toMatch(/\b\d{6}\b/);
+  expect(JSON.stringify(message)).not.toMatch(/[\u3400-\u9fff]/);
 });

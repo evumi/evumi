@@ -20,7 +20,7 @@ import { migrateSiteDirectory, uniqueSlug } from "./slugs";
 import { notificationMigration, notificationOwnershipMigration, notificationEmailMigration, notificationHonkMigration } from "./notifications";
 import { segmentsMigration } from "./segments";
 import { annotationsMigration } from "./annotations";
-import { twoFactorMigration } from "./two-factor";
+import { twoFactorHardeningMigration, twoFactorMigration } from "./two-factor";
 export { uniqueSlug, validateTeamSlug } from "./slugs";
 export { schema };
 export * from "./settings";
@@ -232,6 +232,7 @@ CREATE UNIQUE INDEX host_enrollments_token_hash ON host_enrollments(token_hash) 
   segmentsMigration,
   annotationsMigration,
   twoFactorMigration,
+  twoFactorHardeningMigration,
 ];
 
 /** Versions the integration grant upgrade tests replay. */
@@ -239,6 +240,8 @@ export const perDomainGrantsVersion = migrations.indexOf(perDomainIntegrationGra
 export const forgetSdkConsentVersion = migrations.indexOf(forgetSdkConsent) + 1;
 /** Version of the two-factor migration; its upgrade test replays it. */
 export const twoFactorVersion = migrations.indexOf(twoFactorMigration) + 1;
+/** Version of the single-use TOTP step and lockout escalation migration that follows it. */
+export const twoFactorHardeningVersion = migrations.indexOf(twoFactorHardeningMigration) + 1;
 
 /** Version of the notification ownership migration; the email migration follows it. Upgrade tests replay these two. */
 export const notificationOwnershipVersion = migrations.indexOf(notificationOwnershipMigration) + 1;

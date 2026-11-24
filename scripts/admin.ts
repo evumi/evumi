@@ -10,10 +10,10 @@ try{
   if(action==='disable-2fa'){
     // Recovery for a lost authenticator. Prints counts only: the secret and backup codes are deleted unread.
     const result=resetTwoFactor(db.sqlite,user.id);
-    console.log(JSON.stringify({userId:user.id,email:user.email,twoFactorEnabled:false,wasEnabled:result.wasEnabled,sessionsRevoked:result.sessionsRevoked,trustedDevicesForgotten:result.trustedDevicesForgotten}));
+    console.log(JSON.stringify({userId:user.id,email:user.email,twoFactorEnabled:false,wasEnabled:result.wasEnabled,sessionsRevoked:result.sessionsRevoked,trustedDevicesForgotten:result.trustedDevicesForgotten,oauthAccessTokensRevoked:result.accessTokensRevoked,oauthRefreshTokensRevoked:result.refreshTokensRevoked}));
     console.error(result.wasEnabled
-      ?'Two-factor authentication is disabled and every session is signed out. The user signs in with their password or an email code and can enable it again in Settings → Security.'
-      :'Two-factor authentication was not enabled for this account; its sessions were signed out anyway.');
+      ?'Two-factor authentication is disabled, every session is signed out and the OAuth tokens of MCP clients and SDK hosts are revoked. The user signs in with their password or an email code, can enable it again in Settings → Security, and authorizes those apps again.'
+      :'Two-factor authentication was not enabled for this account; its sessions were signed out and its OAuth tokens revoked anyway.');
   }else{
     if(action==='grant')db.sqlite.query('INSERT INTO instance_admins(user_id,granted_at) VALUES (?,?) ON CONFLICT DO NOTHING').run(user.id,Date.now());
     if(action==='revoke')db.sqlite.query('DELETE FROM instance_admins WHERE user_id=?').run(user.id);

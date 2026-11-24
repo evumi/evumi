@@ -567,7 +567,8 @@ test('OAuth login with two-factor authentication resumes authorization only afte
   expect((await send('/api/mcp/consent',{oauth_query:signed,accept:true,siteIds:[f.site.id]},browser)).status).toBe(401);
   expect((await send('/api/auth/oauth2/consent',{accept:true,oauth_query:signed},browser)).status).toBe(401);
   expect(f.db.sqlite.query('SELECT count(*) AS n FROM "oauthConsent"').get()).toEqual({n:0});
-  const second=await send('/api/auth/two-factor/verify-totp',{code:totpCode(enabled.totpURI),oauth_query:signed},browser);
+  // Each 30-second step signs in once; the enrollment used the current one.
+  const second=await send('/api/auth/two-factor/verify-totp',{code:totpCode(enabled.totpURI,Date.now()+30_000),oauth_query:signed},browser);
   const next=await second.json();expect(next.redirect).toBe(true);expect(next.url).toContain('/oauth/consent?');
   const query=new URL(next.url,f.origin).search.slice(1);
   const consent=await(await send('/api/mcp/consent',{oauth_query:query,accept:true,siteIds:[f.site.id]},browser)).json();

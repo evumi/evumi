@@ -35,6 +35,10 @@ export const twoFactor = sqliteTable('two_factor', {
   verified: integer('verified', { mode: 'boolean' }).notNull().default(true),
   failedVerificationCount: integer('failed_verification_count').notNull().default(0),
   lockedUntil: integer('locked_until', { mode: 'timestamp_ms' }),
+  // Evumi's hardening (packages/auth/src/two-factor.ts); Better Auth does not read these.
+  lastTotpStep: integer('last_totp_step'),
+  lockoutLevel: integer('lockout_level').notNull().default(0),
+  lockoutEscalatedUntil: integer('lockout_escalated_until'),
 });
 
 // Better Auth's organization models use the existing tenant tables. Organization

@@ -1,17 +1,17 @@
 import { parseUserAvatar, notificationScopes } from "@evumi/shared";
 import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
-import { schema, type ControlDatabase } from "@evumi/db";
+import { forgetTrustedDevices, schema, type ControlDatabase } from "@evumi/db";
 import { mcp } from "@better-auth/mcp";
 import { APIError, createAuthEndpoint } from "better-auth/api";
 import { getOAuthProviderApi } from "@better-auth/oauth-provider";
 import { z } from "zod";
 import { organizationPlugin } from "./organization";
 import { organizationReadGuard } from "./organization-guard";
-import { twoFactorPlugin, twoFactorRateLimits } from "./two-factor";
+import { assertTwoFactorPluginOrder, twoFactorPlugin, twoFactorRateLimits } from "./two-factor";
 import { defaultTeamName } from './default-team-name';
 import { SDK_SCOPES, sdkRegistrationPlugin, sdkResourceIdentifier } from "./sdk-oauth";
-import { authEmailConfig, resendOtpSender, resendInvitationSender, emailPlugin, limitEmailDelivery, type OtpSender, type InvitationSender } from "./email";
+import { authEmailConfig, resendOtpSender, resendInvitationSender, resendTwoFactorLockoutSender, emailPlugin, limitEmailDelivery, type OtpSender, type InvitationSender, type TwoFactorLockoutSender } from "./email";
 export { authEmailConfig, resendNotificationSender, type NotificationEmail, type NotificationEmailOutcome, type NotificationEmailSender } from "./email";
 export {
   verifyOAuthQueryParams,
@@ -44,7 +44,12 @@ export function enrolledHostOrigins(db: ControlDatabase) {
 export const AUTH_CLIENT_IP_HEADER = "x-evumi-client-ip";
 export function createAuth(
   db: ControlDatabase,
-  opts: { appUrl: string; authSecret: string; allowSignup: boolean; sendOtp?: OtpSender | null; sendInvitation?: InvitationSender | null },
+  opts: {
+    appUrl: string; authSecret: string; allowSignup: boolean;
+    sendOtp?: OtpSender | null; sendInvitation?: InvitationSender | null;
+    /** Tells an account owner their first factor was used before a second-factor lockout; null disables it. */
+    sendTwoFactorLockout?: TwoFactorLockoutSender | null;
+  },
 ) {
   const mail = authEmailConfig();
   const deliverOtp = opts.sendOtp === null ? undefined : opts.sendOtp || (mail ? resendOtpSender(mail) : undefined);
@@ -53,6 +58,7 @@ export function createAuth(
   }));
   const deliverInvitation = opts.sendInvitation === null ? undefined : opts.sendInvitation || (mail ? resendInvitationSender(mail) : undefined);
   const sendInvitation = deliverInvitation && limitEmailDelivery(db, deliverInvitation);
+  const sendTwoFactorLockout = opts.sendTwoFactorLockout === null ? undefined : opts.sendTwoFactorLockout || (mail ? resendTwoFactorLockoutSender(mail) : undefined);
   const mcpResource = new URL("/api/mcp", opts.appUrl).href;
   const sdkResource = sdkResourceIdentifier(opts.appUrl);
   const allProviderScopes = [...new Set([...MCP_SCOPES, ...SDK_SCOPES])];
@@ -92,6 +98,9 @@ export function createAuth(
       disableSignUp: !opts.allowSignup || !!sendOtp,
       minPasswordLength: 12,
       revokeSessionsOnPasswordReset: true,
+      // Every password reset endpoint (token link, email code) calls this; trust in remembered
+      // browsers ends with the old password.
+      onPasswordReset: async ({ user }) => { forgetTrustedDevices(db.sqlite, user.id); },
     },
     // Enrolled hosts are trusted only where a client authenticates, never for redirects, CSRF or
     // client registration, so dynamically registered clients cannot point jwks_uri at them.
@@ -140,7 +149,8 @@ export function createAuth(
       ...(sendOtp ? [emailPlugin(opts.allowSignup, sendOtp, db)] : []),
       // Before the OAuth provider: its after hook resumes /oauth2/authorize from any new
       // session cookie, so the second-factor challenge must withdraw that session first.
-      twoFactorPlugin(db, opts.appUrl),
+      // Asserted below, so a reordering fails at startup.
+      twoFactorPlugin(db, opts.appUrl, { sendLockout: sendTwoFactorLockout }),
       mcp(oauthOptions),
       sdkRegistrationPlugin(opts.appUrl, db, MCP_SCOPES),
       {
@@ -171,5 +181,6 @@ export function createAuth(
       userId: user.id,
     } });
   };
+  assertTwoFactorPluginOrder(auth.options.plugins);
   return auth;
 }

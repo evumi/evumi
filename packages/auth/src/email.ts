@@ -2,8 +2,8 @@ import { emailOTP } from "better-auth/plugins";
 import { APIError, createAuthMiddleware } from "better-auth/api";
 import { checkEmailQuota, consumeEmailQuota, EMAIL_DAILY_LIMIT_MESSAGE, type ControlDatabase } from "@evumi/db";
 import { Resend } from "resend";
-import { otpEmail, invitationEmail, type OtpMessage, type InvitationMessage } from './email-templates';
-export type { OtpMessage, InvitationMessage } from './email-templates';
+import { otpEmail, invitationEmail, twoFactorLockoutEmail, type OtpMessage, type InvitationMessage, type TwoFactorLockoutMessage } from './email-templates';
+export type { OtpMessage, InvitationMessage, TwoFactorLockoutMessage } from './email-templates';
 
 export type AuthEmail = { apiKey: string; from: string };
 export function authEmailConfig(): AuthEmail | undefined {
@@ -12,6 +12,7 @@ export function authEmailConfig(): AuthEmail | undefined {
 }
 export type OtpSender = (message: OtpMessage) => Promise<void>;
 export type InvitationSender = (message: InvitationMessage) => Promise<void>;
+export type TwoFactorLockoutSender = (message: TwoFactorLockoutMessage) => Promise<void>;
 
 export function limitEmailDelivery<T extends { email: string }>(db: ControlDatabase, send: (message: T) => Promise<void>) {
   return async (message: T) => {
@@ -33,6 +34,13 @@ export function resendOtpSender(config: AuthEmail): OtpSender {
 }
 export function resendInvitationSender(config: AuthEmail): InvitationSender {
   return resendSender(config, invitationEmail, 'Invitation email could not be sent. Please retry or copy the invitation link.');
+}
+/**
+ * Not routed through the per-recipient daily quota: that quota also gates sign-in codes, and an
+ * attacker holding the password could spend it with lockouts. Lockout escalation bounds these mails.
+ */
+export function resendTwoFactorLockoutSender(config: AuthEmail): TwoFactorLockoutSender {
+  return resendSender(config, twoFactorLockoutEmail, 'Security email could not be sent.');
 }
 function resendSender<T extends { email: string }>(config: AuthEmail, template: (message: T) => { subject: string; text: string; html: string }, error: string) {
   const resend = new Resend(config.apiKey);

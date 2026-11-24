@@ -1,4 +1,6 @@
 export type OtpMessage = { email: string; otp: string; type: string };
+/** No codes, secrets or addresses beyond the recipient: the account owner only learns that a lockout happened. */
+export type TwoFactorLockoutMessage = { email: string; lockedUntil: Date };
 export type InvitationMessage = {
   email: string; team: string; inviter: string; role: string;
   url: string; expiresAt: Date;
@@ -30,5 +32,13 @@ export function invitationEmail(message: InvitationMessage) {
     subject: `You're invited to join ${heading(message.team)} on Evumi`,
     text: `${inviter} invited you to join ${message.team} on Evumi as ${role}.\n\nAccept invitation: ${message.url}\n\nSign in or create an account with ${message.email}, then accept the invitation. Opening the link does not join the team automatically.\n\nThis invitation expires at ${expires} (48 hours after it was sent).\n\nIf you were not expecting this invitation, you can ignore this email.`,
     html: layout('You\'re invited to a team', `<p><strong>${escape(inviter)}</strong> invited you to join <strong>${escape(message.team)}</strong> on Evumi.</p><p>Your role: <strong>${role}</strong></p><p style="margin:28px 0"><a href="${escape(message.url)}" style="display:inline-block;background:#4f46e5;color:#fff;text-decoration:none;padding:12px 20px;border-radius:8px;font-weight:600">Accept invitation</a></p><p>Sign in or create an account with <strong>${escape(message.email)}</strong>, then accept the invitation. Opening the link does not join the team automatically.</p><p>This invitation expires at <strong>${escape(expires)}</strong> (48 hours after it was sent).</p><p style="font-size:12px;color:#71717a;word-break:break-all">If the button does not work, open this link:<br><a href="${escape(message.url)}">${escape(message.url)}</a></p><p style="color:#71717a;font-size:12px;margin-top:28px">If you were not expecting this invitation, you can ignore this email.</p>`),
+  };
+}
+export function twoFactorLockoutEmail(message: TwoFactorLockoutMessage) {
+  const until = message.lockedUntil.toUTCString();
+  return {
+    subject: 'Failed two-factor sign-in attempts on your Evumi account',
+    text: `Someone entered the correct password or email sign-in code for your Evumi account, then entered too many incorrect two-factor codes.\n\nSign-in with two-factor codes is locked until ${until}. Repeated lockouts last longer, up to 24 hours, until a correct code is entered.\n\nIf this was you, you can ignore this email. If it was not, change your password in Account settings → Security; signing in still requires your authenticator app or a backup code.`,
+    html: layout('Failed two-factor sign-in attempts', `<p>Someone entered the correct password or email sign-in code for your Evumi account, then entered too many incorrect two-factor codes.</p><p>Sign-in with two-factor codes is locked until <strong>${escape(until)}</strong>. Repeated lockouts last longer, up to 24 hours, until a correct code is entered.</p><p>If this was you, you can ignore this email. If it was not, <strong>change your password</strong> in Account settings → Security; signing in still requires your authenticator app or a backup code.</p>`),
   };
 }
