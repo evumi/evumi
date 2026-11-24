@@ -17,7 +17,7 @@ const key = Buffer.alloc(32, 7).toString("base64");
 function fixture() {
   const db = new ControlDatabase(":memory:");
   db.sqlite
-    .query("INSERT INTO user VALUES (?,?,?,1,NULL,0,0)")
+    .query("INSERT INTO user(id,name,email,email_verified,image,created_at,updated_at) VALUES (?,?,?,1,NULL,0,0)")
     .run("owner", "Owner", "owner@test.invalid");
   const team = db.createTeam("owner", "Team"),
     site = db.createSite("owner", team.id, "example.test", "UTC"),

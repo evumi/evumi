@@ -8,7 +8,7 @@ import { validGoal, goalPathRegex, matchesGoalPath, validFunnel, goalToFunnelSte
 test('existing goal database upgrades without losing IDs; property rules coexist and survive reopening',()=>{
  const dir=mkdtempSync(join(tmpdir(),'evumi-goal-upgrade-')),path=join(dir,'control.sqlite');let db=new ControlDatabase(path);
  try {
-  db.sqlite.query('INSERT INTO user VALUES (?,?,?,0,NULL,0,0)').run('owner','Owner','goal@example.test');
+  db.sqlite.query('INSERT INTO user(id,name,email,email_verified,image,created_at,updated_at) VALUES (?,?,?,0,NULL,0,0)').run('owner','Owner','goal@example.test');
   const team=db.createTeam('owner','Goals'),site=db.createSite('owner',team.id,'goals.test','UTC');
   // Reconstruct the actual pre-v8 schema, not merely a fresh database.
   db.sqlite.exec("DROP TABLE goals; CREATE TABLE goals (id TEXT PRIMARY KEY,site_id TEXT NOT NULL REFERENCES sites(id),name TEXT NOT NULL,kind TEXT NOT NULL CHECK(kind IN ('event','page')),value TEXT NOT NULL,created_at INTEGER NOT NULL,UNIQUE(site_id,kind,value)); DELETE FROM schema_migrations WHERE version=8;");

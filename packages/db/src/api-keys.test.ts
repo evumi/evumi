@@ -1,7 +1,7 @@
 import {test,expect} from 'bun:test';
 import {createHash} from 'node:crypto';
 import {ControlDatabase,createApiKey,listApiKeys,revokeApiKey,authenticateApiKey,apiKeySite} from './index';
-function fixture(){const db=new ControlDatabase(':memory:');for(const id of ['owner','editor','viewer','guest'])db.sqlite.query('INSERT INTO user VALUES (?,?,?,0,NULL,0,0)').run(id,id,id+'@test.invalid');const team=db.createTeam('owner','API team'),other=db.createTeam('owner','Other team');for(const role of ['editor','viewer','guest'])db.sqlite.query('INSERT INTO memberships(team_id,user_id,role) VALUES (?,?,?)').run(team.id,role,role);const site=db.createSite('owner',team.id,'api.test','UTC'),second=db.createSite('owner',team.id,'second.test','UTC'),outside=db.createSite('owner',other.id,'outside.test','UTC');return {db,team,site,second,outside};}
+function fixture(){const db=new ControlDatabase(':memory:');for(const id of ['owner','editor','viewer','guest'])db.sqlite.query('INSERT INTO user(id,name,email,email_verified,image,created_at,updated_at) VALUES (?,?,?,0,NULL,0,0)').run(id,id,id+'@test.invalid');const team=db.createTeam('owner','API team'),other=db.createTeam('owner','Other team');for(const role of ['editor','viewer','guest'])db.sqlite.query('INSERT INTO memberships(team_id,user_id,role) VALUES (?,?,?)').run(team.id,role,role);const site=db.createSite('owner',team.id,'api.test','UTC'),second=db.createSite('owner',team.id,'second.test','UTC'),outside=db.createSite('owner',other.id,'outside.test','UTC');return {db,team,site,second,outside};}
 test('API keys are scoped, one-time secrets; membership changes immediately revoke access',()=>{
  const {db,team,site,second,outside}=fixture();try{
  const key=createApiKey(db,'owner',team.id,{name:'deployment',siteIds:[site.id]},1000);
@@ -45,7 +45,7 @@ test('migration 10 preserves old key secrets, quota and read-only scope',async()
  const directory=await mkdtemp(join(tmpdir(),'evumi-key-migration-')),path=join(directory,'control.sqlite');
  let db:ControlDatabase|undefined;
  try{
-  db=new ControlDatabase(path);db.sqlite.query('INSERT INTO user VALUES (?,?,?,0,NULL,0,0)').run('owner','Owner','migration@example.invalid');
+  db=new ControlDatabase(path);db.sqlite.query('INSERT INTO user(id,name,email,email_verified,image,created_at,updated_at) VALUES (?,?,?,0,NULL,0,0)').run('owner','Owner','migration@example.invalid');
   const team=db.createTeam('owner','Migration'),site=db.createSite('owner',team.id,'migration.test','UTC');
   const key=createApiKey(db,'owner',team.id,{name:'Existing stats',siteIds:[site.id]},1000);authenticateApiKey(db,'Bearer '+key.token,1001);
   // Reconstruct the pre-upgrade schema, including the original token hash and quota row.

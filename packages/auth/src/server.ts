@@ -8,6 +8,7 @@ import { getOAuthProviderApi } from "@better-auth/oauth-provider";
 import { z } from "zod";
 import { organizationPlugin } from "./organization";
 import { organizationReadGuard } from "./organization-guard";
+import { twoFactorPlugin, twoFactorRateLimits } from "./two-factor";
 import { defaultTeamName } from './default-team-name';
 import { SDK_SCOPES, sdkRegistrationPlugin, sdkResourceIdentifier } from "./sdk-oauth";
 import { authEmailConfig, resendOtpSender, resendInvitationSender, emailPlugin, limitEmailDelivery, type OtpSender, type InvitationSender } from "./email";
@@ -17,6 +18,7 @@ export {
   oauthProviderAuthServerMetadata,
 } from "@better-auth/oauth-provider";
 export { SDK_SCOPES, sdkResourceIdentifier } from "./sdk-oauth";
+export { TWO_FACTOR_REAUTH_REQUIRED, TWO_FACTOR_REAUTH_WINDOW_MS } from "./two-factor";
 export const MCP_SCOPES = ["analytics:read", "offline_access", ...notificationScopes];
 const MCP_REFRESH_TOKEN_TTL = 30 * 86400;
 const SDK_REFRESH_TOKEN_TTL = 90 * 86400;
@@ -132,10 +134,13 @@ export function createAuth(
         sameSite: "lax",
       },
     },
-    rateLimit: { enabled: true },
+    rateLimit: { enabled: true, customRules: twoFactorRateLimits },
     plugins: [
       organizationPlugin({ db, appUrl: opts.appUrl, sendInvitation }),
       ...(sendOtp ? [emailPlugin(opts.allowSignup, sendOtp, db)] : []),
+      // Before the OAuth provider: its after hook resumes /oauth2/authorize from any new
+      // session cookie, so the second-factor challenge must withdraw that session first.
+      twoFactorPlugin(db, opts.appUrl),
       mcp(oauthOptions),
       sdkRegistrationPlugin(opts.appUrl, db, MCP_SCOPES),
       {

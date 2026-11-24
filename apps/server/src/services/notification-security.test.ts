@@ -14,7 +14,7 @@ function fixture() {
   const db = new ControlDatabase(":memory:");
   for (const id of ["owner", "other"])
     db.sqlite
-      .query("INSERT INTO user VALUES (?,?,?,1,NULL,0,0)")
+      .query("INSERT INTO user(id,name,email,email_verified,image,created_at,updated_at) VALUES (?,?,?,1,NULL,0,0)")
       .run(id, id, `${id}@test.invalid`);
   const team = db.createTeam("owner", "Team");
   const site = db.createSite("owner", team.id, "example.test", "UTC");

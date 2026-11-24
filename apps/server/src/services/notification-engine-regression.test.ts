@@ -14,7 +14,7 @@ import {
 
 function fixture(db = new ControlDatabase(":memory:")) {
   db.sqlite
-    .query("INSERT INTO user VALUES (?,?,?,1,NULL,0,0)")
+    .query("INSERT INTO user(id,name,email,email_verified,image,created_at,updated_at) VALUES (?,?,?,1,NULL,0,0)")
     .run("owner", "Owner", "owner@test.invalid");
   const team = db.createTeam("owner", "Team");
   const site = db.createSite("owner", team.id, "example.test", "UTC");
@@ -550,7 +550,7 @@ for (const original of [true, false])
         : notificationMigration;
       raw.exec(prior);
       raw.exec(
-        "INSERT INTO user VALUES ('owner','Owner','owner@test.invalid',1,NULL,0,0); INSERT INTO teams(id,name,created_at,slug) VALUES ('team','Team',0,'team'); INSERT INTO oauthClient(id,clientId,redirectUris) VALUES ('client','client','[]'); INSERT INTO team_mcp_grants(id,team_id,user_id,client_id,site_ids,channel_ids,scopes,authorized_at,expires_at) VALUES ('grant','team','owner','client','[]','\"*\"','[]',0,9999999999999); INSERT INTO notification_rules(id,team_id,name,config,status,user_id,grant_id,created_at,updated_at) VALUES ('rule','team','Report','{}','draft','owner','grant',0,0); INSERT INTO notification_runs VALUES ('run','team','rule',1,'occurrence','[]','owner','grant','evaluated',NULL,NULL,0,0); INSERT INTO notification_credentials VALUES ('cred','team','bark','sealed',1,'owner',0,0); INSERT INTO notification_channels VALUES ('chan','team','Phone','bark','cred','{}','[]','active',1,0,0)",
+        "INSERT INTO user(id,name,email,email_verified,image,created_at,updated_at) VALUES ('owner','Owner','owner@test.invalid',1,NULL,0,0); INSERT INTO teams(id,name,created_at,slug) VALUES ('team','Team',0,'team'); INSERT INTO oauthClient(id,clientId,redirectUris) VALUES ('client','client','[]'); INSERT INTO team_mcp_grants(id,team_id,user_id,client_id,site_ids,channel_ids,scopes,authorized_at,expires_at) VALUES ('grant','team','owner','client','[]','\"*\"','[]',0,9999999999999); INSERT INTO notification_rules(id,team_id,name,config,status,user_id,grant_id,created_at,updated_at) VALUES ('rule','team','Report','{}','draft','owner','grant',0,0); INSERT INTO notification_runs VALUES ('run','team','rule',1,'occurrence','[]','owner','grant','evaluated',NULL,NULL,0,0); INSERT INTO notification_credentials VALUES ('cred','team','bark','sealed',1,'owner',0,0); INSERT INTO notification_channels VALUES ('chan','team','Phone','bark','cred','{}','[]','active',1,0,0)",
       );
       raw.close();
       db = new ControlDatabase(path);

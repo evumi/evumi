@@ -13,7 +13,7 @@ const labels = Array.from(
 function fixture({ mailConfigured = true } = {}) {
   const db = new ControlDatabase(":memory:");
   db.sqlite
-    .query("INSERT INTO user VALUES (?,?,?,1,NULL,0,0)")
+    .query("INSERT INTO user(id,name,email,email_verified,image,created_at,updated_at) VALUES (?,?,?,1,NULL,0,0)")
     .run("owner", "Owner", "owner@test.invalid");
   db.sqlite.query("INSERT INTO instance_admins VALUES (?,?)").run("owner", 1);
   const team = db.createTeam("owner", "Team"),

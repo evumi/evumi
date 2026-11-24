@@ -178,9 +178,9 @@ Google 凭证或 API 密钥。
 
 [Markdown 文档](docs-site/README.md) 随应用部署在本站 `/docs`，无需额外文档服务。修改 MDX 指南后构建并部署即可更新。API 参考页与 `/api/openapi.json` 使用同一份接口定义，接口修改后执行 `bun run docs:sync`。也可通过 `npm --prefix docs-site ci`、`bun run docs:dev` 使用同源内容预览独立 Mintlify 站点。
 
-团队所有者和管理员可在团队设置编辑名称/标志、成员角色、生成绑定邮箱的邀请链接，并保存团队的 Google OAuth Client ID/Secret；各站点单独授权 SEO/GA4。Secret 用服务器 `TOKEN_ENCRYPTION_KEY` 加密，修改客户端 ID 后需重新授权。Google 环境变量仅作为未配置团队的兼容回退。个人设置提供资料与密码修改。
+团队所有者和管理员可在团队设置编辑名称/标志、成员角色、生成绑定邮箱的邀请链接，并保存团队的 Google OAuth Client ID/Secret；各站点单独授权 SEO/GA4。Secret 用服务器 `TOKEN_ENCRYPTION_KEY` 加密，修改客户端 ID 后需重新授权。Google 环境变量仅作为未配置团队的兼容回退。个人设置提供资料与密码修改，以及可选的两步验证：身份验证器应用（TOTP）、一次性备用码和可选的 30 天信任设备，密码登录和邮箱验证码登录都需通过（[指南](docs-site/guides/two-factor.mdx)）。
 
-平台管理员独立于团队角色。全新安装 bootstrap 会为指定所有者授予此角色；已有账户可在服务器运行 `bun scripts/admin.ts grant owner@example.com`，另有 `status` / `revoke`。管理员设置只查看用户、团队和站点基本情况，不绕过私有统计权限。
+平台管理员独立于团队角色。全新安装 bootstrap 会为指定所有者授予此角色；已有账户可在服务器运行 `bun scripts/admin.ts grant owner@example.com`，另有 `status` / `revoke`。用户同时丢失身份验证器和备用码时，`bun scripts/admin.ts disable-2fa user@example.com` 会关闭其两步验证并退出所有会话。管理员设置只查看用户、团队和站点基本情况，不绕过私有统计权限。
 
 ### 控制台语言与界面开发
 

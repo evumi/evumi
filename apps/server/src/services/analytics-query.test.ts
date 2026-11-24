@@ -13,7 +13,7 @@ test("MCP Stats adapter matches native multi-dimensional filters, ordering and p
     store = await AnalyticsStore.open(directory);
   try {
     db.sqlite
-      .query("INSERT INTO user VALUES (?,?,?,1,NULL,0,0)")
+      .query("INSERT INTO user(id,name,email,email_verified,image,created_at,updated_at) VALUES (?,?,?,1,NULL,0,0)")
       .run("owner", "Owner", "owner@test.invalid");
     const team = db.createTeam("owner", "Team"),
       site = db.createSite("owner", team.id, "stats.test", "Asia/Shanghai");
@@ -126,7 +126,7 @@ test("analytics query concurrency is bounded and cancelled/failed calls release 
   const db = new ControlDatabase(":memory:");
   try {
     db.sqlite
-      .query("INSERT INTO user VALUES (?,?,?,1,NULL,0,0)")
+      .query("INSERT INTO user(id,name,email,email_verified,image,created_at,updated_at) VALUES (?,?,?,1,NULL,0,0)")
       .run("owner", "Owner", "owner@test.invalid");
     const team = db.createTeam("owner", "Team"),
       site = db.createSite("owner", team.id, "budget.test", "UTC");

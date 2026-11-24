@@ -5,7 +5,7 @@ import { notificationEmailMigration, notificationHonkMigration } from "./notific
 test("email migration keeps credentials referenced by existing channels", () => {
   const db = new ControlDatabase(":memory:");
   const sql = db.sqlite;
-  sql.query("INSERT INTO user VALUES (?,?,?,1,NULL,0,0)").run("owner", "Owner", "owner@test.invalid");
+  sql.query("INSERT INTO user(id,name,email,email_verified,image,created_at,updated_at) VALUES (?,?,?,1,NULL,0,0)").run("owner", "Owner", "owner@test.invalid");
   const team = db.createTeam("owner", "Team");
   // Recreate the pre-email schema so the rebuild runs against live references.
   sql.exec(`ALTER TABLE email_delivery_settings DROP COLUMN team_email_channels;
@@ -39,7 +39,7 @@ PRAGMA foreign_keys = ON;`);
 test("Honk migration rebuilds the credentials CHECK and keeps referenced credentials", () => {
   const db = new ControlDatabase(":memory:");
   const sql = db.sqlite;
-  sql.query("INSERT INTO user VALUES (?,?,?,1,NULL,0,0)").run("owner", "Owner", "owner@test.invalid");
+  sql.query("INSERT INTO user(id,name,email,email_verified,image,created_at,updated_at) VALUES (?,?,?,1,NULL,0,0)").run("owner", "Owner", "owner@test.invalid");
   const team = db.createTeam("owner", "Team");
   // Recreate the pre-Honk schema so the rebuild runs against live references.
   sql.exec(`PRAGMA foreign_keys = OFF;

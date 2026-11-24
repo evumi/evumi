@@ -5,7 +5,7 @@ test("roles isolate guests, reject viewer writes and preserve the last owner", (
   try {
     for (const id of ["owner", "viewer", "guest", "outsider"])
       db.sqlite
-        .query("INSERT INTO user VALUES (?,?,?,0,NULL,0,0)")
+        .query("INSERT INTO user(id,name,email,email_verified,image,created_at,updated_at) VALUES (?,?,?,0,NULL,0,0)")
         .run(id, id, `${id}@example.test`);
     const team = db.createTeam("owner", "Team");
     db.sqlite
@@ -36,7 +36,7 @@ test("funnel edits are immutable versions, reject stale writers and enforce site
   try {
     for (const id of ["owner", "viewer"])
       db.sqlite
-        .query("INSERT INTO user VALUES (?,?,?,0,NULL,0,0)")
+        .query("INSERT INTO user(id,name,email,email_verified,image,created_at,updated_at) VALUES (?,?,?,0,NULL,0,0)")
         .run(id, id, `${id}@test.local`);
     const team = db.createTeam("owner", "Funnels"),
       site = db.createSite("owner", team.id, "funnels.test", "UTC");
@@ -99,7 +99,7 @@ test("site settings preserve domain aliases and enforce admin and site boundarie
   try {
     for (const id of ["owner", "viewer", "editor", "other"])
       db.sqlite
-        .query("INSERT INTO user VALUES (?,?,?,0,NULL,0,0)")
+        .query("INSERT INTO user(id,name,email,email_verified,image,created_at,updated_at) VALUES (?,?,?,0,NULL,0,0)")
         .run(id, id, `${id}@test.local`);
     const team = db.createTeam("owner", "Settings"),
       site = db.createSite("owner", team.id, "settings.test", "UTC");

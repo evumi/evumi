@@ -23,7 +23,8 @@
             "pages": [
               "index",
               "guides/quickstart",
-              "guides/authentication"
+              "guides/authentication",
+              "guides/two-factor"
             ]
           },
           {

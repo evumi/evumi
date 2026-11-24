@@ -1,0 +1,47 @@
+---
+title: "Two-factor authentication"
+description: "Protect a console account with an authenticator app, backup codes, and an administrator reset for lost devices."
+---
+
+Two-factor authentication (2FA) is optional for each console account. After you enable it, signing in needs your password or email code **and** a 6-digit code from an authenticator app such as 1Password, Google Authenticator, or Microsoft Authenticator. It protects the dashboard, team settings, invitations, and the OAuth consent pages for MCP clients and SDK hosts. Stats and Sites API keys are separate credentials and are not affected.
+
+## Enable it
+
+1. Open **Account settings → Security** and choose **Enable two-factor authentication**.
+2. Confirm it is you:
+   - Accounts with a password enter their current password.
+   - Accounts that sign in only with email codes need a sign-in from the last 10 minutes. If your session is older, choose **Sign in again**, sign in with an email code, and you return to the security page.
+3. Scan the QR code with your authenticator app, or type the setup key into it.
+4. Enter the 6-digit code the app shows. 2FA is not active until this code is accepted.
+5. Save the 10 backup codes. They are shown only once. **Copy** and **Download** are available; keep them in a password manager or another safe place.
+
+## Signing in
+
+After a correct password or email code, Evumi asks for the authenticator code before it creates a session. The challenge expires after 10 minutes. Choose **Use a backup code** if your device is unavailable; each backup code works once.
+
+**Trust this device for 30 days** skips the code on that browser. The password or email code is still required. The trust is bound to your account and is forgotten when you disable 2FA, re-enable it, or an administrator resets it. Use it only on a private device.
+
+Repeated wrong codes are limited in three ways: five attempts per address per minute, five attempts per sign-in challenge (then sign in again), and a 15-minute lock after ten consecutive failures on the account.
+
+## Manage it
+
+In **Account settings → Security** you can:
+
+- **Regenerate backup codes**. The previous codes stop working immediately.
+- **Disable** 2FA. Signing in then needs only your password or email code, and trusted devices are forgotten.
+
+Both require the same confirmation as enabling: your password, or a sign-in within the last 10 minutes for accounts without a password. Because such a sign-in requires the email code and, while 2FA is on, the second factor, a stolen older session cannot change the account's 2FA.
+
+## Lost device and backup codes
+
+A platform administrator can reset 2FA on the server:
+
+```bash
+bun scripts/admin.ts disable-2fa user@example.com
+```
+
+The command removes the authenticator secret and backup codes without reading them, forgets trusted devices, and signs the account out of every session. It prints only the account ID, email, and counts. In Docker, run it inside the app container, for example `docker compose exec app bun scripts/admin.ts disable-2fa user@example.com`. Verify the person's identity through a separate channel before resetting, then ask them to enable 2FA again.
+
+## How secrets are stored
+
+Evumi uses the Better Auth two-factor plugin. The authenticator secret and backup codes are encrypted with `BETTER_AUTH_SECRET` before they are written to the control database, and they never appear in logs. Rotating `BETTER_AUTH_SECRET` therefore invalidates enrolled authenticators; reset 2FA for affected accounts afterwards.

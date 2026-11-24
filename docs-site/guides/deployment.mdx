@@ -22,7 +22,7 @@ bun scripts/admin.ts grant owner@example.com
 bun scripts/admin.ts status owner@example.com
 ```
 
-Use `revoke` to remove this independent role. Team ownership does not imply platform administration. The administrator page lists users, teams, and sites; it does not bypass private report permissions or expose tokens/passwords.
+Use `revoke` to remove this independent role. If a user loses both their authenticator and backup codes, `bun scripts/admin.ts disable-2fa user@example.com` removes their [two-factor authentication](/guides/two-factor) and signs them out of every session. Team ownership does not imply platform administration. The administrator page lists users, teams, and sites; it does not bypass private report permissions or expose tokens/passwords.
 
 ## Documentation hosting
 

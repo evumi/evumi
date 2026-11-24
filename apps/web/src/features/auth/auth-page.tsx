@@ -12,6 +12,7 @@ import { Label } from "@evumi/ui/components/label";
 import { Eye, EyeOff, ArrowRight, Loader2 } from "lucide-react";
 import { api } from "../../lib/api";
 import { EmailOtpForm } from "./email-otp-form";
+import { TwoFactorChallenge } from "./two-factor-challenge";
 import { invitationReturnTo } from "../../lib/auth-return";
 import { EvumiBrand } from "../../components/evumi-brand";
 export function AuthPage({
@@ -27,7 +28,10 @@ export function AuthPage({
     [visible, setVisible] = useState(false),
     [passwordMode, setPasswordMode] = useState(false),
     [error, setError] = useState(""),
-    [busy, setBusy] = useState(false);
+    [busy, setBusy] = useState(false),
+    // Set after a correct password or email code when the account requires a second factor.
+    [twoFactor, setTwoFactor] = useState(false),
+    [attempt, setAttempt] = useState(0);
   const [oauthSearch,setOauthSearch] = useState("");
   useEffect(()=>{if(window.location.search.includes("client_id="))setOauthSearch(window.location.search);},[]);
   const location = useLocation();
@@ -43,7 +47,8 @@ export function AuthPage({
     queryFn: () => api<{ allowSignup: boolean; emailOtp: boolean }>("/api/public-config"),
   });
   async function complete(data: unknown) {
-    const result = data as { redirect?: boolean; url?: string } | null;
+    const result = data as { redirect?: boolean; url?: string; twoFactorRedirect?: boolean } | null;
+    if (result?.twoFactorRedirect) { setTwoFactor(true); setError(""); return; }
     if (result?.redirect && typeof result.url === "string") { window.location.assign(result.url); return; }
     const signedIn = await authClient.getSession();
     if (signedIn.data?.user.id) rememberDirectory(signedIn.data.user.id, undefined, false);
@@ -87,8 +92,11 @@ export function AuthPage({
           <EvumiBrand large />
         </Link>
         <h1 className="mt-9 text-center text-2xl font-semibold tracking-tight">
-          {register ? m.create_your_account_33bbd0() : m.sign_in_to_your_account_d5abfe()}
+          {twoFactor ? m.two_factor_title() : register ? m.create_your_account_33bbd0() : m.sign_in_to_your_account_d5abfe()}
         </h1>
+        {twoFactor ? (
+          <TwoFactorChallenge onSuccess={complete} onRestart={() => { setTwoFactor(false); setPassword(""); setAttempt(value => value + 1); }} />
+        ) : <>
         {register && (
           <p className="mt-3 text-center text-sm text-muted-foreground">
             {m.one_account_for_your_sites_eb22fd()} </p>
@@ -102,7 +110,7 @@ export function AuthPage({
             </Button>
           </div>
         ) : config.data?.emailOtp && (!passwordMode || register) ? (
-          <EmailOtpForm register={register} onSuccess={complete} />
+          <EmailOtpForm key={attempt} register={register} onSuccess={complete} />
         ) : (
           <form className="mt-8 space-y-5" onSubmit={submit}>
             {register && (
@@ -209,6 +217,7 @@ export function AuthPage({
             <>{m.accounts_are_managed_by_this_7a5fc3()}</>
           )}
         </p>
+        </>}
       </main>
     </div>
   );

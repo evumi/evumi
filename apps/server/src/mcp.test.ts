@@ -5,6 +5,7 @@ import { createApp } from "./server";
 import type { ServerConfig } from "./types";
 import type { IngestQueue } from "@evumi/queue";
 import { version } from "../../../package.json";
+import { totpCode } from "../../../tests/test-fixtures/totp";
 
 let fixtureNumber = 0;
 async function fixture(options: { network?: boolean; scopes?: string; trustProxy?: boolean; getPeer?: (request: Request) => string | undefined } = {}) {
@@ -537,13 +538,40 @@ test('OAuth login resumes the signed authorization request and live site permiss
   const consent=await(await f.call('/api/mcp/consent',{oauth_query:query,accept:true,siteIds:[f.site.id]})).json();
   const tokens=await(await f.token({grant_type:'authorization_code',client_id:f.client.client_id,redirect_uri:f.params.get('redirect_uri')!,resource:f.origin+'/api/mcp',code:new URL(consent.url||consent.redirect_uri).searchParams.get('code')!,code_verifier:f.verifier})).json();
   expect(tokens.error).toBeUndefined();
-  f.db.sqlite.query("INSERT INTO user VALUES ('replacement-owner','Replacement','replacement@example.test',1,NULL,0,0)").run();
+  f.db.sqlite.query("INSERT INTO user(id,name,email,email_verified,image,created_at,updated_at) VALUES ('replacement-owner','Replacement','replacement@example.test',1,NULL,0,0)").run();
   f.db.sqlite.query("INSERT INTO memberships(team_id,user_id,role) VALUES (?,?,'owner')").run(f.site.teamId,'replacement-owner');
   expect((await f.call('/api/auth/organization/leave',{organizationId:f.site.teamId})).status).toBe(200);
   const sites=await(await f.rpc(tokens.access_token,'tools/call',{name:'list_sites',arguments:{}})).json();
   expect(JSON.parse(sites.result.content[0].text)).toEqual([]);
   const denied=await(await f.rpc(tokens.access_token,'tools/call',{name:'list_goals',arguments:{siteId:f.site.id}})).json();
   expect(denied.result.isError).toBe(true);
+ }finally{f.db.close();}
+},20000);
+
+test('OAuth login with two-factor authentication resumes authorization only after the second factor',async()=>{
+ const f=await fixture();
+ try{
+  const cookies=(response:Response,jar:Map<string,string>)=>{for(const c of response.headers.getSetCookie()){const [pair]=c.split(';'),i=pair!.indexOf('='),name=pair!.slice(0,i),value=pair!.slice(i+1);if(!value||/max-age=0\b/i.test(c))jar.delete(name);else jar.set(name,value);}return response;};
+  const send=(path:string,body:unknown,jar:Map<string,string>)=>f.request(path,{method:'POST',headers:{origin:f.origin,'content-type':'application/json',cookie:[...jar].map(([k,v])=>k+'='+v).join('; ')},body:JSON.stringify(body)}).then(r=>cookies(r,jar));
+  const owner=new Map<string,string>();
+  await send('/api/auth/sign-in/email',{email:'mcp@example.test',password:f.password},owner);
+  const enabled=await(await send('/api/auth/two-factor/enable',{password:f.password},owner)).json();
+  expect((await send('/api/auth/two-factor/verify-totp',{code:totpCode(enabled.totpURI)},owner)).status).toBe(200);
+  const login=await f.request('/api/auth/oauth2/authorize?'+f.params,{redirect:'manual'});
+  const signed=new URL(login.headers.get('location')!,f.origin).search.slice(1);
+  const browser=new Map<string,string>();
+  const first=await send('/api/auth/sign-in/email',{email:'mcp@example.test',password:f.password,oauth_query:signed},browser);
+  expect(await first.json()).toEqual({twoFactorRedirect:true,twoFactorMethods:['totp']});
+  expect([...browser.keys()].some(name=>name.endsWith('session_token'))).toBe(false);
+  // Neither the consent page API nor the SDK/MCP consent endpoints accept the pending challenge.
+  expect((await send('/api/mcp/consent',{oauth_query:signed,accept:true,siteIds:[f.site.id]},browser)).status).toBe(401);
+  expect((await send('/api/auth/oauth2/consent',{accept:true,oauth_query:signed},browser)).status).toBe(401);
+  expect(f.db.sqlite.query('SELECT count(*) AS n FROM "oauthConsent"').get()).toEqual({n:0});
+  const second=await send('/api/auth/two-factor/verify-totp',{code:totpCode(enabled.totpURI),oauth_query:signed},browser);
+  const next=await second.json();expect(next.redirect).toBe(true);expect(next.url).toContain('/oauth/consent?');
+  const query=new URL(next.url,f.origin).search.slice(1);
+  const consent=await(await send('/api/mcp/consent',{oauth_query:query,accept:true,siteIds:[f.site.id]},browser)).json();
+  expect(new URL(consent.url||consent.redirect_uri).searchParams.get('code')).toBeString();
  }finally{f.db.close();}
 },20000);
 
