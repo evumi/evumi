@@ -43,11 +43,11 @@ tracker / SDK ──POST /api/event──► app ──► BullMQ (per-team queu
 
 | Path | Role |
 | --- | --- |
-| `apps/server` | Elysia app. `index.ts` listens and handles shutdown; `server.ts` `createApp()` composes middleware and modules without side effects; `runtime.ts` owns SQLite, queues, workers and timers; `module/` HTTP routes per feature (auth, ingest, reports, goals, funnels, settings, api-keys, stats, sites-api, imports, ce-imports, google, mcp, notifications, sdk, admin, well-known, health, web); `services/` business logic; `plugins/auth.ts` the session `auth` macro; `middleware/` CORS, JSON body, safe errors; `storage/control-replica.ts` Litestream replication |
+| `apps/server` | Elysia app. `index.ts` listens and handles shutdown; `server.ts` `createApp()` composes middleware and modules without side effects; `runtime.ts` owns SQLite, queues, workers and timers; `module/` HTTP routes per feature (auth, ingest, reports, segments, annotations, goals, funnels, settings, api-keys, stats, sites-api, imports, ce-imports, google, mcp, notifications, sdk, admin, well-known, health, web); `services/` business logic; `plugins/auth.ts` the session `auth` macro; `middleware/` CORS, JSON body, safe errors; `storage/control-replica.ts` Litestream replication |
 | `apps/analytics` | The only process that opens DuckDB. Internal HTTP service authenticated by `INTERNAL_API_SECRET`; consumes ingest/import queues and answers report queries |
 | `apps/web` | TanStack Start UI with SSR, served by the app. File routes in `src/routes`, feature code in `src/features` |
 | `packages/db` | Drizzle schema and control-data operations on SQLite (`ControlDatabase`) |
-| `packages/auth` | Better Auth server/client, organizations, email codes, SDK OAuth |
+| `packages/auth` | Better Auth server/client, organizations, email codes, TOTP two-factor gate, SDK OAuth |
 | `packages/queue` | BullMQ queues: ingest, imports, GA4, bots, notifications, FIFO ordering ledger, outage handling |
 | `packages/analytics` | DuckDB storage and report SQL: ingest batches, funnels, history and imports, native migration, object storage, repairs |
 | `packages/shared` | Config, report contracts, writer lease (`lease.ts`), single-node ownership handoff (`handoff.ts`), storage cutover, object store, host platform detection |
