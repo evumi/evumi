@@ -1,5 +1,7 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import worker from "../../deploy/cloudflare-gateway/worker";
+import { originGatewayPolicy } from "../../apps/server/src/services/origin-gateway";
+import { geoFromHeaders } from "../../apps/server/src/services/geoip";
 
 const env = { ORIGIN_URL: "https://origin.test:2053", ORIGIN_SECRET: "fixture-secret" };
 let spies: { mockRestore(): void }[] = [];
@@ -87,7 +89,7 @@ test("non-collection requests retain streaming proxy behavior without intake log
   expect(f.logs).toHaveLength(0);
 });
 
-test("forwarding replaces visitor location headers with Cloudflare's own, as UTF-8 bytes", async () => {
+test("forwarding replaces visitor location headers with Cloudflare's own, names percent-encoded", async () => {
   const f = fixture();
   const mock = spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 202 }));
   spies.push(mock);
@@ -95,11 +97,16 @@ test("forwarding replaces visitor location headers with Cloudflare's own, as UTF
   Object.defineProperty(request, "cf", { value: { country: "BR", regionCode: "SP", region: "São Paulo", city: "São Paulo", latitude: "-23.55", longitude: "-46.63" } });
   await worker.fetch(request, env, f.ctx);
   const sent = mock.mock.calls[0]![0] as Request;
-  const utf8 = (value: string) => Buffer.from(value, "latin1").toString("utf8");
   expect(sent.headers.get("x-evumi-client-country")).toBe("BR");
   expect(sent.headers.get("x-evumi-client-region-code")).toBe("SP");
-  expect(utf8(sent.headers.get("x-evumi-client-city")!)).toBe("São Paulo");
+  // ASCII on the wire, so no runtime re-encodes the bytes; the origin gateway decodes it.
+  expect(sent.headers.get("x-evumi-client-region")).toBe("S%C3%A3o%20Paulo");
+  expect(sent.headers.get("x-evumi-client-city")).toBe("S%C3%A3o%20Paulo");
   expect(sent.headers.get("x-evumi-client-latitude")).toBe("-23.55");
+  const decision = originGatewayPolicy({ secret: "fixture-secret-".repeat(3), appUrl: "https://stats.test" })(
+    new Request(sent.url, { method: "POST", headers: { ...Object.fromEntries(sent.headers), "x-evumi-gateway": "fixture-secret-".repeat(3) } }));
+  if (decision.kind === "reject") throw new Error("gateway rejected");
+  expect(geoFromHeaders(decision.headers, ["cloudflare"])).toMatchObject({ country: "BR", region: "São Paulo", city: "São Paulo" });
   // Without request.cf nothing a visitor sent survives.
   await worker.fetch(event(undefined, { "x-evumi-client-country": "KP" }), env, f.ctx);
   expect((mock.mock.calls[1]![0] as Request).headers.has("x-evumi-client-country")).toBe(false);

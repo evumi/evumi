@@ -88,8 +88,10 @@ export function normalizeGeo(entry: CityResponse | null): GeoLocation {
 /**
  * Visitor location headers a trusted edge adds. Read only for the sources named in
  * GEO_HEADERS: a client can send any of these names, so each is trusted only when the
- * origin is reachable solely through that edge (or an Evumi gateway that resets them), or, with
- * TRUSTED_PROXIES, when the request's peer is listed (ingest.ts ignores them otherwise).
+ * origin is reachable solely through that edge (or an Evumi gateway that resets them), or a
+ * proxy in front strips client values. With TRUSTED_PROXIES, ingest.ts reads none of them from an
+ * unlisted peer, and `cloudflare` only when the visitor reached the chain through a Cloudflare
+ * address (identity.ts resolveClient).
  */
 export const geoHeaderSources = {
   // Berth's edge strips client-sent X-Berth-* and sets only the country.
@@ -163,8 +165,13 @@ export function geoFromHeaders(headers: Headers, sources: readonly GeoHeaderSour
 
 /**
  * Combine the local database with edge headers. When both name the same country the database
- * result is kept (it carries city IDs) and only its missing region or city is filled from the
- * headers, so a country-only header never discards a known city. When they disagree, or there
+ * result is kept (it carries city IDs), and a city and its region always come from one source:
+ * - the database has no city and the edge has one: the edge's city, region and point replace the
+ *   database's region (a database region could belong to another city);
+ * - the database has a city: the edge's region fills a missing region only when the edge names
+ *   the same city;
+ * - neither has a city: the edge's region fills a missing region.
+ * So a country-only header never discards a known city. When they disagree on the country, or there
  * is no database, the edge wins: it saw the visitor's connection.
  */
 export function mergeGeo(database: GeoLocation, edge: GeoLocation | null): GeoLocation {
@@ -176,11 +183,13 @@ export function mergeGeo(database: GeoLocation, edge: GeoLocation | null): GeoLo
     delete merged.regionCode;
     if (edge.regionCode) merged.regionCode = edge.regionCode;
   };
+  const sameCity = (a: string, b: string) => a.localeCompare(b, "en", { sensitivity: "base" }) === 0;
   if (!merged.city && edge.city) {
-    // A city and its region come from the same source, so they never contradict each other.
     merged.city = edge.city;
-    if (edge.region) takeRegion();
+    delete merged.cityGeonameId;
+    delete merged.latitude; delete merged.longitude;
+    takeRegion();
     if (edge.latitude !== undefined) { merged.latitude = edge.latitude; merged.longitude = edge.longitude; }
-  } else if (!merged.region && edge.region) takeRegion();
+  } else if (!merged.region && edge.region && (!merged.city || sameCity(merged.city, edge.city))) takeRegion();
   return merged;
 }

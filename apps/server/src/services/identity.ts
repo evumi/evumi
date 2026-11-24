@@ -3,19 +3,8 @@ import { createHmac } from "node:crypto";
 import { isIP } from "node:net";
 import { getDomain } from "tldts";
 import { normalizeDomain, type EventInput } from "@evumi/shared";
-import type { TrustedProxies } from "./trusted-proxies";
-/** Canonical socket/proxy representation, including IPv4-mapped IPv6. */
-export function canonicalAddress(value: string) {
-  if (isIP(value) === 4) return value;
-  if (isIP(value) !== 6) return 'unknown';
-  const host = new URL(`http://[${value}]/`).hostname.slice(1, -1);
-  const mapped = host.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i);
-  if (mapped) {
-    const high = parseInt(mapped[1]!, 16), low = parseInt(mapped[2]!, 16);
-    return [high >> 8, high & 255, low >> 8, low & 255].join('.');
-  }
-  return host;
-}
+import { canonicalAddress, isCloudflareAddress, isCloudflareWorkerAddress, type TrustedProxies } from "./trusted-proxies";
+export { canonicalAddress };
 export function peerAddress(
   request: Request,
   peer: string | undefined,
@@ -26,8 +15,7 @@ export function peerAddress(
   if (trusted) {
     const socket = canonicalAddress(peer || "");
     if (!trusted.has(socket)) return socket;
-    const chain = walkForwarded(listed(request.headers.get("x-forwarded-for")), trusted);
-    return chain.client ?? chain.farthest ?? socket;
+    return walkTrusted([listed(request.headers.get("x-forwarded-for"))], socket, trusted, request.headers.get("cf-connecting-ip") || "").address;
   }
   if (trustProxy) {
     const ip = request.headers
@@ -35,7 +23,7 @@ export function peerAddress(
       ?.split(",")
       .at(-1)
       ?.trim();
-    if (ip && isIP(ip)) return canonicalAddress(ip);
+    if (ip && isIP(ip) && !ip.includes("%")) return canonicalAddress(ip);
   }
   return canonicalAddress(peer || "");
 }
@@ -44,27 +32,58 @@ function cleanAddress(value: string) {
   const ip = value.trim().replace(/((\.\d+)|(\]))(:[0-9]+)$/, "$1");
   return ip.replace(/^\[/, "").replace(/\]$/, "");
 }
+/** One address from a header value, canonical; undefined for anything else (an IPv6 zone ID included). */
+function headerAddress(value: string) {
+  const ip = cleanAddress(value);
+  return isIP(ip) && !ip.includes("%") ? canonicalAddress(ip) : undefined;
+}
 /** Comma-separated header entries; repeated headers arrive joined by ", ". */
 const listed = (value: string | null) => (value || "").split(",").map(entry => entry.trim()).filter(Boolean);
 /** The `for=` value of each Forwarded element, nearest hop last. */
 const forwardedFor = (value: string | null) =>
   listed(value).map(element => element.match(/(?:^|;)\s*for=([^;]*)/i)?.[1]?.trim().replace(/^"|"$/g, "") || "");
 /**
- * Walk a forwarding chain from the nearest hop, skipping trusted proxies. `client` is the first
- * untrusted address; `farthest` the last trusted hop reached when there is none (every hop is
- * trusted, as for an intranet visitor, or the chain holds a value that is not an address).
+ * Walk forwarding chains from the (trusted) socket peer towards the visitor. Each trusted hop
+ * appended the address it received from, so the first untrusted entry is the visitor and the
+ * trusted hop before it is the one that saw the visitor.
+ *
+ * At a Cloudflare hop (the socket peer or a listed chain entry in Cloudflare's published ranges)
+ * the walk stops and the visitor is Cloudflare's CF-Connecting-IP: Cloudflare sets it and a Worker
+ * cannot override it, while the chain left of that hop is whatever the sender wrote, and every
+ * Cloudflare customer's Workers connect from Cloudflare's ranges. Only then is `cloudflare` true:
+ * the hop adjacent to the visitor is Cloudflare, so its location headers can describe the visitor.
+ * A CF-Connecting-IP in Cloudflare's Workers range marks a Worker subrequest, not a visitor: that
+ * address is kept, but `cloudflare` is false.
+ *
+ * Chains are tried in order (X-Forwarded-For, then Forwarded). Without an untrusted entry (an
+ * all-trusted intranet chain, or a value that is not an address) the farthest trusted hop is used.
  */
-function walkForwarded(chain: string[], trusted: TrustedProxies) {
+function walkTrusted(chains: string[][], socket: string, trusted: TrustedProxies, cfConnectingIP: string) {
+  const viaCloudflare = (hop: string) => {
+    const visitor = headerAddress(cfConnectingIP);
+    return { address: visitor ?? hop, cloudflare: !!visitor && !isCloudflareWorkerAddress(visitor) };
+  };
+  if (isCloudflareAddress(socket)) return viaCloudflare(socket);
   let farthest: string | undefined;
-  for (let i = chain.length - 1; i >= 0; i--) {
-    const ip = cleanAddress(chain[i]!);
-    if (!isIP(ip)) break;
-    const address = canonicalAddress(ip);
-    if (!trusted.has(address)) return { client: address, farthest };
-    farthest = address;
+  for (const chain of chains) {
+    let last: string | undefined;
+    for (let i = chain.length - 1; i >= 0; i--) {
+      const address = headerAddress(chain[i]!);
+      if (!address) break;
+      if (!trusted.has(address)) return { address, cloudflare: false };
+      if (isCloudflareAddress(address)) return viaCloudflare(address);
+      last = address;
+    }
+    farthest ??= last;
   }
-  return { client: undefined, farthest };
+  return { address: farthest ?? socket, cloudflare: false };
 }
+/**
+ * The visitor address for collection, and which edge location headers may describe it:
+ * `edgeHeaders` is false when no forwarding or location header counts (a peer TRUSTED_PROXIES does
+ * not list); `cloudflare` says whether the `cloudflare` GEO_HEADERS source may be read.
+ */
+export type ClientResolution = { address: string; edgeHeaders: boolean; cloudflare: boolean };
 /**
  * Visitor address for collection.
  *
@@ -72,37 +91,33 @@ function walkForwarded(chain: string[], trusted: TrustedProxies) {
  * b-forwarded-for, the first x-forwarded-for entry, Forwarded `for=`, then the socket peer.
  * Like Plausible this trusts forwarding headers; security decisions keep using peerAddress.
  * With `berth` (GEO_HEADERS names it), Berth's edge-resolved X-Berth-Client-IP comes first.
+ * Every configured edge location source may be read.
  *
  * With TRUSTED_PROXIES, headers count only when the socket peer is trusted. Then: X-Berth-Client-IP
- * (berth), the first untrusted X-Forwarded-For hop from the right, the same for Forwarded `for=`,
- * then x-plausible-ip, cf-connecting-ip and b-forwarded-for, then the farthest trusted hop, then the
- * peer. Every proxy appends to the chain, so its first untrusted hop is the address the outermost
- * trusted proxy saw; the single-value headers carry no such proof and apply only when the chain
- * names no untrusted address. Berth's edge removes client-sent X-Berth-* values.
+ * (berth; Berth's edge removes client-sent X-Berth-* values), else the walk over X-Forwarded-For and
+ * then Forwarded `for=` (see walkTrusted), which takes CF-Connecting-IP at a Cloudflare hop, else
+ * the farthest trusted hop, else the peer. X-Plausible-IP and B-Forwarded-For are ignored: Cloudflare
+ * and nginx pass a client-sent value through, so they prove nothing. Cloudflare location headers
+ * count only when the walk reached the visitor through a Cloudflare hop.
  */
-export function clientAddress(request: Request, peer: string | undefined, berth = false, trusted?: TrustedProxies | null) {
+export function resolveClient(request: Request, peer: string | undefined, berth = false, trusted?: TrustedProxies | null): ClientResolution {
   const header = (name: string) => request.headers.get(name)?.trim() || "";
   const first = (value: string) => value.split(",")[0]!;
-  const berthIP = berth ? cleanAddress(header("x-berth-client-ip")) : "";
+  const berthIP = berth ? headerAddress(header("x-berth-client-ip")) : undefined;
   if (trusted) {
     const socket = canonicalAddress(peer || "");
-    if (!trusted.has(socket)) return socket;
-    if (isIP(berthIP)) return canonicalAddress(berthIP);
-    const forwarded = walkForwarded(listed(header("x-forwarded-for")), trusted);
-    if (forwarded.client) return forwarded.client;
-    const standard = walkForwarded(forwardedFor(header("forwarded")), trusted);
-    if (standard.client) return standard.client;
-    for (const value of [header("x-plausible-ip"), header("cf-connecting-ip"), first(header("b-forwarded-for"))]) {
-      const ip = cleanAddress(value);
-      if (isIP(ip)) return canonicalAddress(ip);
-    }
-    return forwarded.farthest ?? standard.farthest ?? socket;
+    if (!trusted.has(socket)) return { address: socket, edgeHeaders: false, cloudflare: false };
+    const walked = walkTrusted([listed(header("x-forwarded-for")), forwardedFor(header("forwarded"))], socket, trusted, header("cf-connecting-ip"));
+    return { address: berthIP ?? walked.address, edgeHeaders: true, cloudflare: walked.cloudflare };
   }
   const forwarded = header("forwarded").match(/for=([^;,]+)/i)?.[1]?.trim().replace(/^"|"$/g, "");
-  const candidate = (isIP(berthIP) ? berthIP : "") || header("x-plausible-ip") || header("cf-connecting-ip")
+  const candidate = berthIP || header("x-plausible-ip") || header("cf-connecting-ip")
     || first(header("b-forwarded-for")) || first(header("x-forwarded-for")) || forwarded || "";
-  const ip = candidate && cleanAddress(candidate);
-  return canonicalAddress(ip && isIP(ip) ? ip : peer || "");
+  return { address: (candidate && headerAddress(candidate)) || canonicalAddress(peer || ""), edgeHeaders: true, cloudflare: true };
+}
+/** The visitor address alone; see resolveClient. */
+export function clientAddress(request: Request, peer: string | undefined, berth = false, trusted?: TrustedProxies | null) {
+  return resolveClient(request, peer, berth, trusted).address;
 }
 /** Registrable domain (public suffix list, private rules included) or the host itself, as Plausible hashes. */
 export function rootDomain(hostname: string) {

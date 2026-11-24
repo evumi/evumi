@@ -6,7 +6,7 @@ import { readEvent } from "@evumi/plausible-compat";
 import { HttpError, type Receipt, type BotReceipt, type SitePreferences } from "@evumi/shared";
 import {
   dimensions,
-  clientAddress,
+  resolveClient,
   rootDomain,
   visitorId,
   browserVisitorId,
@@ -77,13 +77,15 @@ export function createIngestService({
       : crypto.randomUUID();
     let salts: [string, string] | undefined;
     const peer = getPeer(request);
-    // With TRUSTED_PROXIES, edge headers (address and location) count only from a trusted peer.
-    const edge = !trustedProxies || trustedProxies.has(peer);
-    const ip = clientAddress(request, peer, geoHeaders.includes("berth"), trustedProxies);
+    // With TRUSTED_PROXIES, edge headers (address and location) count only from a trusted peer, and
+    // Cloudflare's location only when the visitor reached the chain through a Cloudflare hop.
+    const client = resolveClient(request, peer, geoHeaders.includes("berth"), trustedProxies);
+    const ip = client.address;
+    const locationSources = !client.edgeHeaders ? [] : client.cloudflare ? geoHeaders : geoHeaders.filter(name => name !== "cloudflare");
     // Spam referrers are dropped without diagnostics, bot or not.
     if (isSpamReferrer(input.referrer)) return { dropped: true, name: input.name, outcome: "spam_referrer", receipts: [] as string[] };
     const blockedNetwork = trafficFilter.blocked(ip);
-    const geo = mergeGeo(locate(ip), edge ? geoFromHeaders(request.headers, geoHeaders) : null);
+    const geo = mergeGeo(locate(ip), geoFromHeaders(request.headers, locationSources));
     const { domains, browserId, referralSource, deliveryId, queueTime, ...data } = input;
     const source = typeof sourceOrLoader === "function" ? await sourceOrLoader({ domains, occurredAt, now }) : sourceOrLoader;
     data.referrer = safeReferrer(data.referrer, input.hostname);

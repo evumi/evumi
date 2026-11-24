@@ -237,9 +237,19 @@ test('TRUSTED_PROXIES honours forwarding and location headers only from a truste
       expect((await f.request('/api/event', trustEvent(f.site.domain, headers))).status).toBe(202);
       return f.receipts.at(-1)!;
     };
-    // Cloudflare, then a local proxy: the rightmost untrusted hop, not the client-supplied left part.
+    // Cloudflare, then a local proxy: at the Cloudflare hop, Cloudflare's CF-Connecting-IP, not the chain left of it.
     let receipt = await event('127.0.0.1', {'x-forwarded-for': '198.51.100.1, 203.0.113.5, 172.70.1.1', 'cf-connecting-ip': '198.51.100.3', 'cf-ipcountry': 'US', 'cf-ipcity': 'Ashburn'});
-    expect([receipt.visitorId, receipt.country, receipt.city]).toEqual([expected('203.0.113.5'), 'US', 'Ashburn']);
+    expect([receipt.visitorId, receipt.country, receipt.city]).toEqual([expected('198.51.100.3'), 'US', 'Ashburn']);
+    // A client reaching the local proxy directly, bypassing Cloudflare, with forged Cloudflare headers:
+    // its own address and no Cloudflare location (the hop that saw it is not Cloudflare).
+    receipt = await event('127.0.0.1', {'x-forwarded-for': '198.51.100.66', 'cf-connecting-ip': '198.51.100.3', 'x-plausible-ip': '6.6.6.6', 'cf-ipcountry': 'KP', 'cf-ipcity': 'Pyongyang'});
+    expect([receipt.visitorId, receipt.country, receipt.city]).toEqual([expected('198.51.100.66'), '', '']);
+    // Through Cloudflare, nginx overwriting X-Forwarded-For: a client-sent X-Plausible-IP is ignored.
+    receipt = await event('127.0.0.1', {'x-forwarded-for': '172.70.1.1', 'cf-connecting-ip': '203.0.113.5', 'x-plausible-ip': '6.6.6.6', 'cf-ipcountry': 'US'});
+    expect([receipt.visitorId, receipt.country]).toEqual([expected('203.0.113.5'), 'US']);
+    // Another customer's Worker: Cloudflare names it by its Workers address, and its location is not read.
+    receipt = await event('127.0.0.1', {'x-forwarded-for': '6.6.6.6, 104.16.1.1', 'cf-connecting-ip': '2a06:98c0:3600::103', 'cf-ipcountry': 'KP'});
+    expect([receipt.visitorId, receipt.country]).toEqual([expected('2a06:98c0:3600::103'), '']);
     // An untrusted peer forging every header, internal relay headers included: its own address, no edge location.
     receipt = await event('203.0.113.9', {'x-forwarded-for': '10.0.0.5', 'x-plausible-ip': '198.51.100.2', 'cf-connecting-ip': '198.51.100.3',
       forwarded: 'for=198.51.100.4', 'cf-ipcountry': 'US', 'x-evumi-handoff-peer': '10.0.0.1', 'x-evumi-gateway-peer': '10.0.0.1'});
@@ -247,8 +257,11 @@ test('TRUSTED_PROXIES honours forwarding and location headers only from a truste
     // IPv4-mapped trusted peer, IPv6 visitor; directly from Cloudflare's IPv6 edge.
     receipt = await event('::ffff:10.1.2.3', {'x-forwarded-for': '2001:db8::7, 10.0.0.2'});
     expect(receipt.visitorId).toBe(expected('2001:db8::7'));
-    receipt = await event('2606:4700::1', {'x-forwarded-for': '203.0.113.6', 'cf-ipcountry': 'JP'});
+    receipt = await event('2606:4700::1', {'x-forwarded-for': '203.0.113.6', 'cf-connecting-ip': '203.0.113.6', 'cf-ipcountry': 'JP'});
     expect([receipt.visitorId, receipt.country]).toEqual([expected('203.0.113.6'), 'JP']);
+    // An IPv6 zone ID in a forwarding header is not an address and does not fail the request.
+    receipt = await event('127.0.0.1', {forwarded: 'for="[fe80::1%eth0]"'});
+    expect(receipt.visitorId).toBe(expected('127.0.0.1'));
     // Authentication rate limits use the same walk, whatever TRUST_PROXY says.
     const authIP = (from: string, xff: string) => trustedAuthHeaders(new Request('http://localhost:8787/api/auth/sign-in/email', {headers: {'x-forwarded-for': xff, 'x-evumi-client-ip': '198.51.100.99'}}),
       {config: {trustProxy: false} as ServerConfig, getPeer: () => from}).get('x-evumi-client-ip');
@@ -291,19 +304,19 @@ test('a relayed request keeps the trust decision on the original client-facing p
   for (const [trusted, cases] of [
     // The sibling's own address (loopback here) is trusted; the original peer decides.
     ['loopback', [
-      {via: 'sibling', peer: '198.51.100.1', headers: {'x-forwarded-for': '203.0.113.5', 'cf-ipcountry': 'US'}, ip: '198.51.100.1', country: ''},
+      {via: 'sibling', peer: '198.51.100.1', headers: {'x-forwarded-for': '203.0.113.5', 'x-vercel-ip-country': 'US'}, ip: '198.51.100.1', country: ''},
       {via: 'sibling', peer: '', headers: {'x-forwarded-for': '203.0.113.5'}, ip: 'unknown', country: ''},
-      {via: 'client', headers: {'x-forwarded-for': '203.0.113.5', 'cf-ipcountry': 'US'}, ip: '203.0.113.5', country: 'US'},
+      {via: 'client', headers: {'x-forwarded-for': '203.0.113.5', 'x-vercel-ip-country': 'US'}, ip: '203.0.113.5', country: 'US'},
     ]],
     // The connecting client (loopback here) is untrusted and cannot claim a trusted original peer.
     ['10.0.0.0/8', [
-      {via: 'client', headers: {'x-evumi-handoff-peer': '10.0.0.1', 'x-forwarded-for': '203.0.113.5', 'cf-ipcountry': 'US'}, ip: '127.0.0.1', country: ''},
+      {via: 'client', headers: {'x-evumi-handoff-peer': '10.0.0.1', 'x-forwarded-for': '203.0.113.5', 'x-vercel-ip-country': 'US'}, ip: '127.0.0.1', country: ''},
       {via: 'client', headers: {'x-evumi-handoff-auth': secret.replace('isolated', 'forged-xx'), 'x-evumi-handoff-peer': '10.0.0.1', 'x-forwarded-for': '203.0.113.5'}, ip: '127.0.0.1', country: ''},
       {via: 'client', headers: {'x-evumi-gateway-peer': '10.0.0.1', 'x-forwarded-for': '203.0.113.5'}, ip: '127.0.0.1', country: ''},
-      {via: 'sibling', peer: '10.0.0.1', headers: {'x-forwarded-for': '203.0.113.5', 'cf-ipcountry': 'US'}, ip: '203.0.113.5', country: 'US'},
+      {via: 'sibling', peer: '10.0.0.1', headers: {'x-forwarded-for': '203.0.113.5', 'x-vercel-ip-country': 'US'}, ip: '203.0.113.5', country: 'US'},
     ]],
   ] as [string, {via: 'sibling' | 'client'; peer?: string; headers: Record<string, string>; ip: string; country: string}[]][]) {
-    const restore = withEnv({TRUSTED_PROXIES: trusted, GEO_HEADERS: 'cloudflare'});
+    const restore = withEnv({TRUSTED_PROXIES: trusted, GEO_HEADERS: 'vercel'});
     const peers = new WeakMap<Request, string>();
     const f = await fixture(undefined, {getPeer: request => peers.get(request)});
     const directory = mkdtempSync(join(tmpdir(), 'evumi-trust-relay-'));

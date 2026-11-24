@@ -7,6 +7,7 @@ import {
   safeReferrer,
   peerAddress,
   clientAddress,
+  resolveClient,
   rootDomain,
 } from "./identity";
 import { parseEvent } from "@evumi/plausible-compat";
@@ -130,10 +131,11 @@ test('with TRUSTED_PROXIES, forwarding headers count only from a trusted peer an
   expect(at({ forwarded: 'for=198.51.100.1, for="[2001:db8::9]:4711";proto=https, for=10.0.0.2' })).toBe('2001:db8::9');
   // XFF outranks the single-value headers, which a passing proxy does not overwrite.
   expect(at({ 'x-forwarded-for': '203.0.113.5', 'cf-connecting-ip': '198.51.100.3', 'x-plausible-ip': '198.51.100.2' })).toBe('203.0.113.5');
-  // With no untrusted hop, they apply in Plausible's order.
-  expect(at({ 'x-plausible-ip': '198.51.100.2', 'cf-connecting-ip': '198.51.100.3' })).toBe('198.51.100.2');
-  expect(at({ 'cf-connecting-ip': '2001:db8::3', 'b-forwarded-for': '198.51.100.4', 'x-forwarded-for': '10.0.0.2' })).toBe('2001:db8::3');
-  expect(at({ 'b-forwarded-for': '198.51.100.4, 10.0.0.1' })).toBe('198.51.100.4');
+  // Single-value headers prove nothing: X-Plausible-IP and B-Forwarded-For are ignored, and
+  // CF-Connecting-IP counts only at a Cloudflare hop (none is listed here).
+  expect(at({ 'x-plausible-ip': '198.51.100.2', 'cf-connecting-ip': '198.51.100.3' })).toBe('127.0.0.1');
+  expect(at({ 'cf-connecting-ip': '2001:db8::3', 'b-forwarded-for': '198.51.100.4', 'x-forwarded-for': '10.0.0.2' })).toBe('10.0.0.2');
+  expect(at({ 'b-forwarded-for': '198.51.100.4, 10.0.0.1' })).toBe('127.0.0.1');
   // An all-trusted chain (an intranet visitor) yields its farthest hop; a broken one stops at the last valid hop.
   expect(at({ 'x-forwarded-for': '192.168.1.20, 10.0.0.2' })).toBe('192.168.1.20');
   expect(at({ 'x-forwarded-for': 'garbage, 10.0.0.2' })).toBe('10.0.0.2');
@@ -154,6 +156,80 @@ test('with TRUSTED_PROXIES, forwarding headers count only from a trusted peer an
   expect(clientAddress(new Request('https://c.test/', { headers: chain }), '198.51.100.77', false, parseTrustedProxies('cloudflare'))).toBe('198.51.100.77');
   // Unset keeps Plausible's order exactly.
   expect(clientAddress(new Request('https://c.test/', { headers: chain }), '198.51.100.77', false, null)).toBe('203.0.113.5');
+});
+
+test('with TRUSTED_PROXIES, a client cannot choose its address through single-value headers', () => {
+  // Cloudflare, then nginx overwriting X-Forwarded-For with $remote_addr: both pass a client-sent X-Plausible-IP through.
+  const resolve = (headers: Record<string, string>, list = 'loopback,cloudflare', peer = '127.0.0.1') =>
+    clientAddress(new Request('https://c.test/', { headers }), peer, false, parseTrustedProxies(list));
+  expect(resolve({ 'x-forwarded-for': '172.70.1.1', 'cf-connecting-ip': '203.0.113.5', 'x-plausible-ip': '6.6.6.6' })).toBe('203.0.113.5');
+  expect(resolve({ 'x-forwarded-for': '172.70.1.1', 'cf-connecting-ip': '203.0.113.5', 'b-forwarded-for': '6.6.6.6' })).toBe('203.0.113.5');
+  // Bypassing Cloudflare: nginx names the real peer; forged single-value headers change nothing.
+  expect(resolve({ 'x-forwarded-for': '198.51.100.66', 'cf-connecting-ip': '6.6.6.6', 'x-plausible-ip': '6.6.6.7' })).toBe('198.51.100.66');
+  // An intranet chain ignores CF-Connecting-IP without a Cloudflare hop.
+  expect(resolve({ 'x-forwarded-for': '10.0.0.2', 'cf-connecting-ip': '6.6.6.6', 'x-plausible-ip': '6.6.6.7' }, 'loopback,private')).toBe('10.0.0.2');
+  // Without TRUSTED_PROXIES the Plausible order is unchanged.
+  expect(clientAddress(new Request('https://c.test/', { headers: { 'x-forwarded-for': '172.70.1.1', 'cf-connecting-ip': '203.0.113.5', 'x-plausible-ip': '6.6.6.6' } }), '127.0.0.1')).toBe('6.6.6.6');
+});
+
+test('with TRUSTED_PROXIES, a Cloudflare hop ends the walk at CF-Connecting-IP, so another Worker cannot choose the address', () => {
+  // Any Cloudflare customer's Worker connects from Cloudflare's ranges and writes its own X-Forwarded-For;
+  // Cloudflare sets CF-Connecting-IP to the Workers address, which the Worker cannot override.
+  const worker = '2a06:98c0:3600::103';
+  const forged = { 'x-forwarded-for': '6.6.6.6, 104.16.1.1', 'cf-connecting-ip': worker };
+  const trusted = parseTrustedProxies('loopback,cloudflare')!;
+  for (const [headers, peer] of [[forged, '127.0.0.1'], [{ 'x-forwarded-for': '6.6.6.6', 'cf-connecting-ip': worker }, '104.16.1.1']] as const) {
+    const request = new Request('https://c.test/api/event', { headers });
+    expect(clientAddress(request, peer, false, trusted)).toBe(worker);
+    expect(peerAddress(request, peer, false, trusted)).toBe(worker);
+    // A Workers address is not a visitor Cloudflare located: its location headers are not read.
+    expect(resolveClient(request, peer, false, trusted)).toEqual({ address: worker, edgeHeaders: true, cloudflare: false });
+  }
+  // A real visitor through Cloudflare: CF-Connecting-IP, whatever the chain left of the edge says.
+  const visitor = new Request('https://c.test/', { headers: { 'x-forwarded-for': '6.6.6.6, 203.0.113.5, 172.70.1.1', 'cf-connecting-ip': '203.0.113.9' } });
+  expect(resolveClient(visitor, '127.0.0.1', false, trusted)).toEqual({ address: '203.0.113.9', edgeHeaders: true, cloudflare: true });
+  expect(peerAddress(visitor, '127.0.0.1', false, trusted)).toBe('203.0.113.9');
+  // Without CF-Connecting-IP the Cloudflare hop itself is used, never the chain beyond it.
+  const missing = new Request('https://c.test/', { headers: { 'x-forwarded-for': '6.6.6.6, 172.70.1.1' } });
+  expect(resolveClient(missing, '127.0.0.1', false, trusted)).toEqual({ address: '172.70.1.1', edgeHeaders: true, cloudflare: false });
+  expect(peerAddress(missing, '127.0.0.1', false, trusted)).toBe('172.70.1.1');
+  // A bypassing request keeps its own address for rate limits.
+  expect(peerAddress(new Request('https://c.test/', { headers: { 'x-forwarded-for': '6.6.6.6, 198.51.100.66', 'cf-connecting-ip': '6.6.6.7' } }), '127.0.0.1', false, trusted)).toBe('198.51.100.66');
+});
+
+test('with TRUSTED_PROXIES, Cloudflare location headers count only when a Cloudflare hop saw the visitor', () => {
+  const resolve = (headers: Record<string, string>, list: string, peer = '127.0.0.1') =>
+    resolveClient(new Request('https://c.test/', { headers }), peer, false, parseTrustedProxies(list));
+  const viaCloudflare = { 'x-forwarded-for': '172.70.1.1', 'cf-connecting-ip': '203.0.113.5', 'cf-ipcountry': 'US' };
+  expect(resolve(viaCloudflare, 'loopback,cloudflare').cloudflare).toBe(true);
+  // Cloudflare's ranges listed explicitly rather than by keyword.
+  expect(resolve(viaCloudflare, 'loopback,172.64.0.0/13')).toEqual({ address: '203.0.113.5', edgeHeaders: true, cloudflare: true });
+  // A client reaching nginx directly: the hop that saw it is loopback, not Cloudflare.
+  expect(resolve({ 'x-forwarded-for': '198.51.100.66', 'cf-ipcountry': 'KP' }, 'loopback,cloudflare')).toEqual({ address: '198.51.100.66', edgeHeaders: true, cloudflare: false });
+  expect(resolve({ 'cf-ipcountry': 'KP' }, 'loopback,cloudflare').cloudflare).toBe(false);
+  // Cloudflare not listed: its edge is the client, and no Cloudflare hop is trusted.
+  expect(resolve(viaCloudflare, 'loopback')).toEqual({ address: '172.70.1.1', edgeHeaders: true, cloudflare: false });
+  // Directly from Cloudflare's edge.
+  expect(resolve({ 'cf-connecting-ip': '2001:db8::5' }, 'cloudflare', '2606:4700::1')).toEqual({ address: '2001:db8::5', edgeHeaders: true, cloudflare: true });
+  // An unlisted peer: no edge header at all.
+  expect(resolve(viaCloudflare, 'loopback', '198.51.100.9')).toEqual({ address: '198.51.100.9', edgeHeaders: false, cloudflare: false });
+  // Without TRUSTED_PROXIES every configured source may be read, as before.
+  expect(resolveClient(new Request('https://c.test/', { headers: { 'cf-ipcountry': 'US' } }), '198.51.100.9')).toEqual({ address: '198.51.100.9', edgeHeaders: true, cloudflare: true });
+});
+
+test('IPv6 zone IDs are not addresses and never fail a request', () => {
+  expect(canonicalAddress('fe80::1%eth0')).toBe('unknown');
+  const at = (headers: Record<string, string>, trusted = null as ReturnType<typeof parseTrustedProxies>) =>
+    clientAddress(new Request('https://c.test/api/event', { headers }), '127.0.0.1', false, trusted);
+  expect(at({ 'x-plausible-ip': 'fe80::1%x' })).toBe('127.0.0.1');
+  expect(at({ 'x-forwarded-for': '[fe80::1%eth0]:443' })).toBe('127.0.0.1');
+  expect(at({ forwarded: 'for="[fe80::1%eth0]"' }, parseTrustedProxies('loopback'))).toBe('127.0.0.1');
+  expect(at({ 'x-forwarded-for': 'fe80::1%eth0, 10.0.0.2' }, parseTrustedProxies('loopback,private'))).toBe('10.0.0.2');
+  expect(clientAddress(new Request('https://c.test/'), 'fe80::1%eth0')).toBe('unknown');
+  expect(peerAddress(new Request('https://c.test/', { headers: { 'x-forwarded-for': 'fe80::1%eth0' } }), '127.0.0.1', true)).toBe('127.0.0.1');
+  expect(peerAddress(new Request('https://c.test/', { headers: { 'x-forwarded-for': 'fe80::1%eth0' } }), '127.0.0.1', false, parseTrustedProxies('loopback'))).toBe('127.0.0.1');
+  expect(() => parseTrustedProxies('loopback,fe80::1%eth0')).toThrow('TRUSTED_PROXIES: invalid entry "fe80::1%eth0"');
+  expect(() => parseTrustedProxies('fe80::%eth0/64')).toThrow('TRUSTED_PROXIES: invalid entry "fe80::%eth0/64"');
 });
 
 test('with TRUSTED_PROXIES, authentication rate limits take the rightmost untrusted hop whatever TRUST_PROXY says', () => {

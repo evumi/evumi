@@ -145,7 +145,7 @@ docker compose up --build -d
 docker compose exec -e BOOTSTRAP_EMAIL=owner@example.com -e BOOTSTRAP_PASSWORD='replace-with-a-long-password' -e BOOTSTRAP_DOMAIN=example.com app bun run bootstrap
 ```
 
-The default binding is localhost port 8787. Use a reverse proxy for HTTPS. Enable `TRUST_PROXY=true` only when that proxy overwrites `X-Forwarded-For`. `TRUSTED_PROXIES` (IPs, CIDRs, `loopback`, `private`, `cloudflare`) instead limits forwarding and location headers to the listed proxies, taking the rightmost untrusted `X-Forwarded-For` hop for collection and rate limits. Visitor location comes from a local MMDB (`IP_GEOLOCATION_DB`) and, optionally, from a trusted edge's location headers (`GEO_HEADERS=berth,cloudflare,vercel,cloudfront`); see [geolocation](docs/geolocation.md).
+The default binding is localhost port 8787. Use a reverse proxy for HTTPS. Enable `TRUST_PROXY=true` only when that proxy overwrites `X-Forwarded-For`. `TRUSTED_PROXIES` (IPs, CIDRs, `loopback`, `private`, `cloudflare`) instead limits forwarding and location headers to the listed proxies, taking the rightmost untrusted `X-Forwarded-For` hop (or `CF-Connecting-IP` at a Cloudflare hop) for collection and rate limits; it does not replace locking the origin to your edge. Visitor location comes from a local MMDB (`IP_GEOLOCATION_DB`) and, optionally, from a trusted edge's location headers (`GEO_HEADERS=berth,cloudflare,vercel,cloudfront`); see [geolocation](docs/geolocation.md).
 
 Set `SQLITE_DATA_DIR` to an existing host directory containing `control.sqlite`, or use `SQLITE_PATH` outside Docker. Mount analytics storage with `ANALYTICS_DATA_DIR`; container user `bun` needs write access. Remote libSQL URLs are not currently supported.
 

@@ -67,23 +67,41 @@ For an outer CDN/proxy, configure trusted real-IP handling before relying on
 proxy and it overwrites forwarded headers. Do not trust arbitrary client XFF.
 
 `TRUSTED_PROXIES` is the precise alternative: comma-separated IPs and CIDRs
-(IPv4/IPv6; IPv4-mapped IPv6 is treated as IPv4) plus `loopback`, `private`
-(RFC 1918, 100.64.0.0/10, fc00::/7; link-local is not included) and `cloudflare`
-(Cloudflare's published ranges, bundled). Invalid entries fail startup; empty keeps
-the behavior above. When set, forwarding headers count only if the socket peer is
-listed, and `X-Forwarded-For` is walked from the right to the first unlisted hop,
-for both event collection and authentication rate limits (`TRUST_PROXY` is then
-ignored). From a listed peer the visitor address is `X-Berth-Client-IP` (with
-`GEO_HEADERS=berth`), that XFF hop, the same walk over `Forwarded`, then
-`X-Plausible-IP`, `CF-Connecting-IP` and `B-Forwarded-For`, then the farthest
-listed hop. With the nginx block above, `TRUSTED_PROXIES=loopback` is enough for
-direct visitors. Behind Cloudflare use `loopback,cloudflare`, or the Cloudflare
-edge address is counted; nginx's `$remote_addr` then names a listed Cloudflare hop,
-so Cloudflare's own `CF-Connecting-IP` is used, while a request bypassing
-Cloudflare is counted under its real address. Handoff and Redis-lease relays carry the
-original peer in the secret-authenticated `x-evumi-handoff-peer`, so the decision
-uses the client-facing peer, never the sibling replica. `/health/ready` reports
-`trustedProxies` (keywords and `customRanges`, or `null`).
+(IPv4/IPv6; IPv4-mapped IPv6 is treated as IPv4; IPv6 zone IDs are rejected) plus
+`loopback`, `private` (RFC 1918, 100.64.0.0/10, fc00::/7; link-local is not
+included) and `cloudflare` (Cloudflare's published ranges, bundled). Invalid
+entries fail startup; empty keeps the behavior above. When set, forwarding headers
+count only if the socket peer is listed, and the chain is walked from the peer
+towards the visitor, for both event collection and authentication rate limits
+(`TRUST_PROXY` is then ignored):
+
+- `X-Forwarded-For` is walked from the right; the first unlisted hop is the
+  visitor. Collection then tries the same walk over `Forwarded`, and without an
+  unlisted hop takes the farthest listed one (an intranet visitor), then the peer.
+  With `GEO_HEADERS=berth`, `X-Berth-Client-IP` comes first.
+- At a listed hop in Cloudflare's ranges (the peer itself or an XFF entry, however
+  the range was listed) the walk stops and the visitor is Cloudflare's
+  `CF-Connecting-IP`, which Cloudflare sets and a Worker cannot override. Every
+  Cloudflare customer's Workers connect from those ranges and write their own XFF,
+  so the chain left of a Cloudflare hop is never believed. Without
+  `CF-Connecting-IP` the Cloudflare hop itself is used. A `CF-Connecting-IP` in
+  Cloudflare's Workers range (2a06:98c0::/29, e.g. `2a06:98c0:3600::103`) is a
+  Worker subrequest: that address is kept, but it is not a visitor Cloudflare
+  located.
+- `X-Plausible-IP` and `B-Forwarded-For` are ignored: Cloudflare and nginx pass a
+  client-sent value through.
+
+With the nginx block above, `TRUSTED_PROXIES=loopback` is enough for direct
+visitors. Behind Cloudflare use `loopback,cloudflare`, or the Cloudflare edge
+address is counted; nginx's `$remote_addr` then names a listed Cloudflare hop, so
+Cloudflare's `CF-Connecting-IP` is used, while a request bypassing Cloudflare is
+counted under its real address. Handoff and Redis-lease relays carry the original
+peer in the secret-authenticated `x-evumi-handoff-peer`, so the decision uses the
+client-facing peer, never the sibling replica. `/health/ready` reports
+`trustedProxies` (keywords and `customRanges`, or `null`). Behind the Evumi origin
+gateway (`scripts/berth-gateway.ts`) leave `TRUSTED_PROXIES` unset: the gateway
+already replaces every forwarding and location header, and its loopback relay is
+not a Cloudflare hop, so `cloudflare` location headers would be ignored.
 The HTTP/1.1 upstream setting also avoids Bun response framing errors observed
 with an HTTP/1.0 upstream. Never bypass TLS warnings to claim HTTPS works.
 
@@ -193,17 +211,34 @@ Unknown names fail startup.
 Enable a source only when clients cannot reach the origin without passing that
 edge; otherwise a visitor can choose their own country, including for site
 country exclusions. Berth strips client-sent `X-Berth-*`. The Cloudflare gateway
-Worker sends Cloudflare's location as `x-evumi-client-*`, and the authenticated
-origin gateway turns it into the `cf-*` headers; unauthenticated requests lose
-every forgeable location header there. With nginx in front of a Cloudflare origin,
-lock the origin to Cloudflare before enabling `cloudflare`, or set
-`TRUSTED_PROXIES`: location headers (and `X-Berth-Client-IP`) are then read only
-from a listed peer, and other requests use the local MMDB alone.
+Worker sends Cloudflare's location as `x-evumi-client-*` (region and city
+percent-encoded), and the authenticated origin gateway turns it into the `cf-*`
+headers and drops Berth's `X-Berth-Client-*`, which there describe the Worker's
+Cloudflare egress rather than the visitor; unauthenticated requests lose every
+forgeable location header there.
+
+`TRUSTED_PROXIES` is not a substitute for locking the origin. With it set,
+location headers are never read from an unlisted peer, and `cloudflare` headers
+only when a Cloudflare address is the hop that saw the visitor (see the walk
+above), so a client reaching a local nginx directly cannot forge `CF-IPCountry`.
+That still trusts any Cloudflare zone: another customer's Worker connects from
+Cloudflare's ranges, and its location headers are not Cloudflare's view of a
+visitor. Enable `cloudflare` only when the origin accepts only your own zone
+(Authenticated Origin Pulls or another origin lock) or the Evumi gateway. For
+`vercel`, `cloudfront` and `berth` no address check is possible (no ranges are
+bundled, and Berth's edge strips client `X-Berth-*` only on its own path): the
+edge must be the only path to the origin, including to a local proxy in front of
+it, or that proxy must strip the source's headers (and `X-Berth-Client-IP`) from
+requests that did not arrive from the edge.
 
 The MMDB and headers combine: when both name the same country, the MMDB result
-(with its city ID) is kept and only a missing region or city is filled from the
-headers, so a country-only header never discards a known city. When they disagree,
-or no MMDB is configured, the edge location is stored. `/health/ready` lists the
+(with its city ID) is kept, and a city and its region always come from one
+source. An MMDB result without a city takes the edge's city, region and point
+together (its own region is replaced); one with a city takes the edge's region
+only when it has none and the edge names the same city. Without a city on either
+side, the edge's region fills a missing one. A country-only header never discards
+a known city. When they disagree, or no MMDB is configured, the edge location is
+stored. `/health/ready` lists the
 enabled sources in `geolocationHeaders`.
 
 Use the image's current `geoLookup` implementation to test a known public IP

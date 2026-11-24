@@ -118,3 +118,21 @@ test("the local database keeps its city unless the edge disagrees on the country
   expect(mergeGeo({ country: "CA", region: "Quebec", regionCode: "CA-QC", city: "" }, edge)).toEqual({ country: "CA", region: "Ontario", regionCode: "CA-ON", city: "Toronto", latitude: 43.7, longitude: -79.4 });
   expect(mergeGeo({ country: "CA", region: "", city: "" }, { country: "CA", region: "CA-ON", regionCode: "CA-ON", city: "" })).toEqual({ country: "CA", region: "CA-ON", regionCode: "CA-ON", city: "" });
 });
+
+test("a merged city never pairs with another city's region", () => {
+  const edge = { country: "US", region: "California", regionCode: "US-CA", city: "San Francisco", latitude: 37.8, longitude: -122.4 };
+  // The database knows the city but not its region: another city's region is not borrowed.
+  const austin = { country: "US", region: "", city: "Austin", cityGeonameId: 4671654, latitude: 30.3, longitude: -97.7 };
+  expect(mergeGeo(austin, edge)).toEqual(austin);
+  // The same city (spelling differences in case and accents aside) fills the region.
+  expect(mergeGeo({ country: "US", region: "", city: "san francisco", cityGeonameId: 5391959 }, edge))
+    .toEqual({ country: "US", region: "California", regionCode: "US-CA", city: "san francisco", cityGeonameId: 5391959 });
+  expect(mergeGeo({ country: "BR", region: "", city: "Sao Paulo" }, { country: "BR", region: "Sao Paulo", regionCode: "BR-SP", city: "São Paulo" }))
+    .toEqual({ country: "BR", region: "Sao Paulo", regionCode: "BR-SP", city: "Sao Paulo" });
+  // A database without a city takes city and region together, even when the edge names no region.
+  expect(mergeGeo({ country: "CA", region: "Quebec", regionCode: "CA-QC", city: "" }, { country: "CA", region: "", city: "Toronto" }))
+    .toEqual({ country: "CA", region: "", city: "Toronto" });
+  // Neither has a city: a known database region stays.
+  expect(mergeGeo({ country: "CA", region: "Quebec", regionCode: "CA-QC", city: "" }, { country: "CA", region: "Ontario", regionCode: "CA-ON", city: "" }))
+    .toEqual({ country: "CA", region: "Quebec", regionCode: "CA-QC", city: "" });
+});

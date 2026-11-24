@@ -20,11 +20,27 @@ const serverCalls: { method: string; path: string | RegExp; bearer?: true }[] = 
 
 // The gateway Worker sends request.cf's location under these names; only an authenticated
 // request may carry them, and they become the Cloudflare headers GEO_HEADERS=cloudflare reads.
-const gatewayLocation: [string, string][] = [
+// Region and city names are percent-encoded UTF-8 (`encoded`).
+const gatewayLocation: [string, string, encoded?: true][] = [
   ['x-evumi-client-country', 'cf-ipcountry'], ['x-evumi-client-region-code', 'cf-region-code'],
-  ['x-evumi-client-region', 'cf-region'], ['x-evumi-client-city', 'cf-ipcity'],
+  ['x-evumi-client-region', 'cf-region', true], ['x-evumi-client-city', 'cf-ipcity', true],
   ['x-evumi-client-latitude', 'cf-iplatitude'], ['x-evumi-client-longitude', 'cf-iplongitude'],
 ];
+/**
+ * A Worker location value as the header the app reads. Encoded names are decoded and set as the
+ * Latin-1 form of their UTF-8 bytes, which Bun forwards byte for byte and geoip.ts decodes, as it
+ * does Cloudflare's own headers. Anything malformed (invalid encoding, raw non-ASCII, control
+ * characters) is dropped.
+ */
+function locationValue(value: string | null, encoded = false) {
+  if (!value || !/^[\x20-\x7e]+$/.test(value)) return '';
+  if (!encoded) return value;
+  let text: string;
+  try { text = decodeURIComponent(value); } catch { return ''; }
+  // eslint-disable-next-line no-control-regex
+  if (/[\x00-\x1f\x7f]/.test(text)) return '';
+  return Buffer.from(text, 'utf8').toString('latin1');
+}
 // Location headers a client could forge. Berth's own X-Berth-* are stripped by Berth's edge.
 const forgeableLocation = [
   ...gatewayLocation.map(([name]) => name),
@@ -84,8 +100,11 @@ export function originGatewayPolicy(options: { secret: string; appUrl: string; p
     const forwardedIP = authenticated ? headers.get('x-evumi-client-ip') || '' : peer || '';
     for (const key of ['forwarded', 'x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto', 'x-real-ip', 'cf-connecting-ip', 'true-client-ip',
       'x-plausible-ip', 'b-forwarded-for', 'x-evumi-client-ip', 'x-evumi-gateway', 'x-evumi-handoff-auth', 'x-evumi-handoff-peer', 'x-evumi-handoff-hop', 'x-evumi-gateway-peer', 'connection']) headers.delete(key);
-    const location = authenticated ? gatewayLocation.map(([from, to]) => [to, headers.get(from)] as const) : [];
+    const location = authenticated ? gatewayLocation.map(([from, to, encoded]) => [to, locationValue(headers.get(from), encoded)] as const) : [];
     for (const key of forgeableLocation) headers.delete(key);
+    // Behind Berth, its X-Berth-Client-* describe the connection Berth saw: for the gateway Worker
+    // that is Cloudflare's egress, not the visitor the Worker vouches for in x-evumi-client-*.
+    if (authenticated) for (const key of ['x-berth-client-ip', 'x-berth-client-country']) headers.delete(key);
     for (const [name, value] of location) if (value) headers.set(name, value);
     if (isIP(forwardedIP)) {
       headers.set('x-forwarded-for', forwardedIP);
