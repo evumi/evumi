@@ -104,27 +104,72 @@ export function expandSegmentFilters(input: unknown, resolve: (id: string) => Re
 const statsDimensionOf: Record<string, StatsDimension> = {
 	page: "event:page", entry_page: "visit:entry_page", exit_page: "visit:exit_page", hostname: "event:hostname",
 	event: "event:name", source: "visit:source", channel: "visit:channel", browser: "visit:browser", os: "visit:os",
-	device: "visit:device", country: "visit:country", region: "visit:region", city: "visit:city_name",
+	device: "visit:device", country: "visit:country", city: "visit:city_name",
 	utm_source: "visit:utm_source", utm_medium: "visit:utm_medium", utm_campaign: "visit:utm_campaign",
 	utm_content: "visit:utm_content", utm_term: "visit:utm_term",
 };
 
-/** Stats v2 form of stored report filters, so `["is","segment",[id]]` composes with Stats queries. */
+/** Stored region text that is an ISO 3166-2 code rather than a subdivision name, as Stats recognizes it. */
+const regionCodePattern = /^[A-Z]{2}-[A-Z0-9]+$/;
+
+const negate = (f: StatsFilter): StatsFilter =>
+	f[0] === "is" ? ["is_not", f[1], f[2]] : f[0] === "contains" ? ["contains_not", f[1], f[2]] : ["not", f];
+
+/**
+ * The dashboard compares the event's stored region text: the English subdivision name, or the
+ * `CC-SUB` code when only the code is known (some edge headers, MMDB records without a name).
+ * Stats splits that text: `visit:region_name` is the name ('' for code-only text) and
+ * `visit:region` the code (region_code first). Names therefore match `visit:region_name`; code
+ * and empty values match `visit:region` only where there is no name, so "US-TX" does not also
+ * count visits stored as "Texas".
+ */
+function regionMatch(op: "is" | "contains", values: string[]): StatsFilter {
+	const names = op === "is" ? values.filter((v) => v && !regionCodePattern.test(v)) : values;
+	const codes = op === "is" ? values.filter((v) => !v || regionCodePattern.test(v)) : values;
+	const named: StatsFilter | null = names.length ? [op, "visit:region_name", names] : null;
+	const coded: StatsFilter | null = codes.length ? ["and", [["is", "visit:region_name", [""]], [op, "visit:region", codes]]] : null;
+	return named && coded ? ["or", [named, coded]] : (named ?? coded)!;
+}
+
+function regionToStats(f: ReportFilter): StatsFilter {
+	switch (f.operator) {
+		case "is": return regionMatch("is", f.values);
+		case "is_not": return negate(regionMatch("is", f.values));
+		case "contains": return regionMatch("contains", f.values);
+		case "does_not_contain": return negate(regionMatch("contains", f.values));
+		case "is_set": return negate(regionMatch("is", [""]));
+		case "is_not_set": return regionMatch("is", [""]);
+	}
+}
+
+/**
+ * Stats v2 form of stored report filters, so `["is","segment",[id]]` composes with Stats queries
+ * and counts what the dashboard counts. Throws 404 for a deleted goal and 400 when a goal shares
+ * its name with a goal outside the filter, because Stats selects goals by name.
+ */
 export function reportFiltersToStats(filters: ReportFilter[], goals: GoalDefinition[]): StatsFilter[] {
-	return filters.map((f): StatsFilter => {
+	return filters.flatMap((f): StatsFilter[] => {
 		if (f.dimension === "goal") {
-			const names = f.values.map((id) => goals.find((g) => g.id === id)?.name);
-			if (names.some((n) => n === undefined)) throw new HttpError(404, "A goal in this segment was deleted; edit the segment");
-			return ["is", "event:goal", [...new Set(names as string[])]];
+			const selected = f.values.map((id) => goals.find((g) => g.id === id));
+			if (selected.some((g) => g === undefined)) throw new HttpError(404, "A goal in this segment was deleted; edit the segment");
+			const names = new Set(selected.map((g) => g!.name));
+			if (goals.some((g) => names.has(g.name) && !f.values.includes(g.id)))
+				throw new HttpError(400, "A goal in this segment has the same name as another goal; rename one of them to use the segment through the Stats API");
+			return [["is", "event:goal", [...names]]];
 		}
-		const dimension = f.dimension.startsWith("prop:") ? (`event:props:${f.dimension.slice(5)}` as StatsDimension) : statsDimensionOf[f.dimension]!;
+		if (f.dimension === "region") return [regionToStats(f)];
+		const property = f.dimension.startsWith("prop:");
+		const dimension = property ? (`event:props:${f.dimension.slice(5)}` as StatsDimension) : statsDimensionOf[f.dimension]!;
 		// Stats expressions coalesce missing properties to "(none)" and missing visit fields to "".
-		const missing = f.dimension.startsWith("prop:") ? "(none)" : "";
-		if (f.operator === "is_set") return ["is_not", dimension, [missing]];
-		if (f.operator === "is_not_set") return ["is", dimension, [missing]];
+		const missing = property ? "(none)" : "";
+		if (f.operator === "is_set") return [["is_not", dimension, [missing]]];
+		if (f.operator === "is_not_set") return [["is", dimension, [missing]]];
 		const values = dimension === "visit:source" ? f.values.map((v) => (v === "" ? "Direct / None" : v)) : f.values;
 		const op = f.operator === "does_not_contain" ? "contains_not" : f.operator;
-		return [op, dimension, values];
+		// The dashboard's negative property filters skip events without the property (NULL); in Stats
+		// those read as "(none)", so exclude them explicitly.
+		if (property && (op === "is_not" || op === "contains_not")) return [[op, dimension, values], ["is_not", dimension, [missing]]];
+		return [[op, dimension, values]];
 	});
 }
 

@@ -38,7 +38,7 @@ Each tool queries only its own card. The old `query_report`, `query_realtime` an
 
 Analytics dates are UTC epoch milliseconds with an inclusive start and exclusive end, at most 366 days. Resolve calendar dates in the site's timezone. Use `interval` for minute/hour/day/month trends and `includeImported: false` for native-only comparisons. Coverage metadata identifies imported metrics that cannot be combined.
 
-Analytics filters use `dimension`, `operator` and `values`, with up to 12 AND filters. To apply a saved segment, add `{"dimension": "segment", "operator": "is", "values": ["<segment id>"]}` with an ID from `list_segments`; the server replaces it with the segment's filters, which count toward the 12. In `query_analytics`, `compare_analytics` and `list_dimension_values`, use the Stats form `["is", "segment", ["<segment id>"]]` at the top level. For example:
+Analytics filters use `dimension`, `operator` and `values`, with up to 12 AND filters. To apply a saved segment, add `{"dimension": "segment", "operator": "is", "values": ["<segment id>"]}` with an ID from `list_segments`; the server replaces it with the segment's filters, which count toward the 12. In `query_analytics`, `compare_analytics` and `list_dimension_values`, use the Stats form `["is", "segment", ["<segment id>"]]` at the top level. There the segment's filters are translated as in [Stats queries](/guides/queries#saved-segments); a segment goal whose name another goal shares returns an error. For example:
 
 ```json
 {"dimension":"country","operator":"is","values":["CN"]}

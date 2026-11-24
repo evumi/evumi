@@ -73,3 +73,60 @@ test("Stats segment filters expand at the top level only", () => {
   expect(status(() => expandStatsSegmentFilters([["is", "segment", ["a", "b"]]], resolve))).toBe(400);
   expect(status(() => expandStatsSegmentFilters([["is", "segment", ["b"]]], resolve))).toBe(404);
 });
+
+test("region filters use names for subdivision names and codes only where no name is stored", () => {
+  const region = (operator: ReportFilter["operator"], values: string[] = []): ReportFilter => ({ dimension: "region", operator, values });
+  const noName = ["is", "visit:region_name", [""]];
+  const stats = reportFiltersToStats([
+    region("is", ["California"]),
+    region("is", ["US-TX"]),
+    region("is", ["California", "US-TX", ""]),
+    region("is_not", ["California"]),
+    region("is_not", ["US-TX"]),
+    region("contains", ["Cal"]),
+    region("does_not_contain", ["US"]),
+    region("is_set"),
+    region("is_not_set"),
+  ], []);
+  expect(stats).toEqual([
+    ["is", "visit:region_name", ["California"]],
+    ["and", [noName, ["is", "visit:region", ["US-TX"]]]],
+    ["or", [["is", "visit:region_name", ["California"]], ["and", [noName, ["is", "visit:region", ["US-TX", ""]]]]]],
+    ["is_not", "visit:region_name", ["California"]],
+    ["not", ["and", [noName, ["is", "visit:region", ["US-TX"]]]]],
+    ["or", [["contains", "visit:region_name", ["Cal"]], ["and", [noName, ["contains", "visit:region", ["Cal"]]]]]],
+    ["not", ["or", [["contains", "visit:region_name", ["US"]], ["and", [noName, ["contains", "visit:region", ["US"]]]]]]],
+    ["not", ["and", [noName, ["is", "visit:region", [""]]]]],
+    ["and", [noName, ["is", "visit:region", [""]]]],
+  ] as never);
+  expect(validStatsQuery({ site_id: "x", metrics: ["visitors"], date_range: "7d", filters: stats }).filters).toEqual(stats);
+});
+
+test("negative property filters also exclude events without the property, as on the dashboard", () => {
+  expect(reportFiltersToStats([
+    { dimension: "prop:plan", operator: "is_not", values: ["pro"] },
+    { dimension: "prop:plan", operator: "does_not_contain", values: ["en"] },
+    { dimension: "utm_medium", operator: "is_not", values: ["cpc"] },
+  ], [])).toEqual([
+    ["is_not", "event:props:plan", ["pro"]], ["is_not", "event:props:plan", ["(none)"]],
+    ["contains_not", "event:props:plan", ["en"]], ["is_not", "event:props:plan", ["(none)"]],
+    ["is_not", "visit:utm_medium", ["cpc"]],
+  ] as never);
+});
+
+test("goal filters are rejected through Stats when another goal has the same name", () => {
+  const goals = [
+    { id: "page", name: "Signup", kind: "page" as const, value: "/signup" },
+    { id: "event", name: "Signup", kind: "event" as const, value: "Signup" },
+    { id: "other", name: "Purchase", kind: "event" as const, value: "Purchase" },
+  ];
+  const goal = (...values: string[]): ReportFilter[] => [{ dimension: "goal", operator: "is", values }];
+  let message = "";
+  try { reportFiltersToStats(goal("event"), goals); } catch (error) { message = (error as Error).message; }
+  expect(status(() => reportFiltersToStats(goal("event"), goals))).toBe(400);
+  expect(message).toContain("same name as another goal");
+  expect(status(() => reportFiltersToStats(goal("page", "other"), goals))).toBe(400);
+  // Selecting every goal with that name is what the name means in Stats.
+  expect(reportFiltersToStats(goal("page", "event", "other"), goals)).toEqual([["is", "event:goal", ["Signup", "Purchase"]]] as never);
+  expect(reportFiltersToStats(goal("other"), goals)).toEqual([["is", "event:goal", ["Purchase"]]] as never);
+});

@@ -30,7 +30,14 @@ curl --request POST http://localhost:18087/api/v2/query \
 
 在 `filters` 顶层加入 `["is", "segment", ["<segmentId>"]]` 即可应用看板中保存的分群：任何能访问该站点的密钥都可使用站点分群，个人分群只对其创建者自己的密钥可见。app 在校验 Stats 查询之前按密钥范围解析站点、检查分群属于该站点且对密钥创建者可见，再把分群保存的看板筛选转换为 Stats 叶子筛选，与其他筛选以 AND 组合后交给 analytics 进程。每个分群筛选只接受一个 ID；放在 `and`/`or`/`not`/行为节点内返回 400；未知、已删除或不可见的分群返回 404，不会静默返回未筛选数据。编辑分群后，所有使用它的查询都会使用新条件。
 
-看板筛选到 Stats 维度的转换：`page`→`event:page`、`entry_page`/`exit_page`→`visit:*`、`hostname`→`event:hostname`、`event`→`event:name`、来源/渠道/UTM/设备/浏览器/系统/国家/地区→对应 `visit:*`、`city`→`visit:city_name`、`prop:X`→`event:props:X`、目标 ID→`event:goal` 的目标名称；`does_not_contain`→`contains_not`；`is_set`/`is_not_set` 分别转为不等于/等于缺失值（属性为 `(none)`，其他为空字符串）；来源空值对应 `Direct / None`。目标已删除时返回 404，提示编辑分群。
+看板筛选到 Stats 维度的转换（目标是同一分群在看板与 Stats/MCP 上数字一致）：
+
+- `page`→`event:page`、`entry_page`/`exit_page`→`visit:*`、`hostname`→`event:hostname`、`event`→`event:name`、来源/渠道/UTM/设备/浏览器/系统/国家→对应 `visit:*`、`city`→`visit:city_name`、`prop:X`→`event:props:X`；`does_not_contain`→`contains_not`；来源空值对应 `Direct / None`。
+- 地区：看板比较事件保存的地区文本，即 MMDB 或边缘请求头给出的英文行政区名称（如 `California`），只有代码时为 `US-CA` 形式的代码。名称值→`visit:region_name`；代码值（`^[A-Z]{2}-[A-Z0-9]+$`）和空值→`visit:region_name` 为空且 `visit:region` 等于该值，避免 `US-CA` 同时计入保存为 `California` 的访问。`is_not`/`does_not_contain` 是对应条件取反，`contains` 同时检查名称与仅有代码的访问。混合名称与代码时会生成 `or`/`and`/`not` 节点；`include.imports` 时这类查询按既有规则排除历史汇总并在 meta 中说明。
+- 属性：`is_not`/`does_not_contain` 额外加 `["is_not","event:props:X",["(none)"]]`，与看板一样排除没有该属性的事件。
+- 目标：目标 ID→该目标名称的 `event:goal`。Stats 按名称选择目标，因此若另有未选中的目标与所选目标同名，返回 400 并提示重命名其中一个，而不是把两个目标一起计入；目标已删除时返回 404，提示编辑分群。
+- `is_set`/`is_not_set`：属性转为不等于/等于 `(none)`，与看板一致；其他字段转为不等于/等于空字符串（地区为名称与代码都为空）。看板对非属性字段检查列是否为 NULL，而采集把缺失值写成空字符串，所以看板上非属性字段的"已设置"几乎匹配全部事件、"未设置"几乎不匹配，Stats 的空字符串语义才表示"有没有值"。修正看板会改变现有非分群筛选的结果，目前保持不变：含非属性 `is_set`/`is_not_set` 的分群在看板与 Stats 中的数字可能不同。
+- Stats 的 `visit:*` 维度取会话入口事件的值，看板取每个事件自身的值；同一会话内地理、来源和设备通常不变。
 
 所有分析 SQL 仍由单一 analytics 进程在全局串行闸门与超时限制内执行，app 不打开 DuckDB。
 

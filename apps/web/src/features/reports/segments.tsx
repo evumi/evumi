@@ -2,7 +2,7 @@ import * as m from "@evumi/i18n/messages";
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-	isSegmentFilter, maxReportFilters, maxSegmentNameLength, canViewSection,
+	isSegmentFilter, maxSegmentNameLength, canViewSection,
 	type DashboardFilter, type GoalDefinition, type ReportFilter, type SavedSegment, type SegmentFilter, type SegmentType, type Site,
 } from "@evumi/shared";
 import { Button } from "@evumi/ui/components/button";
@@ -16,6 +16,7 @@ import { ErrorState } from "@evumi/ui";
 import { Bookmark, BookmarkPlus, Check, LoaderCircle, Settings2, X } from "lucide-react";
 import { api } from "../../lib/api";
 import { describeFilter } from "./filters";
+import { applySegment, expandedFilterCount, filtersAfterSegmentUpdate, fitFilterLimit, fits, reportFiltersOf, segmentFilter } from "./segment-filters";
 
 /** Segments belong to members' dashboards; public share pages and Explore never show them. */
 export const segmentsAvailable = (site: Site) => !site.publicAccess;
@@ -37,15 +38,7 @@ function useGoals(site: Site, enabled: boolean) {
 	});
 }
 
-export const reportFiltersOf = (filters: DashboardFilter[]) => filters.filter((f): f is ReportFilter => !isSegmentFilter(f));
-const segmentFilter = (id: string): SegmentFilter => ({ dimension: "segment", operator: "is", values: [id] });
-
-/** Applying replaces any applied segment, as on Plausible, and keeps the other filters. */
-export function applySegment(filters: DashboardFilter[], segment: SavedSegment): DashboardFilter[] {
-	return [segmentFilter(segment.id), ...reportFiltersOf(filters)];
-}
-const fits = (filters: DashboardFilter[], segment: SavedSegment) =>
-	reportFiltersOf(filters).length + segment.filters.length <= maxReportFilters;
+export { applySegment, expandedFilterCount, fitFilterLimit, reportFiltersOf };
 
 export type SegmentDialogState =
 	| { kind: "save" }
@@ -202,8 +195,9 @@ function SaveDialog({ site, filters, onClose, onSaved }: { site: Site; filters: 
 	</Dialog>;
 }
 
-function EditDialog({ site, segment, filters, onClose, onDeleted }: {
+function EditDialog({ site, segment, filters, onClose, onDeleted, onChange }: {
 	site: Site; segment: SavedSegment; filters: DashboardFilter[]; onClose: () => void; onDeleted: (id: string) => void;
+	onChange: (filters: DashboardFilter[]) => void;
 }) {
 	const client = useQueryClient();
 	const current = reportFiltersOf(filters);
@@ -215,8 +209,17 @@ function EditDialog({ site, segment, filters, onClose, onDeleted }: {
 	const update = useMutation({
 		meta: { successMessage: m.segments_updated() },
 		mutationFn: () => api<SavedSegment>(`/api/sites/${site.id}/segments/${encodeURIComponent(segment.id)}`, { name, type, filters: next }, "PUT"),
-		// Report cards keyed by the same URL filters must re-run with the edited segment.
-		onSuccess: async () => { await refresh(); void client.invalidateQueries({ predicate: (q) => q.queryKey[0] !== "segments" }); onClose(); },
+		onSuccess: async () => {
+			await refresh();
+			// The applied segment now holds the current filters: keep only segment references in the
+			// URL, as after "Save as segment", so they are not applied twice (and past the limit).
+			const replaced = filtersAfterSegmentUpdate(filters, segment.id, useCurrent);
+			if (replaced) onChange(replaced);
+			// Report cards keyed by the same URL filters must re-run with the edited segment. After a
+			// URL change only the new keys should load, so stale entries are marked without refetching.
+			void client.invalidateQueries({ predicate: (q) => q.queryKey[0] !== "segments", refetchType: replaced ? "none" : "active" });
+			onClose();
+		},
 	});
 	const remove = useMutation({
 		meta: { successMessage: m.segments_deleted() },
@@ -331,5 +334,5 @@ export function SegmentDialogs({ site, filters, state, onState, onChange }: {
 		onEdit={(segmentId) => onState({ kind: "edit", segmentId })} />;
 	if (!editing) return null;
 	return <EditDialog key={editing.id + editing.updatedAt} site={site} segment={editing} filters={filters} onClose={() => onState(null)}
-		onDeleted={(id) => onChange(filters.filter((f) => !(isSegmentFilter(f) && f.values[0] === id)))} />;
+		onChange={onChange} onDeleted={(id) => onChange(filters.filter((f) => !(isSegmentFilter(f) && f.values[0] === id)))} />;
 }

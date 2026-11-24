@@ -4832,7 +4832,7 @@
             "items": {
               "type": "array"
             },
-            "description": "Leaf: [is|is_not|contains|contains_not|matches|matches_not, dimension, [values]]. and/or take a child-node array; not/has_done/has_not_done take one node. Maximum 100 nodes and 8 levels. A top-level [\"is\",\"segment\",[segmentId]] applies a saved segment: a site segment, or a personal segment of the key creator."
+            "description": "Leaf: [is|is_not|contains|contains_not|matches|matches_not, dimension, [values]]. and/or take a child-node array; not/has_done/has_not_done take one node. Maximum 100 nodes and 8 levels. A top-level [\"is\",\"segment\",[segmentId]] applies a saved segment: a site segment, or a personal segment of the key creator. Its stored dashboard filters are translated to Stats filters; a segment goal whose name another goal shares returns 400."
           },
           "order_by": {
             "type": "array",

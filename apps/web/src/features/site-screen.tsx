@@ -95,7 +95,9 @@ import { authClient } from "@evumi/auth/client";
 import {
   validDashboardFilters,
   isSegmentFilter,
+  maxReportFilters,
   type DashboardFilter,
+  type ReportFilter,
   type ReportDimension,
   type GoalReport,
 } from "@evumi/shared";
@@ -110,7 +112,7 @@ import {
   usePropertyKeys,
 } from "../features/reports/property-report";
 import { FilterButton, FilterChips } from "../features/reports/filters";
-import { SaveSegmentButton, SegmentChip, SegmentDialogs, SegmentMenu, applySegment, segmentsAvailable, type SegmentDialogState } from "../features/reports/segments";
+import { SaveSegmentButton, SegmentChip, SegmentDialogs, SegmentMenu, applySegment, expandedFilterCount, fitFilterLimit, segmentsAvailable, useSegments, type SegmentDialogState } from "../features/reports/segments";
 import {
   reportRange,
   seriesPoints,
@@ -157,6 +159,8 @@ function SitePage({ me, site, view, section, source }: { me: Me | null; site: Si
   const search = useSearch({ strict: false }) as SiteSearch;
   const navigate = useNavigate();
   const [segmentDialog, setSegmentDialog] = useState<SegmentDialogState | null>(null);
+  // Applied segments count as their stored filters toward the 12-filter limit.
+  const segments = useSegments(site, !!search.filters?.includes('"segment"')).data;
   const { domain, publicSiteId } = useParams({strict:false}) as {domain?:string;publicSiteId?:string};
   const currentRoute = publicSiteId ? `share/${publicSiteId}` : domain;
   const needsPublicRedirect = site.publicAccess && currentRoute !== siteRouteKey(site);
@@ -185,6 +189,13 @@ function SitePage({ me, site, view, section, source }: { me: Me | null; site: Si
   const setFilters = (next: DashboardFilter[]) => {
     void updateSearch({ ...search, filters: next.length ? JSON.stringify(next) : undefined });
   };
+  const filterCount = expandedFilterCount(filters, segments);
+  const limitMessage = filterCount >= maxReportFilters
+    ? filters.some(isSegmentFilter) ? m.segments_filter_limit_reached_with_segment() : m.segments_filter_limit_reached()
+    : undefined;
+  /** Adds or replaces the filter on `dimension`, dropping trailing filters that would pass the limit. */
+  const addFilter = (filter: ReportFilter) =>
+    setFilters([...fitFilterLimit(filters.filter((f) => f.dimension !== filter.dimension), segments), filter]);
   if (!site)
     return (
       <AppFrame me={me}>
@@ -288,6 +299,8 @@ function SitePage({ me, site, view, section, source }: { me: Me | null; site: Si
                 <FilterButton
                   includeImported={search.includeImported !== false}
                   filters={filters}
+                  filterCount={filterCount}
+                  limitMessage={limitMessage}
                   onChange={setFilters}
                   menuExtra={segmentsAvailable(site) ? () => (
                     <SegmentMenu site={site} filters={filters} onApply={(segment) => setFilters(applySegment(filters, segment))} onDialog={setSegmentDialog} />
@@ -370,7 +383,10 @@ function SitePage({ me, site, view, section, source }: { me: Me | null; site: Si
               segmentChip={(filter, remove) => (
                 <SegmentChip site={site} filter={filter} onRemove={remove} onOpen={(segmentId) => setSegmentDialog({ kind: "edit", segmentId })} />
               )}
-              actions={segmentsAvailable(site) ? <SaveSegmentButton filters={filters} onDialog={setSegmentDialog} /> : undefined}
+              actions={<>
+                {segmentsAvailable(site) && <SaveSegmentButton filters={filters} onDialog={setSegmentDialog} />}
+                {limitMessage && <span role="status" className="text-xs text-muted-foreground">{limitMessage}</span>}
+              </>}
               site={site}
               selection={{
                 period: search.period,
@@ -394,10 +410,7 @@ function SitePage({ me, site, view, section, source }: { me: Me | null; site: Si
               site={site}
               filters={filters}
               onFilter={(dimension, value) =>
-                setFilters([
-                  ...filters.filter((f) => f.dimension !== dimension),
-                  { dimension, operator: "is", values: [value] },
-                ])
+                addFilter({ dimension, operator: "is", values: [value] })
               }
             />
           ) : ["pages", "events", "sessions"].includes(view) ? (
@@ -427,16 +440,11 @@ function SitePage({ me, site, view, section, source }: { me: Me | null; site: Si
               }}
               filters={filters}
               onFilter={(dimension, value, missing) =>
-                setFilters([
-                  ...filters
-                    .filter((f) => f.dimension !== dimension)
-                    .slice(0, 11),
-                  {
-                    dimension,
-                    operator: missing ? "is_not_set" : "is",
-                    values: missing ? [] : [value],
-                  },
-                ])
+                addFilter({
+                  dimension,
+                  operator: missing ? "is_not_set" : "is",
+                  values: missing ? [] : [value],
+                })
               }
             />
           )}

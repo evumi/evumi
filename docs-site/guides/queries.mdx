@@ -26,6 +26,13 @@ Use up to nine dimensions. Custom properties use `event:props:NAME`. A leaf filt
 
 Apply a segment saved in the dashboard with a top-level filter `["is", "segment", ["<segment id>"]]`. Site segments are available to every API key with access to the site; personal segments only to keys created by the segment's owner. The server replaces the filter with the segment's stored filters, ANDed with your other filters, before validating the query. One ID per segment filter; segment filters inside `and`, `or`, `not` or behavioral nodes return `400`, and an unknown, deleted or invisible segment returns `404`. Segment IDs are shown in the dashboard's segment links and through MCP `list_segments`.
 
+Stored dashboard filters are translated so a segment counts the same visitors as on the dashboard:
+
+- **Region**: the dashboard stores a subdivision name (`California`), or a code (`US-CA`) when only the code is known. Names match `visit:region_name`; codes and empty values match `visit:region` only for visits without a region name, so `US-CA` does not also count visits stored as `California`. Mixed lists produce `or`/`and`/`not` nodes, which exclude imported aggregates when `include.imports` is set.
+- **Properties**: `is_not` and `does_not_contain` also exclude events without the property (`["is_not", "event:props:X", ["(none)"]]`), as the dashboard does.
+- **Goals**: Stats selects goals by name. If another goal you did not select has the same name, the query returns `400`; rename one of the goals. A deleted goal returns `404`.
+- **Is set / is not set** on fields other than properties: Stats compares with the empty string. The dashboard checks for `NULL`, while collection stores missing values as empty strings, so such segments can count differently there.
+
 ```json
 {
   "site_id": "example.com",

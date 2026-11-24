@@ -127,6 +127,7 @@ const translations: Record<string, () => string> = {
   "At most 100 site segments are supported per site": m.segments_error_site_capacity,
   "At most 100 personal segments are supported per site": m.segments_error_personal_capacity,
   "A goal in this segment was deleted; edit the segment": m.segments_error_goal_deleted,
+  "A goal in this segment has the same name as another goal; rename one of them to use the segment through the Stats API": m.segments_error_goal_name_ambiguous,
   "Annotation text must be 1–200 characters on one line": m.annotations_error_text,
   "Annotation timestamp must be UTC milliseconds (or ISO 8601 with an offset) between 2000 and one year from now": m.annotations_error_time,
   "At most 1000 annotations are supported per site; delete old ones first": m.annotations_error_capacity,

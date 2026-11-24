@@ -1223,6 +1223,18 @@ test("saved segments: members manage them, the server expands them before analyt
     expect((f.queries.at(-1)!.body.query as { filters: unknown }).filters).toEqual([["is", "visit:source", ["Google"]], ["is", "event:page", ["/pricing"]], ["is", "visit:country", ["CN"]]]);
     expect((await v2([["is", "segment", [personal.id]]])).status).toBe(200);
     expect((await v2([["not", ["is", "segment", [segment.id]]]])).status).toBe(400);
+    // Region names and codes keep the dashboard's meaning (names vs code-only region text).
+    const regional = await (await f.call(base + "/segments", f.json({ name: "California", filters: [{ dimension: "region", operator: "is", values: ["California"] }] }))).json();
+    expect((await v2([["is", "segment", [regional.id]]])).status).toBe(200);
+    expect((f.queries.at(-1)!.body.query as { filters: unknown }).filters).toEqual([["is", "visit:region_name", ["California"]]]);
+    // Stats selects goals by name, so a goal whose name another goal shares is rejected, not over-counted.
+    const goal = async (body: unknown) => (await (await f.call(base + "/goals", f.json(body))).json()) as { id: string };
+    const eventGoal = await goal({ name: "Signup", kind: "event", value: "Signup" });
+    await goal({ name: "Signup", kind: "page", value: "/signup" });
+    const signups = await (await f.call(base + "/segments", f.json({ name: "Signups", filters: [{ dimension: "goal", operator: "is", values: [eventGoal.id] }] }))).json();
+    const ambiguous = await v2([["is", "segment", [signups.id]]]);
+    expect(ambiguous.status).toBe(400);
+    expect((await ambiguous.json()).error).toBe("A goal in this segment has the same name as another goal; rename one of them to use the segment through the Stats API");
     expect((await f.call(base + "/segments/" + segment.id, { method: "DELETE", headers: { origin: "http://localhost:8787" } })).status).toBe(200);
     expect((await v2([["is", "segment", [segment.id]]])).status).toBe(404);
   } finally { await f.close(); }

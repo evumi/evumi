@@ -1,4 +1,4 @@
-import { breakdownCard, canViewSection, canFilterDimension, isSegmentFilter } from "@evumi/shared";
+import { breakdownCard, canViewSection, canFilterDimension, isSegmentFilter, maxReportFilters } from "@evumi/shared";
 import * as m from "@evumi/i18n/messages";
 import { useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -92,7 +92,12 @@ const groups: { label: string; items: ReportDimension[] }[] = [
 export function FilterButton(props: FilterProps & {
 	/** Extra menu content, such as saved segments, rendered after the filter groups. */
 	menuExtra?: (close: () => void) => ReactNode;
+	/** Filters after expanding saved segments; the 12-filter limit applies to this count. */
+	filterCount?: number;
+	/** Explains the disabled button once the limit is reached. */
+	limitMessage?: string;
 }) {
+	const full = (props.filterCount ?? props.filters.length) >= maxReportFilters;
 	const [menu, setMenu] = useState(false),
 		[draft, setDraft] = useState<ReportFilter | null>(null);
 	const scope = reportRange(props.selection, Date.now(), props.site.timezone);
@@ -122,7 +127,7 @@ export function FilterButton(props: FilterProps & {
 					<Button
 						variant="ghost"
 						className="gap-1.5 px-2"
-						data-add-filter aria-label={m.add_filter_bd80c6()} disabled={props.filters.length>=12}
+						data-add-filter aria-label={m.add_filter_bd80c6()} disabled={full} title={full ? props.limitMessage : undefined}
 					>
 						<ListFilter className="size-4" />
 						<span className="hidden sm:inline">{m.filter_b5f154()}</span>
