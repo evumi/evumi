@@ -1,4 +1,7 @@
 import type { Annotation } from "@evumi/shared";
+import { calendarDate, dayStart, monthShift, shiftDate } from "./report-range";
+
+type Interval = "minute" | "hour" | "day" | "month";
 
 const parts = (at: number, timezone: string) => {
 	const values = new Intl.DateTimeFormat("en", {
@@ -55,13 +58,38 @@ export function annotationBucket(at: number, keys: readonly string[], timezone: 
 	return found;
 }
 
-/** Annotations in `[start, end)` placed on the series keys of that range. */
-export function annotationMarkers(annotations: readonly Annotation[], keys: readonly string[], range: { start: number; end: number }, timezone: string) {
+/** The instant a series bucket ends: the next minute, hour, site-timezone day or month. */
+export function bucketEnd(key: string, interval: Interval, timezone: string) {
+	if (interval === "minute") return Number(key) + 60000;
+	if (interval === "hour") return Number(key) + 3600000;
+	return dayStart(interval === "month" ? monthShift(key, 1) : shiftDate(key, 1), timezone);
+}
+
+/**
+ * Annotations from `start` to the end of the last bucket, placed on the series keys of that range.
+ * A live range ("today", "realtime") ends at the last refresh, but its last bucket runs on, so an
+ * annotation added just now shows at once instead of after the next refresh. A past range ends
+ * where its last bucket does, so nothing changes there.
+ */
+export function annotationMarkers(
+	annotations: readonly Annotation[], keys: readonly string[], range: { start: number; end: number; interval: Interval }, timezone: string,
+) {
+	const last = keys.at(-1);
+	const end = last === undefined ? range.end : Math.max(range.end, bucketEnd(last, range.interval, timezone));
 	return annotations.flatMap((a) => {
-		if (a.timestamp < range.start || a.timestamp >= range.end) return [];
+		if (a.timestamp < range.start || a.timestamp >= end) return [];
 		const date = annotationBucket(a.timestamp, keys, timezone);
 		return date ? [{ id: a.id, date }] : [];
 	});
+}
+
+/**
+ * Where the chart's annotation list starts: the beginning of the site-timezone day that holds the
+ * range start. Rolling ranges (realtime, last 24 hours) move their start on every refresh; the list
+ * query keeps one key per day and the chart filters to the range itself.
+ */
+export function annotationListStart(start: number, timezone: string) {
+	return Math.max(0, dayStart(calendarDate(start, timezone), timezone));
 }
 
 /** Date and time in the site timezone, e.g. for a marker or a list row. */

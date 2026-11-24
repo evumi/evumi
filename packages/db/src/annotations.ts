@@ -102,19 +102,26 @@ export function createAnnotation(
   const input = validAnnotationInput(raw, false, now);
   authorizeWrite(db, actor, siteId);
   const source: AnnotationSource = actor.kind === "user" ? "console" : actor.kind === "apiKey" ? "api" : "integration";
+  if (options.externalRef !== undefined && actor.kind !== "integration") throw new HttpError(400, "Only integrations send an external reference");
+  const ref = options.externalRef !== undefined && actor.kind === "integration" ? { clientId: actor.clientId, externalRef: options.externalRef } : undefined;
+  const existing = () => {
+    const found = ref && db.sqlite.query<{ id: string }, [string, string, string]>(
+      "SELECT id FROM annotations WHERE site_id=? AND client_id=? AND external_ref=?",
+    ).get(siteId, ref.clientId, ref.externalRef);
+    return found ? { ...view(row(db, siteId, found.id)!), existing: true as const } : undefined;
+  };
+  // IMMEDIATE takes the write lock first, so app processes sharing the control database (a
+  // rolling deploy) serialize the reference check, the per-site limit and the insert.
   return db.sqlite.transaction(() => {
-    if (options.externalRef !== undefined) {
-      if (actor.kind !== "integration") throw new HttpError(400, "Only integrations send an external reference");
-      const existing = db.sqlite.query<{ id: string }, [string, string, string]>(
-        "SELECT id FROM annotations WHERE site_id=? AND client_id=? AND external_ref=?",
-      ).get(siteId, actor.clientId, options.externalRef);
-      if (existing) return { ...view(row(db, siteId, existing.id)!), existing: true as const };
-    }
+    const first = existing();
+    if (first) return first;
     const { n } = db.sqlite.query<{ n: number }, [string]>("SELECT count(*) n FROM annotations WHERE site_id=?").get(siteId)!;
     if (n >= annotationLimit) throw new HttpError(409, `At most ${annotationLimit} annotations are supported per site; delete old ones first`);
     const id = crypto.randomUUID();
-    db.sqlite.query(
-      "INSERT INTO annotations(id,site_id,occurred_at,text,source,created_by,api_key_id,client_id,external_ref,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+    // Should another writer still have added the same reference first, its row is the answer.
+    const { changes } = db.sqlite.query(
+      `INSERT INTO annotations(id,site_id,occurred_at,text,source,created_by,api_key_id,client_id,external_ref,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)
+       ON CONFLICT(site_id,client_id,external_ref) WHERE external_ref IS NOT NULL DO NOTHING`,
     ).run(
       id, siteId, input.timestamp!, input.text!, source,
       actor.kind === "integration" ? null : actor.userId,
@@ -122,8 +129,13 @@ export function createAnnotation(
       actor.kind === "integration" ? actor.clientId : null,
       options.externalRef ?? null, now, now,
     );
+    if (!changes) {
+      const raced = existing();
+      if (!raced) throw new HttpError(409, "Annotation reference conflict");
+      return raced;
+    }
     return view(row(db, siteId, id)!);
-  })();
+  }).immediate();
 }
 
 /** Site editors may change any annotation of the site, whoever added it. */

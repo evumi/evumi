@@ -99,6 +99,29 @@ test("API keys and integrations are recorded as creators; integrations are idemp
   expect(siteAnnotations(db, site.id).annotations.find((a) => a.id === first.id)!.creator).toEqual({ type: "integration", id: null, name: null });
 });
 
+test("a reference another app process added after this one checked returns that annotation, not an error", () => {
+  const { db, site } = fixture();
+  db.sqlite.query(`INSERT INTO "oauthClient"(id,"clientId","name","redirectUris") VALUES ('c','berth','Berth','[]')`).run();
+  const integration = { kind: "integration" as const, clientId: "berth" };
+  const first = createAnnotation(db, integration, site.id, { text: "From the other process" }, { externalRef: "deploy:2", now });
+  // A rolling deploy: this process looked the reference up before the other one committed it.
+  const query = db.sqlite.query.bind(db.sqlite);
+  let stale = true;
+  db.sqlite.query = ((sql: string) => {
+    if (stale && sql.startsWith("SELECT id FROM annotations WHERE site_id=? AND client_id=? AND external_ref=?")) {
+      stale = false;
+      return { get: () => null };
+    }
+    return query(sql);
+  }) as typeof db.sqlite.query;
+  const retry = createAnnotation(db, integration, site.id, { text: "From this process" }, { externalRef: "deploy:2", now: now + 1 });
+  expect(stale).toBe(false);
+  expect(retry).toMatchObject({ id: first.id, text: "From the other process", existing: true });
+  expect(siteAnnotations(db, site.id).annotations.map((a) => a.id)).toEqual([first.id]);
+  // Without a reference nothing conflicts.
+  expect(createAnnotation(db, integration, site.id, { text: "No reference" }, { now }).existing).toBeUndefined();
+});
+
 test("each site keeps at most 1000 annotations, and deleting the site removes them", () => {
   const { db, site } = fixture();
   const insert = db.sqlite.query("INSERT INTO annotations(id,site_id,occurred_at,text,source,created_at,updated_at) VALUES (?,?,?,?,'console',0,0)");

@@ -9,17 +9,28 @@ const root = import.meta.dir;
 // (Berth) already ships; sharing its copy keeps the charts engine out of the SDK.
 export const external = ["react", "react-dom", "react/jsx-runtime", "@tanstack/react-query", "@tanstack/charts", "tailwind-merge"];
 
-// The SDK's report panels never offer the map tab, yet ReportPanel imports WorldMap, and with it
-// the world geometry and d3-geo (~100 KB gzip).
-const noWorldMap: BunPlugin = {
-  name: "evumi-sdk-no-world-map",
+// Report modules the SDK never renders, replaced by inert stubs:
+// - world-map: the SDK's report panels never offer the map tab, yet ReportPanel imports WorldMap,
+//   and with it the world geometry and d3-geo (~100 KB gzip).
+// - chart-annotations: chart annotations belong to Evumi's own dashboard (OverviewChart only renders
+//   them with `annotations`, which the SDK never passes). Their dialog, menu, router link and
+//   session API calls must not ship to hosts.
+const stubs: Record<string, string> = {
+  "world-map": "export function WorldMap() { return null; }",
+  "chart-annotations": "export function AnnotatedTrendChart() { return null; }",
+};
+const sdkStubs: BunPlugin = {
+  name: "evumi-sdk-stubs",
   setup(build) {
-    build.onResolve({ filter: /\/world-map$/ }, (args) => (args.importer.includes("/features/reports/") ? { path: "world-map", namespace: "evumi-sdk-stub" } : undefined));
-    build.onLoad({ filter: /.*/, namespace: "evumi-sdk-stub" }, () => ({ contents: "export function WorldMap() { return null; }", loader: "js" }));
+    build.onResolve({ filter: /\/(world-map|chart-annotations)$/ }, (args) => {
+      const name = args.path.slice(args.path.lastIndexOf("/") + 1);
+      return args.importer.includes("/features/reports/") ? { path: name, namespace: "evumi-sdk-stub" } : undefined;
+    });
+    build.onLoad({ filter: /.*/, namespace: "evumi-sdk-stub" }, (args) => ({ contents: stubs[args.path]!, loader: "js" }));
   },
 };
 
-export const plugins = [noWorldMap];
+export const plugins = [sdkStubs];
 
 // Icons render at 18 px; the largest source is a few KB.
 const maxBrandIconBytes = 16_000;

@@ -515,7 +515,7 @@ function Analytics({
     <div className="grid min-w-0 grid-cols-1 gap-6">
       {error ? <ErrorState error={error} retry={() => void (query.error ? query.refetch() : comparison.refetch())} />
         : !data ? <Skeleton className="h-96 w-full" />
-        : <OverviewChart data={data} selection={selection} site={site} metric={metric} setMetric={setMetric} />}
+        : <OverviewChart data={data} selection={selection} site={site} metric={metric} setMetric={setMetric} annotations={!site.publicAccess} />}
       <div className="grid min-w-0 grid-cols-1 items-stretch gap-6 md:grid-cols-2">
         {canViewSection(site,"sources") && <ReportPanel
           scope={scope}

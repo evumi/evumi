@@ -82,7 +82,7 @@ export function dayStart(date: string, timezone: string) {
 	}
 	return low;
 }
-function monthShift(date: string, delta: number) {
+export function monthShift(date: string, delta: number) {
 	const [y, m, d] = date.split("-").map(Number),
 		target = new Date(Date.UTC(y!, m! - 1 + delta, 1)),
 		last = new Date(

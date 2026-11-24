@@ -8,7 +8,10 @@ await mkdir(dist, { recursive: true });
 const built = await Bun.build({ ...(await bundleOptions()), entrypoints: [resolve(root, "src/index.ts"), resolve(root, "src/connect.ts")], outdir: dist });
 if (!built.success) throw new Error(built.logs.join("\n"));
 for (const output of built.outputs) {
-  if ((await output.text()).includes("react/jsx-dev-runtime")) throw new Error(`${basename(output.path)} imports react/jsx-dev-runtime`);
+  const text = await output.text();
+  if (text.includes("react/jsx-dev-runtime")) throw new Error(`${basename(output.path)} imports react/jsx-dev-runtime`);
+  // Dashboard chart annotations are stubbed out (bundle.ts); their session API must not ship.
+  if (text.includes("/annotations")) throw new Error(`${basename(output.path)} bundles dashboard annotations`);
 }
 async function tailwind(input: string, output: string, cwd = root) {
   const process = Bun.spawn(["bunx", "tailwindcss", "-i", input, "-o", output, "--minify"], { cwd, stdout: "inherit", stderr: "inherit" });

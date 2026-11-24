@@ -69,6 +69,27 @@ describe("host states", () => {
     }
   });
 
+  test("the trend chart leaves out dashboard annotations: no session API calls or controls", async () => {
+    // Annotations are an Evumi dashboard feature; inside a host they would call the host's own
+    // /api/sites/... with its cookies. A host answering such a call must still show nothing.
+    const original = globalThis.fetch;
+    const urls: string[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      urls.push(input instanceof Request ? input.url : String(input));
+      return Response.json({ annotations: [{ id: "a1", siteId: "site_1", timestamp: Date.now(), text: "Host release", source: "console", creator: { type: "user", id: null, name: null }, createdAt: 0, updatedAt: 0 }], hasMore: false, canEdit: true });
+    }) as typeof fetch;
+    try {
+      mount(withState(hostState()));
+      expect(await screen.findByText("1,234")).toBeTruthy();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(urls.filter((url) => url.includes("/api/sites/"))).toEqual([]);
+      expect(document.querySelector("[data-add-annotation]")).toBeNull();
+      expect(screen.queryByRole("button", { name: /Host release/ })).toBeNull();
+    } finally {
+      globalThis.fetch = original;
+    }
+  });
+
   test("report row filters all requests and can be removed", async () => {
     const query = mock(async (card: import("./types").CardName, _scope: import("./types").ReportScope) => card === "overview" ? overview : (await import("../test/fakes")).breakdown);
     mount(fakeHost(hostState(), { query: query as import("./types").HostClient["query"] }));
