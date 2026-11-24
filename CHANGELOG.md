@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.2.36] - 2026-11-24
+
+### Added
+- Saved segments. Save the dashboard's filters under a name and apply them later as one `segment` filter that composes with others. Personal segments are visible only to their creator; site segments are shared with everyone who can view the dashboard and managed by team owners, admins and editors. The app server expands a segment after checking access, so editing it updates every view. Stats API v2 accepts `["is", "segment", [id]]`, and MCP adds `list_segments` and segment filters. Public share pages, Explore and SDK hosts never see segments.
+- Chart annotations. Mark a release, campaign or outage on a site's trend chart, from the chart or Site settings → Annotations. Annotations are visible to dashboard members only, never on public pages. Scripts can add them with management keys through the Sites API (`/api/v1/sites/annotations`), host platforms through `POST /api/sdk/v1/sites/:id/annotations` with `sites:write` (an optional `externalRef` makes retries idempotent), and MCP lists them with `list_annotations`.
+- Optional TOTP two-factor authentication in Settings → Security, with backup codes and "trust this device for 30 days". Password sign-in, email-code sign-in and MCP/SDK OAuth authorization all require the second factor before a session exists. Each code is accepted once; repeated lockouts escalate (15 minutes, 1 hour, 24 hours) and email the owner. Enabling it signs out other sessions. Accounts without a password re-authenticate by signing in again. Recover a lost device with `bun scripts/admin.ts disable-2fa <email>`, which also revokes sessions and OAuth tokens.
+- `GEO_HEADERS` reads visitor location from a trusted edge, in priority order: `berth` (`X-Berth-Client-Country`, with `X-Berth-Client-IP` as the visitor address), `cloudflare`, `vercel` and `cloudfront`. Edge locations combine with the local MMDB: a country-only edge never discards a known city. `/health/ready` lists the sources in `geolocationHeaders`.
+- `TRUSTED_PROXIES` limits forwarding and location headers to listed proxies (IPs, CIDRs, `loopback`, `private`, `cloudflare`). The visitor is the first untrusted address from the right; at a Cloudflare hop, `CF-Connecting-IP` is authoritative and Cloudflare location headers are read only from that hop. Unset keeps the previous behavior. `/health/ready` reports it in `trustedProxies`.
+
+### Changed
+- The Cloudflare gateway Worker forwards Cloudflare's visitor location (`x-evumi-client-*`, region and city percent-encoded); the origin gateway turns it into `cf-*` headers for authenticated requests only and removes forgeable location headers and, on Worker requests, `X-Berth-Client-*`.
+- Host-platform grants that hold `sites:write` can now add annotations; the consent text says so. SDK errors with status 403 or 409 are returned as `forbidden` or `conflict` instead of 500.
+
+### Fixed
+- An IPv6 address with a zone ID in a forwarding header no longer fails the request with HTTP 500.
+- A relayed request whose original peer is unknown no longer falls back to the sibling replica's address in handoff and lease modes.
+
+### Upgrade
+- Control-plane migrations add the `segments`, `annotations` and `two_factor` tables and the `user.two_factor_enabled` column. Existing sessions keep working. Analytics data and the analytics process are unchanged; an app-only upgrade is enough.
+- If you use the Cloudflare gateway Worker, redeploy it together with this release; region and city from an older Worker are dropped.
+- With `scripts/berth-gateway.ts`, leave `TRUSTED_PROXIES` unset: the gateway already rewrites forwarding and location headers.
+- Align application and tracker artifacts at 0.2.36. Tracker collection and the event format are unchanged.
+
+### Docs
+- Guides for segments, annotations and two-factor authentication; geolocation, deployment and integration skills cover `GEO_HEADERS` and `TRUSTED_PROXIES`. `AGENTS.md` (with `CLAUDE.md` linking to it), `docs/server-architecture.md` and `docs/progress.md` describe the current architecture.
+
 ## [0.2.35] - 2026-11-18
 
 ### Added
