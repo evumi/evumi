@@ -8,6 +8,11 @@ import { seriesPoints, type DateSelection } from "../../lib/report-range";
 import type { OverviewCardData } from "../../lib/overview-query";
 import { MetricChange } from "./metric-change";
 import { HistoryNote } from "./history-note";
+import { useMemo, useState } from "react";
+import { annotationMarkers } from "../../lib/annotations";
+import {
+  AddAnnotationButton, AnnotationDialog, AnnotationMarkers, annotationsAvailable, bucketStart, useAnnotations, type AnnotationDialogState,
+} from "./annotations";
 
 function formatDuration(seconds: number) {
   const whole = Math.round(seconds),
@@ -30,6 +35,25 @@ export function OverviewChart({ data, selection, site, metric, setMetric, locale
       selection.comparison && previousChart && data.compare
         ? seriesPoints(previousChart.series, data.compare, site.timezone, empty)
         : undefined;
+  const annotationQuery = useAnnotations(site, data.range.start);
+  const [annotationDialog, setAnnotationDialog] = useState<AnnotationDialogState | null>(null);
+  const [picked, setPicked] = useState<string | null>(null);
+  const keys = useMemo(() => series.map((p) => p.date), [series]);
+  const annotations = annotationQuery.data?.annotations;
+  const markers = useMemo(() => annotations ? annotationMarkers(annotations, keys, data.range, site.timezone) : [], [annotations, keys, data.range, site.timezone]);
+  const byId = useMemo(() => new Map((annotations ?? []).map((a) => [a.id, a])), [annotations]);
+  const markerKeys = useMemo(() => new Map(markers.map((marker) => [marker.id, marker.date])), [markers]);
+  const canAnnotate = annotationsAvailable(site) && !!annotationQuery.data?.canEdit;
+  // Prefill: the point last picked on the chart, else now (or the end of a past range).
+  const addAt = () => {
+    // A live range ("today") ends at the last refresh, which can be a few seconds or minutes ago.
+    const now = Date.now(), inRange = now >= data.range.start && now < data.range.end + 600000;
+    if (picked && keys.includes(picked)) {
+      const start = bucketStart(picked, site.timezone), next = keys[keys.indexOf(picked) + 1];
+      return inRange && now >= start && (!next || now < bucketStart(next, site.timezone)) ? now : start;
+    }
+    return inRange ? now : data.range.end - 60000;
+  };
   const comparisonPeriod = data.compare ? `${new Date(data.compare.start).toLocaleString((locale ?? getLocale()), { timeZone: site.timezone })} – ${new Date(data.compare.end).toLocaleString((locale ?? getLocale()), { timeZone: site.timezone })} (${site.timezone})` : "";
   const metrics = [
     {
@@ -136,7 +160,14 @@ export function OverviewChart({ data, selection, site, metric, setMetric, locale
           timezone={site.timezone}
           interval={data.range.interval}
           comparing={!!selection.comparison && !!previousChart}
+          {...(annotationsAvailable(site) ? {
+            markers,
+            renderMarkers: (groups) => <AnnotationMarkers site={site} groups={groups} annotations={byId} canEdit={canAnnotate} keys={markerKeys} onDialog={setAnnotationDialog} />,
+            actions: canAnnotate ? <AddAnnotationButton onAdd={() => setAnnotationDialog({ kind: "add", at: addAt() })} /> : undefined,
+            onSelectDate: setPicked,
+          } : {})}
         />
+        {annotationDialog && <AnnotationDialog key={annotationDialog.kind === "edit" ? annotationDialog.annotation.id : "add"} site={site} state={annotationDialog} onClose={() => setAnnotationDialog(null)} />}
         <div className="px-4 pb-2">
           {data.comparisonFailed && <p role="status" className="mt-2 text-xs text-muted-foreground">{m.metric_comparison_unavailable({}, { locale })}</p>}
           {(data.seriesInterval || previousChart?.seriesInterval) && (

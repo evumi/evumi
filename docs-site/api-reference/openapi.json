@@ -1492,6 +1492,327 @@
         }
       }
     },
+    "/api/v1/sites/annotations": {
+      "get": {
+        "operationId": "get_api_v1_sites_annotations",
+        "tags": [
+          "Sites"
+        ],
+        "summary": "List chart annotations",
+        "description": "Permission: Stats / Sites. Up to 600 requests per key per hour.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "in": "query",
+            "name": "site_id",
+            "required": true,
+            "description": "Site domain",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "start",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "Inclusive UTC epoch milliseconds"
+          },
+          {
+            "in": "query",
+            "name": "end",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "description": "Exclusive UTC epoch milliseconds"
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000,
+              "default": 100
+            },
+            "description": "Newest first. A site keeps at most 1000 annotations, so limit=1000 returns all of them; meta.has_more reports truncation."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success. v2 array order matches the requested metrics and dimensions."
+          },
+          "400": {
+            "description": "Invalid parameters"
+          },
+          "401": {
+            "description": "Invalid API key"
+          },
+          "403": {
+            "description": "Insufficient permission"
+          },
+          "404": {
+            "description": "Site outside authorized scope"
+          },
+          "429": {
+            "description": "Too many requests",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                },
+                "description": "Seconds to wait before retrying"
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "post_api_v1_sites_annotations",
+        "tags": [
+          "Sites"
+        ],
+        "summary": "Add a chart annotation",
+        "description": "Permission: Sites. Up to 600 requests per key per hour.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Success. v2 array order matches the requested metrics and dimensions."
+          },
+          "400": {
+            "description": "Invalid parameters"
+          },
+          "401": {
+            "description": "Invalid API key"
+          },
+          "403": {
+            "description": "Insufficient permission"
+          },
+          "404": {
+            "description": "Site outside authorized scope"
+          },
+          "429": {
+            "description": "Too many requests",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                },
+                "description": "Seconds to wait before retrying"
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "site_id": {
+                    "type": "string",
+                    "description": "Site domain"
+                  },
+                  "text": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200,
+                    "description": "Plain text on one line, trimmed. Shown escaped."
+                  },
+                  "timestamp": {
+                    "oneOf": [
+                      {
+                        "type": "integer",
+                        "description": "UTC epoch milliseconds"
+                      },
+                      {
+                        "type": "string",
+                        "format": "date-time",
+                        "description": "ISO 8601 with Z or an offset"
+                      }
+                    ],
+                    "description": "Defaults to now. Between 2000 and one year from now."
+                  }
+                },
+                "required": [
+                  "site_id",
+                  "text"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/sites/annotations/{annotation_id}": {
+      "put": {
+        "operationId": "put_api_v1_sites_annotations_annotation_id_",
+        "tags": [
+          "Sites"
+        ],
+        "summary": "Update a chart annotation",
+        "description": "Permission: Sites. Up to 600 requests per key per hour.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "annotation_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "URL-encoded resource identifier"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success. v2 array order matches the requested metrics and dimensions."
+          },
+          "400": {
+            "description": "Invalid parameters"
+          },
+          "401": {
+            "description": "Invalid API key"
+          },
+          "403": {
+            "description": "Insufficient permission"
+          },
+          "404": {
+            "description": "Site outside authorized scope"
+          },
+          "429": {
+            "description": "Too many requests",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                },
+                "description": "Seconds to wait before retrying"
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "site_id": {
+                    "type": "string",
+                    "description": "Site domain"
+                  },
+                  "text": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200,
+                    "description": "Plain text on one line, trimmed. Shown escaped."
+                  },
+                  "timestamp": {
+                    "oneOf": [
+                      {
+                        "type": "integer",
+                        "description": "UTC epoch milliseconds"
+                      },
+                      {
+                        "type": "string",
+                        "format": "date-time",
+                        "description": "ISO 8601 with Z or an offset"
+                      }
+                    ],
+                    "description": "Between 2000 and one year from now."
+                  }
+                },
+                "required": [
+                  "site_id"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "delete_api_v1_sites_annotations_annotation_id_",
+        "tags": [
+          "Sites"
+        ],
+        "summary": "Delete a chart annotation",
+        "description": "Permission: Sites. Up to 600 requests per key per hour.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "annotation_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "URL-encoded resource identifier"
+          },
+          {
+            "in": "query",
+            "name": "site_id",
+            "required": true,
+            "description": "Site domain",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success. v2 array order matches the requested metrics and dimensions."
+          },
+          "400": {
+            "description": "Invalid parameters"
+          },
+          "401": {
+            "description": "Invalid API key"
+          },
+          "403": {
+            "description": "Insufficient permission"
+          },
+          "404": {
+            "description": "Site outside authorized scope"
+          },
+          "429": {
+            "description": "Too many requests",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                },
+                "description": "Seconds to wait before retrying"
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/sites/{id}/reports/overview": {
       "post": {
         "operationId": "post_api_sites_id_reports_overview",
@@ -3989,6 +4310,284 @@
         }
       }
     },
+    "/api/sites/{id}/annotations": {
+      "get": {
+        "operationId": "get_api_sites_id_annotations",
+        "tags": [
+          "Dashboard annotations"
+        ],
+        "summary": "List chart annotations",
+        "description": "Annotations in [start, end), newest first. Members and site guests who can view the dashboard may list them; public share readers cannot.",
+        "security": [
+          {
+            "dashboardSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Internal site ID, not its domain."
+          },
+          {
+            "in": "query",
+            "name": "start",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "Inclusive UTC epoch milliseconds"
+          },
+          {
+            "in": "query",
+            "name": "end",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "Exclusive UTC epoch milliseconds"
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000,
+              "default": 100
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Annotations, whether more match than limit, and whether you may manage them",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "annotations",
+                    "hasMore",
+                    "canEdit"
+                  ],
+                  "properties": {
+                    "annotations": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Annotation"
+                      }
+                    },
+                    "hasMore": {
+                      "type": "boolean"
+                    },
+                    "canEdit": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid range or limit"
+          },
+          "401": {
+            "description": "A dashboard session is required"
+          },
+          "404": {
+            "description": "Site is outside your access"
+          }
+        }
+      },
+      "post": {
+        "operationId": "post_api_sites_id_annotations",
+        "tags": [
+          "Dashboard annotations"
+        ],
+        "summary": "Add a chart annotation",
+        "description": "Team owners, admins and editors, and site editor grants. Recorded with source console.",
+        "security": [
+          {
+            "dashboardSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Internal site ID, not its domain."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AnnotationInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Annotation"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid text or timestamp"
+          },
+          "401": {
+            "description": "A dashboard session is required"
+          },
+          "403": {
+            "description": "Site editor access required"
+          },
+          "404": {
+            "description": "Site or annotation is outside your access"
+          },
+          "409": {
+            "description": "The site already has 1000 annotations"
+          }
+        }
+      }
+    },
+    "/api/sites/{id}/annotations/{annotationId}": {
+      "put": {
+        "operationId": "put_api_sites_id_annotations_annotationId_",
+        "tags": [
+          "Dashboard annotations"
+        ],
+        "summary": "Update a chart annotation",
+        "description": "Change the text or time of any annotation on the site, whoever added it.",
+        "security": [
+          {
+            "dashboardSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Internal site ID, not its domain."
+          },
+          {
+            "in": "path",
+            "name": "annotationId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AnnotationUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Annotation"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid text or timestamp"
+          },
+          "401": {
+            "description": "A dashboard session is required"
+          },
+          "403": {
+            "description": "Site editor access required"
+          },
+          "404": {
+            "description": "Site or annotation is outside your access"
+          },
+          "409": {
+            "description": "The site already has 1000 annotations"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "delete_api_sites_id_annotations_annotationId_",
+        "tags": [
+          "Dashboard annotations"
+        ],
+        "summary": "Delete a chart annotation",
+        "description": "Site editors may delete any annotation on the site.",
+        "security": [
+          {
+            "dashboardSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Internal site ID, not its domain."
+          },
+          {
+            "in": "path",
+            "name": "annotationId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Invalid text or timestamp"
+          },
+          "401": {
+            "description": "A dashboard session is required"
+          },
+          "403": {
+            "description": "Site editor access required"
+          },
+          "404": {
+            "description": "Site or annotation is outside your access"
+          },
+          "409": {
+            "description": "The site already has 1000 annotations"
+          }
+        }
+      }
+    },
     "/api/sites/{id}/report": {
       "post": {
         "operationId": "post_api_sites_id_report",
@@ -6267,6 +6866,137 @@
               "additionalProperties": false
             },
             "minItems": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "Annotation": {
+        "type": "object",
+        "required": [
+          "id",
+          "siteId",
+          "timestamp",
+          "text",
+          "source",
+          "creator",
+          "createdAt",
+          "updatedAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "siteId": {
+            "type": "string"
+          },
+          "timestamp": {
+            "type": "integer",
+            "description": "UTC epoch milliseconds; a point in time (ranges are not supported)."
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "description": "Plain text on one line, trimmed; 200 characters at most. Clients must render it escaped."
+          },
+          "source": {
+            "enum": [
+              "console",
+              "api",
+              "integration"
+            ],
+            "description": "console: added in the dashboard; api: a Sites API key; integration: an SDK host such as a deployment platform."
+          },
+          "creator": {
+            "type": "object",
+            "required": [
+              "type",
+              "id",
+              "name"
+            ],
+            "properties": {
+              "type": {
+                "enum": [
+                  "user",
+                  "apiKey",
+                  "integration"
+                ]
+              },
+              "id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "description": "id and name are null once the member, key or client is deleted."
+          },
+          "createdAt": {
+            "type": "integer"
+          },
+          "updatedAt": {
+            "type": "integer"
+          }
+        }
+      },
+      "AnnotationInput": {
+        "type": "object",
+        "required": [
+          "text"
+        ],
+        "properties": {
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "description": "Plain text on one line, trimmed; 200 characters at most. Clients must render it escaped."
+          },
+          "timestamp": {
+            "oneOf": [
+              {
+                "type": "integer",
+                "description": "UTC epoch milliseconds"
+              },
+              {
+                "type": "string",
+                "format": "date-time",
+                "description": "ISO 8601 with Z or an offset"
+              }
+            ],
+            "description": "Between 2000 and one year from now. Displayed in the site timezone. Defaults to now."
+          }
+        },
+        "additionalProperties": false
+      },
+      "AnnotationUpdate": {
+        "type": "object",
+        "required": [],
+        "properties": {
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "description": "Plain text on one line, trimmed; 200 characters at most. Clients must render it escaped."
+          },
+          "timestamp": {
+            "oneOf": [
+              {
+                "type": "integer",
+                "description": "UTC epoch milliseconds"
+              },
+              {
+                "type": "string",
+                "format": "date-time",
+                "description": "ISO 8601 with Z or an offset"
+              }
+            ],
+            "description": "Between 2000 and one year from now. Displayed in the site timezone."
           }
         },
         "additionalProperties": false

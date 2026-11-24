@@ -529,3 +529,39 @@ test("actual application applies error, authentication and origin guards to moun
     f.db.close();
   }
 });
+
+test("Sites API annotations: management keys add, change and delete them; Stats keys only read", async () => {
+  const f = fixture();
+  try {
+    const at = Date.now() - 60000;
+    const created = await f.request("/annotations", "POST", { site_id: "site-0.test", text: "Deploy 42", timestamp: at });
+    expect(created.status).toBe(200);
+    expect(created.data).toMatchObject({ text: "Deploy 42", timestamp: at, source: "api", created_by: { type: "apiKey", id: f.management.id, name: "management" } });
+    // Without a timestamp the annotation marks now.
+    const now = await f.request("/annotations", "POST", { site_id: "site-0.test", text: "Deploy 43" });
+    expect(Math.abs(now.data.timestamp - Date.now())).toBeLessThan(5000);
+    expect((await f.request("/annotations", "POST", { site_id: "site-0.test", text: "x", siteId: "y" })).status).toBe(400);
+    expect((await f.request("/annotations", "POST", { site_id: "site-0.test", text: "" })).status).toBe(400);
+    expect((await f.request("/annotations", "POST", { site_id: "outside.test", text: "x" })).status).toBe(404);
+    expect((await f.request("/annotations", "POST", { site_id: "site-1.test", text: "x" }, f.limited.token)).status).toBe(404);
+    expect((await f.request("/annotations", "POST", { site_id: "site-0.test", text: "x" }, f.stats.token)).status).toBe(403);
+
+    const read = await f.request("/annotations?site_id=site-0.test", "GET", undefined, f.stats.token);
+    expect(read.status).toBe(200);
+    expect(read.data.annotations.map((a: { text: string }) => a.text)).toEqual(["Deploy 43", "Deploy 42"]);
+    expect(read.data.meta).toEqual({ has_more: false });
+    expect((await f.request(`/annotations?site_id=site-0.test&end=${at + 1}`)).data.annotations.map((a: { id: string }) => a.id)).toEqual([created.data.id]);
+    expect((await f.request("/annotations?site_id=site-0.test&limit=1")).data.meta).toEqual({ has_more: true });
+    expect((await f.request("/annotations?site_id=site-1.test", "GET", undefined, f.limited.token)).status).toBe(404);
+
+    const path = "/annotations/" + created.data.id;
+    expect((await f.request(path, "PUT", { site_id: "site-0.test", text: "Deploy 42 (hotfix)" }, f.stats.token)).status).toBe(403);
+    expect((await f.request(path, "PUT", { site_id: "site-1.test", text: "Moved" })).status).toBe(404);
+    expect((await f.request(path, "PUT", { site_id: "site-0.test", text: "Deploy 42 (hotfix)" })).data.text).toBe("Deploy 42 (hotfix)");
+    expect((await f.request(path, "DELETE", { site_id: "site-0.test" }, f.stats.token)).status).toBe(403);
+    expect((await f.request(path + "?site_id=site-0.test", "DELETE")).data).toEqual({ deleted: true });
+    expect((await f.request(path, "DELETE", { site_id: "site-0.test" })).status).toBe(404);
+  } finally {
+    f.db.close();
+  }
+});

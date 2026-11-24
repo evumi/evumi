@@ -14,8 +14,8 @@ const serverCalls: { method: string; path: string | RegExp; bearer?: true }[] = 
   { method: 'POST', path: '/api/auth/oauth2/token' },
   { method: 'POST', path: '/api/auth/oauth2/revoke' },
   { method: 'GET', path: '/api/sdk/v1/grant', bearer: true },
-  { method: 'GET', path: /^\/api\/sdk\/v1\/sites\/[^/]+$/, bearer: true },
-  { method: 'POST', path: /^\/api\/sdk\/v1\/sites(?:\/[^/]+\/reports\/.+)?$/, bearer: true },
+  { method: 'GET', path: /^\/api\/sdk\/v1\/sites\/[^/]+(?:\/annotations)?$/, bearer: true },
+  { method: 'POST', path: /^\/api\/sdk\/v1\/sites(?:\/[^/]+\/(?:reports\/.+|annotations))?$/, bearer: true },
 ];
 
 // The gateway Worker sends request.cf's location under these names; only an authenticated

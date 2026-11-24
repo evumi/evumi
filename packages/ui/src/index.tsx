@@ -1,8 +1,9 @@
 import { getLocale } from "@evumi/i18n";
 import * as m from "@evumi/i18n/messages";
 import {tooltip} from '@tanstack/charts/tooltip';
-import { useMemo, type ReactNode } from "react";
-import { defineChart, areaY, lineY, dot } from "@tanstack/charts";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { defineChart, areaY, lineY, dot, ruleX, type ChartRenderContext } from "@tanstack/charts";
+import { decorative } from "@tanstack/charts/mark/decorative";
 import { scaleLinear } from "@tanstack/charts/scales/linear";
 import { scalePoint } from "@tanstack/charts/scales/point";
 import { Chart } from "@tanstack/charts/react";
@@ -18,6 +19,7 @@ import {
 import { Download } from "lucide-react";
 import { trendCsv, trendDate } from "./trend-csv";
 import { currentTrendHour, trendLineSegments, trendTickCount, trendYScale } from "./trend-series";
+import { groupTrendMarkers, markerBand, type TrendMarker, type TrendMarkerGroup } from "./trend-markers";
 export { Button };
 export { formatNumber, formatExactNumber } from "./lib/number-format";
 import { formatNumber } from "./lib/number-format";
@@ -75,6 +77,23 @@ export type TrendPoint = {
 	visitDuration: number | null;
 	comparison?: number | null;
 };
+export { groupTrendMarkers, type TrendMarker, type TrendMarkerGroup } from "./trend-markers";
+type MarkerLayout = { top: number; xs: Record<string, number> };
+
+/** Touch screens get larger marker targets, so markers group sooner. */
+function useCoarsePointer() {
+	const [coarse, setCoarse] = useState(false);
+	useEffect(() => {
+		if (typeof window.matchMedia !== "function") return;
+		const query = window.matchMedia("(pointer: coarse)");
+		const update = () => setCoarse(query.matches);
+		update();
+		query.addEventListener("change", update);
+		return () => query.removeEventListener("change", update);
+	}, []);
+	return coarse;
+}
+
 const metricLabels: Record<TrendMetric, string> = {
 	get visitors() { return m.unique_visitors_716b57(); },
 	get visits() { return m.total_visits_0339c6(); },
@@ -91,6 +110,10 @@ export function TrendChart({
 	comparing = false,
   metricLabel,
   locale,
+  markers,
+  renderMarkers,
+  actions,
+  onSelectDate,
 }: {
 	data: TrendPoint[];
 	metric?: TrendMetric;
@@ -99,7 +122,29 @@ export function TrendChart({
 	comparing?: boolean;
   metricLabel?: string;
   locale?: "en" | "zh-CN";
+  /** Points in time to mark with a dashed rule; `renderMarkers` draws their targets above the plot. */
+  markers?: readonly TrendMarker[];
+  renderMarkers?: (groups: TrendMarkerGroup[]) => ReactNode;
+  /** Extra buttons next to the download button. */
+  actions?: ReactNode;
+  /** A point picked by click, tap, Enter or Space. */
+  onSelectDate?: (date: string) => void;
 }) {
+  const known = useMemo(() => new Set(data.map((d) => d.date)), [data]);
+  const shown = useMemo(() => (markers ?? []).filter((m) => known.has(m.date)), [markers, known]);
+  const markerDates = useMemo(() => [...new Set(shown.map((m) => m.date))], [shown]);
+  const [layout, setLayout] = useState<MarkerLayout | null>(null);
+  const coarse = useCoarsePointer();
+  // Positions come from the chart's own scale after each layout (including resizes); the state
+  // only changes when a position does, so this cannot loop.
+  const place = useCallback(({ scene }: ChartRenderContext<TrendPoint, string, number>) => {
+    if (!renderMarkers) return;
+    const xs: Record<string, number> = {};
+    for (const date of markerDates) xs[date] = Math.round(scene.scales.x!.map(date) * 2) / 2;
+    const next = { top: scene.chart.y, xs };
+    setLayout((prev) => prev && prev.top === next.top && markerDates.every((d) => prev.xs[d] === xs[d]) && Object.keys(prev.xs).length === markerDates.length ? prev : next);
+  }, [markerDates, renderMarkers]);
+  const groups = useMemo(() => layout ? groupTrendMarkers(shown, layout.xs, layout.top, coarse ? 44 : 32) : [], [shown, layout, coarse]);
   const currentHour = currentTrendHour(interval, timezone);
   const download = () => {
     const url = URL.createObjectURL(new Blob([trendCsv(data, metric, metricLabel || metricLabels[metric], timezone, comparing, locale)], { type: "text/csv;charset=utf-8" }));
@@ -114,6 +159,7 @@ export function TrendChart({
       const segments = trendLineSegments(data, currentHour);
 			return defineChart({
         tooltip:{use:tooltip,className:'evumi-chart-tooltip',format:point=>{const d=point.datum as TrendPoint;return `${/^\d+$/.test(d.date)?new Date(Number(d.date)).toLocaleString((locale ?? getLocale()),{timeZone:timezone}):d.date} · ${metricLabel || metricLabels[metric]}: ${d[metric]===null?'—':d[metric]}${comparing?m.comparison_561354({}, { locale })+(d.comparison??'—'):''}`;}},
+        ...(renderMarkers ? { margin: { top: markerBand + 8 } } : {}),
 				marks: [
           ...(data.length === 1 ? [
             dot(data, { x: "date", y: (d: TrendPoint) => d[metric] ?? NaN, r: 4, fill: "var(--views-1)" }),
@@ -149,6 +195,14 @@ export function TrendChart({
 								}),
 							]
 						: []),
+          // Last, so the x domain keeps the series order (a point scale orders values as marks list them).
+          ...(markerDates.length ? [decorative(ruleX(markerDates.map((date) => ({ date })), {
+            x: "date",
+            stroke: "var(--muted-foreground)",
+            strokeOpacity: 0.55,
+            strokeWidth: 1,
+            strokeDasharray: "2 3",
+          }))] : []),
 				],
 				scales: {
 					x: {
@@ -201,22 +255,30 @@ export function TrendChart({
 				},
 			});
     },
-		[data, metric, metricLabel, timezone, interval, comparing, currentHour, locale],
+		[data, metric, metricLabel, timezone, interval, comparing, currentHour, locale, markerDates, !!renderMarkers],
 	);
 	return (
 		<div className="chart-frame min-w-0 px-2 pb-2 sm:px-5">
-      <div className="mb-1 flex justify-end">
+      <div className="mb-1 flex justify-end gap-1">
+        {actions}
         <Button variant="ghost" size="icon-32" className="size-11 text-muted-foreground sm:size-8"
           aria-label={m.download_trend_csv_d1bcd7({}, { locale })} title={m.download_trend_csv_d1bcd7({}, { locale })} disabled={!data.length} onClick={download}>
           <Download className="size-4" />
         </Button>
       </div>
+      <div className="relative">
 			<Chart
 				definition={definition}
 				initialWidth={1000}
-				height={280}
+				height={renderMarkers ? 280 + markerBand : 280}
 				ariaLabel={m.value_trend_397e41({p0: metricLabel || metricLabels[metric]}, { locale })}
+				onRender={renderMarkers ? place : undefined}
+				onSelect={onSelectDate ? (point) => { const date = (point?.datum as TrendPoint | undefined)?.date; if (date) onSelectDate(date); } : undefined}
 			/>
+        {renderMarkers && layout && groups.length > 0 && (
+          <div className="pointer-events-none absolute inset-0">{renderMarkers(groups)}</div>
+        )}
+      </div>
       <div className="sr-only">
         <Table>
           <caption>{metricLabel || metricLabels[metric]}{m.trend_timezone_e51cb7({}, { locale })} {timezone}</caption>

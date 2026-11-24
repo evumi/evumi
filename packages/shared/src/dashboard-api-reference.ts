@@ -135,6 +135,33 @@ export function addDashboardSpecification<T extends { info: { description: strin
     put: segmentOperation("put", "Update a segment", "Rename, change filters or change sharing. Every view using the segment follows the change.", "SegmentUpdate", segmentPath + "/{segmentId}"),
     delete: segmentOperation("delete", "Delete a segment", "Links that still reference the segment then return 404.", undefined, segmentPath + "/{segmentId}"),
   };
+  const annotationPath = "/api/sites/{id}/annotations";
+  const annotationText = { type: "string", minLength: 1, maxLength: 200, description: "Plain text on one line, trimmed; 200 characters at most. Clients must render it escaped." };
+  const annotationTime = { oneOf: [{ type: "integer", description: "UTC epoch milliseconds" }, { type: "string", format: "date-time", description: "ISO 8601 with Z or an offset" }], description: "Between 2000 and one year from now. Displayed in the site timezone." };
+  spec.components.schemas.Annotation = { type: "object", required: ["id", "siteId", "timestamp", "text", "source", "creator", "createdAt", "updatedAt"], properties: {
+    id: { type: "string" }, siteId: { type: "string" }, timestamp: { type: "integer", description: "UTC epoch milliseconds; a point in time (ranges are not supported)." },
+    text: annotationText, source: { enum: ["console", "api", "integration"], description: "console: added in the dashboard; api: a Sites API key; integration: an SDK host such as a deployment platform." },
+    creator: { type: "object", required: ["type", "id", "name"], properties: { type: { enum: ["user", "apiKey", "integration"] }, id: { type: ["string", "null"] }, name: { type: ["string", "null"] } }, description: "id and name are null once the member, key or client is deleted." },
+    createdAt: { type: "integer" }, updatedAt: { type: "integer" },
+  } };
+  spec.components.schemas.AnnotationInput = objectSchema({ text: annotationText, timestamp: { ...annotationTime, description: annotationTime.description + " Defaults to now." } }, ["text"]);
+  spec.components.schemas.AnnotationUpdate = objectSchema({ text: annotationText, timestamp: annotationTime }, []);
+  const annotationOperation = (method: string, summary: string, description: string, body?: string, path = annotationPath) => ({
+    operationId: method + path.replace(/[^a-zA-Z0-9]+/g, "_"), tags: ["Dashboard annotations"], summary, description, security: [{ dashboardSession: [] }],
+    parameters: path.includes("{annotationId}") ? [siteParameter, { in: "path", name: "annotationId", required: true, schema: { type: "string" } }] : [siteParameter],
+    ...(body ? { requestBody: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/" + body } } } } } : {}),
+    responses: { "200": { description: "Success", ...(body ? { content: { "application/json": { schema: { $ref: "#/components/schemas/Annotation" } } } } : {}) }, "400": { description: "Invalid text or timestamp" }, "401": { description: "A dashboard session is required" }, "403": { description: "Site editor access required" }, "404": { description: "Site or annotation is outside your access" }, "409": { description: "The site already has 1000 annotations" } },
+  });
+  spec.paths[annotationPath] = {
+    get: { ...annotationOperation("get", "List chart annotations", "Annotations in [start, end), newest first. Members and site guests who can view the dashboard may list them; public share readers cannot."),
+      parameters: [siteParameter, ...["start", "end"].map((name) => ({ in: "query", name, schema: { type: "integer", minimum: 0 }, description: (name === "start" ? "Inclusive" : "Exclusive") + " UTC epoch milliseconds" })), { in: "query", name: "limit", schema: { type: "integer", minimum: 1, maximum: 1000, default: 100 } }],
+      responses: { "200": { description: "Annotations, whether more match than limit, and whether you may manage them", content: { "application/json": { schema: { type: "object", required: ["annotations", "hasMore", "canEdit"], properties: { annotations: { type: "array", items: { $ref: "#/components/schemas/Annotation" } }, hasMore: { type: "boolean" }, canEdit: { type: "boolean" } } } } } }, "400": { description: "Invalid range or limit" }, "401": { description: "A dashboard session is required" }, "404": { description: "Site is outside your access" } } },
+    post: annotationOperation("post", "Add a chart annotation", "Team owners, admins and editors, and site editor grants. Recorded with source console.", "AnnotationInput"),
+  };
+  spec.paths[annotationPath + "/{annotationId}"] = {
+    put: annotationOperation("put", "Update a chart annotation", "Change the text or time of any annotation on the site, whoever added it.", "AnnotationUpdate", annotationPath + "/{annotationId}"),
+    delete: annotationOperation("delete", "Delete a chart annotation", "Site editors may delete any annotation on the site.", undefined, annotationPath + "/{annotationId}"),
+  };
   for (const suffix of ["/report", "/seo"]) {
     const path = "/api/sites/{id}" + suffix;
     spec.paths[path] = { post: {

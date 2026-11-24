@@ -16,6 +16,8 @@
 | `/api/v1/sites/custom-props` | GET / PUT | 列出 / 添加并启用属性 |
 | `/api/v1/sites/custom-props/:property` | DELETE | 隐藏属性，保留历史值（所有者） |
 | `/api/v1/sites/guests` | GET | 现有已接受站点 Guest |
+| `/api/v1/sites/annotations` | GET / POST | 列出图表标注 / 添加标注（Evumi 扩展） |
+| `/api/v1/sites/annotations/:annotation_id` | PUT / DELETE | 修改 / 删除标注（Evumi 扩展） |
 
 `site_id` 使用站点域名。列表使用 `limit`（1–100，默认 100）、`after` 或 `before`；游标取自响应 `meta`，绑定密钥、资源、范围和页大小，不可跨资源复用。不支持同时传入前后游标。
 
@@ -35,6 +37,15 @@ curl -X PUT https://stats.example.com/api/v1/sites/goals \
 ```
 
 目标使用 `goal_type`、`event_name` 或 `page_path`、可选 `display_name` 与 `custom_props`。相同规范化规则返回已有目标，不重复创建；对应网页目标即时可见。目标 ID 为 Evumi 的不透明字符串，不能假设是 CE 整数。分页顺序为稳定 ID，不保证与 CE 创建顺序相同。
+
+图表标注（Evumi 扩展，Plausible 没有）：`GET ?site_id=&start=&end=&limit=` 按时间倒序返回 `[start,end)` 内的标注，`limit` 1–1000（默认 100），`meta.has_more` 表示截断；每站最多 1000 条，故 `limit=1000` 可一次取全，不使用 `after`/`before` 游标。`POST {site_id,text,timestamp?}` 添加，`timestamp` 为 UTC 毫秒或带 `Z`/时区偏移的 ISO 8601，省略时取当前时间（适合 CI 部署完成时调用）；文本去除首尾空白，单行 1–200 字符，按纯文本显示。`PUT /annotations/:id {site_id,text?,timestamp?}` 修改，`DELETE /annotations/:id`（`site_id` 放查询参数或请求体）删除；可修改或删除网页上添加的标注。来源记录为 `api` 及密钥 ID/名称。只是时间点，不支持区间。
+
+```sh
+curl -X POST https://stats.example.com/api/v1/sites/annotations \
+  -H 'Authorization: Bearer YOUR_API_KEY' \
+  -H 'Content-Type: application/json' \
+  -d '{"site_id":"example.com","text":"Deploy v2.3.0"}'
+```
 
 属性使用 `{site_id,property}`。删除 URL 的属性名需 URL 编码；空格、百分号和斜杠支持。Evumi 默认展示观察到的属性，因此读列表是观察属性与已注册属性的并集，排除已隐藏项；这是 Evumi 行为，不是严格的 CE 显式注册语义。网页启用/隐藏和 API 操作共用设置。域名变更保留旧采集别名，避免历史脚本立刻停止接收。
 

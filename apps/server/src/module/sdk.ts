@@ -1,5 +1,5 @@
 import { Elysia } from "elysia";
-import { grantSite, grantSites, integrationGrant, setIntegrationGrantSites, siteGoals, touchIntegrationGrant } from "@evumi/db";
+import { createAnnotation, grantSite, grantSites, integrationGrant, setIntegrationGrantSites, siteAnnotations, siteGoals, touchIntegrationGrant } from "@evumi/db";
 import { sdkResourceIdentifier } from "@evumi/auth/server";
 import {
   HttpError,
@@ -8,6 +8,7 @@ import {
   string,
   normalizeDomain,
   validTimezone,
+  type Annotation,
   type OverviewMetrics,
   type ReportDimension,
   type Site,
@@ -70,6 +71,11 @@ async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promis
 }
 
 const cardNames = ["overview", "metrics", "current-visitors", "breakdown", "goals", "properties", "property-values", "details"];
+
+// Hosts see what and when, not which member or key added an annotation.
+const sdkAnnotation = (a: Annotation) => ({
+  id: a.id, timestamp: a.timestamp, text: a.text, source: a.source, createdAt: a.createdAt, updatedAt: a.updatedAt,
+});
 
 function checkRange(body: unknown) {
   const value = object(body);
@@ -326,6 +332,36 @@ export function sdkModule({ auth, db, analytics, config }: ServerServices) {
             : siteFor(principal.userId!, params.id);
           if (!site) throw new HttpError(404, "Site not found");
           return summary(site);
+        })
+        .get("/sites/:id/annotations", ({ principal, params, query }) => {
+          limit.take(principal.kind === "user" ? principal.userId ?? "anonymous" : principal.grantId);
+          const site = principal.kind === "grant"
+            ? grantSite(db, principal, params.id)
+            : siteFor(principal.userId!, params.id);
+          if (!site) throw new HttpError(404, "Site not found");
+          const page = siteAnnotations(db, site.id, { start: query.start, end: query.end, limit: query.limit });
+          return { items: page.annotations.map(sdkAnnotation), hasMore: page.hasMore };
+        })
+        // A host marks its own events (a deployment going live) on a granted site. It needs the
+        // opt-in sites:write scope; externalRef makes retries return the first annotation.
+        .post("/sites/:id/annotations", ({ principal, params, body, set }) => {
+          if (principal.kind !== "grant" || !principal.scopes.includes("sites:write")) {
+            set.status = 403;
+            return { error: "insufficient_scope" };
+          }
+          limit.take(principal.grantId);
+          const site = grantSite(db, principal, params.id);
+          if (!site) throw new HttpError(404, "Site not found");
+          const grant = integrationGrant(db, principal.grantId);
+          if (!grant || grant.revokedAt !== null) throw new HttpError(401, "Invalid access token");
+          const input = object(body);
+          for (const key of Object.keys(input))
+            if (!["text", "timestamp", "externalRef"].includes(key)) throw new InvalidField(key.slice(0, 40), "Unknown annotation field");
+          const externalRef = input.externalRef === undefined ? undefined : string(input.externalRef, "externalRef", 200);
+          const created = createAnnotation(db, { kind: "integration", clientId: grant.clientId }, site.id,
+            { text: input.text, ...(input.timestamp === undefined ? {} : { timestamp: input.timestamp }) }, { externalRef });
+          set.status = created.existing ? 200 : 201;
+          return sdkAnnotation(created);
         })
         .post("/sites/:id/reports/*", ({ principal, params, body }) => {
           limit.take(principal.kind === "user" ? principal.userId ?? "anonymous" : principal.grantId);

@@ -8,6 +8,7 @@ import { TrackingInstallation } from './tracking-installation';
 import { SiteDetails } from './site-details';
 import { McpSettings } from './mcp-settings';
 import { AiIntegration } from './ai-integration';
+import { AnnotationSettings } from '../reports/annotations';
 import { useEffect, useState, useRef, type ReactNode } from "react";
 import { Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -52,6 +53,7 @@ import {
   Download,
   BookOpen,
   Eye,
+  Flag,
 } from "lucide-react";
 import {
   trackerFeatures,
@@ -75,6 +77,7 @@ const sections = [
   { id: "people", get label() { return m.members_6e6d6d(); }, icon: Users },
   { id: "goals", get label() { return m.goals_57060c(); }, icon: CircleCheck },
   { id: "properties", get label() { return m.custom_properties_9d31ff(); }, icon: FileText },
+  { id: "annotations", get label() { return m.annotations_title(); }, icon: Flag },
   { id: "integrations", get label() { return m.integrations_4115d6(); }, icon: Plug },
   { id: "imports", get label() { return m.historical_imports_c8c968(); }, icon: Download },
   { id: "installation", get label() { return m.installation_6dcf6f(); }, icon: Code2 },
@@ -310,6 +313,9 @@ function SettingsContent({
       </div>
     );
   if (section === "goals") return <GoalsSettings site={site} />;
+  if (section === "annotations") return <Section title={m.annotations_title()} description={m.annotations_settings_description()}>
+    <AnnotationSettings site={site} />
+  </Section>;
   if (section === "people")
     return <PeopleSettings site={site} canManage={settings.canManage} />;
   if (section === "properties")

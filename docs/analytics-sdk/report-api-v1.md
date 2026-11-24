@@ -124,6 +124,29 @@ SDK 用 `api.versions` 判断兼容性。服务端没有 `1.x` 时，SDK 显示�
   被其他团队占用时也返回 409，但不透露任何信息。
 - 新建的站点自动加入当前授权的 `siteIds`。
 
+### `GET /api/sdk/v1/sites/{siteId}/annotations`
+
+列出授权站点的图表标注（`reports:read` 即可），按时间倒序：查询参数 `start`、`end`（UTC 毫秒，`[start,end)`）和
+`limit`（1–1000，默认 100）。返回 `{ items: [{ id, timestamp, text, source, createdAt, updatedAt }], hasMore }`；
+不包含添加者的成员名或密钥名。`text` 是纯文本，宿主必须转义显示。
+
+### `POST /api/sdk/v1/sites/{siteId}/annotations`（需要 `sites:write`）
+
+宿主平台在部署上线等时刻为授权站点添加标注。`siteId` 必须在授权的 `siteIds` 内，否则 404。
+
+```json
+{ "text": "Deployment 3f2a1c live", "timestamp": 1764000000000, "externalRef": "berth:deploy:3f2a1c" }
+```
+
+- `text` 去除首尾空白，单行 1–200 字符；`timestamp` 为 UTC 毫秒或带时区偏移的 ISO 8601，省略时取当前时间。
+- `externalRef`（可选，≤200 字符）是同一客户端、同一站点内的幂等键：重试返回首次创建的标注（200），首次创建返回 201。
+- 来源记录为 `integration` 和该 OAuth 客户端；控制台显示客户端名称。宿主不能通过 SDK 修改或删除标注，
+  站点编辑者可在控制台修改或删除。每站最多 1000 条，超出返回 409 `conflict`。
+- 令牌缺少 `sites:write`（或用会话 Cookie 调用）返回 403 `{"error":"insufficient_scope"}`。已授予 `sites:write`
+  的现有授权无需重新同意即可使用此接口。
+- 与其他宿主服务端调用一样，`GET`/`POST` 这两个路径带 Bearer 令牌时可不经 CDN 网关密钥直接到达源站
+  （`origin-gateway.ts` 的 `serverCalls`）。
+
 ## 报表卡片
 
 `POST /api/sdk/v1/sites/{siteId}/reports/{card}`

@@ -1,6 +1,6 @@
 import { test, expect } from "bun:test";
 import { createHash } from "node:crypto";
-import { ControlDatabase, createSegment } from "@evumi/db";
+import { ControlDatabase, createAnnotation, createSegment } from "@evumi/db";
 import { createApp } from "./server";
 import type { ServerConfig } from "./types";
 import type { IngestQueue } from "@evumi/queue";
@@ -293,7 +293,7 @@ for (const network of [false, true]) test(`MCP discovery, OAuth PKCE, consent, s
     });
     expect(malformed.status).toBe(400);
     const tools = await (await f.rpc(tokens.access_token, "tools/list")).json();
-    expect(tools.result.tools.map((tool: { name: string }) => tool.name).sort()).toEqual(expect.arrayContaining(["get_seo_status", "list_funnels", "list_goals", "list_segments", "list_sites", "query_funnel", "query_current_visitors", "query_realtime_overview", "query_overview", "query_metrics", "query_sources", "query_pages", "query_goals", "list_report_properties", "query_seo_overview", "query_seo_countries", "query_analytics", "compare_analytics", "list_dimension_values", "get_analytics_capabilities", "create_notification_channel", "send_notification_report"]));
+    expect(tools.result.tools.map((tool: { name: string }) => tool.name).sort()).toEqual(expect.arrayContaining(["get_seo_status", "list_funnels", "list_goals", "list_segments", "list_annotations", "list_sites", "query_funnel", "query_current_visitors", "query_realtime_overview", "query_overview", "query_metrics", "query_sources", "query_pages", "query_goals", "list_report_properties", "query_seo_overview", "query_seo_countries", "query_analytics", "compare_analytics", "list_dimension_values", "get_analytics_capabilities", "create_notification_channel", "send_notification_report"]));
     const sites = await (
       await f.rpc(tokens.access_token, "tools/call", {
         name: "list_sites",
@@ -359,6 +359,15 @@ for (const network of [false, true]) test(`MCP discovery, OAuth PKCE, consent, s
       const segment = createSegment(f.db, f.owner.id, f.site.id, { name: "Docs readers", filters: segmentFilters });
       expect(JSON.parse((await invoke("list_segments", { siteId: f.site.id })).content[0].text)).toEqual([{ id: segment.id, name: "Docs readers", type: "personal", filters: segmentFilters, updatedAt: segment.updatedAt }]);
       expect((await invoke("list_segments", { siteId: f.other.id })).isError).toBe(true);
+      // Annotations: read-only, newest first, local time in the site timezone; no analytics query.
+      const before = f.analyticsRequests.length;
+      const release = createAnnotation(f.db, { kind: "user", userId: f.owner.id }, f.site.id, { text: "Release 3.0", timestamp: Date.UTC(2026, 0, 2, 3, 4) });
+      createAnnotation(f.db, { kind: "user", userId: f.owner.id }, f.site.id, { text: "Older", timestamp: Date.UTC(2025, 0, 1) });
+      const listed = JSON.parse((await invoke("list_annotations", { siteId: f.site.id, start: Date.UTC(2026, 0, 1), end: Date.UTC(2026, 0, 3) })).content[0].text);
+      expect(listed).toEqual({ timezone: f.site.timezone, hasMore: false, annotations: [{ id: release.id, timestamp: release.timestamp, localTime: new Intl.DateTimeFormat("sv-SE", { timeZone: f.site.timezone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(release.timestamp), text: "Release 3.0", source: "console", createdBy: expect.any(String) }] });
+      expect(JSON.parse((await invoke("list_annotations", { siteId: f.site.id })).content[0].text).annotations).toHaveLength(2);
+      expect((await invoke("list_annotations", { siteId: f.other.id })).isError).toBe(true);
+      expect(f.analyticsRequests).toHaveLength(before);
       expect((await invoke("query_overview", { ...range, filters: [...filters, { dimension: "segment", operator: "is", values: [segment.id] }] })).isError).toBeUndefined();
       expect(f.analyticsRequests.at(-1)).toMatchObject({ path: "/overview-card", body: { filters: [...filters, ...segmentFilters] } });
       expect((await invoke("query_overview", { ...range, filters: [{ dimension: "segment", operator: "is", values: ["unknown"] }] })).isError).toBe(true);

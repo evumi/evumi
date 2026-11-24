@@ -17,7 +17,7 @@ export function siteReportLocation(site: Site, view = "overview") {
 
 export const reportViews = ["pages", "events", "sessions", "realtime", "bots", "seo"] as const;
 export type SiteView = "overview" | "settings" | typeof reportViews[number];
-export const settingSections: readonly string[] = ["general", "visibility", "people", "goals", "properties", "integrations", "imports", "installation", "ai", "mcp", "countries", "ip", "pages", "hostnames", "danger"] as const;
+export const settingSections: readonly string[] = ["general", "visibility", "people", "goals", "properties", "annotations", "integrations", "imports", "installation", "ai", "mcp", "countries", "ip", "pages", "hostnames", "danger"] as const;
 
 export function importLocation(domain: string, source: "csv" | "ce" | "ga4") {
   return source === "csv"

@@ -71,6 +71,18 @@ Property values require a literal `property` key without the `prop:` prefix. A s
 
 Current visitors accepts `{}` or optional filters. Its range is the five minutes before the server's current time; client cutoffs are ignored and imported data is excluded. Realtime cards use a shared thirty-minute scope with `includeImported: false`; each card still issues its own request.
 
+## Annotations
+
+Annotations mark a point in time on a site's trend chart, such as a release, a campaign or an outage, so a change in traffic can be explained at a glance. Each one has a `timestamp` (UTC milliseconds, shown in the site timezone), plain `text` (trimmed, one line, 1–200 characters; clients render it escaped), a `source` (`console`, `api` or `integration`) and a `creator`. Annotations are points in time; ranges are not supported. A site keeps at most 1000.
+
+- `GET /api/sites/{id}/annotations?start=&end=&limit=` lists annotations in `[start, end)`, newest first, with `hasMore` and whether you may manage them (`canEdit`). `limit` is 1–1000 (default 100), so `limit=1000` returns every annotation of a site.
+- `POST /api/sites/{id}/annotations` adds one from `{"text", "timestamp"}`; without `timestamp` it marks the current time. `timestamp` also accepts an ISO 8601 date-time with `Z` or an offset, between 2000 and one year from now.
+- `PUT /api/sites/{id}/annotations/{annotationId}` changes the text or time; `DELETE` removes it.
+
+Everyone who can view the dashboard (team members and site guests) sees annotations on the overview chart. Team owners, admins and editors, and guests with a site editor grant, add, change and delete them, whoever added them. Public share pages and Explore never show annotations. Deleting a site deletes its annotations.
+
+Scripts and CI add annotations with a Sites API management key: `POST /api/v1/sites/annotations` with `{"site_id": "example.com", "text": "Deploy 42"}` (see the API reference; Stats keys can only list them). A host platform connected through the SDK can add one when a deployment goes live with `POST /api/sdk/v1/sites/{siteId}/annotations`, which needs the opt-in `sites:write` scope and is limited to the grant's sites; an optional `externalRef` makes retries return the first annotation. MCP clients read them with `list_annotations`.
+
 ## Search Console cards
 
 Search Console has separate `/api/sites/{id}/seo/overview`, `/seo/queries`, `/seo/pages`, `/seo/countries`, `/seo/devices` and `/seo/search-appearance` endpoints. Its overview returns summary metrics and daily trend; a ranking request fetches only its selected dimension.

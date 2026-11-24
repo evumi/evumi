@@ -19,6 +19,10 @@ export const apiEndpoints = [
   ['PUT','/api/v1/sites/custom-props','Sites','Enable property'],
   ['DELETE','/api/v1/sites/custom-props/{property}','Sites · Owner','Hide property, retain historical values'],
   ['GET','/api/v1/sites/guests','Stats / Sites','List accepted site guests'],
+  ['GET','/api/v1/sites/annotations','Stats / Sites','List chart annotations'],
+  ['POST','/api/v1/sites/annotations','Sites','Add a chart annotation'],
+  ['PUT','/api/v1/sites/annotations/{annotation_id}','Sites','Update a chart annotation'],
+  ['DELETE','/api/v1/sites/annotations/{annotation_id}','Sites','Delete a chart annotation'],
 ] as const;
 export const apiErrors = [
   ['400','Invalid parameters or JSON. Check metrics, dimensions, and filters.'],
@@ -45,8 +49,10 @@ export function apiSpecification(version:string) {
     const parameters:any[]=[];
     for(const match of path.matchAll(/\{([^}]+)\}/g))parameters.push({in:'path',name:match[1],required:true,schema:{type:'string'},description:match[1]==='site_id'?'URL-encoded site domain':'URL-encoded resource identifier'});
     if(path.includes('/stats/'))parameters.push(queryParam('site_id',true,'Site domain'));
-    if(['/api/v1/sites/goals','/api/v1/sites/custom-props','/api/v1/sites/guests'].includes(path)&&method==='GET'||method==='DELETE')parameters.push(queryParam('site_id',true,'Site domain'));
-    if(method==='GET'&&path.startsWith('/api/v1/sites')&&!path.includes('{'))parameters.push({in:'query',name:'limit',schema:{type:'integer',minimum:1,maximum:100,default:100}},queryParam('after',false,'Use meta.after from the response. Do not combine with before.'),queryParam('before',false,'Use meta.before from the response. Do not combine with after.'));
+    const annotations=path.startsWith('/api/v1/sites/annotations');
+    if(['/api/v1/sites/goals','/api/v1/sites/custom-props','/api/v1/sites/guests','/api/v1/sites/annotations'].includes(path)&&method==='GET'||method==='DELETE')parameters.push(queryParam('site_id',true,'Site domain'));
+    if(annotations&&method==='GET')parameters.push({in:'query',name:'start',schema:{type:'integer',minimum:0},description:'Inclusive UTC epoch milliseconds'},{in:'query',name:'end',schema:{type:'integer',minimum:1},description:'Exclusive UTC epoch milliseconds'},{in:'query',name:'limit',schema:{type:'integer',minimum:1,maximum:1000,default:100},description:'Newest first. A site keeps at most 1000 annotations, so limit=1000 returns all of them; meta.has_more reports truncation.'});
+    else if(method==='GET'&&path.startsWith('/api/v1/sites')&&!path.includes('{'))parameters.push({in:'query',name:'limit',schema:{type:'integer',minimum:1,maximum:100,default:100}},queryParam('after',false,'Use meta.after from the response. Do not combine with before.'),queryParam('before',false,'Use meta.before from the response. Do not combine with after.'));
     if(path.includes('/stats/')&&!path.endsWith('/visitors'))parameters.push(queryParam('period',false,'day/7d/30d/month/6mo/12mo/custom'),queryParam('date',false,'YYYY-MM-DD; for custom use start_date,end_date'),queryParam('metrics',false,'Comma-separated metrics; defaults to visitors'),queryParam('filters',false,'v1 filter syntax, for example visit:country==CN'),queryParam('with_imported',false,'true includes compatible imported history'));
     if(path.endsWith('/breakdown'))parameters.push(queryParam('property',true,'For example, visit:browser'),queryParam('limit'),queryParam('page'));
     if(path.endsWith('/timeseries'))parameters.push(queryParam('interval',false,'hour/date/month'));
@@ -75,6 +81,7 @@ export function apiSpecification(version:string) {
     if(method==='POST'||method==='PUT') {
       let schema:any;
       if(path==='/api/v2/query')schema={$ref:'#/components/schemas/StatsQuery'};
+      else if(annotations)schema={type:'object',properties:{site_id:{type:'string',description:'Site domain'},text:{type:'string',minLength:1,maxLength:200,description:'Plain text on one line, trimmed. Shown escaped.'},timestamp:{oneOf:[{type:'integer',description:'UTC epoch milliseconds'},{type:'string',format:'date-time',description:'ISO 8601 with Z or an offset'}],description:method==='POST'?'Defaults to now. Between 2000 and one year from now.':'Between 2000 and one year from now.'}},required:method==='POST'?['site_id','text']:['site_id'],additionalProperties:false};
       else {const props:any=path.endsWith('/goals')?{site_id:{type:'string'},goal_type:{enum:['event','page']},event_name:{type:'string'},page_path:{type:'string'},display_name:{type:'string'},custom_props:{type:'object',additionalProperties:{type:'string'}}}:path.endsWith('/custom-props')?{site_id:{type:'string'},property:{type:'string'}}:{domain:{type:'string'},timezone:{type:'string',example:'Asia/Shanghai'}};schema={type:'object',properties:props,required:path.endsWith('/goals')?['site_id','goal_type']:path.endsWith('/custom-props')?['site_id','property']:method==='POST'?['domain']:[],additionalProperties:false};}
       op.requestBody={required:true,content:{'application/json':{schema,...(path==='/api/v2/query'?{examples:Object.fromEntries(statsExamples('example.com').map((v,i)=>[v.name.toLowerCase().replace(/[^a-z0-9]+/g,"_"),{summary:v.name,value:v.body}]))}:{})}}};
     }

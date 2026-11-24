@@ -3,6 +3,7 @@ export * from './history';
 import { validFilters, type ReportFilter } from "./reports";
 export * from "./reports";
 export * from "./segments";
+export * from "./annotations";
 export * from "./funnels";
 export * from "./settings";
 export * from "./goals";

@@ -632,3 +632,55 @@ test("a rejected SDK token is logged with its reason and never its value", async
   expect(entry).toMatchObject({ outcome: "rejected", reason: "token_unverified", method: "GET", path: "/api/sdk/v1/grant" });
   expect(lines.join("\n")).not.toContain("not-a-token");
 });
+
+test("hosts with sites:write add annotations to granted sites; every grant can list them", async () => {
+  const f = await fixture();
+  try {
+    // One grant per host domain: the second consent adds sites:write; the first token keeps its own scopes.
+    const readOnly = await f.issueSdk([f.site.id]);
+    const writable = await f.issueSdk([f.site.id], true);
+    const gateway = originGatewayPolicy({ secret: "gateway-fixture-secret-".repeat(2), appUrl: origin });
+    // Berth reaches these through its own ingress, without the gateway secret.
+    const viaGateway = (path: string, token: string, init: RequestInit = {}) => {
+      const decision = gateway(new Request(origin + "/api" + path, { ...init, headers: { authorization: "Bearer " + token, "content-type": "application/json" } }));
+      if (decision.kind === "reject") throw new Error("SDK annotation request rejected by gateway");
+      return f.request("/api" + path, { ...init, headers: decision.headers });
+    };
+    const path = `/sdk/v1/sites/${f.site.id}/annotations`;
+    const add = (token: string, body: unknown, site = f.site.id) =>
+      viaGateway(`/sdk/v1/sites/${site}/annotations`, token, { method: "POST", body: JSON.stringify(body) });
+
+    const first = await add(writable.access_token, { text: "Deployment abc123 live", externalRef: "berth:deploy:1" });
+    expect(first.status).toBe(201);
+    const created = await first.json();
+    expect(created).toMatchObject({ text: "Deployment abc123 live", source: "integration" });
+    expect(Math.abs(created.timestamp - Date.now())).toBeLessThan(5000);
+    const retry = await add(writable.access_token, { text: "Deployment abc123 live", externalRef: "berth:deploy:1" });
+    expect(retry.status).toBe(200);
+    expect((await retry.json()).id).toBe(created.id);
+    const row = f.db.sqlite.query<{ client_id: string; created_by: string | null }, []>("SELECT client_id, created_by FROM annotations").get()!;
+    expect(row).toEqual({ client_id: f.sdkClient.client_id, created_by: null });
+
+    const denied = await add(readOnly.access_token, { text: "Nope" });
+    expect(denied.status).toBe(403);
+    expect(await denied.json()).toEqual({ error: "insufficient_scope" });
+    expect((await add(writable.access_token, { text: "Nope" }, f.other.id)).status).toBe(404);
+    expect((await add(writable.access_token, { text: "Nope" }, f.foreignSite.id)).status).toBe(404);
+    expect((await add(writable.access_token, { text: "" })).status).toBe(400);
+    expect((await add(writable.access_token, { text: "x", source: "console" })).status).toBe(400);
+    // A session cannot create integration annotations through the SDK.
+    expect((await f.request("/api" + path, { method: "POST", headers: { cookie: f.cookie, origin, "content-type": "application/json" }, body: JSON.stringify({ text: "x" }) })).status).toBe(403);
+
+    const listed = await viaGateway(path, readOnly.access_token);
+    expect(listed.status).toBe(200);
+    const list = await listed.json();
+    expect(list).toEqual({ hasMore: false, items: [{ id: created.id, timestamp: created.timestamp, text: "Deployment abc123 live", source: "integration", createdAt: created.createdAt, updatedAt: created.updatedAt }] });
+    expect((await f.sdk(`/sdk/v1/sites/${f.other.id}/annotations`, readOnly.access_token)).status).toBe(404);
+    expect((await f.request("/api" + path, { headers: { cookie: f.cookie } })).status).toBe(200);
+    // The console shows who added it.
+    const console = await (await f.request(`/api/sites/${f.site.id}/annotations`, { headers: { cookie: f.cookie } })).json();
+    expect(console.annotations[0].creator).toEqual({ type: "integration", id: f.sdkClient.client_id, name: "Evumi SDK host" });
+  } finally {
+    f.close();
+  }
+});

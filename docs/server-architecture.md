@@ -47,6 +47,7 @@ The analytics process (`apps/analytics/src/index.ts`) uses the same three modes.
 | `sdk`, `sdk-grants` | Audience-bound `/api/sdk/v1` report API for host platforms; consent and per-domain integration grants |
 | `goals`, `funnels`, `settings` | Site configuration and member access |
 | `segments` | Saved filter sets (personal and site segments); report services expand `segment` filters before querying |
+| `annotations` | Chart annotations (`/sites/:id/annotations`): members read, site editors manage; the Sites API, SDK (`sites:write`) and MCP (read-only) reach the same rows |
 | `google` | Team Google OAuth client, Search Console and GA4 connection and import setup |
 | `imports`, `ce-imports` | Streaming uploads and import lifecycle |
 | `stats`, `sites-api` | Plausible-compatible Bearer APIs: Stats v2 `/v2/query`, Stats v1, Sites API `/v1/sites` |

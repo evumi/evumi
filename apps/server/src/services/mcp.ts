@@ -1,5 +1,5 @@
 import { HttpError, object, string, validFunnel, statsMetrics, statsDimensions } from "@evumi/shared";
-import { listSegments, siteGoals } from "@evumi/db";
+import { listSegments, siteAnnotations, siteGoals } from "@evumi/db";
 import { verifyOAuthQueryParams, MCP_SCOPES } from "@evumi/auth/server";
 import { McpServer, createMcpHandler, isLegacyRequest, WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/server";
 import { z } from "zod";
@@ -399,6 +399,33 @@ export class McpService {
         result(() => {
           requireSite(siteId);
           return listSegments(db, userId, siteId).map(({ id, name, type, filters, updatedAt }) => ({ id, name, type, filters, updatedAt }));
+        }),
+    );
+    server.registerTool(
+      "list_annotations",
+      {
+        description:
+          "List chart annotations (releases, campaigns, outages marked on the trend chart) for an authorized site, newest first, optionally within [start, end). Use them to explain changes in a trend. localTime is in the site timezone.",
+        inputSchema: {
+          siteId: z.string(),
+          start: z.number().int().nonnegative().optional().describe("Inclusive UTC epoch milliseconds."),
+          end: z.number().int().positive().optional().describe("Exclusive UTC epoch milliseconds."),
+          limit: z.number().int().min(1).max(1000).default(100),
+        },
+        annotations,
+      },
+      ({ siteId, start, end, limit }) =>
+        result(() => {
+          const site = requireSite(siteId);
+          const time = new Intl.DateTimeFormat("sv-SE", { timeZone: site.timezone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+          const page = siteAnnotations(db, site.id, { start, end, limit });
+          return {
+            timezone: site.timezone,
+            hasMore: page.hasMore,
+            annotations: page.annotations.map((a) => ({
+              id: a.id, timestamp: a.timestamp, localTime: time.format(a.timestamp), text: a.text, source: a.source, createdBy: a.creator.name,
+            })),
+          };
         }),
     );
     server.registerTool(

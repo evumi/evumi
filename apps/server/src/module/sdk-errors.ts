@@ -20,7 +20,9 @@ export function isSdkPath(path: string) {
 const knownStatuses: Record<number, [number, string]> = {
   400: [400, "invalid"],
   401: [401, "unauthorized"],
+  403: [403, "forbidden"],
   404: [404, "not_found"],
+  409: [409, "conflict"],
   422: [400, "invalid"],
   503: [503, "unavailable"],
 };

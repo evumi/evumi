@@ -39,7 +39,7 @@
 |---|---|
 | Resource（RFC 8707） | `{APP_URL}/api/sdk` |
 | `reports:read` | 读取授权站点的 Report API v1 |
-| `sites:write` | 在授权团队中创建站点（P5）。必须单独勾选同意，绝不默认授予 |
+| `sites:write` | 在授权团队中创建站点（P5），并为授权站点添加图表标注。必须单独勾选同意，绝不默认授予 |
 | `offline_access` | 签发刷新令牌 |
 
 - 访问令牌 1 小时有效，不透明，由 provider 哈希保存。

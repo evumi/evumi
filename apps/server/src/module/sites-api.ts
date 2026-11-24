@@ -4,7 +4,11 @@ import {
   authenticateApiKey,
   apiKeySite,
   configureProperty,
+  createAnnotation,
+  deleteAnnotation,
   deleteGoal,
+  siteAnnotations,
+  updateAnnotation,
   propertyKeys,
   saveGoal,
   siteGoals,
@@ -19,6 +23,7 @@ import {
   string,
   validGoal,
   validTimezone,
+  type Annotation,
   type GoalDefinition,
   type Site,
 } from "@evumi/shared";
@@ -136,6 +141,15 @@ const publicGoal = (g: GoalDefinition) => ({
   ...(g.scrollThreshold !== undefined
     ? { scroll_threshold: g.scrollThreshold }
     : {}),
+});
+const publicAnnotation = (a: Annotation) => ({
+  id: a.id,
+  timestamp: a.timestamp,
+  text: a.text,
+  source: a.source,
+  created_by: a.creator,
+  created_at: a.createdAt,
+  updated_at: a.updatedAt,
 });
 function query(request: Request): Query {
   const params = new URL(request.url).searchParams;
@@ -378,6 +392,45 @@ export function sitesApiModule(
         guests: page.rows.map((row) => ({ ...row, status: "accepted" })),
         meta: page.meta,
       };
+    })
+    // Annotations are ordered by time (newest first), not by the opaque cursor order of other
+    // resources; a site keeps at most 1000, so one request with limit=1000 returns all of them.
+    .get("/annotations", ({ request, set }) => {
+      const key = access(request, set),
+        q = query(request),
+        site = apiKeySite(db, key, q.site_id);
+      const page = siteAnnotations(db, site.id, { start: q.start, end: q.end, limit: q.limit });
+      return {
+        annotations: page.annotations.map(publicAnnotation),
+        meta: { has_more: page.hasMore },
+      };
+    })
+    .post("/annotations", ({ request, body, set }) => {
+      const key = access(request, set, true),
+        input = object(body);
+      fields(input, ["site_id", "text", "timestamp"]);
+      const site = apiKeySite(db, key, input.site_id),
+        { site_id: _, ...annotation } = input;
+      return publicAnnotation(
+        createAnnotation(db, { kind: "apiKey", userId: key.userId, keyId: key.keyId }, site.id, annotation),
+      );
+    })
+    .put("/annotations/:annotation_id", ({ request, body, params, set }) => {
+      const key = access(request, set, true),
+        input = object(body);
+      fields(input, ["site_id", "text", "timestamp"]);
+      const site = apiKeySite(db, key, input.site_id),
+        { site_id: _, ...changes } = input;
+      return publicAnnotation(
+        updateAnnotation(db, { kind: "apiKey", userId: key.userId, keyId: key.keyId }, site.id, params.annotation_id, changes),
+      );
+    })
+    .delete("/annotations/:annotation_id", ({ request, body, params, set }) => {
+      const key = access(request, set, true),
+        input = body === undefined ? {} : object(body);
+      fields(input, ["site_id"]);
+      const site = apiKeySite(db, key, input.site_id ?? query(request).site_id);
+      return deleteAnnotation(db, { kind: "apiKey", userId: key.userId, keyId: key.keyId }, site.id, params.annotation_id);
     })
     .put("/shared-links", ({ request, set }) => unavailable(request, set))
     .put("/guests", ({ request, set }) => unavailable(request, set))

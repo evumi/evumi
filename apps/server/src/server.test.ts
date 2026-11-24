@@ -1227,3 +1227,43 @@ test("saved segments: members manage them, the server expands them before analyt
     expect((await v2([["is", "segment", [segment.id]]])).status).toBe(404);
   } finally { await f.close(); }
 });
+
+test("annotations: members read them, editors manage them, public readers and outsiders cannot list them", async () => {
+  const f = await fixture();
+  try {
+    const base = `/api/sites/${f.site.id}/annotations`;
+    const put = (body: unknown) => ({ ...f.json(body), method: "PUT" });
+    expect((await f.request(base)).status).toBe(401);
+    const at = Date.now() - 3600000;
+    const created = await f.call(base, f.json({ text: "  Launch <b>v2</b> ", timestamp: at }));
+    expect(created.status).toBe(200);
+    const annotation = await created.json();
+    expect(annotation).toMatchObject({ text: "Launch <b>v2</b>", timestamp: at, source: "console", creator: { type: "user", name: "Owner" } });
+    expect((await f.call(base, f.json({ text: "" }))).status).toBe(400);
+    const listed = await (await f.call(`${base}?start=${at}&end=${at + 1}`)).json();
+    expect(listed).toMatchObject({ canEdit: true, hasMore: false, annotations: [{ id: annotation.id }] });
+    expect((await (await f.call(`${base}?start=${at + 1}`)).json()).annotations).toEqual([]);
+    expect((await f.call(`${base}?limit=0`)).status).toBe(400);
+    expect((await f.call(`${base}/${annotation.id}`, put({ text: "Launch v2" }))).status).toBe(200);
+
+    // A viewer reads but cannot change; an outsider sees nothing.
+    const other = await f.request("/api/auth/sign-up/email", f.json({ name: "Viewer", email: "annotations-viewer@example.test", password: crypto.randomUUID() }));
+    const cookie = other.headers.getSetCookie().map(v => v.split(";")[0]).join("; "), viewer = (await other.json()).user;
+    const as = (path: string, init: RequestInit = {}) => f.request(path, { ...init, headers: { ...f.json({}).headers, ...init.headers, cookie } });
+    expect((await as(base)).status).toBe(404);
+    f.db.sqlite.query("INSERT INTO memberships(team_id,user_id,role) VALUES (?,?,'viewer')").run(f.team.id, viewer.id);
+    expect(await (await as(base)).json()).toMatchObject({ canEdit: false, annotations: [{ id: annotation.id, text: "Launch v2" }] });
+    expect((await as(base, f.json({ text: "Mine" }))).status).toBe(403);
+    expect((await as(`${base}/${annotation.id}`, put({ text: "Hijack" }))).status).toBe(403);
+    expect((await as(`${base}/${annotation.id}`, { method: "DELETE" })).status).toBe(403);
+
+    // Public share readers and signed-in non-members of a public site never get annotations.
+    f.db.sqlite.query("DELETE FROM memberships WHERE team_id=? AND user_id=?").run(f.team.id, viewer.id);
+    expect((await f.call(`/api/sites/${f.site.id}/settings/visibility`, put({ isPublic: true }))).status).toBe(200);
+    expect((await f.request(base)).status).toBe(401);
+    expect((await as(base)).status).toBe(404);
+
+    expect((await f.call(`${base}/${annotation.id}`, { method: "DELETE", headers: { origin: "http://localhost:8787" } })).status).toBe(200);
+    expect((await f.call(`${base}/${annotation.id}`, { method: "DELETE", headers: { origin: "http://localhost:8787" } })).status).toBe(404);
+  } finally { await f.close(); }
+});

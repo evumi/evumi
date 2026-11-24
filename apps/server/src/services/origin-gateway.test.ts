@@ -68,6 +68,19 @@ test('only bearer GET requests to a single SDK site bypass the gateway secret', 
   for (const method of ['POST', 'PUT', 'PATCH', 'DELETE'])
     expect(kind('/api/sdk/v1/sites/s1', 'Bearer token', method)).toBe('reject');
 });
+test('hosts list and add annotations on a single SDK site with a bearer token and nothing else', () => {
+  const policy = originGatewayPolicy({ secret, appUrl: 'https://evumi.test' });
+  const kind = (path: string, method: string, authorization?: string) =>
+    policy(new Request('https://evumi.test' + path, { method, headers: authorization === undefined ? {} : { authorization } }), '192.0.2.31').kind;
+  expect(kind('/api/sdk/v1/sites/s1/annotations', 'GET', 'Bearer token')).toBe('application');
+  expect(kind('/api/sdk/v1/sites/s1/annotations', 'POST', 'Bearer token')).toBe('application');
+  expect(kind('/api/sdk/v1/sites/s1/annotations', 'GET')).toBe('reject');
+  expect(kind('/api/sdk/v1/sites/s1/annotations', 'POST')).toBe('reject');
+  for (const method of ['PUT', 'PATCH', 'DELETE'])
+    expect(kind('/api/sdk/v1/sites/s1/annotations', method, 'Bearer token')).toBe('reject');
+  for (const path of ['/api/sdk/v1/sites/s1/annotations/a1', '/api/sdk/v1/sites/s1/annotationsx', '/api/sdk/v1/sites/s1/s2/annotations', '/api/sites/s1/annotations'])
+    for (const method of ['GET', 'POST']) expect(kind(path, method, 'Bearer token')).toBe('reject');
+});
 test('preview login origin must match the configured application origin', () => {
   expect(() => originGatewayPolicy({ secret, appUrl: 'https://evumi.test', previewOrigin: 'https://preview.test' })).toThrow('must equal');
 });

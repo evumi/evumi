@@ -160,6 +160,7 @@ Discover the connected server's tool names and schemas; clients may prefix names
 | `query_session_timeline`, `query_explore`, `query_bots` | One session (`sessionId`), journey (`journey`), or bot table |
 | `list_goals`, `list_funnels`, `query_funnel` | Goal definitions, funnel definitions, or one funnel result |
 | `list_segments` | Saved segments (named filter sets) you can apply as a `segment` filter |
+| `list_annotations` | Chart annotations (releases, campaigns, outages) that may explain a change in a trend |
 | `query_current_visitors` | `siteId`, optional `filters` — last five-minute native count only |
 | `query_realtime_overview` | `siteId`, optional `windowMinutes` (5 or 30), `filters` — metrics and trend only |
 | `query_realtime_activity` | Explicit `siteId`, `start`, `end`, optional filters and top-level pagination — native activity only |
