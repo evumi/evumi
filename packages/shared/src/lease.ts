@@ -235,7 +235,7 @@ export function serveWithLease(options: LeaseServeOptions, factory: () => Leased
     if (!Number.isInteger(hops) || hops >= 3) return new Response('Lease forwarding limit', { status: 503 });
     const headers = new Headers(request.headers);
     headers.set(authHeader, options.secret);
-    headers.set(peerHeader, authorized(request) ? request.headers.get(peerHeader) || peer || '' : peer || '');
+    headers.set(peerHeader, authorized(request) && request.headers.has(peerHeader) ? request.headers.get(peerHeader)! : peer || '');
     headers.set(hopHeader, String(hops + 1));
     // No retries: an ambiguous mutation is never replayed against another holder.
     try {
@@ -248,7 +248,8 @@ export function serveWithLease(options: LeaseServeOptions, factory: () => Leased
     let released = false;
     const release = () => { if (!released) { released = true; active--; } };
     try {
-      const originalPeer = authorized(request) ? request.headers.get(peerHeader) || peer : peer;
+      // A relayed request names its client-facing peer (empty when unknown), never the sibling's address.
+      const originalPeer = authorized(request) && request.headers.has(peerHeader) ? request.headers.get(peerHeader) || undefined : peer;
       request.headers.delete(authHeader); request.headers.delete(peerHeader); request.headers.delete(hopHeader);
       const response = await runtime!.fetch(request, originalPeer);
       if (!response.body) { release(); return response; }

@@ -65,6 +65,25 @@ Event collection reads the visitor address like Plausible: `X-Plausible-IP`, `CF
 For an outer CDN/proxy, configure trusted real-IP handling before relying on
 `$remote_addr`. `TRUST_PROXY=true` is valid only when clients cannot bypass that
 proxy and it overwrites forwarded headers. Do not trust arbitrary client XFF.
+
+`TRUSTED_PROXIES` is the precise alternative: comma-separated IPs and CIDRs
+(IPv4/IPv6; IPv4-mapped IPv6 is treated as IPv4) plus `loopback`, `private`
+(RFC 1918, 100.64.0.0/10, fc00::/7; link-local is not included) and `cloudflare`
+(Cloudflare's published ranges, bundled). Invalid entries fail startup; empty keeps
+the behavior above. When set, forwarding headers count only if the socket peer is
+listed, and `X-Forwarded-For` is walked from the right to the first unlisted hop,
+for both event collection and authentication rate limits (`TRUST_PROXY` is then
+ignored). From a listed peer the visitor address is `X-Berth-Client-IP` (with
+`GEO_HEADERS=berth`), that XFF hop, the same walk over `Forwarded`, then
+`X-Plausible-IP`, `CF-Connecting-IP` and `B-Forwarded-For`, then the farthest
+listed hop. With the nginx block above, `TRUSTED_PROXIES=loopback` is enough for
+direct visitors. Behind Cloudflare use `loopback,cloudflare`, or the Cloudflare
+edge address is counted; nginx's `$remote_addr` then names a listed Cloudflare hop,
+so Cloudflare's own `CF-Connecting-IP` is used, while a request bypassing
+Cloudflare is counted under its real address. Handoff and Redis-lease relays carry the
+original peer in the secret-authenticated `x-evumi-handoff-peer`, so the decision
+uses the client-facing peer, never the sibling replica. `/health/ready` reports
+`trustedProxies` (keywords and `customRanges`, or `null`).
 The HTTP/1.1 upstream setting also avoids Bun response framing errors observed
 with an HTTP/1.0 upstream. Never bypass TLS warnings to claim HTTPS works.
 
@@ -177,7 +196,9 @@ country exclusions. Berth strips client-sent `X-Berth-*`. The Cloudflare gateway
 Worker sends Cloudflare's location as `x-evumi-client-*`, and the authenticated
 origin gateway turns it into the `cf-*` headers; unauthenticated requests lose
 every forgeable location header there. With nginx in front of a Cloudflare origin,
-lock the origin to Cloudflare before enabling `cloudflare`.
+lock the origin to Cloudflare before enabling `cloudflare`, or set
+`TRUSTED_PROXIES`: location headers (and `X-Berth-Client-IP`) are then read only
+from a listed peer, and other requests use the local MMDB alone.
 
 The MMDB and headers combine: when both name the same country, the MMDB result
 (with its city ID) is kept and only a missing region or city is filled from the

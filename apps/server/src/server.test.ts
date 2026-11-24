@@ -9,8 +9,11 @@ import { createApp } from "./server";
 import { webModule } from "./module/web";
 import { ImportService } from "./services/imports";
 import type { ServerConfig } from "./types";
+import { visitorId } from "./services/identity";
+import { trustedAuthHeaders } from "./services/auth-request";
+import { serveWithHandoff } from "@evumi/shared/handoff";
 
-async function fixture(response?: (path:string, body:Record<string,unknown>) => unknown) {
+async function fixture(response?: (path:string, body:Record<string,unknown>) => unknown, options: { getPeer?: (request: Request) => string | undefined } = {}) {
   const db = new ControlDatabase(":memory:");
   const directory = mkdtempSync(join(tmpdir(), "evumi-modules-"));
   const receipts: Receipt[] = [];
@@ -57,7 +60,7 @@ async function fixture(response?: (path:string, body:Record<string,unknown>) => 
   const imports = new ImportService(db, importQueue, directory);
   // Auth rate limits per client address; give each fixture its own.
   const peer = `198.18.${Math.floor(Math.random() * 256)}.${Math.floor(Math.random() * 256)}`;
-  const app = createApp({ config, db, queue, bots, imports, getPeer: () => peer }).use(await webModule());
+  const app = createApp({ config, db, queue, bots, imports, getPeer: request => options.getPeer ? options.getPeer(request) ?? peer : peer }).use(await webModule());
   let cookie = "";
   const request = (path: string, init: RequestInit = {}) =>
     app.handle(new Request(config.appUrl + path, init));
@@ -97,6 +100,7 @@ async function fixture(response?: (path:string, body:Record<string,unknown>) => 
   expect(created.status).toBe(200);
   const site = await created.json();
   return {
+    app,
     db,
     directory,
     receipts,
@@ -207,6 +211,124 @@ test('GEO_HEADERS takes the visitor location and address from the named edge onl
   } finally {
     if (previous === undefined) delete process.env.GEO_HEADERS; else process.env.GEO_HEADERS = previous;
     await f.close();
+  }
+});
+
+/** Set environment variables for one test; the returned function restores them. */
+function withEnv(values: Record<string, string>) {
+  const previous = Object.fromEntries(Object.keys(values).map(key => [key, process.env[key]]));
+  Object.assign(process.env, values);
+  return () => { for (const [key, value] of Object.entries(previous)) if (value === undefined) delete process.env[key]; else process.env[key] = value; };
+}
+const trustUA = 'Mozilla/5.0 Chrome/129.0 Safari/537.36';
+const trustEvent = (domain: string, headers: Record<string, string>): RequestInit => ({
+  method: 'POST', body: JSON.stringify({n: 'pageview', d: domain, u: 'https://modules.test/'}),
+  headers: {'content-type': 'application/json', origin: 'https://modules.test', 'user-agent': trustUA, ...headers},
+});
+
+test('TRUSTED_PROXIES honours forwarding and location headers only from a trusted peer', async () => {
+  const restore = withEnv({TRUSTED_PROXIES: 'loopback, cloudflare, 10.0.0.0/8', GEO_HEADERS: 'cloudflare'});
+  let peer = '127.0.0.1';
+  const f = await fixture(undefined, {getPeer: () => peer});
+  try {
+    const expected = (ip: string) => visitorId(f.db.salts(Date.now())[0], f.site.domain, ip, trustUA);
+    const event = async (from: string, headers: Record<string, string>) => {
+      peer = from;
+      expect((await f.request('/api/event', trustEvent(f.site.domain, headers))).status).toBe(202);
+      return f.receipts.at(-1)!;
+    };
+    // Cloudflare, then a local proxy: the rightmost untrusted hop, not the client-supplied left part.
+    let receipt = await event('127.0.0.1', {'x-forwarded-for': '198.51.100.1, 203.0.113.5, 172.70.1.1', 'cf-connecting-ip': '198.51.100.3', 'cf-ipcountry': 'US', 'cf-ipcity': 'Ashburn'});
+    expect([receipt.visitorId, receipt.country, receipt.city]).toEqual([expected('203.0.113.5'), 'US', 'Ashburn']);
+    // An untrusted peer forging every header, internal relay headers included: its own address, no edge location.
+    receipt = await event('203.0.113.9', {'x-forwarded-for': '10.0.0.5', 'x-plausible-ip': '198.51.100.2', 'cf-connecting-ip': '198.51.100.3',
+      forwarded: 'for=198.51.100.4', 'cf-ipcountry': 'US', 'x-evumi-handoff-peer': '10.0.0.1', 'x-evumi-gateway-peer': '10.0.0.1'});
+    expect([receipt.visitorId, receipt.country]).toEqual([expected('203.0.113.9'), '']);
+    // IPv4-mapped trusted peer, IPv6 visitor; directly from Cloudflare's IPv6 edge.
+    receipt = await event('::ffff:10.1.2.3', {'x-forwarded-for': '2001:db8::7, 10.0.0.2'});
+    expect(receipt.visitorId).toBe(expected('2001:db8::7'));
+    receipt = await event('2606:4700::1', {'x-forwarded-for': '203.0.113.6', 'cf-ipcountry': 'JP'});
+    expect([receipt.visitorId, receipt.country]).toEqual([expected('203.0.113.6'), 'JP']);
+    // Authentication rate limits use the same walk, whatever TRUST_PROXY says.
+    const authIP = (from: string, xff: string) => trustedAuthHeaders(new Request('http://localhost:8787/api/auth/sign-in/email', {headers: {'x-forwarded-for': xff, 'x-evumi-client-ip': '198.51.100.99'}}),
+      {config: {trustProxy: false} as ServerConfig, getPeer: () => from}).get('x-evumi-client-ip');
+    expect(authIP('10.0.0.1', '198.51.100.1, 203.0.113.5')).toBe('203.0.113.5');
+    expect(authIP('203.0.113.9', '198.51.100.1')).toBe('203.0.113.9');
+    expect(await (await f.request('/health/ready')).json()).toMatchObject({
+      status: 'ready', geolocationHeaders: ['cloudflare'], trustedProxies: {keywords: ['loopback', 'cloudflare'], customRanges: 1},
+    });
+  } finally {
+    restore();
+    await f.close();
+  }
+});
+
+test('without TRUSTED_PROXIES readiness reports none and collection keeps Plausible order', async () => {
+  const restore = withEnv({TRUSTED_PROXIES: ''});
+  const f = await fixture(undefined, {getPeer: () => '203.0.113.9'});
+  try {
+    expect((await (await f.request('/health/ready')).json()).trustedProxies).toBeNull();
+    expect((await f.request('/api/event', trustEvent(f.site.domain, {'x-forwarded-for': '198.51.100.1'}))).status).toBe(202);
+    expect(f.receipts.at(-1)!.visitorId).toBe(visitorId(f.db.salts(Date.now())[0], f.site.domain, '198.51.100.1', trustUA));
+  } finally {
+    restore();
+    await f.close();
+  }
+});
+
+test('an invalid TRUSTED_PROXIES entry stops the app before it listens', async () => {
+  const child = Bun.spawn([process.execPath, join(import.meta.dir, 'app.ts')], {
+    env: {...process.env, TRUSTED_PROXIES: 'loopback,10.0.0.0/33', BETTER_AUTH_SECRET: 'x'.repeat(32), INTERNAL_API_SECRET: 'y'.repeat(32),
+      EVUMI_OWNERSHIP: '', EVUMI_HANDOFF: '', PORT: '0', SQLITE_PATH: ':memory:', REDIS_URL: 'redis://127.0.0.1:9/0'},
+    stdout: 'pipe', stderr: 'pipe',
+  });
+  expect(await child.exited).not.toBe(0);
+  expect(await new Response(child.stderr).text()).toContain('TRUSTED_PROXIES: invalid entry "10.0.0.0/33"');
+});
+
+test('a relayed request keeps the trust decision on the original client-facing peer, which clients cannot forge', async () => {
+  const secret = 'isolated-fixture-secret-at-least-32-characters';
+  for (const [trusted, cases] of [
+    // The sibling's own address (loopback here) is trusted; the original peer decides.
+    ['loopback', [
+      {via: 'sibling', peer: '198.51.100.1', headers: {'x-forwarded-for': '203.0.113.5', 'cf-ipcountry': 'US'}, ip: '198.51.100.1', country: ''},
+      {via: 'sibling', peer: '', headers: {'x-forwarded-for': '203.0.113.5'}, ip: 'unknown', country: ''},
+      {via: 'client', headers: {'x-forwarded-for': '203.0.113.5', 'cf-ipcountry': 'US'}, ip: '203.0.113.5', country: 'US'},
+    ]],
+    // The connecting client (loopback here) is untrusted and cannot claim a trusted original peer.
+    ['10.0.0.0/8', [
+      {via: 'client', headers: {'x-evumi-handoff-peer': '10.0.0.1', 'x-forwarded-for': '203.0.113.5', 'cf-ipcountry': 'US'}, ip: '127.0.0.1', country: ''},
+      {via: 'client', headers: {'x-evumi-handoff-auth': secret.replace('isolated', 'forged-xx'), 'x-evumi-handoff-peer': '10.0.0.1', 'x-forwarded-for': '203.0.113.5'}, ip: '127.0.0.1', country: ''},
+      {via: 'client', headers: {'x-evumi-gateway-peer': '10.0.0.1', 'x-forwarded-for': '203.0.113.5'}, ip: '127.0.0.1', country: ''},
+      {via: 'sibling', peer: '10.0.0.1', headers: {'x-forwarded-for': '203.0.113.5', 'cf-ipcountry': 'US'}, ip: '203.0.113.5', country: 'US'},
+    ]],
+  ] as [string, {via: 'sibling' | 'client'; peer?: string; headers: Record<string, string>; ip: string; country: string}[]][]) {
+    const restore = withEnv({TRUSTED_PROXIES: trusted, GEO_HEADERS: 'cloudflare'});
+    const peers = new WeakMap<Request, string>();
+    const f = await fixture(undefined, {getPeer: request => peers.get(request)});
+    const directory = mkdtempSync(join(tmpdir(), 'evumi-trust-relay-'));
+    const deployment = serveWithHandoff({directory, port: 0, hostname: '127.0.0.1', advertiseHost: '127.0.0.1', secret,
+      compatibility: 'trust-relay', bootstrap: true, log: () => {}}, () => ({
+      async open() {},
+      fetch(request, peer) { peers.set(request, peer ?? ''); return f.app.handle(request); },
+      async close() {},
+    }));
+    try {
+      await deployment.ready;
+      for (const c of cases) {
+        // A sibling replica relays with the shared secret and names the peer it saw.
+        const relay: Record<string, string> = c.via === 'sibling' ? {'x-evumi-handoff-auth': secret, 'x-evumi-handoff-peer': c.peer ?? '', 'x-evumi-handoff-hop': '1'} : {};
+        const response = await fetch(new URL('/api/event', deployment.owner.url), trustEvent(f.site.domain, {...c.headers, ...relay}));
+        expect([trusted, c, response.status]).toEqual([trusted, c, 202]);
+        const receipt = f.receipts.at(-1)!;
+        expect([trusted, c, receipt.visitorId, receipt.country]).toEqual([trusted, c, visitorId(f.db.salts(Date.now())[0], f.site.domain, c.ip, trustUA), c.country]);
+      }
+    } finally {
+      restore();
+      await deployment.close().catch(() => deployment.server.stop(true));
+      rmSync(directory, {recursive: true, force: true});
+      await f.close();
+    }
   }
 });
 

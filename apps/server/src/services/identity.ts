@@ -3,6 +3,7 @@ import { createHmac } from "node:crypto";
 import { isIP } from "node:net";
 import { getDomain } from "tldts";
 import { normalizeDomain, type EventInput } from "@evumi/shared";
+import type { TrustedProxies } from "./trusted-proxies";
 /** Canonical socket/proxy representation, including IPv4-mapped IPv6. */
 export function canonicalAddress(value: string) {
   if (isIP(value) === 4) return value;
@@ -19,7 +20,15 @@ export function peerAddress(
   request: Request,
   peer: string | undefined,
   trustProxy: boolean,
+  trusted?: TrustedProxies | null,
 ) {
+  // TRUSTED_PROXIES, when set, replaces TRUST_PROXY's "last X-Forwarded-For entry" rule.
+  if (trusted) {
+    const socket = canonicalAddress(peer || "");
+    if (!trusted.has(socket)) return socket;
+    const chain = walkForwarded(listed(request.headers.get("x-forwarded-for")), trusted);
+    return chain.client ?? chain.farthest ?? socket;
+  }
   if (trustProxy) {
     const ip = request.headers
       .get("x-forwarded-for")
@@ -35,17 +44,61 @@ function cleanAddress(value: string) {
   const ip = value.trim().replace(/((\.\d+)|(\]))(:[0-9]+)$/, "$1");
   return ip.replace(/^\[/, "").replace(/\]$/, "");
 }
+/** Comma-separated header entries; repeated headers arrive joined by ", ". */
+const listed = (value: string | null) => (value || "").split(",").map(entry => entry.trim()).filter(Boolean);
+/** The `for=` value of each Forwarded element, nearest hop last. */
+const forwardedFor = (value: string | null) =>
+  listed(value).map(element => element.match(/(?:^|;)\s*for=([^;]*)/i)?.[1]?.trim().replace(/^"|"$/g, "") || "");
 /**
- * Visitor address for collection, in Plausible's RemoteIP order: x-plausible-ip, cf-connecting-ip,
+ * Walk a forwarding chain from the nearest hop, skipping trusted proxies. `client` is the first
+ * untrusted address; `farthest` the last trusted hop reached when there is none (every hop is
+ * trusted, as for an intranet visitor, or the chain holds a value that is not an address).
+ */
+function walkForwarded(chain: string[], trusted: TrustedProxies) {
+  let farthest: string | undefined;
+  for (let i = chain.length - 1; i >= 0; i--) {
+    const ip = cleanAddress(chain[i]!);
+    if (!isIP(ip)) break;
+    const address = canonicalAddress(ip);
+    if (!trusted.has(address)) return { client: address, farthest };
+    farthest = address;
+  }
+  return { client: undefined, farthest };
+}
+/**
+ * Visitor address for collection.
+ *
+ * Without TRUSTED_PROXIES, Plausible's RemoteIP order: x-plausible-ip, cf-connecting-ip,
  * b-forwarded-for, the first x-forwarded-for entry, Forwarded `for=`, then the socket peer.
  * Like Plausible this trusts forwarding headers; security decisions keep using peerAddress.
  * With `berth` (GEO_HEADERS names it), Berth's edge-resolved X-Berth-Client-IP comes first.
+ *
+ * With TRUSTED_PROXIES, headers count only when the socket peer is trusted. Then: X-Berth-Client-IP
+ * (berth), the first untrusted X-Forwarded-For hop from the right, the same for Forwarded `for=`,
+ * then x-plausible-ip, cf-connecting-ip and b-forwarded-for, then the farthest trusted hop, then the
+ * peer. Every proxy appends to the chain, so its first untrusted hop is the address the outermost
+ * trusted proxy saw; the single-value headers carry no such proof and apply only when the chain
+ * names no untrusted address. Berth's edge removes client-sent X-Berth-* values.
  */
-export function clientAddress(request: Request, peer: string | undefined, berth = false) {
+export function clientAddress(request: Request, peer: string | undefined, berth = false, trusted?: TrustedProxies | null) {
   const header = (name: string) => request.headers.get(name)?.trim() || "";
   const first = (value: string) => value.split(",")[0]!;
-  const forwarded = header("forwarded").match(/for=([^;,]+)/i)?.[1]?.trim().replace(/^"|"$/g, "");
   const berthIP = berth ? cleanAddress(header("x-berth-client-ip")) : "";
+  if (trusted) {
+    const socket = canonicalAddress(peer || "");
+    if (!trusted.has(socket)) return socket;
+    if (isIP(berthIP)) return canonicalAddress(berthIP);
+    const forwarded = walkForwarded(listed(header("x-forwarded-for")), trusted);
+    if (forwarded.client) return forwarded.client;
+    const standard = walkForwarded(forwardedFor(header("forwarded")), trusted);
+    if (standard.client) return standard.client;
+    for (const value of [header("x-plausible-ip"), header("cf-connecting-ip"), first(header("b-forwarded-for"))]) {
+      const ip = cleanAddress(value);
+      if (isIP(ip)) return canonicalAddress(ip);
+    }
+    return forwarded.farthest ?? standard.farthest ?? socket;
+  }
+  const forwarded = header("forwarded").match(/for=([^;,]+)/i)?.[1]?.trim().replace(/^"|"$/g, "");
   const candidate = (isIP(berthIP) ? berthIP : "") || header("x-plausible-ip") || header("cf-connecting-ip")
     || first(header("b-forwarded-for")) || first(header("x-forwarded-for")) || forwarded || "";
   const ip = candidate && cleanAddress(candidate);

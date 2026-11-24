@@ -14,6 +14,7 @@ import {
 } from "./identity";
 import { createTrafficFilter, isSpamReferrer } from "./traffic-filter";
 import { geoLookup, geoFromHeaders, mergeGeo, parseGeoHeaderSources } from "./geoip";
+import { trustedProxiesFromEnv } from "./trusted-proxies";
 import type { ServerServices } from "./index";
 
 export type IntakeSite = { id: string; teamId: string; domain: string };
@@ -50,6 +51,7 @@ export function createIngestService({
 }: IngestDependencies) {
   const locate = geoLookup(process.env.IP_GEOLOCATION_DB);
   const geoHeaders = parseGeoHeaderSources(process.env.GEO_HEADERS);
+  const trustedProxies = trustedProxiesFromEnv();
   const trafficFilter = createTrafficFilter(process.env.BOT_IP_BLOCKLIST_PATH);
   let receiving = 0;
   return async (request: Request) => {
@@ -74,11 +76,14 @@ export function createIngestService({
       ? createHash("sha256").update(JSON.stringify([siteId, input.deliveryId])).digest("hex")
       : crypto.randomUUID();
     let salts: [string, string] | undefined;
-    const ip = clientAddress(request, getPeer(request), geoHeaders.includes("berth"));
+    const peer = getPeer(request);
+    // With TRUSTED_PROXIES, edge headers (address and location) count only from a trusted peer.
+    const edge = !trustedProxies || trustedProxies.has(peer);
+    const ip = clientAddress(request, peer, geoHeaders.includes("berth"), trustedProxies);
     // Spam referrers are dropped without diagnostics, bot or not.
     if (isSpamReferrer(input.referrer)) return { dropped: true, name: input.name, outcome: "spam_referrer", receipts: [] as string[] };
     const blockedNetwork = trafficFilter.blocked(ip);
-    const geo = mergeGeo(locate(ip), geoFromHeaders(request.headers, geoHeaders));
+    const geo = mergeGeo(locate(ip), edge ? geoFromHeaders(request.headers, geoHeaders) : null);
     const { domains, browserId, referralSource, deliveryId, queueTime, ...data } = input;
     const source = typeof sourceOrLoader === "function" ? await sourceOrLoader({ domains, occurredAt, now }) : sourceOrLoader;
     data.referrer = safeReferrer(data.referrer, input.hostname);

@@ -3,8 +3,11 @@ import { advertiseHost, advertisePort } from "@evumi/shared/host-platform";
 import { createApp } from "./server";
 import { createRuntime } from "./runtime";
 import { webModule } from "./module/web";
+import { trustedProxiesFromEnv } from "./services/trusted-proxies";
 
 const cfg = config();
+// An invalid TRUSTED_PROXIES entry fails here, before any listener, in every deployment mode.
+trustedProxiesFromEnv();
 const { storageCutoverFromEnv } = await import('@evumi/shared/storage-cutover');
 const cutover = storageCutoverFromEnv('app');
 if (process.env.EVUMI_OWNERSHIP === 'redis') {

@@ -31,7 +31,9 @@ Bun 1.3 在 mmap 时需要可写文件描述符。对于只读挂载，启动时
 
 合并规则：取第一个给出有效国家（两位代码，排除 `XX`、`T1`、`ZZ`）的来源。它与 MMDB 的国家一致时保留 MMDB 结果（含城市 ID 与近似坐标），只用请求头补上缺少的地区或城市，所以只给国家的来源（如 Berth）不会抹掉已知城市；国家不一致或未配置 MMDB 时，存储边缘给出的位置。坐标同样只在有城市时保留，并四舍五入到 0.1°。城市名按 UTF-8 解码。请求头来源的城市没有 GeoNames ID，Stats API 的 `city` 维度把它归为 0。
 
-**信任边界**：只有在客户端无法绕过该边缘直连源站时才能开启对应来源，否则访客可以自报国家，并影响站点的国家排除规则。Cloudflare 网关 Worker（`deploy/cloudflare-gateway/worker.ts`）把 `request.cf` 的位置以 `x-evumi-client-*` 发给源站，无需开启 Managed Transform；经过密钥认证的 origin gateway 再把它们转成 `cf-*` 请求头，未认证的请求在那里会被删掉所有可伪造的位置头。用 nginx 直接接 Cloudflare 时，须先把源站锁定为只接受 Cloudflare 回源。
+**信任边界**：只有在客户端无法绕过该边缘直连源站时才能开启对应来源，否则访客可以自报国家，并影响站点的国家排除规则。Cloudflare 网关 Worker（`deploy/cloudflare-gateway/worker.ts`）把 `request.cf` 的位置以 `x-evumi-client-*` 发给源站，无需开启 Managed Transform；经过密钥认证的 origin gateway 再把它们转成 `cf-*` 请求头，未认证的请求在那里会被删掉所有可伪造的位置头。用 nginx 直接接 Cloudflare 时，须先把源站锁定为只接受 Cloudflare 回源；无法锁定时改用 `TRUSTED_PROXIES`，让位置和地址请求头只在直连对端是所列代理时生效。
+
+**可信代理（`TRUSTED_PROXIES`）**：逗号分隔的 IP、CIDR（IPv4/IPv6，IPv4 映射的 IPv6 按 IPv4 处理）与关键字 `loopback`（127.0.0.0/8、::1）、`private`（RFC 1918、100.64.0.0/10 共享地址/CGNAT、IPv6 ULA fc00::/7；不含 169.254.0.0/16、fe80::/10 链路本地地址，需要时显式列出）和 `cloudflare`（仓库内置的 Cloudflare 公布网段，见 `apps/server/src/services/trusted-proxies.ts` 注释中的来源与日期）。写错的条目会阻止启动；留空则保持上文行为不变。设置后：直连对端（socket peer）不在列表中时，忽略所有转发头和 `GEO_HEADERS` 位置头，只用对端地址和本地 MMDB；对端可信时，访客地址依次取 `X-Berth-Client-IP`（`GEO_HEADERS` 含 `berth`）、`X-Forwarded-For` 从右往左跳过可信地址后的第一个地址、`Forwarded: for=` 同理、`X-Plausible-IP`、`CF-Connecting-IP`、`B-Forwarded-For`，都没有时取链上最远的可信地址（内网访客），最后才是对端地址。`X-Forwarded-For` 由每一跳追加，比途经代理不会覆盖的单值请求头更难伪造，所以排在前面；Berth 边缘会删除客户端自带的 `X-Berth-*`，所以仍然最先。Cloudflare 之后还有本机 nginx 时要同时列出 `loopback,cloudflare`，否则得到的是 Cloudflare 边缘地址。认证限流（`AUTH_CLIENT_IP_HEADER`）使用同样的 `X-Forwarded-For` 规则；设置 `TRUSTED_PROXIES` 后忽略 `TRUST_PROXY`（后者相当于只信任直连对端）。handoff 与 Redis lease 模式在副本之间转发时，以带内部密钥的 `x-evumi-handoff-peer` 传递原始对端，判断始终基于它而不是转发的兄弟副本；客户端自带的该请求头没有密钥，会被忽略。`/health/ready` 的 `trustedProxies` 给出关键字与自定义条目数（未设置时为 `null`）。
 
 `/health/ready` 的 `geolocationHeaders` 列出已启用的来源；它只说明配置，不证明真实访问已带上位置，仍需按下文用真实访问验收。
 

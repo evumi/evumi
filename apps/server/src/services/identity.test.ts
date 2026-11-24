@@ -10,6 +10,7 @@ import {
   rootDomain,
 } from "./identity";
 import { parseEvent } from "@evumi/plausible-compat";
+import { parseTrustedProxies, trustedProxiesFromEnv, cloudflareRanges } from "./trusted-proxies";
 import { ControlDatabase } from "@evumi/db";
 
 test("cookieless identity separates IP, UA and site; daily rotation retains only the midnight bridge", () => {
@@ -81,6 +82,92 @@ test('collection reads the visitor address in Plausible RemoteIP order without T
   expect(at(berth)).toBe('2001:db8::2');
   expect(clientAddress(new Request('https://collector.test/api/event',{headers:berth}),'10.0.0.1',true)).toBe('203.0.113.8');
   expect(clientAddress(new Request('https://collector.test/api/event',{headers:{'x-berth-client-ip':'bad','x-forwarded-for':'192.0.2.5'}}),'10.0.0.1',true)).toBe('192.0.2.5');
+});
+
+test('TRUSTED_PROXIES parses addresses, CIDR ranges and keywords, and rejects anything else at startup', () => {
+  expect(parseTrustedProxies('')).toBeNull();
+  expect(parseTrustedProxies(' , ')).toBeNull();
+  const trusted = parseTrustedProxies('loopback, Private,cloudflare,203.0.113.7, 2001:db8:a::/48, ::ffff:198.51.100.0/120, loopback')!;
+  expect(trusted.keywords).toEqual(['loopback', 'private', 'cloudflare']);
+  expect(trusted.customRanges).toBe(3);
+  for (const ip of ['127.0.0.1', '127.8.9.10', '::1', '::ffff:127.0.0.1', '10.1.2.3', '172.31.255.255', '192.168.0.1',
+    '100.64.0.1', '100.127.255.255', 'fd12:3456::1', 'fc00::1', '173.245.48.1', '104.16.0.1', '2606:4700:10::6816:1',
+    '2a06:98c7:ffff::1', '203.0.113.7', '::ffff:203.0.113.7', '2001:db8:a:ffff::1', '198.51.100.255'])
+    expect([ip, trusted.has(ip)]).toEqual([ip, true]);
+  for (const ip of ['203.0.113.8', '172.32.0.1', '100.128.0.1', '169.254.169.254', 'fe80::1', '2001:db8:b::1', '198.51.101.0',
+    '8.8.8.8', '2a06:98c8::1', 'unknown', '', undefined])
+    expect([ip, trusted.has(ip)]).toEqual([ip, false]);
+  // Every bundled Cloudflare range parses, in both families.
+  expect(parseTrustedProxies('cloudflare')!.has('2c0f:f248::1')).toBe(true);
+  expect(cloudflareRanges.some(range => range.includes(':'))).toBe(true);
+  // A host address with set bits names its network; a single address matches only itself.
+  expect(parseTrustedProxies('10.1.2.3/8')!.has('10.200.0.1')).toBe(true);
+  expect(parseTrustedProxies('2001:db8::5')!.has('2001:db8::6')).toBe(false);
+  expect(parseTrustedProxies('0.0.0.0/0')!.has('::1')).toBe(false);
+  for (const entry of ['localhost', '10.0.0.0/33', '2001:db8::/129', '10.0.0.0/', '10.0.0.0/8/1', '10.0.0', '::ffff:10.0.0.0/95', '10.0.0.0/-1', 'cloudflare-ipv4'])
+    expect(() => parseTrustedProxies(`loopback,${entry}`)).toThrow(`TRUSTED_PROXIES: invalid entry "${entry}"`);
+  expect(() => trustedProxiesFromEnv('private,bogus')).toThrow('TRUSTED_PROXIES');
+  expect(trustedProxiesFromEnv('')).toBeNull();
+});
+
+test('with TRUSTED_PROXIES, forwarding headers count only from a trusted peer and the chain is walked from the right', () => {
+  const trusted = parseTrustedProxies('loopback,private')!;
+  const at = (headers: Record<string, string>, peer = '127.0.0.1', berth = false) =>
+    clientAddress(new Request('https://collector.test/api/event', { headers }), peer, berth, trusted);
+  // An untrusted peer's headers are ignored, whatever they claim.
+  const spoofed = { 'x-forwarded-for': '198.51.100.1', 'x-plausible-ip': '198.51.100.2', 'cf-connecting-ip': '198.51.100.3',
+    'b-forwarded-for': '198.51.100.4', forwarded: 'for=198.51.100.5', 'x-berth-client-ip': '198.51.100.6' };
+  expect(at(spoofed, '203.0.113.9', true)).toBe('203.0.113.9');
+  expect(at(spoofed, '::ffff:203.0.113.9')).toBe('203.0.113.9');
+  expect(at({ 'x-forwarded-for': '203.0.113.5' }, '')).toBe('unknown');
+  // A trusted peer: the first untrusted hop from the right; a client-supplied left part is ignored.
+  expect(at({ 'x-forwarded-for': '198.51.100.1, 203.0.113.5, 10.0.0.2' })).toBe('203.0.113.5');
+  expect(at({ 'x-forwarded-for': '198.51.100.1, 203.0.113.5:4711, 10.0.0.2:80' })).toBe('203.0.113.5');
+  expect(at({ 'x-forwarded-for': '2001:db8::7, [::ffff:10.0.0.3]:443' })).toBe('2001:db8::7');
+  expect(at({ 'x-forwarded-for': '::ffff:203.0.113.5' }, '::ffff:127.0.0.1')).toBe('203.0.113.5');
+  expect(at({ 'x-forwarded-for': '203.0.113.5' }, '::1')).toBe('203.0.113.5');
+  // Forwarded `for=` the same way, when X-Forwarded-For names no untrusted hop.
+  expect(at({ forwarded: 'for=198.51.100.1, for="[2001:db8::9]:4711";proto=https, for=10.0.0.2' })).toBe('2001:db8::9');
+  // XFF outranks the single-value headers, which a passing proxy does not overwrite.
+  expect(at({ 'x-forwarded-for': '203.0.113.5', 'cf-connecting-ip': '198.51.100.3', 'x-plausible-ip': '198.51.100.2' })).toBe('203.0.113.5');
+  // With no untrusted hop, they apply in Plausible's order.
+  expect(at({ 'x-plausible-ip': '198.51.100.2', 'cf-connecting-ip': '198.51.100.3' })).toBe('198.51.100.2');
+  expect(at({ 'cf-connecting-ip': '2001:db8::3', 'b-forwarded-for': '198.51.100.4', 'x-forwarded-for': '10.0.0.2' })).toBe('2001:db8::3');
+  expect(at({ 'b-forwarded-for': '198.51.100.4, 10.0.0.1' })).toBe('198.51.100.4');
+  // An all-trusted chain (an intranet visitor) yields its farthest hop; a broken one stops at the last valid hop.
+  expect(at({ 'x-forwarded-for': '192.168.1.20, 10.0.0.2' })).toBe('192.168.1.20');
+  expect(at({ 'x-forwarded-for': 'garbage, 10.0.0.2' })).toBe('10.0.0.2');
+  expect(at({ 'x-forwarded-for': 'garbage' })).toBe('127.0.0.1');
+  // Berth's edge-resolved address leads, from a trusted peer, when GEO_HEADERS names berth.
+  expect(at({ 'x-berth-client-ip': '203.0.113.8', 'x-forwarded-for': '203.0.113.5' }, '10.0.0.9', true)).toBe('203.0.113.8');
+  expect(at({ 'x-berth-client-ip': '203.0.113.8', 'x-forwarded-for': '203.0.113.5' }, '10.0.0.9')).toBe('203.0.113.5');
+  // Behind Cloudflare and a local proxy, the cloudflare keyword skips the edge hop.
+  const chain = { 'x-forwarded-for': '198.51.100.1, 203.0.113.5, 172.70.1.1', 'cf-connecting-ip': '203.0.113.5' };
+  expect(clientAddress(new Request('https://c.test/', { headers: chain }), '127.0.0.1', false, parseTrustedProxies('loopback'))).toBe('172.70.1.1');
+  expect(clientAddress(new Request('https://c.test/', { headers: chain }), '127.0.0.1', false, parseTrustedProxies('loopback,cloudflare'))).toBe('203.0.113.5');
+  // nginx overwriting XFF with $remote_addr behind Cloudflare: the edge hop is trusted, so CF-Connecting-IP applies.
+  const overwritten = { 'x-forwarded-for': '172.70.1.1', 'cf-connecting-ip': '203.0.113.5' };
+  expect(clientAddress(new Request('https://c.test/', { headers: overwritten }), '127.0.0.1', false, parseTrustedProxies('loopback,cloudflare'))).toBe('203.0.113.5');
+  expect(clientAddress(new Request('https://c.test/', { headers: { 'x-forwarded-for': '198.51.100.66', 'cf-connecting-ip': '203.0.113.5' } }), '127.0.0.1', false, parseTrustedProxies('loopback,cloudflare'))).toBe('198.51.100.66');
+  // Directly from Cloudflare's edge (IPv6), and a request bypassing it.
+  expect(clientAddress(new Request('https://c.test/', { headers: chain }), '2606:4700::1', false, parseTrustedProxies('cloudflare'))).toBe('203.0.113.5');
+  expect(clientAddress(new Request('https://c.test/', { headers: chain }), '198.51.100.77', false, parseTrustedProxies('cloudflare'))).toBe('198.51.100.77');
+  // Unset keeps Plausible's order exactly.
+  expect(clientAddress(new Request('https://c.test/', { headers: chain }), '198.51.100.77', false, null)).toBe('203.0.113.5');
+});
+
+test('with TRUSTED_PROXIES, authentication rate limits take the rightmost untrusted hop whatever TRUST_PROXY says', () => {
+  const trusted = parseTrustedProxies('10.0.0.0/8, fd00::/8')!;
+  const at = (xff: string | undefined, peer: string | undefined, trustProxy = false) =>
+    peerAddress(new Request('https://collector.test/api/auth/sign-in/email', { headers: xff ? { 'x-forwarded-for': xff } : {} }), peer, trustProxy, trusted);
+  for (const trustProxy of [false, true]) {
+    expect(at('198.51.100.1', '203.0.113.9', trustProxy)).toBe('203.0.113.9');
+    expect(at('198.51.100.1, 203.0.113.5, 10.0.0.2', '10.0.0.1', trustProxy)).toBe('203.0.113.5');
+    expect(at('198.51.100.1, ::ffff:203.0.113.5', 'fd00::1', trustProxy)).toBe('203.0.113.5');
+    expect(at('10.9.9.9', '10.0.0.1', trustProxy)).toBe('10.9.9.9');
+    expect(at(undefined, '::ffff:10.0.0.1', trustProxy)).toBe('10.0.0.1');
+  }
+  expect(at('198.51.100.1', undefined)).toBe('unknown');
 });
 
 test('identity partitions by registrable root domain like Plausible',()=>{

@@ -364,7 +364,8 @@ export function serveWithHandoff(options: HandoffOptions, factory: () => OwnedRu
           // Keep Bun's native request body: wrapping it again before Better Auth can stall
           // streamed POST bodies. These transport-only headers never reach application code.
           const headers = request.headers;
-          const originalPeer = authorized(request) ? headers.get(peerHeader) || peer : peer;
+          // A relayed request names its client-facing peer (empty when unknown), never the sibling's address.
+          const originalPeer = authorized(request) && headers.has(peerHeader) ? headers.get(peerHeader) || undefined : peer;
           headers.delete(authHeader); headers.delete(peerHeader); headers.delete(hopHeader); headers.delete('x-evumi-gateway-peer');
           try {
             const response = await runtime.fetch(request, originalPeer);
@@ -407,7 +408,7 @@ export function serveWithHandoff(options: HandoffOptions, factory: () => OwnedRu
           if (!Number.isInteger(hops) || hops >= 3) return new Response('Handoff forwarding limit', { status: 503 });
           const headers = new Headers(request.headers);
           headers.set(authHeader, options.secret);
-          headers.set(peerHeader, authorized(request) ? request.headers.get(peerHeader) || peer || '' : peer || '');
+          headers.set(peerHeader, authorized(request) && request.headers.has(peerHeader) ? request.headers.get(peerHeader)! : peer || '');
           headers.set(hopHeader, String(hops + 1));
           // No mutation retries: an ambiguous response is never replayed against another owner.
           try {

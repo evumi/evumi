@@ -33,6 +33,7 @@ function fixture() {
   let failOpen: unknown;
   let closeMs = 0;
   let beforeOpen: Promise<void> | undefined;
+  const peers: (string | undefined)[] = [];
   function start(overrides: Partial<LeaseServeOptions> = {}) {
     const { lease, control } = client();
     const fenced = { at: 0 };
@@ -47,14 +48,14 @@ function fixture() {
           if (failOpen) { const e = failOpen; failOpen = undefined; throw e; }
           open = true; maximum = Math.max(maximum, ++holders);
         },
-        fetch: async request => Response.json({ holder: true, body: request.method === 'POST' ? await request.text() : null }),
+        fetch: async (request, peer) => { peers.push(peer); return Response.json({ holder: true, body: request.method === 'POST' ? await request.text() : null }); },
         async close() { if (open) { await Bun.sleep(closeMs); open = false; holders--; } },
       };
     });
     cleanup.push(() => d.close().catch(() => d.server.stop(true)));
     return { d, control, fenced, base: `http://127.0.0.1:${d.server.port}` };
   }
-  return { name, start, generations, maximum: () => maximum, failNextOpen: (e: unknown) => { failOpen = e; }, slowClose: (ms: number) => { closeMs = ms; }, blockOpen: (promise?: Promise<void>) => { beforeOpen = promise; } };
+  return { name, start, generations, peers, maximum: () => maximum, failNextOpen: (e: unknown) => { failOpen = e; }, slowClose: (ms: number) => { closeMs = ms; }, blockOpen: (promise?: Promise<void>) => { beforeOpen = promise; } };
 }
 async function until(predicate: () => boolean | Promise<boolean>, ms = 10_000) {
   const deadline = Date.now() + ms;
@@ -71,6 +72,28 @@ integration('one instance holds the lease and the other forwards to it', async (
   expect(await response.json()).toEqual({ holder: true, body: 'x' });
   expect(b.d.holding()).toBeUndefined();
   expect(f.maximum()).toBe(1);
+});
+
+integration('the holder sees the client-facing peer of a relayed request, which a client cannot forge', async () => {
+  const f = fixture();
+  const a = f.start();
+  await until(() => !!a.d.holding());
+  const b = f.start();
+  await until(async () => (await fetch(`${b.base}/_evumi/ready`)).ok);
+  const secret = 'isolated-fixture-secret-at-least-32-characters';
+  const peerOf = async (base: string, headers: Record<string, string>) => {
+    expect((await fetch(`${base}/read`, { headers })).status).toBe(200);
+    return f.peers.at(-1);
+  };
+  // b relays the address it saw, not a client's claim (all connections here come from loopback).
+  expect(await peerOf(b.base, { 'x-evumi-handoff-peer': '10.0.0.1' })).toBe('127.0.0.1');
+  expect(await peerOf(b.base, { 'x-evumi-handoff-auth': secret.replace('isolated', 'forged-xx'), 'x-evumi-handoff-peer': '10.0.0.1' })).toBe('127.0.0.1');
+  expect(await peerOf(a.base, { 'x-evumi-handoff-peer': '10.0.0.1' })).toBe('127.0.0.1');
+  // An authenticated relay keeps the original peer across hops; an unknown one never becomes the sibling's.
+  expect(await peerOf(b.base, { 'x-evumi-handoff-auth': secret, 'x-evumi-handoff-peer': '198.51.100.1', 'x-evumi-handoff-hop': '1' })).toBe('198.51.100.1');
+  expect(await peerOf(a.base, { 'x-evumi-handoff-auth': secret, 'x-evumi-handoff-peer': '198.51.100.2', 'x-evumi-handoff-hop': '1' })).toBe('198.51.100.2');
+  expect(await peerOf(a.base, { 'x-evumi-handoff-auth': secret, 'x-evumi-handoff-peer': '', 'x-evumi-handoff-hop': '1' })).toBeUndefined();
+  expect(await peerOf(b.base, { 'x-evumi-handoff-auth': secret, 'x-evumi-handoff-peer': '', 'x-evumi-handoff-hop': '1' })).toBeUndefined();
 });
 
 integration('a partitioned holder fences itself before another instance takes over', async () => {

@@ -88,7 +88,8 @@ export function normalizeGeo(entry: CityResponse | null): GeoLocation {
 /**
  * Visitor location headers a trusted edge adds. Read only for the sources named in
  * GEO_HEADERS: a client can send any of these names, so each is trusted only when the
- * origin is reachable solely through that edge (or an Evumi gateway that resets them).
+ * origin is reachable solely through that edge (or an Evumi gateway that resets them), or, with
+ * TRUSTED_PROXIES, when the request's peer is listed (ingest.ts ignores them otherwise).
  */
 export const geoHeaderSources = {
   // Berth's edge strips client-sent X-Berth-* and sets only the country.
