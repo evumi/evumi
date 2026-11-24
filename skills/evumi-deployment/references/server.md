@@ -161,6 +161,30 @@ protected reverse-proxy chain overwrites X-Forwarded-For with the actual client
 IP. Behind Cloudflare, verify its authenticated gateway and Nginx real-IP handling
 end to end; a CDN location header alone is not Evumi's local GeoIP configuration.
 
+### Edge location headers (`GEO_HEADERS`)
+
+`GEO_HEADERS` lets the collector also use the location a trusted edge already
+resolved, as a comma-separated priority list: `berth` (`X-Berth-Client-Country`,
+country only; also makes `X-Berth-Client-IP` the visitor address), `cloudflare`
+(`CF-IPCountry`, plus `CF-Region-Code`, `CF-Region`, `CF-IPCity` and coordinates
+when the "Add visitor location headers" managed transform is on), `vercel`
+(`X-Vercel-IP-*`) and `cloudfront` (`CloudFront-Viewer-*`). It is empty by default.
+Unknown names fail startup.
+
+Enable a source only when clients cannot reach the origin without passing that
+edge; otherwise a visitor can choose their own country, including for site
+country exclusions. Berth strips client-sent `X-Berth-*`. The Cloudflare gateway
+Worker sends Cloudflare's location as `x-evumi-client-*`, and the authenticated
+origin gateway turns it into the `cf-*` headers; unauthenticated requests lose
+every forgeable location header there. With nginx in front of a Cloudflare origin,
+lock the origin to Cloudflare before enabling `cloudflare`.
+
+The MMDB and headers combine: when both name the same country, the MMDB result
+(with its city ID) is kept and only a missing region or city is filled from the
+headers, so a country-only header never discards a known city. When they disagree,
+or no MMDB is configured, the edge location is stored. `/health/ready` lists the
+enabled sources in `geolocationHeaders`.
+
 Use the image's current `geoLookup` implementation to test a known public IP
 locally without logging visitors' addresses. Then check `/health/ready` for
 `geolocation: "configured"` and confirm a real test-site visit in country/region/

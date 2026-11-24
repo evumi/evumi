@@ -13,7 +13,7 @@ import {
   safeReferrer,
 } from "./identity";
 import { createTrafficFilter, isSpamReferrer } from "./traffic-filter";
-import { geoLookup } from "./geoip";
+import { geoLookup, geoFromHeaders, mergeGeo, parseGeoHeaderSources } from "./geoip";
 import type { ServerServices } from "./index";
 
 export type IntakeSite = { id: string; teamId: string; domain: string };
@@ -49,6 +49,7 @@ export function createIngestService({
   classifier,
 }: IngestDependencies) {
   const locate = geoLookup(process.env.IP_GEOLOCATION_DB);
+  const geoHeaders = parseGeoHeaderSources(process.env.GEO_HEADERS);
   const trafficFilter = createTrafficFilter(process.env.BOT_IP_BLOCKLIST_PATH);
   let receiving = 0;
   return async (request: Request) => {
@@ -73,11 +74,11 @@ export function createIngestService({
       ? createHash("sha256").update(JSON.stringify([siteId, input.deliveryId])).digest("hex")
       : crypto.randomUUID();
     let salts: [string, string] | undefined;
-    const ip = clientAddress(request, getPeer(request));
+    const ip = clientAddress(request, getPeer(request), geoHeaders.includes("berth"));
     // Spam referrers are dropped without diagnostics, bot or not.
     if (isSpamReferrer(input.referrer)) return { dropped: true, name: input.name, outcome: "spam_referrer", receipts: [] as string[] };
     const blockedNetwork = trafficFilter.blocked(ip);
-    const geo = locate(ip);
+    const geo = mergeGeo(locate(ip), geoFromHeaders(request.headers, geoHeaders));
     const { domains, browserId, referralSource, deliveryId, queueTime, ...data } = input;
     const source = typeof sourceOrLoader === "function" ? await sourceOrLoader({ domains, occurredAt, now }) : sourceOrLoader;
     data.referrer = safeReferrer(data.referrer, input.hostname);

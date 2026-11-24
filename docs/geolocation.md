@@ -18,6 +18,23 @@ AI 部署请使用[部署 Skill 的 GeoIP 步骤](../skills/evumi-deployment/ref
 
 Bun 1.3 在 mmap 时需要可写文件描述符。对于只读挂载，启动时复制一份到容器临时目录后私有映射；原始 MMDB 保持只读，额外约 127 MB 临时磁盘，不复制到 JavaScript 堆。不要在进程运行时截断工作文件。
 
+## 边缘位置请求头（`GEO_HEADERS`）
+
+参考 Umami 的 [Cloudflare headers](https://docs.umami.is/docs/enable-cloudflare-headers)，app 采集端可以同时读取可信边缘已经解析好的访客位置。`GEO_HEADERS` 是逗号分隔、按优先级排列的来源列表，默认为空（不读取）；名称写错会阻止启动。
+
+| 来源 | 读取的请求头 | 说明 |
+| --- | --- | --- |
+| `berth` | `X-Berth-Client-Country`；访客地址改用 `X-Berth-Client-IP` | 只有国家。Berth 边缘会删除客户端自带的 `X-Berth-*` |
+| `cloudflare` | `CF-IPCountry`、`CF-Region-Code`、`CF-Region`、`CF-IPCity`、`CF-IPLatitude`、`CF-IPLongitude` | 地区、城市和坐标需开启 Managed Transforms 里的 “Add visitor location headers” |
+| `vercel` | `X-Vercel-IP-Country`、`-Country-Region`、`-City`（URL 编码）、`-Latitude`、`-Longitude` | |
+| `cloudfront` | `CloudFront-Viewer-Country`、`-Country-Region`、`-Country-Region-Name`、`-City`、`-Latitude`、`-Longitude` | 需在源请求策略中转发这些头 |
+
+合并规则：取第一个给出有效国家（两位代码，排除 `XX`、`T1`、`ZZ`）的来源。它与 MMDB 的国家一致时保留 MMDB 结果（含城市 ID 与近似坐标），只用请求头补上缺少的地区或城市，所以只给国家的来源（如 Berth）不会抹掉已知城市；国家不一致或未配置 MMDB 时，存储边缘给出的位置。坐标同样只在有城市时保留，并四舍五入到 0.1°。城市名按 UTF-8 解码。请求头来源的城市没有 GeoNames ID，Stats API 的 `city` 维度把它归为 0。
+
+**信任边界**：只有在客户端无法绕过该边缘直连源站时才能开启对应来源，否则访客可以自报国家，并影响站点的国家排除规则。Cloudflare 网关 Worker（`deploy/cloudflare-gateway/worker.ts`）把 `request.cf` 的位置以 `x-evumi-client-*` 发给源站，无需开启 Managed Transform；经过密钥认证的 origin gateway 再把它们转成 `cf-*` 请求头，未认证的请求在那里会被删掉所有可伪造的位置头。用 nginx 直接接 Cloudflare 时，须先把源站锁定为只接受 Cloudflare 回源。
+
+`/health/ready` 的 `geolocationHeaders` 列出已启用的来源；它只说明配置，不证明真实访问已带上位置，仍需按下文用真实访问验收。
+
 ## 部署验收
 
 `/health/ready` 的 `geolocation` 字段必须是 `configured` 才表示启用了本地定位。`disabled` 不影响收集/排队，但所有新访问的位置会是未知。部署时还需在容器内对公开的已知 IP 执行一次 `geoLookup` 查询，确认数据库可读；在真实访问后确认国家报表出现已知国家。不要把开启 `TRUST_PROXY` 当作已启用地理定位。

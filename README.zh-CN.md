@@ -67,7 +67,7 @@ docker compose up --build -d
 docker compose exec -e BOOTSTRAP_EMAIL=owner@example.com -e BOOTSTRAP_PASSWORD='replace-with-a-long-password' -e BOOTSTRAP_DOMAIN=example.com app bun run bootstrap
 ```
 
-默认仅绑定本机 8787，由反向代理提供 HTTPS。可信代理必须覆盖 `X-Forwarded-For`，确认后才能启用 `TRUST_PROXY=true`。未经确认不读取客户端伪造的转发 IP。
+默认仅绑定本机 8787，由反向代理提供 HTTPS。可信代理必须覆盖 `X-Forwarded-For`，确认后才能启用 `TRUST_PROXY=true`。未经确认不读取客户端伪造的转发 IP。访客位置来自本地 MMDB（`IP_GEOLOCATION_DB`），也可以读取可信边缘的位置请求头（`GEO_HEADERS=berth,cloudflare,vercel,cloudfront`），见[地理位置](docs/geolocation.md)。
 
 `SQLITE_DATA_DIR` 可设为宿主机已有目录，里面的数据库命名为 `control.sqlite`；非 Docker 运行可以通过 `SQLITE_PATH` 使用任意受控文件路径。DuckDB 数据单独挂载 `ANALYTICS_DATA_DIR`。文件目录需要容器 bun 用户有写权限。SQLite 远程 URL 不等于 SQLite 文件，远程 libSQL 适配尚未实现。
 

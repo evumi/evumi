@@ -1,18 +1,20 @@
 import { Elysia } from "elysia";
 import type { ServerServices } from "../services";
 import { readiness, type ReadinessOptions } from "../services/readiness";
+import { parseGeoHeaderSources } from "../services/geoip";
 import { version } from "../../../../package.json";
 
 export function healthModule(services: ServerServices, options: Pick<ReadinessOptions, "deadlineMs" | "log"> = {}) {
   const { queue, analytics, classifier } = services;
   const ready = readiness({ role: "app", queue, ...options });
+  const geolocationHeaders = parseGeoHeaderSources(process.env.GEO_HEADERS);
   return new Elysia({ name: "evumi-health", prefix: "/health", aot: false })
 
     .get("/live", () => ({ status: "ok", service: "evumi", version }))
     .get("/ready", async ({ set }) => {
       const result = await ready();
       // Counts of events counted as unclassified since start; contains no request data.
-      if (result.ready) return { status: "ready", geolocation: process.env.IP_GEOLOCATION_DB ? "configured" : "disabled", uaClassifier: classifier.stats() };
+      if (result.ready) return { status: "ready", geolocation: process.env.IP_GEOLOCATION_DB ? "configured" : "disabled", geolocationHeaders, uaClassifier: classifier.stats() };
       set.status = 503;
       return { status: "not-ready", reason: result.reason };
     })

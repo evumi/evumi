@@ -102,3 +102,21 @@ test('the derived intake token only passes the three internal collection endpoin
   }
   expect(policy(new Request('http://instance/_evumi/intake/site', { headers: { [intakeAuthHeader]: 'wrong' } })).kind).toBe('reject');
 });
+
+test('location headers survive only from the authenticated gateway Worker', () => {
+  const policy = originGatewayPolicy({ secret, appUrl: 'https://evumi.test', previewOrigin: 'https://evumi.test' });
+  const forged = { 'cf-ipcountry': 'KP', 'cf-ipcity': 'Forged', 'x-vercel-ip-country': 'KP', 'cloudfront-viewer-country': 'KP', 'x-evumi-client-country': 'KP', 'x-berth-client-country': 'SG' };
+  const direct = policy(new Request('https://evumi.test/api/event', { method: 'POST', headers: forged }), '192.0.2.20');
+  if (direct.kind === 'reject') throw new Error('preview rejected');
+  for (const name of ['cf-ipcountry', 'cf-ipcity', 'x-vercel-ip-country', 'cloudfront-viewer-country', 'x-evumi-client-country']) expect(direct.headers.has(name)).toBe(false);
+  // Berth's edge strips client X-Berth-* itself; the gateway leaves its value alone.
+  expect(direct.headers.get('x-berth-client-country')).toBe('SG');
+  const worker = policy(new Request('https://evumi.test/api/event', { method: 'POST', headers: {
+    ...forged, 'x-evumi-gateway': secret, 'x-evumi-client-ip': '198.51.100.5', 'x-evumi-client-country': 'BR',
+    'x-evumi-client-region-code': 'SP', 'x-evumi-client-city': 'S\u00c3\u00a3o Paulo', 'x-evumi-client-latitude': '-23.5', 'x-evumi-client-longitude': '-46.6',
+  } }));
+  if (worker.kind === 'reject') throw new Error('gateway rejected');
+  expect(Object.fromEntries([...worker.headers].filter(([name]) => /^(cf-ip|cf-region|x-evumi-client-c)/.test(name)))).toEqual({
+    'cf-ipcountry': 'BR', 'cf-region-code': 'SP', 'cf-ipcity': 'S\u00c3\u00a3o Paulo', 'cf-iplatitude': '-23.5', 'cf-iplongitude': '-46.6',
+  });
+});

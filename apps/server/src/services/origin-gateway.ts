@@ -1,6 +1,7 @@
 import { timingSafeEqual } from 'node:crypto';
 import { isIP } from 'node:net';
 import { intakeAuthHeader, intakeToken } from './intake-directory';
+import { geoHeaderSources } from './geoip';
 
 type Decision = { kind: 'health' | 'application'; headers: Headers } | { kind: 'reject'; status: number };
 
@@ -15,6 +16,20 @@ const serverCalls: { method: string; path: string | RegExp; bearer?: true }[] = 
   { method: 'GET', path: '/api/sdk/v1/grant', bearer: true },
   { method: 'GET', path: /^\/api\/sdk\/v1\/sites\/[^/]+$/, bearer: true },
   { method: 'POST', path: /^\/api\/sdk\/v1\/sites(?:\/[^/]+\/reports\/.+)?$/, bearer: true },
+];
+
+// The gateway Worker sends request.cf's location under these names; only an authenticated
+// request may carry them, and they become the Cloudflare headers GEO_HEADERS=cloudflare reads.
+const gatewayLocation: [string, string][] = [
+  ['x-evumi-client-country', 'cf-ipcountry'], ['x-evumi-client-region-code', 'cf-region-code'],
+  ['x-evumi-client-region', 'cf-region'], ['x-evumi-client-city', 'cf-ipcity'],
+  ['x-evumi-client-latitude', 'cf-iplatitude'], ['x-evumi-client-longitude', 'cf-iplongitude'],
+];
+// Location headers a client could forge. Berth's own X-Berth-* are stripped by Berth's edge.
+const forgeableLocation = [
+  ...gatewayLocation.map(([name]) => name),
+  ...(['cloudflare', 'vercel', 'cloudfront'] as const).flatMap(source =>
+    Object.entries(geoHeaderSources[source]).filter(([key]) => key !== 'encoded').map(([, name]) => name as string)),
 ];
 
 function serverCall(request: Request, pathname: string) {
@@ -69,6 +84,9 @@ export function originGatewayPolicy(options: { secret: string; appUrl: string; p
     const forwardedIP = authenticated ? headers.get('x-evumi-client-ip') || '' : peer || '';
     for (const key of ['forwarded', 'x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto', 'x-real-ip', 'cf-connecting-ip', 'true-client-ip',
       'x-plausible-ip', 'b-forwarded-for', 'x-evumi-client-ip', 'x-evumi-gateway', 'x-evumi-handoff-auth', 'x-evumi-handoff-peer', 'x-evumi-handoff-hop', 'x-evumi-gateway-peer', 'connection']) headers.delete(key);
+    const location = authenticated ? gatewayLocation.map(([from, to]) => [to, headers.get(from)] as const) : [];
+    for (const key of forgeableLocation) headers.delete(key);
+    for (const [name, value] of location) if (value) headers.set(name, value);
     if (isIP(forwardedIP)) {
       headers.set('x-forwarded-for', forwardedIP);
       headers.set('x-real-ip', forwardedIP);

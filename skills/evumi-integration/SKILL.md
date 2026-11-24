@@ -253,6 +253,8 @@ For an authorized deployment diagnosis, check `GET <instance>/health/ready`: `ge
 
 Check the complete trusted proxy/CDN chain. Only enable `TRUST_PROXY` when direct origin access is blocked and the proxy overwrites forwarded headers with the real client address; trusting a forged header is not a fix. Neither the site timezone nor browser language is a location fallback. A successful 202 or `TRUST_PROXY=true` does not prove geographic persistence.
 
+An instance behind Berth, Cloudflare, Vercel or CloudFront can also take the location that edge resolved: `GEO_HEADERS` (for example `berth` or `cloudflare`) lists the enabled sources, and `/health/ready` reports them in `geolocationHeaders`. Berth supplies only the country. Enable a source only when the origin cannot be reached without that edge.
+
 Preserve old unknown records when no reliable evidence exists. With authorized dual-source data, an operator can preview a repair using the same site, unique event time/name/path matches and a consistent session sequence, then apply an audited, idempotent repair. Do not infer geography from coincident aggregate counts, overwrite known locations, change visitor identities, or rewrite analytics data through MCP.
 
 ## Flexible analytics and comparisons

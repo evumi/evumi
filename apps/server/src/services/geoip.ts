@@ -84,3 +84,102 @@ export function normalizeGeo(entry: CityResponse | null): GeoLocation {
       : {}),
   };
 }
+
+/**
+ * Visitor location headers a trusted edge adds. Read only for the sources named in
+ * GEO_HEADERS: a client can send any of these names, so each is trusted only when the
+ * origin is reachable solely through that edge (or an Evumi gateway that resets them).
+ */
+export const geoHeaderSources = {
+  // Berth's edge strips client-sent X-Berth-* and sets only the country.
+  berth: { country: "x-berth-client-country" },
+  // "Add visitor location headers" managed transform (country alone without it).
+  cloudflare: {
+    country: "cf-ipcountry", regionCode: "cf-region-code", region: "cf-region", city: "cf-ipcity",
+    latitude: "cf-iplatitude", longitude: "cf-iplongitude",
+  },
+  // Vercel URL-encodes the city.
+  vercel: {
+    country: "x-vercel-ip-country", regionCode: "x-vercel-ip-country-region", city: "x-vercel-ip-city",
+    latitude: "x-vercel-ip-latitude", longitude: "x-vercel-ip-longitude", encoded: true,
+  },
+  cloudfront: {
+    country: "cloudfront-viewer-country", regionCode: "cloudfront-viewer-country-region",
+    region: "cloudfront-viewer-country-region-name", city: "cloudfront-viewer-city",
+    latitude: "cloudfront-viewer-latitude", longitude: "cloudfront-viewer-longitude",
+  },
+} as const satisfies Record<string, { country: string; regionCode?: string; region?: string; city?: string; latitude?: string; longitude?: string; encoded?: boolean }>;
+export type GeoHeaderSource = keyof typeof geoHeaderSources;
+
+/** Parse GEO_HEADERS (comma-separated, in priority order). Unknown names fail startup. */
+export function parseGeoHeaderSources(value = ""): GeoHeaderSource[] {
+  const names = value.split(",").map(name => name.trim().toLowerCase()).filter(Boolean);
+  for (const name of names)
+    if (!Object.hasOwn(geoHeaderSources, name))
+      throw new Error(`GEO_HEADERS: unknown source "${name}"; use ${Object.keys(geoHeaderSources).join(", ")}`);
+  return [...new Set(names)] as GeoHeaderSource[];
+}
+
+/** Bun exposes non-ASCII header bytes as Latin-1; edges send UTF-8. */
+function headerText(value: string, encoded = false) {
+  let text = value;
+  if (/[^\x00-\x7f]/.test(text) && ![...text].some(c => c.charCodeAt(0) > 255)) {
+    try { text = new TextDecoder("utf-8", { fatal: true }).decode(Buffer.from(text, "latin1")); } catch { /* keep as sent */ }
+  }
+  if (encoded) { try { text = decodeURIComponent(text); } catch { return ""; } }
+  // eslint-disable-next-line no-control-regex
+  return /[\x00-\x1f\x7f]/.test(text) ? "" : text.trim().slice(0, 200);
+}
+
+const validCountry = (value: string) => /^[A-Z]{2}$/.test(value) && !["ZZ", "XX", "T1"].includes(value);
+
+/** The first configured source that names a valid country, or null. */
+export function geoFromHeaders(headers: Headers, sources: readonly GeoHeaderSource[]): GeoLocation | null {
+  for (const name of sources) {
+    const source: { country: string; regionCode?: string; region?: string; city?: string; latitude?: string; longitude?: string; encoded?: boolean } = geoHeaderSources[name];
+    const get = (header?: string) => header ? headers.get(header)?.trim() || "" : "";
+    const country = get(source.country).toUpperCase();
+    if (!validCountry(country)) continue;
+    const code = get(source.regionCode).toUpperCase();
+    const regionCode = /^[A-Z0-9]{1,3}$/.test(code) ? `${country}-${code}` : undefined;
+    const region = headerText(get(source.region)) || regionCode || "";
+    const city = headerText(get(source.city), source.encoded);
+    const latitude = Number(get(source.latitude)), longitude = Number(get(source.longitude));
+    return {
+      country,
+      region,
+      city,
+      ...(regionCode ? { regionCode } : {}),
+      // Like the MMDB: an approximate point only for a known city, rounded to 0.1°.
+      ...(city && get(source.latitude) && get(source.longitude) && Number.isFinite(latitude) && Number.isFinite(longitude)
+        && Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180
+        ? { latitude: Math.round(latitude * 10) / 10, longitude: Math.round(longitude * 10) / 10 }
+        : {}),
+    };
+  }
+  return null;
+}
+
+/**
+ * Combine the local database with edge headers. When both name the same country the database
+ * result is kept (it carries city IDs) and only its missing region or city is filled from the
+ * headers, so a country-only header never discards a known city. When they disagree, or there
+ * is no database, the edge wins: it saw the visitor's connection.
+ */
+export function mergeGeo(database: GeoLocation, edge: GeoLocation | null): GeoLocation {
+  if (!edge) return database;
+  if (database.country !== edge.country) return edge;
+  const merged: GeoLocation = { ...database };
+  const takeRegion = () => {
+    merged.region = edge.region;
+    delete merged.regionCode;
+    if (edge.regionCode) merged.regionCode = edge.regionCode;
+  };
+  if (!merged.city && edge.city) {
+    // A city and its region come from the same source, so they never contradict each other.
+    merged.city = edge.city;
+    if (edge.region) takeRegion();
+    if (edge.latitude !== undefined) { merged.latitude = edge.latitude; merged.longitude = edge.longitude; }
+  } else if (!merged.region && edge.region) takeRegion();
+  return merged;
+}

@@ -39,12 +39,14 @@ function cleanAddress(value: string) {
  * Visitor address for collection, in Plausible's RemoteIP order: x-plausible-ip, cf-connecting-ip,
  * b-forwarded-for, the first x-forwarded-for entry, Forwarded `for=`, then the socket peer.
  * Like Plausible this trusts forwarding headers; security decisions keep using peerAddress.
+ * With `berth` (GEO_HEADERS names it), Berth's edge-resolved X-Berth-Client-IP comes first.
  */
-export function clientAddress(request: Request, peer: string | undefined) {
+export function clientAddress(request: Request, peer: string | undefined, berth = false) {
   const header = (name: string) => request.headers.get(name)?.trim() || "";
   const first = (value: string) => value.split(",")[0]!;
   const forwarded = header("forwarded").match(/for=([^;,]+)/i)?.[1]?.trim().replace(/^"|"$/g, "");
-  const candidate = header("x-plausible-ip") || header("cf-connecting-ip")
+  const berthIP = berth ? cleanAddress(header("x-berth-client-ip")) : "";
+  const candidate = (isIP(berthIP) ? berthIP : "") || header("x-plausible-ip") || header("cf-connecting-ip")
     || first(header("b-forwarded-for")) || first(header("x-forwarded-for")) || forwarded || "";
   const ip = candidate && cleanAddress(candidate);
   return canonicalAddress(ip && isIP(ip) ? ip : peer || "");

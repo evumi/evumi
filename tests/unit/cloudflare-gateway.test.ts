@@ -86,3 +86,21 @@ test("non-collection requests retain streaming proxy behavior without intake log
   expect(f.tasks).toHaveLength(0);
   expect(f.logs).toHaveLength(0);
 });
+
+test("forwarding replaces visitor location headers with Cloudflare's own, as UTF-8 bytes", async () => {
+  const f = fixture();
+  const mock = spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 202 }));
+  spies.push(mock);
+  const request = event(undefined, { "x-evumi-client-country": "KP", "x-evumi-client-city": "Forged" });
+  Object.defineProperty(request, "cf", { value: { country: "BR", regionCode: "SP", region: "São Paulo", city: "São Paulo", latitude: "-23.55", longitude: "-46.63" } });
+  await worker.fetch(request, env, f.ctx);
+  const sent = mock.mock.calls[0]![0] as Request;
+  const utf8 = (value: string) => Buffer.from(value, "latin1").toString("utf8");
+  expect(sent.headers.get("x-evumi-client-country")).toBe("BR");
+  expect(sent.headers.get("x-evumi-client-region-code")).toBe("SP");
+  expect(utf8(sent.headers.get("x-evumi-client-city")!)).toBe("São Paulo");
+  expect(sent.headers.get("x-evumi-client-latitude")).toBe("-23.55");
+  // Without request.cf nothing a visitor sent survives.
+  await worker.fetch(event(undefined, { "x-evumi-client-country": "KP" }), env, f.ctx);
+  expect((mock.mock.calls[1]![0] as Request).headers.has("x-evumi-client-country")).toBe(false);
+});

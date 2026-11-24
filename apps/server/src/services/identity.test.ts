@@ -76,6 +76,11 @@ test('collection reads the visitor address in Plausible RemoteIP order without T
   expect(at({'x-plausible-ip':'198.51.100.7','cf-connecting-ip':'2001:db8::2'})).toBe('198.51.100.7');
   expect(at({'x-forwarded-for':'::ffff:192.0.2.9'})).toBe('192.0.2.9');
   expect(at({'x-forwarded-for':'not-an-ip'})).toBe('10.0.0.1');
+  // Berth's edge-resolved address leads only when GEO_HEADERS names berth.
+  const berth={'x-berth-client-ip':'203.0.113.8','cf-connecting-ip':'2001:db8::2'};
+  expect(at(berth)).toBe('2001:db8::2');
+  expect(clientAddress(new Request('https://collector.test/api/event',{headers:berth}),'10.0.0.1',true)).toBe('203.0.113.8');
+  expect(clientAddress(new Request('https://collector.test/api/event',{headers:{'x-berth-client-ip':'bad','x-forwarded-for':'192.0.2.5'}}),'10.0.0.1',true)).toBe('192.0.2.5');
 });
 
 test('identity partitions by registrable root domain like Plausible',()=>{

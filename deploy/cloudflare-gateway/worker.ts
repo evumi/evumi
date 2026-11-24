@@ -45,6 +45,19 @@ export default {
     for (const name of ["host", "x-forwarded-for", "forwarded", "x-real-ip", "x-plausible-ip", "b-forwarded-for"]) headers.delete(name);
     headers.set("x-evumi-gateway", env.ORIGIN_SECRET);
     headers.set("x-evumi-client-ip", request.headers.get("cf-connecting-ip") || "");
+    // Visitor location from Cloudflare (no managed transform needed). The origin gateway turns
+    // these into the cf-* headers GEO_HEADERS=cloudflare reads, only for authenticated requests.
+    const cf = (request as Request & { cf?: Record<string, unknown> }).cf || {};
+    const location: [string, unknown][] = [
+      ["x-evumi-client-country", cf.country], ["x-evumi-client-region-code", cf.regionCode],
+      ["x-evumi-client-region", cf.region], ["x-evumi-client-city", cf.city],
+      ["x-evumi-client-latitude", cf.latitude], ["x-evumi-client-longitude", cf.longitude],
+    ];
+    for (const [name, value] of location) {
+      headers.delete(name);
+      // Header values must be ByteStrings: send non-ASCII names as UTF-8 bytes, as Cloudflare does.
+      if (typeof value === "string" && value) headers.set(name, String.fromCharCode(...new TextEncoder().encode(value)));
+    }
     if (request.method !== "POST" || incoming.pathname !== "/api/event") {
       return fetch(new Request(upstream, {
         method: request.method, headers, redirect: "manual",

@@ -186,6 +186,30 @@ test('data-center drops are a site setting and every intake request logs its out
   } finally { console.log = log; await f.close(); }
 });
 
+test('GEO_HEADERS takes the visitor location and address from the named edge only', async () => {
+  const previous = process.env.GEO_HEADERS;
+  process.env.GEO_HEADERS = 'berth,cloudflare';
+  const f = await fixture();
+  try {
+    const event = (headers: Record<string, string>) => f.request('/api/event', {
+      ...f.json({n: 'pageview', d: f.site.domain, u: 'https://modules.test/'}),
+      headers: {'content-type': 'application/json', origin: 'https://modules.test', 'user-agent': 'Mozilla/5.0 Chrome/129.0 Safari/537.36', ...headers},
+    });
+    expect((await event({'x-berth-client-country': 'SG', 'x-berth-client-ip': '203.0.113.8', 'cf-ipcountry': 'US', 'cf-ipcity': 'Ashburn'})).status).toBe(202);
+    expect((await event({'cf-ipcountry': 'US', 'cf-region-code': 'VA', 'cf-region': 'Virginia', 'cf-ipcity': 'Ashburn', 'x-vercel-ip-country': 'JP'})).status).toBe(202);
+    expect((await event({'x-vercel-ip-country': 'JP'})).status).toBe(202);
+    expect(f.receipts.map(r => [r.country, r.region, r.regionCode ?? '', r.city])).toEqual([
+      ['SG', '', '', ''], ['US', 'Virginia', 'US-VA', 'Ashburn'], ['', '', '', ''],
+    ]);
+    // The Berth address identifies the visitor: same address, same visitor, whatever cf-connecting-ip says.
+    await event({'x-berth-client-ip': '203.0.113.8', 'cf-connecting-ip': '198.51.100.1'});
+    expect(f.receipts.at(-1)!.visitorId).toBe(f.receipts[0]!.visitorId);
+  } finally {
+    if (previous === undefined) delete process.env.GEO_HEADERS; else process.env.GEO_HEADERS = previous;
+    await f.close();
+  }
+});
+
 test("CE hostname policy drops humans and bots before queueing without widening CORS or native access", async () => {
   const f = await fixture();
   try {
