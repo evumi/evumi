@@ -2,14 +2,14 @@ import { dimensions, HttpError } from "@evumi/shared";
 import { z } from "zod";
 
 export const reportDimension = z.union([
-  z.enum([...dimensions, "goal"]),
+  z.enum([...dimensions, "goal", "segment"]),
   z.string().startsWith("prop:").min(6).max(205),
 ]);
 export const reportFilters = z.array(z.object({
   dimension: reportDimension,
   operator: z.enum(["is", "is_not", "contains", "does_not_contain", "is_set", "is_not_set"]),
   values: z.array(z.string().max(2000)).max(20),
-})).max(12).describe("AND filters; values within a filter are alternatives. Analytics countries use ISO alpha-2, e.g. CN. Goal filters require saved IDs and operator is. Use [] for is_set/is_not_set.");
+})).max(12).describe("AND filters; values within a filter are alternatives. Analytics countries use ISO alpha-2, e.g. CN. Goal filters require saved IDs and operator is. A segment filter applies a saved segment from list_segments: {dimension:'segment',operator:'is',values:[segmentId]}; its filters count toward the 12-filter limit. Use [] for is_set/is_not_set.");
 export const reportOptions = z.object({
   kind: z.enum(["pages", "events", "sessions", "realtime"]),
   search: z.string().max(500).optional(),

@@ -1,7 +1,7 @@
 import { authorizePublicReport, publicReportData } from "./public-reports";
-import { grantSite, propertyKeys, siteGoals, type ControlDatabase } from "@evumi/db";
+import { grantSite, propertyKeys, segmentFilters, siteGoals, type ControlDatabase } from "@evumi/db";
 import {
-  HttpError, object, string, validateReport, validDimension, validBreakdownOrder,
+  HttpError, expandSegmentFilters, object, string, validateReport, validDimension, validBreakdownOrder,
   type ReportDimension, type Site,
 } from "@evumi/shared";
 import type { AnalyticsClient } from "./analytics";
@@ -49,6 +49,15 @@ export class ReportService {
   /** Common authorization and filtering, without selecting or composing reports. */
   private prepare(principal: ReportPrincipal, siteId: string, input: Record<string, unknown>, allowPublic: boolean) {
     const site = this.siteFor(principal, siteId, allowPublic);
+    // Saved segments expand here, after site authorization and before validation, so the
+    // analytics process only ever receives ordinary filters and the combined count is checked.
+    const filters = expandSegmentFilters(input.filters, id => {
+      // Public readers and integration grants never see saved segments.
+      if (principal.kind !== "user" || !principal.userId || site.publicAccess)
+        throw new HttpError(404, "Segment not found or no longer available; remove it from the filters");
+      return segmentFilters(this.db, principal.userId, site.id, id);
+    });
+    if (filters !== input.filters) input = { ...input, filters };
     const scope = validateReport({
       ...input, goalDefinitions: undefined, teamId: site.teamId, siteId: site.id, timezone: site.timezone,
     });

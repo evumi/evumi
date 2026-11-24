@@ -57,6 +57,16 @@ For example, a source-card request contains only that card's scope and paging:
 
 Rankings support `limit` 1–100 (countries up to 250), `offset` 0–100000, and server-side search/sorting. Session metrics can be sorted by `bounceRate` or `visitDuration`; events and properties only support `name` or `visitors`. Detail endpoints accept their own `search`, `limit`, `offset`, `sort` and `direction` fields at the top level. The endpoint fixes the detail kind.
 
+### Saved segments
+
+A segment is a named, saved filter list. `GET /api/sites/{id}/segments` lists the site's shared segments and your personal ones; `POST` creates one from `{"name", "type", "filters"}`, and `PUT`/`DELETE /api/sites/{id}/segments/{segmentId}` change or remove it. Names are trimmed, 1–100 characters, and unique (ignoring case) among a site's shared segments or among your own personal segments. Stored filters use the report filter shape above (1–12 filters) and cannot contain another segment.
+
+- **Personal** segments are visible to and editable by their creator only. Any member who can view the dashboard, including viewers and site guests, can save one.
+- **Site** segments are visible to everyone who can view the dashboard. Team owners, admins and editors, and guests with a site editor grant, create, change and delete them.
+- Segments are not available on public share pages or in Explore. Personal segments are removed when their owner leaves the team or loses the site grant; site segments stay with the site.
+
+Apply a segment in any card request by adding `{"dimension": "segment", "operator": "is", "values": ["<segment id>"]}` to `filters`. The server checks that the segment belongs to the site and is visible to you, then replaces it with the stored filters before querying, so other filters still apply (AND) and editing a segment changes every view that uses it. The expanded list must stay within 12 filters (otherwise `400`). An unknown, deleted or invisible segment returns `404` rather than unfiltered data.
+
 Property values require a literal `property` key without the `prop:` prefix. A session timeline requires `sessionId`. Goal filters use saved goal IDs and operator `is`; discover definitions through the existing goals endpoint or MCP `list_goals`, not as a dimension ranking. Bot reports use their own `search` field and do not accept analytics filters.
 
 Current visitors accepts `{}` or optional filters. Its range is the five minutes before the server's current time; client cutoffs are ignored and imported data is excluded. Realtime cards use a shared thirty-minute scope with `includeImported: false`; each card still issues its own request.

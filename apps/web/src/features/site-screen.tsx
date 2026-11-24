@@ -93,8 +93,9 @@ import type { Me } from "../lib/session";
 import { ApiError, api } from "../lib/api";
 import { authClient } from "@evumi/auth/client";
 import {
-  validFilters,
-  type ReportFilter,
+  validDashboardFilters,
+  isSegmentFilter,
+  type DashboardFilter,
   type ReportDimension,
   type GoalReport,
 } from "@evumi/shared";
@@ -109,6 +110,7 @@ import {
   usePropertyKeys,
 } from "../features/reports/property-report";
 import { FilterButton, FilterChips } from "../features/reports/filters";
+import { SaveSegmentButton, SegmentChip, SegmentDialogs, SegmentMenu, applySegment, segmentsAvailable, type SegmentDialogState } from "../features/reports/segments";
 import {
   reportRange,
   seriesPoints,
@@ -154,6 +156,7 @@ function PublicReportCache({ children }: { children: ReactNode }) {
 function SitePage({ me, site, view, section, source }: { me: Me | null; site: Site; view: SiteView; section: string; source: "csv" | "ce" | "ga4" }) {
   const search = useSearch({ strict: false }) as SiteSearch;
   const navigate = useNavigate();
+  const [segmentDialog, setSegmentDialog] = useState<SegmentDialogState | null>(null);
   const { domain, publicSiteId } = useParams({strict:false}) as {domain?:string;publicSiteId?:string};
   const currentRoute = publicSiteId ? `share/${publicSiteId}` : domain;
   const needsPublicRedirect = site.publicAccess && currentRoute !== siteRouteKey(site);
@@ -173,12 +176,13 @@ function SitePage({ me, site, view, section, source }: { me: Me | null; site: Si
     ...siteReportLocation(site, view),
     search: compactSiteSearch(next, view), resetScroll: false,
   });
-  let filters: ReportFilter[] = [];
+  let filters: DashboardFilter[] = [];
   try {
-    filters = validFilters(search.filters ? JSON.parse(search.filters) : []);
+    filters = validDashboardFilters(search.filters ? JSON.parse(search.filters) : []);
   } catch {}
-  filters = filters.filter(f => canFilterDimension(site, f.dimension));
-  const setFilters = (next: ReportFilter[]) => {
+  // Saved segments stay out of public share pages, like other non-public filters.
+  filters = filters.filter(f => isSegmentFilter(f) ? segmentsAvailable(site) : canFilterDimension(site, f.dimension));
+  const setFilters = (next: DashboardFilter[]) => {
     void updateSearch({ ...search, filters: next.length ? JSON.stringify(next) : undefined });
   };
   if (!site)
@@ -285,6 +289,9 @@ function SitePage({ me, site, view, section, source }: { me: Me | null; site: Si
                   includeImported={search.includeImported !== false}
                   filters={filters}
                   onChange={setFilters}
+                  menuExtra={segmentsAvailable(site) ? () => (
+                    <SegmentMenu site={site} filters={filters} onApply={(segment) => setFilters(applySegment(filters, segment))} onDialog={setSegmentDialog} />
+                  ) : undefined}
                   site={site}
                   selection={{
                     period: search.period,
@@ -360,6 +367,10 @@ function SitePage({ me, site, view, section, source }: { me: Me | null; site: Si
               includeImported={search.includeImported !== false}
               filters={filters}
               onChange={setFilters}
+              segmentChip={(filter, remove) => (
+                <SegmentChip site={site} filter={filter} onRemove={remove} onOpen={(segmentId) => setSegmentDialog({ kind: "edit", segmentId })} />
+              )}
+              actions={segmentsAvailable(site) ? <SaveSegmentButton filters={filters} onDialog={setSegmentDialog} /> : undefined}
               site={site}
               selection={{
                 period: search.period,
@@ -371,6 +382,7 @@ function SitePage({ me, site, view, section, source }: { me: Me | null; site: Si
               }}
             />
           )}
+          <SegmentDialogs site={site} filters={filters} state={segmentDialog} onState={setSegmentDialog} onChange={setFilters} />
           {!canViewSection(site,view) ? <EmptyState title={m.public_report_unavailable()}>{m.public_report_unavailable_help()}</EmptyState> : view === "bots" ? (<BotPage key={site.id+JSON.stringify([search.period,search.from,search.to])} site={site} selection={search}/>) : view === "seo" ? (
             <SeoPage
               site={site}
@@ -465,7 +477,7 @@ function Analytics({
   site: Site;
   selection: DateSelection;
   includeImported: boolean;
-  filters: ReportFilter[];
+  filters: DashboardFilter[];
   onFilter: (
     dimension: ReportDimension,
     value: string,

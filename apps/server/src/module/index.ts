@@ -15,6 +15,7 @@ import { sdkModule } from "./sdk";
 import { sdkGrantsModule } from "./sdk-grants";
 import { funnelsModule } from "./funnels";
 import { goalsModule } from "./goals";
+import { segmentsModule } from "./segments";
 import { settingsModule } from "./settings";
 import { googleModule } from "./google";
 import { importsModule } from "./imports";
@@ -37,6 +38,7 @@ export function apiModule(services: ServerServices) {
     .use(sdkGrantsModule(services))
     .use(funnelsModule(services))
     .use(goalsModule(services))
+    .use(segmentsModule(services))
     .use(settingsModule(services))
     .use(googleModule(services))
     .use(importsModule(services))

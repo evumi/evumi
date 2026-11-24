@@ -22,6 +22,19 @@ Ranges use the **site timezone**. `day` is today until now; `7d`, `28d`, `30d`, 
 
 Use up to nine dimensions. Custom properties use `event:props:NAME`. A leaf filter is `["is", "visit:country", ["CN"]]`. Operators include `is`, `is_not`, `contains`, `contains_not`, `matches`, and `matches_not`. Logical groups use `and`/`or` with child filter arrays; `not`, `has_done`, and `has_not_done` wrap one filter. Queries accept up to 100 filter nodes and eight levels.
 
+### Saved segments
+
+Apply a segment saved in the dashboard with a top-level filter `["is", "segment", ["<segment id>"]]`. Site segments are available to every API key with access to the site; personal segments only to keys created by the segment's owner. The server replaces the filter with the segment's stored filters, ANDed with your other filters, before validating the query. One ID per segment filter; segment filters inside `and`, `or`, `not` or behavioral nodes return `400`, and an unknown, deleted or invisible segment returns `404`. Segment IDs are shown in the dashboard's segment links and through MCP `list_segments`.
+
+```json
+{
+  "site_id": "example.com",
+  "metrics": ["visitors"],
+  "date_range": "28d",
+  "filters": [["is", "segment", ["5f0c8a52-1c3e-4b8e-9a7d-2f6b3c1d4e5a"]], ["is", "visit:device", ["Mobile"]]]
+}
+```
+
 Conversion metrics need a goal constraint; page engagement metrics need a page constraint. Unsupported combinations return `400`, not misleading zeroes. Revenue metrics are currently unavailable (`null`).
 
 ## Pagination and totals

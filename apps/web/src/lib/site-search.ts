@@ -1,4 +1,4 @@
-import { canFilterDimension, validFilters, type Site } from "@evumi/shared";
+import { canFilterDimension, validDashboardFilters, type Site } from "@evumi/shared";
 import { periods, type DateSelection, type Period } from "./report-range";
 
 const views = ["overview", "settings", "pages", "events", "sessions", "realtime", "bots", "seo"] as const;
@@ -25,7 +25,7 @@ export function selectedReportProperty(site: Site, selected: string | undefined,
 export function validateSiteSearch(s: Record<string, unknown>, settingSections: readonly string[]): SiteSearch {
   let filters: string | undefined;
   try {
-    const parsed = validFilters(typeof s.filters === "string" ? JSON.parse(s.filters) : []);
+    const parsed = validDashboardFilters(typeof s.filters === "string" ? JSON.parse(s.filters) : []);
     if (parsed.length) filters = JSON.stringify(parsed);
   } catch {}
   const text = (key: string) => typeof s[key] === "string" ? s[key] as string : undefined;

@@ -3,11 +3,13 @@ import { Elysia } from "elysia";
 import { authenticateApiKey, apiKeySite, siteGoals } from "@evumi/db";
 import {
   HttpError,
+  object,
   string,
   validStatsQuery,
   type StatsV1Endpoint,
 } from "@evumi/shared";
 import type { ServerServices } from "../services";
+import { expandStatsSegments } from "../services/segments";
 export function statsModule({ db, analytics }: ServerServices) {
   async function legacyStats(
     request: Request,
@@ -51,8 +53,11 @@ export function statsModule({ db, analytics }: ServerServices) {
       set.headers["x-ratelimit-reset"] = String(
         Math.ceil(access.resetAt / 1000),
       );
-      const query = validStatsQuery(body),
-        site = apiKeySite(db, access, query.site_id);
+      // Resolve the site first so saved segments (site-wide, or the key owner's personal ones)
+      // expand within the key's scope before Stats validation.
+      const raw = object(body),
+        site = apiKeySite(db, access, raw.site_id),
+        query = validStatsQuery(expandStatsSegments(db, access.userId, site, raw));
       return analytics("/stats/query", {
         teamId: site.teamId,
         siteId: site.id,

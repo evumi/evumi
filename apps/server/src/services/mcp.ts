@@ -1,5 +1,5 @@
 import { HttpError, object, string, validFunnel, statsMetrics, statsDimensions } from "@evumi/shared";
-import { siteGoals } from "@evumi/db";
+import { listSegments, siteGoals } from "@evumi/db";
 import { verifyOAuthQueryParams, MCP_SCOPES } from "@evumi/auth/server";
 import { McpServer, createMcpHandler, isLegacyRequest, WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/server";
 import { z } from "zod";
@@ -331,7 +331,7 @@ export class McpService {
       metrics: z.array(z.enum(statsMetrics)).min(1).max(statsMetrics.length),
       dimensions: z.array(z.string().max(212)).max(9).default([]).describe("Use get_analytics_capabilities. Property dimensions: event:props:<key>."),
       date_range: z.union([z.enum(["day", "24h", "7d", "28d", "30d", "91d", "month", "6mo", "12mo", "year", "all"]), z.tuple([z.string().max(35), z.string().max(35)])]).describe("Stats v2 dates/timestamps are inclusive. At most 366 days; explicit dates use site timezone."),
-      filters: z.array(z.unknown()).max(100).default([]).describe('Stats v2 nested filters, e.g. ["is","visit:country",["CN"]]. AND/OR/NOT/has_done/has_not_done supported; no SQL.'),
+      filters: z.array(z.unknown()).max(100).default([]).describe('Stats v2 nested filters, e.g. ["is","visit:country",["CN"]]. AND/OR/NOT/has_done/has_not_done supported; no SQL. Top-level ["is","segment",[id]] applies a saved segment from list_segments.'),
       order_by: z.array(z.tuple([z.string(), z.enum(["asc", "desc"])] )).optional(),
       include: z.object({ imports: z.boolean().optional(), time_labels: z.boolean().optional() }).optional(),
       pagination: z.object({ limit: z.number().int().min(1).max(1000).default(100), offset: z.number().int().min(0).max(1000000).default(0) }).optional(),
@@ -385,6 +385,20 @@ export class McpService {
         result(() => {
           requireSite(siteId);
           return siteGoals(db, siteId);
+        }),
+    );
+    server.registerTool(
+      "list_segments",
+      {
+        description:
+          "List saved segments (named filter sets) visible to you on an authorized site: the site's shared segments and your personal ones. Apply one with the report filter {dimension:\"segment\",operator:\"is\",values:[id]} or the Stats filter [\"is\",\"segment\",[id]].",
+        inputSchema: { siteId: z.string() },
+        annotations,
+      },
+      ({ siteId }) =>
+        result(() => {
+          requireSite(siteId);
+          return listSegments(db, userId, siteId).map(({ id, name, type, filters, updatedAt }) => ({ id, name, type, filters, updatedAt }));
         }),
     );
     server.registerTool(

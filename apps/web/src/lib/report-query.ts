@@ -1,12 +1,12 @@
 import { focusManager, hashKey, onlineManager, type QueryClient } from "@tanstack/react-query";
-import type { ReportFilter, Site } from "@evumi/shared";
+import type { DashboardFilter, Site } from "@evumi/shared";
 import { calendarDate, type DateSelection } from "./report-range";
 
 export type ReportScope = {
   site: Site;
   start: number;
   end: number;
-  filters: ReportFilter[];
+  filters: DashboardFilter[];
   includeImported?: boolean;
   interval?: "minute" | "hour" | "day" | "month";
   refreshWindow?: string;

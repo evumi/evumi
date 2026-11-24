@@ -26,13 +26,19 @@ curl --request POST http://localhost:18087/api/v2/query \
 - 日期以站点时区处理。自定义日期两端包含；7/28/30/91 天排除今天，6/12 月取此前完整月份。day 截止请求时刻，month/year 是完整当前日历月/年。all 从当前站点首条事件或已发布历史开始。DST 按真实 23/25 小时日历日。
 - `include.imports` 默认 false。启用后按既有历史覆盖规则，将兼容 CSV/GA4 汇总在 DuckDB 内与原始数据相加，再排序分页；缺失指标返回 null。跨不兼容维度、逻辑/行为/正则筛选、小时/分钟或部分日历日会排除相应历史，并附覆盖原因。CE 原始迁入事件视为原始数据，不由此开关排除。
 
+## 保存的分群（segment）
+
+在 `filters` 顶层加入 `["is", "segment", ["<segmentId>"]]` 即可应用看板中保存的分群：任何能访问该站点的密钥都可使用站点分群，个人分群只对其创建者自己的密钥可见。app 在校验 Stats 查询之前按密钥范围解析站点、检查分群属于该站点且对密钥创建者可见，再把分群保存的看板筛选转换为 Stats 叶子筛选，与其他筛选以 AND 组合后交给 analytics 进程。每个分群筛选只接受一个 ID；放在 `and`/`or`/`not`/行为节点内返回 400；未知、已删除或不可见的分群返回 404，不会静默返回未筛选数据。编辑分群后，所有使用它的查询都会使用新条件。
+
+看板筛选到 Stats 维度的转换：`page`→`event:page`、`entry_page`/`exit_page`→`visit:*`、`hostname`→`event:hostname`、`event`→`event:name`、来源/渠道/UTM/设备/浏览器/系统/国家/地区→对应 `visit:*`、`city`→`visit:city_name`、`prop:X`→`event:props:X`、目标 ID→`event:goal` 的目标名称；`does_not_contain`→`contains_not`；`is_set`/`is_not_set` 分别转为不等于/等于缺失值（属性为 `(none)`，其他为空字符串）；来源空值对应 `Direct / None`。目标已删除时返回 404，提示编辑分群。
+
 所有分析 SQL 仍由单一 analytics 进程在全局串行闸门与超时限制内执行，app 不打开 DuckDB。
 
 ## 仍需补齐的兼容项
 
 - Sites API 首阶段已接通，新增独立管理密钥类型；旧键仍为 Stats。未完成的管理接口和角色边界见 [Sites API](sites-api.md)。Stats v1 四类 GET 入口已接通，兼容和对账边界见 [Stats v1](stats-api-v1.md)。
 - 收入目标的币种配置与换算。收入 metrics 目前返回 null 和 metric_warnings，不能用于收入报表替换。
-- 保存分群 segment、完整通配符操作及未公开参数兼容。
+- 完整通配符操作及未公开参数兼容。分群筛选目前每个只接受一个 ID，且只能位于顶层（Plausible 允许多个 ID 以 OR 组合）。
 - 历史目标维度、历史分组转化率，以及历史城市 ID/版本维度的完整映射。历史分组转化率目前显式 null 并返回原因；分子/分母覆盖不同也返回 null。
 - 固定 UA/source/channel 分类口径、旧 tracker 的页面停留回退口径、OR/NOT/行为节点中的目标转化率（当前返回 400，目标与其他条件以 AND 组合可用）、跨会话/时区边界完整对账。当前分类器仍是保守实现，不宣称数值与 Plausible 完全相同。
 - 大规模多维查询和 24 小时压力/故障验收。当前的资源限制是实现约束，不是生产容量承诺。

@@ -26,8 +26,8 @@ export const dashboardReportEndpoints: readonly (readonly [string, string])[] = 
 ];
 
 export function addDashboardSpecification<T extends { info: { description: string }; paths: Record<string, any>; components: { securitySchemes: Record<string, any>; schemas: Record<string, any> } }>(spec: T): T {
-  const dimension = { anyOf: [{ enum: [...dimensions, "goal"] }, { type: "string", pattern: "^prop:.+", maxLength: 205 }] };
-  const reportFilters = { type: "array", maxItems: 12, description: "AND filters; values within one filter are alternatives. Goals use saved IDs with operator is. Country codes use ISO alpha-2.", items: {
+  const dimension = { anyOf: [{ enum: [...dimensions, "goal", "segment"] }, { type: "string", pattern: "^prop:.+", maxLength: 205 }] };
+  const reportFilters = { type: "array", maxItems: 12, description: "AND filters; values within one filter are alternatives. Goals use saved IDs with operator is. Country codes use ISO alpha-2. A segment filter (operator is, exactly one saved segment ID) is replaced by that segment's stored filters after site authorization; the expanded list must still have at most 12 filters. Unknown, deleted or invisible segments return 404; public readers cannot apply segments.", items: {
     type: "object", required: ["dimension", "operator", "values"], properties: {
       dimension, operator: { enum: ["is", "is_not", "contains", "does_not_contain", "is_set", "is_not_set"] },
       values: { type: "array", maxItems: 20, items: { type: "string", maxLength: 2000 } },
@@ -111,6 +111,30 @@ export function addDashboardSpecification<T extends { info: { description: strin
       responses: { "200": { description: "This card's result only. Empty results, unavailable metrics and history coverage remain explicit." }, "400": { description: "Invalid range, filters, pagination, sorting or JSON" }, "401": { description: "A dashboard session is required for this private site" }, "403": { description: "Section, filter or search is not public or not permitted" }, "404": { description: "Site or resource is outside authorized scope" }, "422": { description: "Too many time buckets or an unsupported query" }, "503": { description: "Analytics service temporarily unavailable" } },
     } };
   }
+  const segmentPath = "/api/sites/{id}/segments", siteParameter = { in: "path", name: "id", required: true, schema: { type: "string" }, description: "Internal site ID, not its domain." };
+  const storedFilters = { ...reportFilters, minItems: 1, description: "One to 12 report filters. Segment filters cannot be nested in a segment." };
+  spec.components.schemas.SavedSegment = { type: "object", required: ["id", "siteId", "name", "type", "filters", "createdBy", "createdByName", "createdAt", "updatedAt", "canEdit"], properties: {
+    id: { type: "string" }, siteId: { type: "string" }, name: { type: "string", minLength: 1, maxLength: 100 },
+    type: { enum: ["personal", "site"], description: "personal: visible and editable only by its creator. site: visible to everyone who can view the dashboard; managed by team owners, admins, editors and site editors." },
+    filters: storedFilters, createdBy: { type: ["string", "null"] }, createdByName: { type: ["string", "null"] },
+    createdAt: { type: "integer" }, updatedAt: { type: "integer" }, canEdit: { type: "boolean", description: "Whether the current member may rename, change or delete it." },
+  } };
+  spec.components.schemas.SegmentInput = objectSchema({ name: { type: "string", minLength: 1, maxLength: 100, description: "Trimmed; unique (case-insensitive) among the site's shared segments, or among your personal segments." }, type: { enum: ["personal", "site"], default: "personal" }, filters: storedFilters }, ["name", "filters"]);
+  spec.components.schemas.SegmentUpdate = objectSchema({ name: spec.components.schemas.SegmentInput.properties.name, type: { enum: ["personal", "site"], description: "Sharing or unsharing needs site editor access; unsharing makes it your personal segment." }, filters: storedFilters }, []);
+  const segmentOperation = (method: string, summary: string, description: string, body?: string, path = segmentPath) => ({
+    operationId: method + path.replace(/[^a-zA-Z0-9]+/g, "_"), tags: ["Dashboard segments"], summary, description, security: [{ dashboardSession: [] }],
+    parameters: path.includes("{segmentId}") ? [siteParameter, { in: "path", name: "segmentId", required: true, schema: { type: "string" } }] : [siteParameter],
+    ...(body ? { requestBody: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/" + body } } } } } : {}),
+    responses: { "200": { description: "Success" }, "400": { description: "Invalid name, type or filters" }, "401": { description: "A dashboard session is required" }, "403": { description: "Site editor access required for site segments" }, "404": { description: "Site or segment is outside your access" }, "409": { description: "Name already used in this scope, or 100 segments in this scope" } },
+  });
+  spec.paths[segmentPath] = {
+    get: { ...segmentOperation("get", "List saved segments", "The site's shared segments and your personal segments, shared first. Not available to public share readers."), responses: { "200": { description: "Saved segments", content: { "application/json": { schema: { type: "array", items: { $ref: "#/components/schemas/SavedSegment" } } } } }, "401": { description: "A dashboard session is required" }, "404": { description: "Site is outside your access" } } },
+    post: segmentOperation("post", "Save a segment", "Any member who can view the dashboard may save a personal segment. Site segments need site editor access.", "SegmentInput"),
+  };
+  spec.paths[segmentPath + "/{segmentId}"] = {
+    put: segmentOperation("put", "Update a segment", "Rename, change filters or change sharing. Every view using the segment follows the change.", "SegmentUpdate", segmentPath + "/{segmentId}"),
+    delete: segmentOperation("delete", "Delete a segment", "Links that still reference the segment then return 404.", undefined, segmentPath + "/{segmentId}"),
+  };
   for (const suffix of ["/report", "/seo"]) {
     const path = "/api/sites/{id}" + suffix;
     spec.paths[path] = { post: {

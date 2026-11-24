@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { ControlDatabase } from "@evumi/db";
+import { ControlDatabase, createApiKey } from "@evumi/db";
 import type { IngestQueue, ImportQueue } from "@evumi/queue";
 import { breakdownCardPaths, defaultPublicSettings, type Receipt, type BotReceipt } from "@evumi/shared";
 import { createApp } from "./server";
@@ -1156,5 +1156,74 @@ test('public settings mask identity and paths, enforce all report entry points, 
     expect((await read({report:'overview'})).status).toBe(401);
     expect((await f.call(base+'/settings/visibility',{...f.json({isPublic:true,publicSettings:policy}),method:'PUT'})).status).toBe(200);
     expect((await (await f.request('/api/site-access/modules.test')).json()).publicPath).toBe(updated.publicPath);
+  } finally { await f.close(); }
+});
+
+test("saved segments: members manage them, the server expands them before analytics, public readers and outsiders cannot use them", async () => {
+  const f = await fixture((path) => path === "/stats/query" ? { results: [], meta: {}, query: {} } : { received: true });
+  try {
+    const base = `/api/sites/${f.site.id}`;
+    const put = (body: unknown) => ({ ...f.json(body), method: "PUT" });
+    const page = { dimension: "page", operator: "is", values: ["/pricing"] };
+    const country = { dimension: "country", operator: "is", values: ["CN"] };
+    expect((await f.request(base + "/segments")).status).toBe(401);
+    const created = await f.call(base + "/segments", f.json({ name: "Chinese pricing", type: "site", filters: [page, country] }));
+    expect(created.status).toBe(200);
+    const segment = await created.json();
+    expect(segment).toMatchObject({ name: "Chinese pricing", type: "site", canEdit: true, filters: [page, country] });
+    expect((await f.call(base + "/segments", f.json({ name: "chinese PRICING", type: "site", filters: [page] }))).status).toBe(409);
+    expect((await f.call(base + "/segments", f.json({ name: "Nested", filters: [{ dimension: "segment", operator: "is", values: [segment.id] }] }))).status).toBe(400);
+    const personal = await (await f.call(base + "/segments", f.json({ name: "Mine", filters: [country] }))).json();
+    expect((await (await f.call(base + "/segments")).json()).map((s: { name: string }) => s.name)).toEqual(["Chinese pricing", "Mine"]);
+
+    // The analytics process receives the stored filters, composed with the other filters.
+    const card = (filters: unknown[], cookie?: string) => f.request(base + "/reports/sources", { ...f.json({ start: 0, end: 86400000, filters }), headers: { ...f.json({}).headers, cookie: cookie ?? "" } });
+    const source = { dimension: "source", operator: "is", values: ["Google"] };
+    const own = () => f.call(base + "/reports/sources", f.json({ start: 0, end: 86400000, filters: [source, { dimension: "segment", operator: "is", values: [segment.id] }] }));
+    expect((await own()).status).toBe(200);
+    expect(f.queries.at(-1)!.body.filters).toEqual([source, page, country]);
+    // Editing a segment changes every view that uses it.
+    expect((await f.call(base + "/segments/" + segment.id, put({ filters: [country] }))).status).toBe(200);
+    await own();
+    expect(f.queries.at(-1)!.body.filters).toEqual([source, country]);
+    // The combined filters must respect the limit; unknown and deleted segments are explicit 404s.
+    const seen = f.queries.length;
+    const many = Array.from({ length: 11 }, (_, i) => ({ dimension: "page", operator: "is", values: ["/" + i] }));
+    expect((await f.call(base + "/segments/" + segment.id, put({ filters: [page, country] }))).status).toBe(200);
+    expect((await f.call(base + "/reports/sources", f.json({ start: 0, end: 86400000, filters: [...many, { dimension: "segment", operator: "is", values: [segment.id] }] }))).status).toBe(400);
+    expect((await f.call(base + "/reports/sources", f.json({ start: 0, end: 86400000, filters: [{ dimension: "segment", operator: "is", values: ["missing"] }] }))).status).toBe(404);
+
+    // Another member sees the site segment but not the personal one, and a viewer cannot edit it.
+    const other = await f.request("/api/auth/sign-up/email", f.json({ name: "Viewer", email: "segments-viewer@example.test", password: crypto.randomUUID() }));
+    const cookie = other.headers.getSetCookie().map(v => v.split(";")[0]).join("; "), viewer = (await other.json()).user;
+    expect((await card([{ dimension: "segment", operator: "is", values: [segment.id] }], cookie)).status).toBe(404);
+    f.db.sqlite.query("INSERT INTO memberships(team_id,user_id,role) VALUES (?,?,'viewer')").run(f.team.id, viewer.id);
+    expect((await (await f.request(base + "/segments", { headers: { cookie } })).json()).map((s: { id: string; canEdit: boolean }) => [s.id, s.canEdit])).toEqual([[segment.id, false]]);
+    expect((await card([{ dimension: "segment", operator: "is", values: [segment.id] }], cookie)).status).toBe(200);
+    expect((await card([{ dimension: "segment", operator: "is", values: [personal.id] }], cookie)).status).toBe(404);
+    expect((await f.request(base + "/segments/" + segment.id, { ...put({ name: "Hijack" }), headers: { ...f.json({}).headers, cookie } })).status).toBe(403);
+    expect((await f.request(base + "/segments/" + segment.id, { method: "DELETE", headers: { origin: "http://localhost:8787", cookie } })).status).toBe(403);
+    expect((await f.request(base + "/segments", { ...f.json({ name: "Viewer's own", filters: [page] }), headers: { ...f.json({}).headers, cookie } })).status).toBe(200);
+
+    // Public share readers never apply segments, even site segments.
+    f.db.sqlite.query("DELETE FROM memberships WHERE team_id=? AND user_id=?").run(f.team.id, viewer.id);
+    expect((await f.call(base + "/settings/visibility", put({ isPublic: true }))).status).toBe(200);
+    expect((await card([source])).status).toBe(200);
+    expect((await card([{ dimension: "segment", operator: "is", values: [segment.id] }])).status).toBe(404);
+    expect((await card([{ dimension: "segment", operator: "is", values: [segment.id] }], cookie)).status).toBe(404);
+    expect((await f.request(base + "/segments", { headers: { cookie } })).status).toBe(404);
+    expect(f.queries.length).toBe(seen + 2);
+
+    // Stats API v2: site segments and the key owner's personal segments, translated to Stats filters.
+    const owner = f.db.sqlite.query<{ user_id: string }, [string]>("SELECT user_id FROM memberships WHERE team_id=? AND role='owner'").get(f.team.id)!.user_id;
+    const key = createApiKey(f.db, owner, f.team.id, { name: "segments" });
+    const v2 = (filters: unknown[]) => f.request("/api/v2/query", { method: "POST", headers: { authorization: `Bearer ${key.token}`, "content-type": "application/json" }, body: JSON.stringify({ site_id: "modules.test", metrics: ["visitors"], date_range: "7d", filters }) });
+    const response = await v2([["is", "visit:source", ["Google"]], ["is", "segment", [segment.id]]]);
+    expect(response.status).toBe(200);
+    expect((f.queries.at(-1)!.body.query as { filters: unknown }).filters).toEqual([["is", "visit:source", ["Google"]], ["is", "event:page", ["/pricing"]], ["is", "visit:country", ["CN"]]]);
+    expect((await v2([["is", "segment", [personal.id]]])).status).toBe(200);
+    expect((await v2([["not", ["is", "segment", [segment.id]]]])).status).toBe(400);
+    expect((await f.call(base + "/segments/" + segment.id, { method: "DELETE", headers: { origin: "http://localhost:8787" } })).status).toBe(200);
+    expect((await v2([["is", "segment", [segment.id]]])).status).toBe(404);
   } finally { await f.close(); }
 });

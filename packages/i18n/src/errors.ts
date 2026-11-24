@@ -117,5 +117,15 @@ const translations: Record<string, () => string> = {
   "The authorization request is invalid or has expired. Reconnect from the client.": m.sdk_error_request_expired,
   "Authorization did not complete. Reconnect and try again.": m.sdk_error_incomplete,
   "Configure TOKEN_ENCRYPTION_KEY on the server before connecting hosts.": m.sdk_error_identity_key,
+  "Segment not found or no longer available; remove it from the filters": m.segments_error_not_found,
+  "The segment and other filters together exceed 12 filters; remove some filters": m.segments_error_filter_limit,
+  "A site segment with this name already exists": m.segments_error_site_name_taken,
+  "You already have a personal segment with this name": m.segments_error_personal_name_taken,
+  "Segment names must be 1–100 characters": m.segments_error_name_length,
+  "A segment needs at least one filter": m.segments_error_needs_filter,
+  "A segment cannot include another segment": m.segments_error_nested,
+  "At most 100 site segments are supported per site": m.segments_error_site_capacity,
+  "At most 100 personal segments are supported per site": m.segments_error_personal_capacity,
+  "A goal in this segment was deleted; edit the segment": m.segments_error_goal_deleted,
 };
 export function localizeError(value: string) { return translations[value]?.() ?? value; }

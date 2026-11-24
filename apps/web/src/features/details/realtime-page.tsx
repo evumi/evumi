@@ -1,7 +1,7 @@
 import { getLocale } from "@evumi/i18n";
 import * as m from "@evumi/i18n/messages";
 import { useQueries, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
-import { canViewSection, breakdownCard, type Site, type ReportFilter, type OverviewCard, type DetailReport, type DimensionReport, type ReportDimension } from "@evumi/shared";
+import { canViewSection, breakdownCard, type Site, type DashboardFilter, type OverviewCard, type DetailReport, type DimensionReport, type ReportDimension } from "@evumi/shared";
 import { GlobeMap, countryCentroid, type GlobeLocation } from "@evumi/ui/components/globe-map";
 import { Tabs, TabsList, TabsTrigger } from "@evumi/ui/components/tabs";
 import { Card, CardContent } from "@evumi/ui/components/card";
@@ -15,7 +15,7 @@ import { onReportResume, reportBody, reportQueryOptions, siteReportQuery } from 
 import { BrandIcon } from "../reports/brand-icon";
 import { ReportRows } from "../reports/report-panel";
 
-export function RealtimePage({ site, filters, onFilter }: { site: Site; filters: ReportFilter[]; onFilter: (d: ReportDimension, v: string) => void }) {
+export function RealtimePage({ site, filters, onFilter }: { site: Site; filters: DashboardFilter[]; onFilter: (d: ReportDimension, v: string) => void }) {
   const client = useQueryClient();
   const [paused, setPaused] = useState(false);
   const [level, setLevel] = useState<"city" | "country">("city");

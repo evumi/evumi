@@ -1,6 +1,6 @@
-import { breakdownCard, canViewSection, canFilterDimension } from "@evumi/shared";
+import { breakdownCard, canViewSection, canFilterDimension, isSegmentFilter } from "@evumi/shared";
 import * as m from "@evumi/i18n/messages";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Button } from "@evumi/ui/components/button";
 import { Input } from "@evumi/ui/components/input";
@@ -19,6 +19,7 @@ import {
 	DropdownMenuSub,
 	DropdownMenuSubTrigger,
 	DropdownMenuSubContent,
+	DropdownMenuSeparator,
 } from "@evumi/ui/components/dropdown-menu";
 import {
 	Dialog,
@@ -30,8 +31,10 @@ import {
 import { ErrorState } from "@evumi/ui";
 import { ListFilter, X, Check, Search, Plus } from "lucide-react";
 import type {
+	DashboardFilter,
 	ReportFilter,
 	ReportDimension,
+	SegmentFilter,
 	DimensionReport,
 	Site,
 	GoalDefinition,
@@ -40,8 +43,9 @@ import { dimensionLabel } from "./report-panel";
 import { api } from "../../lib/api";
 import { reportRange, type DateSelection } from "../../lib/report-range";
 type FilterProps = {
-	filters: ReportFilter[];
-	onChange: (filters: ReportFilter[]) => void;
+	/** Report filters and saved-segment references; the server expands segments. */
+	filters: DashboardFilter[];
+	onChange: (filters: DashboardFilter[]) => void;
 	site: Site;
 	selection: DateSelection;
     includeImported?: boolean;
@@ -52,7 +56,7 @@ type FilterProps = {
       portalContainer?: HTMLElement | null;
     };
 };
-const operatorsFor = (locale?: "en" | "zh-CN"): Record<ReportFilter["operator"], string> => ({
+export const operatorsFor = (locale?: "en" | "zh-CN"): Record<ReportFilter["operator"], string> => ({
 	get is() { return m.equals_4bc69a({}, { locale }); },
 	get is_not() { return m.does_not_equal_9678e3({}, { locale }); },
 	get contains() { return m.contains_107319({}, { locale }); },
@@ -60,6 +64,11 @@ const operatorsFor = (locale?: "en" | "zh-CN"): Record<ReportFilter["operator"],
 	get is_set() { return m.is_set_e025f1({}, { locale }); },
 	get is_not_set() { return m.not_set_2f5f1d({}, { locale }); },
 });
+/** One readable line for a stored filter, as in the filter chips. */
+export function describeFilter(f: ReportFilter, goals?: GoalDefinition[]) {
+	const values = f.operator.endsWith("set") ? [] : f.values.map((v) => f.dimension === "goal" ? (goals?.find((g) => g.id === v)?.name || m.goals_57060c()) : v || m.empty_value_3d872b());
+	return `${dimensionLabel(f.dimension)} ${operatorsFor()[f.operator]}${values.length ? " " + values.join(m.or_60ab74()) : ""}`;
+}
 const groups: { label: string; items: ReportDimension[] }[] = [
 	{ get label() { return m.pages_452c7b(); }, items: ["page", "entry_page", "exit_page"] },
 	{ get label() { return m.hostnames_0224c3(); }, items: ["hostname"] },
@@ -80,7 +89,10 @@ const groups: { label: string; items: ReportDimension[] }[] = [
 	{ get label() { return m.operating_systems_360480(); }, items: ["os"] },
 	{ get label() { return m.custom_event_430dfe(); }, items: ["event"] },
 ];
-export function FilterButton(props: FilterProps) {
+export function FilterButton(props: FilterProps & {
+	/** Extra menu content, such as saved segments, rendered after the filter groups. */
+	menuExtra?: (close: () => void) => ReactNode;
+}) {
 	const [menu, setMenu] = useState(false),
 		[draft, setDraft] = useState<ReportFilter | null>(null);
 	const scope = reportRange(props.selection, Date.now(), props.site.timezone);
@@ -192,6 +204,10 @@ export function FilterButton(props: FilterProps) {
 							)}
 						</DropdownMenuSubContent>
 					</DropdownMenuSub>}
+					{props.menuExtra && <>
+						<DropdownMenuSeparator />
+						{props.menuExtra(() => setMenu(false))}
+					</>}
 				</DropdownMenuContent>
 			</DropdownMenu>
 			{draft && (
@@ -243,7 +259,7 @@ function DimensionFilterEditor({
 			search,
 		],
 		queryFn: ({ signal }: { signal: AbortSignal }) =>
-            props.adapter ? props.adapter.request(initial.dimension, props.filters.filter((f) => f.dimension !== initial.dimension), search, signal) :
+            props.adapter ? props.adapter.request(initial.dimension, props.filters.filter((f): f is ReportFilter => !isSegmentFilter(f) && f.dimension !== initial.dimension), search, signal) :
 			api<DimensionReport>(`/api/sites/${props.site.id}${card.path}`, {
 				property: card.property,
 				...scope,
@@ -394,14 +410,25 @@ function DimensionFilterEditor({
 		</Dialog>
 	);
 }
-export function FilterChips(props: FilterProps) {
+export function FilterChips(props: FilterProps & {
+	/** Renders a saved-segment chip; without it segment references show a generic label. */
+	segmentChip?: (filter: SegmentFilter, remove: () => void) => ReactNode;
+	/** Extra actions shown before "Clear filters". */
+	actions?: ReactNode;
+}) {
 	const [editing, setEditing] = useState<number | null>(null);
   const [portalContainer, setPortalContainer] = useState<HTMLElement | null>(null);
   const goals=useQuery({queryKey:['filter-goals',props.site.id],queryFn:()=>api<GoalDefinition[]>(`/api/sites/${props.site.id}/goals`),enabled:props.filters.some(f=>f.dimension==='goal')});
 	return props.filters.length ? (
 		<>
 			<div className="mb-4 flex flex-wrap items-center gap-2">
-				{props.filters.map((f, i) => (
+				{props.filters.map((f, i) => isSegmentFilter(f) ? (
+					<span key={`segment:${i}`} className="contents">
+						{props.segmentChip?.(f, () => props.onChange(props.filters.filter((_, n) => n !== i))) ?? (
+							<span className="inline-flex h-8 items-center rounded-md border border-border px-2 text-xs">{f.dimension}</span>
+						)}
+					</span>
+				) : (
 					<div
 						key={`${f.dimension}:${i}`}
 						className="inline-flex max-w-full items-center overflow-hidden rounded-md border border-border"
@@ -431,6 +458,7 @@ export function FilterChips(props: FilterProps) {
 						</Button>
 					</div>
 				))}
+				{props.actions}
 				<Button
 					variant="ghost"
 					size="sm"
@@ -439,11 +467,11 @@ export function FilterChips(props: FilterProps) {
 				>
 					{m.clear_filters_657d9c({}, { locale: props.adapter?.locale })}</Button>
 			</div>
-			{editing !== null && props.filters[editing] && (
+			{editing !== null && props.filters[editing] && !isSegmentFilter(props.filters[editing]!) && (
 				<FilterEditor
 					{...props}
           adapter={props.adapter ? { ...props.adapter, portalContainer } : undefined}
-					initial={props.filters[editing]!}
+					initial={props.filters[editing] as ReportFilter}
 					onClose={() => setEditing(null)}
 					onSave={(f) => {
 						props.onChange(

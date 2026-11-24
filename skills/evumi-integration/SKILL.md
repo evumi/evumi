@@ -159,6 +159,7 @@ Discover the connected server's tool names and schemas; clients may prefix names
 | `query_pages_details`, `query_events_details`, `query_sessions_details` | Detail table with top-level search/pagination/sort fields |
 | `query_session_timeline`, `query_explore`, `query_bots` | One session (`sessionId`), journey (`journey`), or bot table |
 | `list_goals`, `list_funnels`, `query_funnel` | Goal definitions, funnel definitions, or one funnel result |
+| `list_segments` | Saved segments (named filter sets) you can apply as a `segment` filter |
 | `query_current_visitors` | `siteId`, optional `filters` — last five-minute native count only |
 | `query_realtime_overview` | `siteId`, optional `windowMinutes` (5 or 30), `filters` — metrics and trend only |
 | `query_realtime_activity` | Explicit `siteId`, `start`, `end`, optional filters and top-level pagination — native activity only |
@@ -182,7 +183,7 @@ const signups = {
 };
 ```
 
-Pass these objects as MCP tool arguments, not HTTP requests to `/api/event`. Select the matching country/browser/OS/device tool. `list_report_properties` discovers keys; pass `property: "key"` to `query_property_values`. Goal filters require IDs from `list_goals`, not display labels. Use `list_funnels` to obtain a saved `funnelId` before `query_funnel`; preserve each definition's counting unit and window.
+Pass these objects as MCP tool arguments, not HTTP requests to `/api/event`. Select the matching country/browser/OS/device tool. `list_report_properties` discovers keys; pass `property: "key"` to `query_property_values`. Goal filters require IDs from `list_goals`, not display labels. Saved segments apply with `{dimension:"segment",operator:"is",values:[id]}` (Stats tools: `["is","segment",[id]]`) using IDs from `list_segments`. Use `list_funnels` to obtain a saved `funnelId` before `query_funnel`; preserve each definition's counting unit and window.
 
 Analytics pagination: `limit` is 1–100 and `offset` is 0–10000; filters are limited to 12, combined with AND. Filter operators are `is`, `is_not`, `contains`, `does_not_contain`, `is_set`, `is_not_set`; `values` has at most 20 strings (use an empty array for set/unset). Begin with the smallest report that answers the question. Raw SQL, writes and credentials are not available.
 

@@ -18,6 +18,7 @@ import {
 import * as schema from "./schema";
 import { migrateSiteDirectory, uniqueSlug } from "./slugs";
 import { notificationMigration, notificationOwnershipMigration, notificationEmailMigration, notificationHonkMigration } from "./notifications";
+import { segmentsMigration } from "./segments";
 export { uniqueSlug, validateTeamSlug } from "./slugs";
 export { schema };
 export * from "./settings";
@@ -25,6 +26,7 @@ export * from "./api-keys";
 export * from "./admin";
 export * from "./email-limits";
 export * from "./integration-grants";
+export * from "./segments";
 
 // One grant per host domain: a client that serves several domains of a team (Berth services) gets
 // a grant for each, so consenting for one domain no longer replaces the sites of another. Rows and
@@ -223,6 +225,7 @@ CREATE UNIQUE INDEX host_enrollments_token_hash ON host_enrollments(token_hash) 
   perDomainIntegrationGrants,
   forgetSdkConsent,
   notificationHonkMigration,
+  segmentsMigration,
 ];
 
 /** Versions the integration grant upgrade tests replay. */

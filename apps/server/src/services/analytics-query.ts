@@ -14,6 +14,7 @@ import {
 } from "@evumi/shared";
 import type { AnalyticsClient } from "./analytics";
 import { requireReportRange } from "./mcp-query";
+import { expandStatsSegments } from "./segments";
 
 export const queryLimits = {
   defaultRows: 100,
@@ -139,6 +140,10 @@ export class AnalyticsQueryService {
         "Imported aggregates cannot supply sessions, journeys, funnels or realtime.",
         "Comparisons match dimension tuples, not row positions; missing rows have unavailable deltas.",
       ],
+      segments: {
+        filter: '["is","segment",[segmentId]] at the top level of filters; ANDs the saved segment\'s filters with the others',
+        visibility: "Site segments and your own personal segments. List them with list_segments.",
+      },
       sources: ["native", "compatible_imports"],
       countryCodes: "ISO alpha-2",
       seo: {
@@ -156,7 +161,7 @@ export class AnalyticsQueryService {
     signal?: AbortSignal,
   ) {
     const site = this.db.site(userId, siteId),
-      raw = object(input);
+      raw = expandStatsSegments(this.db, userId, site, object(input));
     const paging = raw.pagination === undefined ? {} : object(raw.pagination);
     const query = validStatsQuery({
       ...raw,
@@ -239,7 +244,7 @@ export class AnalyticsQueryService {
     signal?: AbortSignal,
   ) {
     const site = this.db.site(userId, siteId),
-      raw = object(input);
+      raw = expandStatsSegments(this.db, userId, site, object(input));
     const checked = validStatsQuery({ ...raw, site_id: siteId });
     if (checked.dimensions.some((d) => d.startsWith("time")))
       throw new HttpError(

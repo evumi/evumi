@@ -1,6 +1,6 @@
 import { test, expect } from "bun:test";
 import { createHash } from "node:crypto";
-import { ControlDatabase } from "@evumi/db";
+import { ControlDatabase, createSegment } from "@evumi/db";
 import { createApp } from "./server";
 import type { ServerConfig } from "./types";
 import type { IngestQueue } from "@evumi/queue";
@@ -293,7 +293,7 @@ for (const network of [false, true]) test(`MCP discovery, OAuth PKCE, consent, s
     });
     expect(malformed.status).toBe(400);
     const tools = await (await f.rpc(tokens.access_token, "tools/list")).json();
-    expect(tools.result.tools.map((tool: { name: string }) => tool.name).sort()).toEqual(expect.arrayContaining(["get_seo_status", "list_funnels", "list_goals", "list_sites", "query_funnel", "query_current_visitors", "query_realtime_overview", "query_overview", "query_metrics", "query_sources", "query_pages", "query_goals", "list_report_properties", "query_seo_overview", "query_seo_countries", "query_analytics", "compare_analytics", "list_dimension_values", "get_analytics_capabilities", "create_notification_channel", "send_notification_report"]));
+    expect(tools.result.tools.map((tool: { name: string }) => tool.name).sort()).toEqual(expect.arrayContaining(["get_seo_status", "list_funnels", "list_goals", "list_segments", "list_sites", "query_funnel", "query_current_visitors", "query_realtime_overview", "query_overview", "query_metrics", "query_sources", "query_pages", "query_goals", "list_report_properties", "query_seo_overview", "query_seo_countries", "query_analytics", "compare_analytics", "list_dimension_values", "get_analytics_capabilities", "create_notification_channel", "send_notification_report"]));
     const sites = await (
       await f.rpc(tokens.access_token, "tools/call", {
         name: "list_sites",
@@ -354,6 +354,14 @@ for (const network of [false, true]) test(`MCP discovery, OAuth PKCE, consent, s
       const funnel = f.db.saveFunnel(f.owner.id, f.site.id, { name: "Signup", definition: { mode: "sequential", counting: "sessions", windowMinutes: 0, steps: ["Start", "Done"].map(value => ({ name: value, kind: "event", value, match: "exact" })) } });
       expect((await invoke("query_funnel", { ...range, funnelId: funnel.id, filters })).isError).toBeUndefined();
       expect(f.analyticsRequests.at(-1)).toMatchObject({ path: "/funnel", body: { definition: funnel.definition, filters, includeImported: false } });
+      // Saved segments: listed read-only and expanded by the app before analytics.
+      const segmentFilters = [{ dimension: "page", operator: "contains", values: ["/docs"] }];
+      const segment = createSegment(f.db, f.owner.id, f.site.id, { name: "Docs readers", filters: segmentFilters });
+      expect(JSON.parse((await invoke("list_segments", { siteId: f.site.id })).content[0].text)).toEqual([{ id: segment.id, name: "Docs readers", type: "personal", filters: segmentFilters, updatedAt: segment.updatedAt }]);
+      expect((await invoke("list_segments", { siteId: f.other.id })).isError).toBe(true);
+      expect((await invoke("query_overview", { ...range, filters: [...filters, { dimension: "segment", operator: "is", values: [segment.id] }] })).isError).toBeUndefined();
+      expect(f.analyticsRequests.at(-1)).toMatchObject({ path: "/overview-card", body: { filters: [...filters, ...segmentFilters] } });
+      expect((await invoke("query_overview", { ...range, filters: [{ dimension: "segment", operator: "is", values: ["unknown"] }] })).isError).toBe(true);
       const count = f.analyticsRequests.length;
       for (const [name, args] of [
         ["query_session_timeline", {}], ["query_explore", {}],
