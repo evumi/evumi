@@ -5,7 +5,7 @@ import { appendOrdered, commitHead, orderKeys, turn } from './order';
 import { outage } from './outage';
 export { ImportQueue, importWorker, type ImportJob, type ImportSpoolHooks } from './imports';
 export const queueName = 'mizu-ingest-v1';
-export type Options = { flushMs?: number; maxBatchBytes?: number; removeCompleted?: boolean; beforeAppend?: () => Promise<void>; name?: string; attempts?: number; retryDelay?: number; capacity?: number; lockDuration?: number; stalledInterval?: number; maxStalledCount?: number };
+export type Options = { flushMs?: number; maxBatchBytes?: number; removeCompleted?: boolean; beforeAppend?: (batchCount?: number) => Promise<void>; afterAppend?: (batchCount: number, committed: boolean) => void; name?: string; attempts?: number; retryDelay?: number; capacity?: number; lockDuration?: number; stalledInterval?: number; maxStalledCount?: number };
 export function redis(url: string, worker = false) {
   return new IORedis(url, { maxRetriesPerRequest: worker ? null : 1, enableOfflineQueue: worker, connectTimeout: 5000 });
 }
@@ -177,8 +177,14 @@ export class OrderedIngestQueue<T extends QueueEvent = Receipt> {
           }
           group.batch.events.push(e); group.bytes += bytes;
         }
-        await this.options.beforeAppend?.();
-        await appendOrdered(this.queue, this.connection, batches, this.options.capacity || 2000);
+        await this.options.beforeAppend?.(batches.length);
+        let appended = false;
+        try {
+          await appendOrdered(this.queue, this.connection, batches, this.options.capacity || 2000);
+          appended = true;
+        } finally {
+          this.options.afterAppend?.(batches.length, appended);
+        }
         pending.forEach(p => p.resolve());
       } catch {
         pending.forEach(p => p.reject(new HttpError(503, 'Event queue unavailable; retry later')));

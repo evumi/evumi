@@ -3,6 +3,7 @@ import { reportBody, reportQueryOptions } from "../../lib/report-query";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@evumi/ui/components/button";
+import { Checkbox } from "@evumi/ui/components/checkbox";
 import { Input } from "@evumi/ui/components/input";
 import { Label } from "@evumi/ui/components/label";
 import {
@@ -26,6 +27,14 @@ import {
 	DropdownMenuTrigger,
 } from "@evumi/ui/components/dropdown-menu";
 import { Skeleton } from "@evumi/ui/components/skeleton";
+import {
+	Table,
+	TableBody,
+	TableCell,
+	TableHead,
+	TableHeader,
+	TableRow,
+} from "@evumi/ui/components/table";
 import { ErrorState, EmptyState, formatNumber } from "@evumi/ui";
 import { FunnelChart } from "@evumi/ui/components/funnel-chart";
 import {
@@ -39,6 +48,7 @@ import {
 	Pencil,
 } from "lucide-react";
 import {
+	COMMON_CURRENCIES,
 	validFunnel,
 	type Funnel,
 	type FunnelDefinition,
@@ -50,6 +60,7 @@ import {
 } from "@evumi/shared";
 import { api } from "../../lib/api";
 import type { Scope } from "./report-panel";
+import { RevenueMetricList, RevenueValue } from "./revenue-display";
 const modeLabels = {
 	get sequential() { return m.ordered_9249ca(); },
 	get strict() { return m.strict_sequence_fd6357(); },
@@ -186,13 +197,20 @@ export function Funnels({
 						<span>
 							{funnel.definition.windowMinutes
 								? m.within_value_minutes_86a790({p0: funnel.definition.windowMinutes})
-								: m.within_one_session_8861d2()}
+								: funnel.definition.crossSession
+									? m.funnel_window_full_range()
+									: m.within_one_session_8861d2()}
 						</span>
 						<span>
 							{funnel.definition.counting === "sessions"
 								? m.session_conversions_40c38e()
 								: m.daily_visitor_conversions_a4ae27()}
 						</span>
+						{funnel.definition.crossSession && (
+							<span className="inline-flex items-center rounded-sm bg-muted px-1.5 py-0.5 text-[11px] font-medium text-foreground">
+								{m.funnel_cross_session_badge()}
+							</span>
+						)}
 						<span>
 							{m.overall_conversion_rate_d8f72d()}{" "}
 							<strong className="text-foreground">
@@ -201,11 +219,37 @@ export function Funnels({
 									: report.data.steps.at(-1)!.rate!.toFixed(1) + "%"}
 							</strong>
 						</span>
+						{(report.data?.steps.at(-1)?.revenue?.length ||
+							report.data?.steps.at(-1)?.reportingRevenue) && (
+							<>
+								<span>
+									{m.revenue_total_label()}{" "}
+									<strong className="text-foreground">
+										<RevenueValue
+											revenue={report.data.steps.at(-1)!.revenue}
+											reportingRevenue={report.data.steps.at(-1)!.reportingRevenue}
+										/>
+									</strong>
+								</span>
+								<span>
+									{m.revenue_rpv_short()}{" "}
+									<strong className="text-foreground">
+										<RevenueMetricList
+											values={report.data.steps.at(-1)!.revenuePerVisitor}
+											reportingValue={report.data.steps.at(-1)!.reportingRevenuePerVisitor}
+										/>
+									</strong>
+								</span>
+							</>
+						)}
 					</div>
 					{report.error ? (
 						<ErrorState error={report.error} />
 					) : report.data ? (
-						<FunnelChart result={report.data} />
+						<>
+							<FunnelChart result={report.data} />
+							<FunnelRevenueTable result={report.data} />
+						</>
 					) : (
 						<Skeleton className="h-72" />
 					)}
@@ -350,7 +394,12 @@ export function FunnelEditor({
 							label={m.conversion_window_3c5fe1()}
 							value={String(definition.windowMinutes)}
 							options={[
-								["0", m.full_session_d8dde7()],
+								[
+									"0",
+									definition.crossSession
+										? m.funnel_window_full_range()
+										: m.full_session_d8dde7(),
+								],
 								...[5, 15, 30, 60].map((n) => [String(n), m.value_minutes_c36f6e({p0: n})]),
 							]}
 							onChange={(n) => {
@@ -369,14 +418,43 @@ export function FunnelEditor({
 								["visitors", m.daily_visitors_ec0cc5()],
 							]}
 							onChange={(counting) => {
+								const nextCounting = counting as FunnelDefinition["counting"];
 								setDefinition((d) => ({
 									...d,
-									counting: counting as FunnelDefinition["counting"],
+									counting: nextCounting,
+									crossSession: nextCounting === "visitors" ? d.crossSession : false,
 								}));
 								preview.reset();
 							}}
 						/>
 					</div>
+					{definition.counting === "visitors" && (
+						<div className="flex items-start gap-2.5">
+							<Checkbox
+								id="funnel-cross-session"
+								className="mt-0.5"
+								checked={!!definition.crossSession}
+								onCheckedChange={(checked) => {
+									setDefinition((d) => ({
+										...d,
+										crossSession: checked === true,
+									}));
+									preview.reset();
+								}}
+							/>
+							<div className="grid gap-1 leading-snug">
+								<Label
+									htmlFor="funnel-cross-session"
+									className="cursor-pointer font-normal"
+								>
+									{m.funnel_cross_session_label()}
+								</Label>
+								<p className="text-xs text-muted-foreground">
+									{m.funnel_cross_session_help()}
+								</p>
+							</div>
+						</div>
+					)}
 					<div className="divide-y divide-border">
 						{definition.steps.map((s, i) => (
 							<section key={i} className="grid gap-3 py-5 first:pt-0">
@@ -457,6 +535,7 @@ export function FunnelEditor({
 											update(i, {
 												kind: kind === "event" ? "event" : "page",
                         scrollThreshold:kind === "scroll"?50:undefined,
+												currency: kind === "event" ? s.currency : undefined,
 												match: "exact",
 											})
 										}
@@ -493,6 +572,24 @@ export function FunnelEditor({
 											onChange={(e) => update(i, { name: e.target.value })}
 										/>
 									</div>
+									{s.kind === "event" && (
+										<Choice
+											label={m.revenue_currency_label()}
+											value={s.currency || "__none__"}
+											options={[
+												["__none__", m.revenue_currency_none()],
+												...(s.currency && !(COMMON_CURRENCIES as readonly string[]).includes(s.currency)
+													? [[s.currency, s.currency]]
+													: []),
+												...COMMON_CURRENCIES.map((code) => [code, code]),
+											]}
+											onChange={(value) =>
+												update(i, {
+													currency: value === "__none__" ? undefined : value,
+												})
+											}
+										/>
+									)}
 									{s.kind === "page" && (
 										<Choice
 											label={m.match_type_e1f0f1()}
@@ -554,7 +651,10 @@ export function FunnelEditor({
 					{save.error && <ErrorState error={save.error} />}{" "}
 					{preview.error && <ErrorState error={preview.error} />}{" "}
 					{preview.data && preview.variables === definition && (
-						<FunnelChart result={preview.data} />
+						<>
+							<FunnelChart result={preview.data} />
+							<FunnelRevenueTable result={preview.data} />
+						</>
 					)}
 					<div className="flex flex-wrap justify-end gap-2">
 						<Button type="button" variant="ghost" onClick={onClose}>
@@ -573,6 +673,62 @@ export function FunnelEditor({
 				</form>
 			</DialogContent>
 		</Dialog>
+	);
+}
+function FunnelRevenueTable({ result }: { result: FunnelResult }) {
+	const hasRevenue = result.steps.some(
+		(step) => (step.revenue && step.revenue.length > 0) || !!step.reportingRevenue,
+	);
+	if (!hasRevenue) return null;
+	return (
+		<div className="mt-5 border-t border-border pt-4">
+			<h4 className="mb-3 text-xs font-medium text-muted-foreground">
+				{m.revenue_step_breakdown_label()}
+			</h4>
+			<div className="min-w-0 overflow-x-auto">
+				<Table className="w-full min-w-[420px] border-collapse text-sm">
+					<TableHeader className="bg-transparent">
+						<TableRow className="border-b border-border text-xs font-medium text-muted-foreground hover:bg-transparent">
+							<TableHead className="h-auto py-2 pl-0 pr-3 text-left font-medium">{m.steps_4ec7d4()}</TableHead>
+							<TableHead className="h-auto w-32 px-3 py-2 text-right font-medium">{m.revenue_column()}</TableHead>
+							<TableHead className="h-auto w-28 px-3 py-2 text-right font-medium">{m.revenue_average_column()}</TableHead>
+							<TableHead className="h-auto w-32 py-2 pl-3 pr-0 text-right font-medium">{m.revenue_rpv_column()}</TableHead>
+						</TableRow>
+					</TableHeader>
+					<TableBody className="divide-y divide-border">
+						{result.steps.map((step, index) => (
+							<TableRow key={index}>
+								<TableCell className="max-w-0 truncate py-2.5 pl-0 pr-3" title={step.name}>
+									<span className="mr-1.5 text-xs tabular-nums text-muted-foreground">
+										{index + 1}.
+									</span>
+									<span>{step.name}</span>
+								</TableCell>
+								<TableCell className="px-3 py-2.5 text-right tabular-nums">
+									<RevenueValue
+										revenue={step.revenue}
+										reportingRevenue={step.reportingRevenue}
+									/>
+								</TableCell>
+								<TableCell className="px-3 py-2.5 text-right tabular-nums">
+									<RevenueValue
+										revenue={step.revenue}
+										reportingRevenue={step.reportingRevenue}
+										metric="average"
+									/>
+								</TableCell>
+								<TableCell className="py-2.5 pl-3 pr-0 text-right tabular-nums">
+									<RevenueMetricList
+										values={step.revenuePerVisitor}
+										reportingValue={step.reportingRevenuePerVisitor}
+									/>
+								</TableCell>
+							</TableRow>
+						))}
+					</TableBody>
+				</Table>
+			</div>
+		</div>
 	);
 }
 function Choice({

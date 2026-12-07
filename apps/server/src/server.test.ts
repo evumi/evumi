@@ -389,6 +389,7 @@ test("integration skill is site scoped, follows saved configuration, and downloa
     expect(response.headers.get("cache-control")).toBe("private, no-store");
     const skill = await response.json(), config = context(skill.markdown);
     expect(config).toMatchObject({ siteId: f.site.id, domain: f.site.domain, timezone: "UTC", collectionEnabled: false, allowAllDomains: false, allowedDomains: [f.site.domain], mcpEndpoint: "http://localhost:8787/api/mcp", trackerOptions: { identity: "browser", apiHost: "http://localhost:8787", outboundLinks: true, fileDownloads: false } });
+    expect("formSubmissions" in config.trackerOptions).toBe(false);
     expect(config.sdkPackage).toBe(`@evumi/tracker@${config.sdkVersion}`);
     expect(config.teamId).toBe(f.site.teamId);
     expect(config.teamNotificationsUrl).toBe(`http://localhost:8787/teams/${f.site.teamId}/settings/notifications`);

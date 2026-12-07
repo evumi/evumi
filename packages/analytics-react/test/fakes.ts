@@ -42,6 +42,17 @@ export const breakdown: DimensionReport = {
 
 export function reportResult(card: CardName): CardResult<CardName> {
   if (card === "overview") return overview;
+  if (card === "metrics") {
+    return {
+      visitors: overview.visitors,
+      visits: overview.visits,
+      pageviews: overview.pageviews,
+      events: overview.events,
+      bounceRate: overview.bounceRate,
+      visitDuration: overview.visitDuration,
+      rawOnly: overview.rawOnly,
+    };
+  }
   if (card.startsWith("breakdown/")) return breakdown;
   throw new Error(`unexpected card ${card}`);
 }

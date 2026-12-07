@@ -12,8 +12,10 @@ import { ErrorState } from "@evumi/ui";
 import { api } from "../lib/api";
 import { isSdkConsentSearch } from "../lib/sdk-consent";
 import { SdkConsent } from "../features/sdk-consent/sdk-consent";
+import { noIndexHead } from "../lib/route-meta";
 import type { Site } from "@evumi/shared";
 export const Route = createFileRoute("/oauth/consent")({
+  head: noIndexHead,
   component: () => <AuthGate>{() => <ConsentRouter />}</AuthGate>,
 });
 function ConsentRouter() {

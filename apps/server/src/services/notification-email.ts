@@ -1,4 +1,9 @@
-import type { NotificationMessage, NotificationReportTemplate } from "@evumi/shared";
+import {
+  formatCurrencyAmount,
+  type NotificationMessage,
+  type NotificationReportTemplate,
+  type RevenueMetricValue,
+} from "@evumi/shared";
 import { renderLineChartPng } from "./notification-email-chart";
 import { notificationEmailLogo } from "./notification-email-brand";
 
@@ -12,7 +17,7 @@ export type SiteReport = {
   timezone: string;
   start: number;
   end: number;
-  values: Record<string, number | null>;
+  values: Record<string, number | RevenueMetricValue | null>;
   comparison: { metrics: string[]; results: { deltas: Delta[] }[] };
   topSources?: Ranked;
   topPages?: Ranked;
@@ -34,7 +39,7 @@ const ink = "#18181b", muted = "#71717a", action = "#4f46e5", line = "#e4e4e7", 
 const font = "-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',Helvetica,Arial,sans-serif";
 export const copy = {
   en: {
-    visitors: "Unique visitors", visits: "Visits", pageviews: "Pageviews", bounce_rate: "Bounce rate", visit_duration: "Visit duration", views_per_visit: "Views per visit", events: "Events",
+    visitors: "Unique visitors", visits: "Visits", pageviews: "Pageviews", bounce_rate: "Bounce rate", visit_duration: "Visit duration", views_per_visit: "Views per visit", events: "Events", total_revenue: "Total revenue", average_revenue: "Average revenue",
     daily: "Daily report", weekly: "Weekly report", previousDay: "vs previous day", previousWeek: "vs previous 7 days",
     trend: "Unique visitors", hourly: "By hour", dailyBuckets: "By day", peak: "Peak", bucketNote: "Visitors counted separately at each time point.", noTrend: "Trend unavailable in this snapshot.",
     sources: "Top sources", pages: "Top pages", direct: "Direct / None", sites: "Site performance", siteNote: "Sites count visitors separately; cross-site visitors are not combined. Each trend uses its own zero-based scale.",
@@ -43,7 +48,7 @@ export const copy = {
     overview: "Overview", trendTemplate: "Trends", sitesTemplate: "Sites",
   },
   zh: {
-    visitors: "独立访客", visits: "访问次数", pageviews: "页面浏览量", bounce_rate: "跳出率", visit_duration: "平均访问时长", views_per_visit: "每次访问页数", events: "事件",
+    visitors: "独立访客", visits: "访问次数", pageviews: "页面浏览量", bounce_rate: "跳出率", visit_duration: "平均访问时长", views_per_visit: "每次访问页数", events: "事件", total_revenue: "总收入", average_revenue: "平均收入",
     daily: "日报", weekly: "周报", previousDay: "较前一天", previousWeek: "较前七天",
     trend: "独立访客趋势", hourly: "按小时", dailyBuckets: "按天", peak: "最高", bucketNote: "各时间点独立统计访客。", noTrend: "此快照暂无趋势数据。",
     sources: "主要来源", pages: "热门页面", direct: "直接访问", sites: "站点表现", siteNote: "各站点分别统计访客，不将跨站访问合并为独立人数。各趋势使用自己的零基线刻度。",
@@ -57,8 +62,22 @@ export function escapeHtml(value: unknown) {
   // Braces too: the same text feeds Honk cards, whose client fills {{key}} placeholders.
   return String(value).replace(/[&<>"'{}]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;", "{": "&#123;", "}": "&#125;" })[c]!);
 }
-export function formatValue(metric: string, value: number | null | undefined, t: Copy) {
-  if (value === null || value === undefined || !Number.isFinite(value)) return t.unavailable;
+export function formatValue(
+  metric: string,
+  value: number | RevenueMetricValue | null | undefined,
+  t: Copy,
+) {
+  if (
+    value &&
+    typeof value === "object" &&
+    typeof value.value === "number" &&
+    Number.isFinite(value.value) &&
+    typeof value.currency === "string"
+  ) {
+    return formatCurrencyAmount(value.value, value.currency);
+  }
+  if (value === null || value === undefined || typeof value !== "number" || !Number.isFinite(value))
+    return t.unavailable;
   if (metric === "bounce_rate") return `${Math.round(value * 10) / 10}%`;
   if (metric === "visit_duration") {
     const seconds = Math.round(value), m = Math.floor(seconds / 60);

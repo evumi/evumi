@@ -39,14 +39,19 @@ export function EvumiProvider({
   children: ReactNode;
 }) {
   const [ownQueryClient] = useState(
-    () => new QueryClient({ defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: false } } }),
+    () =>
+      new QueryClient({
+        defaultOptions: {
+          queries: { retry: 1, refetchOnWindowFocus: false, staleTime: 15_000 },
+        },
+      }),
   );
   const value = useMemo<EvumiContextValue>(
     () => ({ client, locale, messages: messagesFor(locale), density, timeZone, assetBase }),
     [client, locale, density, timeZone, assetBase],
   );
   const mode = typeof theme === "string" ? theme : "system";
-  const [systemDark, setSystemDark] = useState(() => typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+  const [systemDark, setSystemDark] = useState(false);
   useEffect(() => {
     if (typeof window.matchMedia !== "function") return;
     const media = window.matchMedia("(prefers-color-scheme: dark)");

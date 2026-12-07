@@ -37,7 +37,6 @@ export function integrationSkill(
       identity: prefs.visitorIdentity,
       outboundLinks: prefs.trackerFeatures.includes("outbound-links"),
       fileDownloads: prefs.trackerFeatures.includes("file-downloads"),
-      formSubmissions: prefs.trackerFeatures.includes("form-submissions"),
     },
     collectionEnabled: prefs.collectionEnabled,
     allowAllDomains: prefs.allowAllDomains,

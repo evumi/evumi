@@ -2113,6 +2113,66 @@
         }
       }
     },
+    "/api/sites/{id}/reports/referrers": {
+      "post": {
+        "operationId": "post_api_sites_id_reports_referrers",
+        "tags": [
+          "Dashboard reports"
+        ],
+        "summary": "referrer ranking",
+        "description": "Returns only this card's data. The URL fixes the resource; report, dimension and kind selectors cannot change it. Site access and public-section restrictions are checked before querying. Team, site and timezone come from the authorized site, never the request body.",
+        "security": [
+          {
+            "dashboardSession": []
+          },
+          {}
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Internal site ID, not its domain. Read it from the authorized dashboard site response."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DashboardRankingRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "This card's result only. Empty results, unavailable metrics and history coverage remain explicit."
+          },
+          "400": {
+            "description": "Invalid range, filters, pagination, sorting or JSON"
+          },
+          "401": {
+            "description": "A dashboard session is required for this private site"
+          },
+          "403": {
+            "description": "Section, filter or search is not public or not permitted"
+          },
+          "404": {
+            "description": "Site or resource is outside authorized scope"
+          },
+          "422": {
+            "description": "Too many time buckets or an unsupported query"
+          },
+          "503": {
+            "description": "Analytics service temporarily unavailable"
+          }
+        }
+      }
+    },
     "/api/sites/{id}/reports/utm-source": {
       "post": {
         "operationId": "post_api_sites_id_reports_utm_source",
@@ -2713,6 +2773,66 @@
         }
       }
     },
+    "/api/sites/{id}/reports/browser-versions": {
+      "post": {
+        "operationId": "post_api_sites_id_reports_browser_versions",
+        "tags": [
+          "Dashboard reports"
+        ],
+        "summary": "browser version ranking",
+        "description": "Returns only this card's data. The URL fixes the resource; report, dimension and kind selectors cannot change it. Site access and public-section restrictions are checked before querying. Team, site and timezone come from the authorized site, never the request body.",
+        "security": [
+          {
+            "dashboardSession": []
+          },
+          {}
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Internal site ID, not its domain. Read it from the authorized dashboard site response."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DashboardRankingRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "This card's result only. Empty results, unavailable metrics and history coverage remain explicit."
+          },
+          "400": {
+            "description": "Invalid range, filters, pagination, sorting or JSON"
+          },
+          "401": {
+            "description": "A dashboard session is required for this private site"
+          },
+          "403": {
+            "description": "Section, filter or search is not public or not permitted"
+          },
+          "404": {
+            "description": "Site or resource is outside authorized scope"
+          },
+          "422": {
+            "description": "Too many time buckets or an unsupported query"
+          },
+          "503": {
+            "description": "Analytics service temporarily unavailable"
+          }
+        }
+      }
+    },
     "/api/sites/{id}/reports/operating-systems": {
       "post": {
         "operationId": "post_api_sites_id_reports_operating_systems",
@@ -2720,6 +2840,66 @@
           "Dashboard reports"
         ],
         "summary": "os ranking",
+        "description": "Returns only this card's data. The URL fixes the resource; report, dimension and kind selectors cannot change it. Site access and public-section restrictions are checked before querying. Team, site and timezone come from the authorized site, never the request body.",
+        "security": [
+          {
+            "dashboardSession": []
+          },
+          {}
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Internal site ID, not its domain. Read it from the authorized dashboard site response."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DashboardRankingRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "This card's result only. Empty results, unavailable metrics and history coverage remain explicit."
+          },
+          "400": {
+            "description": "Invalid range, filters, pagination, sorting or JSON"
+          },
+          "401": {
+            "description": "A dashboard session is required for this private site"
+          },
+          "403": {
+            "description": "Section, filter or search is not public or not permitted"
+          },
+          "404": {
+            "description": "Site or resource is outside authorized scope"
+          },
+          "422": {
+            "description": "Too many time buckets or an unsupported query"
+          },
+          "503": {
+            "description": "Analytics service temporarily unavailable"
+          }
+        }
+      }
+    },
+    "/api/sites/{id}/reports/os-versions": {
+      "post": {
+        "operationId": "post_api_sites_id_reports_os_versions",
+        "tags": [
+          "Dashboard reports"
+        ],
+        "summary": "os version ranking",
         "description": "Returns only this card's data. The URL fixes the resource; report, dimension and kind selectors cannot change it. Site access and public-section restrictions are checked before querying. Team, site and timezone come from the authorized site, never the request body.",
         "security": [
           {
@@ -3344,6 +3524,66 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/DashboardReportsExploreRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "This card's result only. Empty results, unavailable metrics and history coverage remain explicit."
+          },
+          "400": {
+            "description": "Invalid range, filters, pagination, sorting or JSON"
+          },
+          "401": {
+            "description": "A dashboard session is required for this private site"
+          },
+          "403": {
+            "description": "Section, filter or search is not public or not permitted"
+          },
+          "404": {
+            "description": "Site or resource is outside authorized scope"
+          },
+          "422": {
+            "description": "Too many time buckets or an unsupported query"
+          },
+          "503": {
+            "description": "Analytics service temporarily unavailable"
+          }
+        }
+      }
+    },
+    "/api/sites/{id}/reports/retention": {
+      "post": {
+        "operationId": "post_api_sites_id_reports_retention",
+        "tags": [
+          "Dashboard reports"
+        ],
+        "summary": "Cohort retention matrix",
+        "description": "Returns only this card's data. The URL fixes the resource; report, dimension and kind selectors cannot change it. Site access and public-section restrictions are checked before querying. Team, site and timezone come from the authorized site, never the request body.",
+        "security": [
+          {
+            "dashboardSession": []
+          },
+          {}
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Internal site ID, not its domain. Read it from the authorized dashboard site response."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DashboardReportsRetentionRequest"
               }
             }
           }
@@ -4938,6 +5178,7 @@
                       "enum": [
                         "source",
                         "channel",
+                        "referrer",
                         "utm_source",
                         "utm_medium",
                         "utm_campaign",
@@ -4948,7 +5189,9 @@
                         "exit_page",
                         "hostname",
                         "browser",
+                        "browser_version",
                         "os",
+                        "os_version",
                         "device",
                         "country",
                         "region",
@@ -5012,6 +5255,7 @@
                       "enum": [
                         "source",
                         "channel",
+                        "referrer",
                         "utm_source",
                         "utm_medium",
                         "utm_campaign",
@@ -5022,7 +5266,9 @@
                         "exit_page",
                         "hostname",
                         "browser",
+                        "browser_version",
                         "os",
+                        "os_version",
                         "device",
                         "country",
                         "region",
@@ -5113,6 +5359,7 @@
                       "enum": [
                         "source",
                         "channel",
+                        "referrer",
                         "utm_source",
                         "utm_medium",
                         "utm_campaign",
@@ -5123,7 +5370,9 @@
                         "exit_page",
                         "hostname",
                         "browser",
+                        "browser_version",
                         "os",
+                        "os_version",
                         "device",
                         "country",
                         "region",
@@ -5247,6 +5496,7 @@
                       "enum": [
                         "source",
                         "channel",
+                        "referrer",
                         "utm_source",
                         "utm_medium",
                         "utm_campaign",
@@ -5257,7 +5507,9 @@
                         "exit_page",
                         "hostname",
                         "browser",
+                        "browser_version",
                         "os",
+                        "os_version",
                         "device",
                         "country",
                         "region",
@@ -5381,6 +5633,7 @@
                       "enum": [
                         "source",
                         "channel",
+                        "referrer",
                         "utm_source",
                         "utm_medium",
                         "utm_campaign",
@@ -5391,7 +5644,9 @@
                         "exit_page",
                         "hostname",
                         "browser",
+                        "browser_version",
                         "os",
+                        "os_version",
                         "device",
                         "country",
                         "region",
@@ -5514,6 +5769,7 @@
                       "enum": [
                         "source",
                         "channel",
+                        "referrer",
                         "utm_source",
                         "utm_medium",
                         "utm_campaign",
@@ -5524,7 +5780,9 @@
                         "exit_page",
                         "hostname",
                         "browser",
+                        "browser_version",
                         "os",
+                        "os_version",
                         "device",
                         "country",
                         "region",
@@ -5652,6 +5910,7 @@
                       "enum": [
                         "source",
                         "channel",
+                        "referrer",
                         "utm_source",
                         "utm_medium",
                         "utm_campaign",
@@ -5662,7 +5921,9 @@
                         "exit_page",
                         "hostname",
                         "browser",
+                        "browser_version",
                         "os",
+                        "os_version",
                         "device",
                         "country",
                         "region",
@@ -5762,6 +6023,7 @@
                       "enum": [
                         "source",
                         "channel",
+                        "referrer",
                         "utm_source",
                         "utm_medium",
                         "utm_campaign",
@@ -5772,7 +6034,9 @@
                         "exit_page",
                         "hostname",
                         "browser",
+                        "browser_version",
                         "os",
+                        "os_version",
                         "device",
                         "country",
                         "region",
@@ -5851,6 +6115,122 @@
               }
             },
             "additionalProperties": false
+          }
+        },
+        "additionalProperties": false
+      },
+      "DashboardReportsRetentionRequest": {
+        "type": "object",
+        "required": [
+          "start",
+          "end"
+        ],
+        "properties": {
+          "start": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Inclusive UTC epoch milliseconds. Derive calendar boundaries using the site's timezone."
+          },
+          "end": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Exclusive UTC epoch milliseconds, later than start. Dashboard ranges support at most 100 years."
+          },
+          "interval": {
+            "enum": [
+              "day",
+              "week",
+              "month"
+            ],
+            "default": "day"
+          },
+          "includeImported": {
+            "type": "boolean",
+            "default": true,
+            "description": "Include compatible imported aggregates where supported. Details and journeys require raw events; current visitors and realtime UI exclude imports."
+          },
+          "filters": {
+            "type": "array",
+            "maxItems": 12,
+            "description": "AND filters; values within one filter are alternatives. Goals use saved IDs with operator is. Country codes use ISO alpha-2. A segment filter (operator is, exactly one saved segment ID) is replaced by that segment's stored filters after site authorization; the expanded list must still have at most 12 filters. Unknown, deleted or invisible segments return 404; public readers cannot apply segments.",
+            "items": {
+              "type": "object",
+              "required": [
+                "dimension",
+                "operator",
+                "values"
+              ],
+              "properties": {
+                "dimension": {
+                  "anyOf": [
+                    {
+                      "enum": [
+                        "source",
+                        "channel",
+                        "referrer",
+                        "utm_source",
+                        "utm_medium",
+                        "utm_campaign",
+                        "utm_content",
+                        "utm_term",
+                        "page",
+                        "entry_page",
+                        "exit_page",
+                        "hostname",
+                        "browser",
+                        "browser_version",
+                        "os",
+                        "os_version",
+                        "device",
+                        "country",
+                        "region",
+                        "city",
+                        "event",
+                        "goal",
+                        "segment"
+                      ]
+                    },
+                    {
+                      "type": "string",
+                      "pattern": "^prop:.+",
+                      "maxLength": 205
+                    }
+                  ]
+                },
+                "operator": {
+                  "enum": [
+                    "is",
+                    "is_not",
+                    "contains",
+                    "does_not_contain",
+                    "is_set",
+                    "is_not_set"
+                  ]
+                },
+                "values": {
+                  "type": "array",
+                  "maxItems": 20,
+                  "items": {
+                    "type": "string",
+                    "maxLength": 2000
+                  }
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "maxBuckets": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 30
+          },
+          "cohortEvent": {
+            "type": "object",
+            "description": "Initial cohort event spec ({ kind: 'any' | 'pageview' | 'event' | 'goal', ... })."
+          },
+          "returnEvent": {
+            "type": "object",
+            "description": "Return event spec ({ kind: 'any' | 'pageview' | 'event' | 'goal', ... })."
           }
         },
         "additionalProperties": false
@@ -5941,6 +6321,7 @@
                       "enum": [
                         "source",
                         "channel",
+                        "referrer",
                         "utm_source",
                         "utm_medium",
                         "utm_campaign",
@@ -5951,7 +6332,9 @@
                         "exit_page",
                         "hostname",
                         "browser",
+                        "browser_version",
                         "os",
+                        "os_version",
                         "device",
                         "country",
                         "region",
@@ -6078,6 +6461,7 @@
                       "enum": [
                         "source",
                         "channel",
+                        "referrer",
                         "utm_source",
                         "utm_medium",
                         "utm_campaign",
@@ -6088,7 +6472,9 @@
                         "exit_page",
                         "hostname",
                         "browser",
+                        "browser_version",
                         "os",
+                        "os_version",
                         "device",
                         "country",
                         "region",
@@ -6215,6 +6601,7 @@
                       "enum": [
                         "source",
                         "channel",
+                        "referrer",
                         "utm_source",
                         "utm_medium",
                         "utm_campaign",
@@ -6225,7 +6612,9 @@
                         "exit_page",
                         "hostname",
                         "browser",
+                        "browser_version",
                         "os",
+                        "os_version",
                         "device",
                         "country",
                         "region",
@@ -6350,6 +6739,7 @@
                       "enum": [
                         "source",
                         "channel",
+                        "referrer",
                         "utm_source",
                         "utm_medium",
                         "utm_campaign",
@@ -6360,7 +6750,9 @@
                         "exit_page",
                         "hostname",
                         "browser",
+                        "browser_version",
                         "os",
+                        "os_version",
                         "device",
                         "country",
                         "region",
@@ -6617,6 +7009,7 @@
                       "enum": [
                         "source",
                         "channel",
+                        "referrer",
                         "utm_source",
                         "utm_medium",
                         "utm_campaign",
@@ -6627,7 +7020,9 @@
                         "exit_page",
                         "hostname",
                         "browser",
+                        "browser_version",
                         "os",
+                        "os_version",
                         "device",
                         "country",
                         "region",
@@ -6729,6 +7124,7 @@
                       "enum": [
                         "source",
                         "channel",
+                        "referrer",
                         "utm_source",
                         "utm_medium",
                         "utm_campaign",
@@ -6739,7 +7135,9 @@
                         "exit_page",
                         "hostname",
                         "browser",
+                        "browser_version",
                         "os",
+                        "os_version",
                         "device",
                         "country",
                         "region",
@@ -6817,6 +7215,7 @@
                       "enum": [
                         "source",
                         "channel",
+                        "referrer",
                         "utm_source",
                         "utm_medium",
                         "utm_campaign",
@@ -6827,7 +7226,9 @@
                         "exit_page",
                         "hostname",
                         "browser",
+                        "browser_version",
                         "os",
+                        "os_version",
                         "device",
                         "country",
                         "region",

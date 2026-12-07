@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { build } from 'esbuild';
 import { runInNewContext } from 'node:vm';
 
-async function fixture({ hidden = false, scripts = [] as { src: string; api?: string }[] } = {}) {
+async function fixture({ hidden = false, scripts = [] as { src: string; api?: string }[], apiHost = 'https://collector.test', endpoint = undefined as string | undefined } = {}) {
   // Replace only the bundled upstream capture; runtime, queue and URL logic stay real.
   const output = await build({ entryPoints:[import.meta.dir+'/core.ts'], bundle:true, write:false, format:'iife', globalName:'sdk',
     plugins:[{ name:'upstream', setup(b) {
@@ -32,8 +32,8 @@ async function fixture({ hidden = false, scripts = [] as { src: string; api?: st
   context.window=context;
   const emit = (target: Record<string, ((event: any) => void)[]>, type: string, event: any = {}) => { for (const listener of target[type] ?? []) listener(event); };
   runInNewContext(output.outputFiles[0]!.text,context);
-  const tracker=context.sdk.createTracker({domain:'site.test',apiHost:'https://collector.test',onError:(error:Error)=>errors.push(error)});
-  return {tracker,events,errors,evaluations:()=>evaluations,initializations:()=>initializations,initOptions:()=>initOptions,
+  const tracker=context.sdk.createTracker({domain:'site.test',apiHost,...(endpoint !== undefined ? { endpoint } : {}),onError:(error:Error)=>errors.push(error)});
+  return {tracker,sdk:context.sdk,events,errors,evaluations:()=>evaluations,initializations:()=>initializations,initOptions:()=>initOptions,
     show(){ document.visibilityState='visible'; emit(documentListeners,'visibilitychange'); },
     restore(){ emit(windowListeners,'pageshow',{persisted:true}); }};
 }
@@ -93,5 +93,59 @@ test('Plausible scripts may share the page; an Evumi script reporting to the sam
     const duplicate=await fixture({scripts:[script]});
     expect((await duplicate.tracker.pageview()).status).toBe('error');
     expect(duplicate.errors[0]!.message).toContain('double counting');
+  }
+});
+
+test('same-origin subpath proxy coexists with other same-origin scripts but blocks matching endpoint or subpath', async()=>{
+  // Coexist: SDK uses https://site.test/_stats while a separate script posts to /plausible/api/event or /api/event.
+  for(const script of [
+    {src:'https://site.test/plausible/js/script.js',api:'https://site.test/plausible/api/event'},
+    {src:'https://site.test/js/script.js'},
+  ]){
+    const ok=await fixture({apiHost:'https://site.test/_stats',scripts:[script]});
+    expect((await ok.tracker.pageview()).status).toBe('sent');
+    expect(ok.errors).toHaveLength(0);
+  }
+  // Conflict: script points to the same subpath or same explicit endpoint.
+  for(const script of [
+    {src:'https://site.test/_stats/js/script.js'},
+    {src:'/any.js',api:'https://site.test/_stats/api/event'},
+  ]){
+    const dup=await fixture({apiHost:'https://site.test/_stats',scripts:[script]});
+    expect((await dup.tracker.pageview()).status).toBe('error');
+    expect(dup.errors[0]!.message).toContain('double counting');
+  }
+});
+
+test('apiHost accepts subpath reverse-proxy prefixes and endpoint overrides /api/event cleanly', async()=>{
+  const subpath=await fixture({apiHost:'https://myapp.test/_stats'});
+  expect((await subpath.tracker.pageview()).status).toBe('sent');
+  expect(subpath.initOptions().endpoint).toBe('https://myapp.test/_stats/api/event');
+
+  const trailingSlash=await fixture({apiHost:'https://myapp.test/_stats/'});
+  expect((await trailingSlash.tracker.pageview()).status).toBe('sent');
+  expect(trailingSlash.initOptions().endpoint).toBe('https://myapp.test/_stats/api/event');
+
+  const custom=await fixture({apiHost:'https://myapp.test/_stats',endpoint:'https://myapp.test/_collect'});
+  expect((await custom.tracker.pageview()).status).toBe('sent');
+  expect(custom.initOptions().endpoint).toBe('https://myapp.test/_collect');
+
+  for(const badHost of [
+    'ftp://myapp.test',
+    'javascript:alert(1)',
+    'https://user:pass@myapp.test',
+    'https://myapp.test/_stats?foo=1',
+    'https://myapp.test/_stats#frag',
+  ]){
+    expect(()=>subpath.sdk.createTracker({domain:'site.test',apiHost:badHost})).toThrow();
+  }
+  for(const badEndpoint of [
+    'ftp://myapp.test/_collect',
+    'https://user:pass@myapp.test/_collect',
+    'https://myapp.test/_collect?a=1',
+    'https://myapp.test/_collect#hash',
+    'not-a-url',
+  ]){
+    expect(()=>subpath.sdk.createTracker({domain:'site.test',apiHost:'https://myapp.test',endpoint:badEndpoint})).toThrow();
   }
 });

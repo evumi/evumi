@@ -24,6 +24,10 @@ import { ceImportsModule } from "./ce-imports";
 import { statsModule } from "./stats";
 import { sitesApiModule } from "./sites-api";
 import { notificationsModule } from "./notifications";
+import { lifecycleModule } from "./lifecycle";
+import { retentionModule } from "./retention";
+import { shareLinksModule } from "./share-links";
+import { rollupModule } from "./rollup";
 export function apiModule(services: ServerServices) {
   return new Elysia({ name: "evumi-api", prefix: API_PREFIX, aot: false })
     .get("/openapi.json", () => apiSpecification(packageInfo.version))
@@ -35,6 +39,10 @@ export function apiModule(services: ServerServices) {
     .use(visibilityModule(services))
     .use(apiKeysModule(services))
     .use(reportsModule(services))
+    .use(retentionModule(services))
+    .use(lifecycleModule(services))
+    .use(shareLinksModule(services))
+    .use(rollupModule(services))
     .use(sdkModule(services))
     .use(sdkGrantsModule(services))
     .use(funnelsModule(services))
@@ -58,6 +66,11 @@ export function apiModule(services: ServerServices) {
             start: 0,
             end: Date.now(),
           }) as Promise<string[]>,
+        async (site) => {
+          await services.lifecycle.deleteSiteByApi(site.id, site.teamId);
+          return { deleted: true };
+        },
+        services.config.appUrl,
       ),
     );
 }

@@ -24,7 +24,7 @@ try{
     await readFile(join(directory,'package',entry.types));
     await readFile(join(directory,'package',entry.import));
   }
-  await writeFile(join(directory,'smoke.mjs'),`import {createTracker} from './package/dist/index.js';\nimport {createElectronTracker} from './package/dist/electron.js';\nfor(const tracker of [createTracker({domain:'example.com',apiHost:'https://stats.example.com'}),createElectronTracker({domain:'example.com',apiHost:'https://stats.example.com'})]){const result=await tracker.pageview();if(result.status!=='skipped')throw new Error('SSR must skip');}\n`);
+  await writeFile(join(directory,'smoke.mjs'),`import {createTracker} from './package/dist/index.js';\nimport {createElectronTracker} from './package/dist/electron.js';\nimport {captureWebVitals} from './package/dist/vitals.js';\nimport {createServerTracker} from './package/dist/server.js';\nfor(const tracker of [createTracker({domain:'example.com',apiHost:'https://stats.example.com'}),createElectronTracker({domain:'example.com',apiHost:'https://stats.example.com'})]){const result=await tracker.pageview();if(result.status!=='skipped')throw new Error('SSR must skip');const stop=captureWebVitals(tracker);stop();}\nconst server=createServerTracker({domain:'example.com',apiHost:'https://stats.example.com/_proxy',fetch:async()=>new Response(null,{status:202})});const sent=await server.pageview({url:'https://example.com/',userAgent:'Mozilla/5.0'});if(sent.status!=='sent'||sent.httpStatus!==202)throw new Error('Server SDK smoke failed');\n`);
   await run([process.execPath,join(directory,'smoke.mjs')]);
   const digest=createHash('sha256').update(await readFile(archive)).digest('hex');
   await writeFile(archive+'.sha256',`${digest}  evumi-tracker-${metadata.version}.tgz\n`);

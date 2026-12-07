@@ -18,7 +18,7 @@ import {
   DropdownMenuItem,
 } from "@evumi/ui/components/dropdown-menu";
 import { ChevronDown } from "lucide-react";
-import { useState, type CSSProperties, type ReactNode } from "react";
+import { lazy, Suspense, useState, type CSSProperties, type ReactNode } from "react";
 import { hashKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent } from "@evumi/ui/components/card";
 import { Button } from "@evumi/ui/components/button";
@@ -36,8 +36,10 @@ import {
   DialogDescription,
 } from "@evumi/ui/components/dialog";
 import { Skeleton } from "@evumi/ui/components/skeleton";
-import { WorldMap } from "@evumi/ui/components/world-map";
 import { ErrorState, formatNumber, formatExactNumber } from "@evumi/ui";
+const LazyWorldMap = lazy(() =>
+  import("@evumi/ui/components/world-map").then((mod) => ({ default: mod.WorldMap })),
+);
 import { DataTable, type SortingState } from "@evumi/data-table";
 import {
   ExternalLink,
@@ -54,11 +56,11 @@ import type {
   ReportFilter,
   DimensionReport,
 } from "@evumi/shared";
-import { api } from "../../lib/api";
+import { api, apiErrorMessage, readJson } from "../../lib/api";
 import { reportBody, reportQueryOptions, type ReportScope } from "../../lib/report-query";
 export type Scope = ReportScope;
 export const reportTabClass =
-  "flex-none rounded-none border-b-2 border-transparent px-0 pt-1 pb-4 text-xs [--ui-tabs-trigger-bg-active:transparent] [--ui-tabs-trigger-shadow-active:none] data-[state=active]:border-foreground";
+  "flex-none shrink-0 whitespace-nowrap rounded-none border-b-2 border-transparent px-0 pt-1 pb-4 text-xs [--ui-tabs-trigger-bg-active:transparent] [--ui-tabs-trigger-shadow-active:none] data-[state=active]:border-foreground";
 function exportRows(report: DimensionReport) {
   const csv = reportCsv(report);
   const url = URL.createObjectURL(
@@ -99,16 +101,23 @@ export function ReportPanel({
   const [tab, setTab] = useReportTab(scope.site.id, tabs[0]!.id, tabs.map(t => t.id), initial || tabs[0]!.id);
   const [expanded, setExpanded] = useState(false);
   const [portalContainer, setPortalContainer] = useState<HTMLElement | null>(null);
+  const hasMapTab = tabs.some((t) => t.id === "map");
   const dimension = (tab === "map" ? "country" : tab) as ReportDimension, card = breakdownCard(dimension);
+  // Reuse the 250-row countries response for both the map and the top-9 countries list.
+  const limit = dimension === "country" && hasMapTab ? 250 : 9;
   const query = useQuery({
-    ...reportQueryOptions<DimensionReport>(client, scope, card.path, [dimension, tab === "map" ? 250 : 9]),
+    ...reportQueryOptions<DimensionReport>(client, scope, card.path, [dimension, limit]),
     enabled: adapter?.enabled ?? true,
     queryFn: ({ signal }: { signal: AbortSignal }) =>
-      adapter ? adapter.request(dimension, { limit: tab === "map" ? 250 : 9 }, signal) :
+      adapter ? adapter.request(dimension, { limit }, signal) :
       api<DimensionReport>(`/api/sites/${scope.site.id}${card.path}`, {
-        ...reportBody(scope), property: card.property, limit: tab === "map" ? 250 : 9,
+        ...reportBody(scope), property: card.property, limit,
       }, undefined, signal),
   });
+  const rowsData =
+    query.data && dimension === "country" && hasMapTab && query.data.rows.length > 9
+      ? { ...query.data, rows: query.data.rows.slice(0, 9), hasMore: true }
+      : query.data;
   const content = query.isPending ? (
     <div className="space-y-4 pt-4">
       {[0, 1, 2, 3, 4].map((i) => (
@@ -123,19 +132,21 @@ export function ReportPanel({
       }}
     />
   ) : tab === "map" ? (
-    <WorldMap
-      rows={query.data.rows}
-      onCountry={(code) => onFilter("country", code)}
-    />
+    <Suspense fallback={<Skeleton className="mt-4 h-[300px] w-full" />}>
+      <LazyWorldMap
+        rows={query.data.rows}
+        onCountry={(code) => onFilter("country", code)}
+      />
+    </Suspense>
   ) : (
-    <ReportRows data={query.data} dimension={dimension} domain={scope.site.publicAccess && scope.site.publicSettings?.hideName ? undefined : scope.site.domain} filterable={adapter ? adapter.filterable !== false : canFilterDimension(scope.site,dimension)} onFilter={onFilter} locale={adapter?.locale} assetUrl={adapter?.assetUrl} />
+    <ReportRows data={rowsData!} dimension={dimension} domain={scope.site.publicAccess && scope.site.publicSettings?.hideName ? undefined : scope.site.domain} filterable={adapter ? adapter.filterable !== false : canFilterDimension(scope.site,dimension)} onFilter={onFilter} locale={adapter?.locale} assetUrl={adapter?.assetUrl} />
   );
   return (
     <Card className="min-h-[420px] gap-0 py-0">
       <CardContent className="px-4 py-4 sm:px-5">
         <Tabs value={tab} onValueChange={setTab}>
           <div className="mb-1 flex items-start gap-2 border-b border-border">
-            <TabsList className="h-auto min-w-0 flex-1 justify-start gap-5 overflow-x-auto rounded-none bg-transparent p-0">
+            <TabsList className="h-auto min-w-0 flex-1 justify-start gap-4 overflow-x-auto rounded-none bg-transparent p-0 [scrollbar-width:none] sm:gap-5 [&::-webkit-scrollbar]:hidden">
               {tabs
                 .filter((t) => !t.id.startsWith("utm_"))
                 .map((t) => (
@@ -234,9 +245,59 @@ export function ExpandedReport({
   const [search, setSearch] = useState(""),
     [offset, setOffset] = useState(0),
     [order, setOrder] = useState<BreakdownOrder>({ sort: "visitors", direction: "desc" }),
+    [exportingAll, setExportingAll] = useState(false),
+    [exportNote, setExportNote] = useState<{ kind: "error" | "info"; text: string } | null>(null),
     deferred = useDeferredValue(search),
     limit = 100,
     card = breakdownCard(dimension);
+  const canExportAll = !adapter && !scope.site.publicAccess && dimension !== "goal";
+  async function exportAllRows() {
+    setExportingAll(true);
+    setExportNote(null);
+    try {
+      const response = await fetch(`/api/sites/${scope.site.id}/export/breakdown`, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          ...reportBody(scope),
+          dimension,
+          search: deferred,
+          sort: order.sort,
+          direction: order.direction,
+        }),
+      });
+      if (!response.ok) {
+        const data = await readJson(response);
+        throw new Error(apiErrorMessage(response.status, data));
+      }
+      const blob = await response.blob();
+      const disposition = response.headers.get("content-disposition");
+      const filename =
+        (disposition && /filename="([^"]+)"/i.exec(disposition)?.[1]) ||
+        `evumi-${dimension}.csv`;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      if (response.headers.get("x-export-truncated") === "true") {
+        const rowsHeader = response.headers.get("x-export-rows");
+        setExportNote({
+          kind: "info",
+          text: m.export_all_csv_truncated({ rows: formatNumber(Number(rowsHeader || 0)) }),
+        });
+      }
+    } catch (error) {
+      setExportNote({
+        kind: "error",
+        text: error instanceof Error ? error.message : m.request_failed_126fbf(),
+      });
+    } finally {
+      setExportingAll(false);
+    }
+  }
   const options = reportQueryOptions<DimensionReport>(client, scope, `${card.path}/expanded`, [dimension, deferred, offset, order]);
   // Retain rows during search, sort and pagination, but never across sites, dates or filters.
   const context = hashKey(reportQueryOptions(client, scope, `${card.path}/expanded`, [dimension]).queryKey.slice(0, 4));
@@ -277,7 +338,28 @@ export function ExpandedReport({
         >
           <Download className="size-4" />
           {m.export_this_page_454631({}, { locale: adapter?.locale })} </Button>
+        {canExportAll && query.data?.hasMore && (
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={exportingAll || query.isFetching || search !== deferred}
+            onClick={() => void exportAllRows()}
+          >
+            <Download className="size-4" />
+            {exportingAll
+              ? m.lifecycle_export_downloading()
+              : m.export_all_csv()}
+          </Button>
+        )}
       </div>
+      {exportNote && (
+        <p
+          role={exportNote.kind === "error" ? "alert" : "status"}
+          className={`shrink-0 text-xs ${exportNote.kind === "error" ? "text-destructive" : "text-muted-foreground"}`}
+        >
+          {exportNote.text}
+        </p>
+      )}
       <div className="min-h-40 min-w-0 overflow-auto" aria-busy={query.isFetching || search !== deferred}>
         {query.error ? (
           <ErrorState error={query.error} retry={() => void query.refetch()} />
@@ -285,6 +367,7 @@ export function ExpandedReport({
           <Skeleton className="h-64" />
         ) : (
           <ReportRows
+            expanded
             domain={scope.site.publicAccess && scope.site.publicSettings?.hideName ? undefined : scope.site.domain} filterable={adapter ? adapter.filterable !== false : canFilterDimension(scope.site,dimension)}
             data={query.data}
             dimension={dimension}

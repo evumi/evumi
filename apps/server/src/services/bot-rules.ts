@@ -1,5 +1,6 @@
 import { isbot, isbotPattern } from "isbot";
 import type { BotReceipt } from "@evumi/shared";
+import aiBots from "../data/ai-bots.json";
 import matomo from "../data/matomo-bots.json";
 
 // Synchronous, unbounded regex work. Some Matomo rules backtrack super-linearly on
@@ -9,6 +10,14 @@ import matomo from "../data/matomo-bots.json";
 
 /** Longer User-Agents are not classified; see docs/collection-and-identity.md. */
 export const AGENT_CLASSIFY_MAX_LENGTH = 1024;
+// Curated AI crawlers and assistant fetchers. Every pattern is linear-time (no
+// unbounded wildcards or nested quantifiers) and anchored on token boundaries so
+// human in-app browsers (such as ChatGPT/1.x mobile WebViews) never false-positive.
+const aiBoundaryBefore = "(?:^|[^A-Za-z0-9_-])";
+const aiBoundaryAfter = "(?![A-Za-z0-9_-])";
+const aiRule = (pattern: string) => new RegExp(`${aiBoundaryBefore}(?:${pattern})${aiBoundaryAfter}`, "i");
+const aiBotRules = aiBots.bots.map((b) => ({ ...b, regex: aiRule(b.pattern) }));
+const anyAiBot = aiRule(aiBots.bots.map((b) => `(?:${b.pattern})`).join("|"));
 // Plausible CE v3.2.1 drops an event when UAInspector (Matomo device-detector
 // 6.3.2) returns a bot, or reports the client as Headless Chrome. Same prefix and
 // case-insensitive matching as UAInspector.Util.Regex.build_regex.
@@ -20,9 +29,17 @@ const anyBot = rule(matomo.bots.map((b) => `(?:${b.regex})`).join("|"));
 const headlessChrome = rule(matomo.headlessChrome.regex);
 const earlierClients = rule(matomo.headlessChrome.preceding.map((r) => `(?:${r})`).join("|"));
 export type PlausibleBot = { name: string; category: string };
-/** The Plausible CE decision. An empty User-Agent is not a bot there either. */
+/** Curated linear-time match for modern AI crawlers and assistant fetchers. */
+export function aiBot(userAgent: string): PlausibleBot | null {
+  if (!userAgent || !anyAiBot.test(userAgent)) return null;
+  const found = aiBotRules.find((b) => b.regex.test(userAgent));
+  return found ? { name: found.name, category: "AI Crawler" } : null;
+}
+/** The Plausible CE decision, extended with modern AI crawlers. An empty User-Agent is not a bot. */
 export function plausibleBot(userAgent: string): PlausibleBot | null {
   if (!userAgent) return null;
+  const ai = aiBot(userAgent);
+  if (ai) return ai;
   if (anyBot.test(userAgent)) {
     const found = botRules.find((b) => b.pattern.test(userAgent))!;
     return { name: found.name, category: found.category };
@@ -39,7 +56,7 @@ export type BotDecision = {
   detector: BotReceipt["detector"] | null;
   label: Pick<BotReceipt, "bot" | "category"> | null;
 };
-/** Plausible decides; isbot is evaluated only to expose where the two disagree. */
+/** Plausible + curated AI crawlers decide; isbot is evaluated only to expose where the two disagree. */
 export function classifyAgent(userAgent: string): BotDecision {
   const plausible = plausibleBot(userAgent);
   // The previous Evumi rule: isbot, except bare Node/Undici runtime identifiers.
@@ -55,6 +72,7 @@ export function isKnownBot(userAgent: string): boolean {
   return plausibleBot(userAgent) !== null;
 }
 function botCategory(category: string): BotReceipt["category"] {
+  if (category === "AI Crawler") return "ai_crawler";
   if (["Search bot", "Crawler", "Security search bot", "Search tools"].includes(category)) return "crawler";
   if (category === "Social Media Agent") return "preview";
   return "automation";

@@ -198,14 +198,167 @@ test("site settings preserve domain aliases and enforce admin and site boundarie
     db.close();
   }
 });
-test("replica sequence reservations share the ingress counter with nextSequence", () => {
+test("replica sequence reservations allocate disjoint ranges without flushing primary's 1000-block cache", () => {
   const db = new ControlDatabase(":memory:");
   try {
+    // Primary reserves block [1..1000] and hands out "1".
     expect(db.nextSequence()).toBe("1");
-    expect(db.reserveSequence(1000)).toBe(1001);
-    expect(db.nextSequence()).toBe("1002");
-    expect(db.reserveSequence(1)).toBe(1003);
+    // Replica reserves [1001..2000] directly in SQLite without invalidating primary's local block!
+    expect(db.reserveSequence(1000)).toBe(2000);
+    // Primary continues seamlessly from its cached [2..1000] block.
+    expect(db.nextSequence()).toBe("2");
+    expect(db.reserveSequence(1)).toBe(2001);
     for (const bad of [0, -1, 1.5, Number.NaN]) expect(() => db.reserveSequence(bad)).toThrow();
-    expect(db.nextSequence()).toBe("1004");
+    expect(db.nextSequence()).toBe("3");
+    // Exhaust primary's remaining cached block [4..1000]; next block jumps cleanly past 2001 -> 2002.
+    for (let i = 4; i <= 1000; i++) expect(db.nextSequence()).toBe(String(i));
+    expect(db.nextSequence()).toBe("2002");
   } finally { db.close(); }
+});
+
+test("nextSequence reserves blocks of 1000 in SQLite and stays strictly monotonic across graceful and crash reopens", async () => {
+  const { mkdtempSync, rmSync, copyFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = mkdtempSync(join(tmpdir(), "evumi-seq-batch-"));
+  const path = join(dir, "control.sqlite");
+  const crashCopy = join(dir, "crash.sqlite");
+  let db: ControlDatabase | undefined;
+  let crashed: ControlDatabase | undefined;
+  try {
+    db = new ControlDatabase(path);
+    const counter = (target: ControlDatabase) =>
+      (target.sqlite.query("SELECT value FROM counters WHERE name='ingress'").get() as { value: number }).value;
+
+    expect(db.nextSequence()).toBe("1");
+    // First call reserves a full 1000-value block in SQLite.
+    expect(counter(db)).toBe(1000);
+    for (let i = 2; i <= 1000; i++) expect(db.nextSequence()).toBe(String(i));
+    // Still only one SQLite reservation for all 1000 calls.
+    expect(counter(db)).toBe(1000);
+    // 1001st call reserves the next block of 1000.
+    expect(db.nextSequence()).toBe("1001");
+    expect(counter(db)).toBe(2000);
+    expect(db.nextSequence()).toBe("1002");
+
+    // Simulate an abrupt crash (no close()): checkpoint WAL so the copied file reflects committed state.
+    db.sqlite.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    copyFileSync(path, crashCopy);
+    crashed = new ControlDatabase(crashCopy);
+    // After an unclean crash, the reopened DB must strictly exceed every emitted sequence (> 1002).
+    expect(Number(crashed.nextSequence())).toBe(2001);
+    crashed.close();
+    crashed = undefined;
+
+    // Graceful close rewinds unused tail safely and stays strictly monotonic on reopen.
+    db.close();
+    db = new ControlDatabase(path);
+    expect(db.nextSequence()).toBe("1003");
+  } finally {
+    crashed?.close();
+    db?.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("salts caches recent UTC days in bounded LRU, keeps 2-day retention across midnight, and handles concurrent connections", async () => {
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const db1 = new ControlDatabase(":memory:");
+  const db2 = new ControlDatabase(":memory:");
+  const dir = mkdtempSync(join(tmpdir(), "evumi-salts-concurrent-"));
+  const sharedPath = join(dir, "shared.sqlite");
+  const connA = new ControlDatabase(sharedPath);
+  const connB = new ControlDatabase(sharedPath);
+  try {
+    const day1 = Date.UTC(2026, 9, 15, 10, 0, 0);
+    const day2 = Date.UTC(2026, 9, 16, 0, 1, 0);
+    const day3 = Date.UTC(2026, 9, 17, 0, 1, 0);
+    const day4 = Date.UTC(2026, 9, 18, 0, 1, 0);
+
+    let queries = 0;
+    const origQuery = db1.sqlite.query.bind(db1.sqlite);
+    db1.sqlite.query = ((...args: Parameters<typeof origQuery>) => {
+      queries++;
+      return origQuery(...args);
+    }) as typeof db1.sqlite.query;
+
+    const first = db1.salts(day1);
+    const afterFirst = queries;
+    expect(afterFirst).toBeGreaterThan(0);
+
+    // Repeat calls within the same UTC day hit memory cache with zero SQLite queries.
+    for (let i = 0; i < 50; i++) expect(db1.salts(day1 + i * 60_000)).toEqual(first);
+    expect(queries).toBe(afterFirst);
+
+    // A separate DB instance never shares another instance's salt cache.
+    expect(db2.salts(day1)).not.toEqual(first);
+
+    // Advancing to day2 preserves day1 and day0 (2-day retention window) so late retries
+    // crossing UTC midnight NEVER resurrect a pruned D-1 salt with a new random value!
+    const second = db1.salts(day2);
+    expect(second[1]).toBe(first[0]);
+    const afterDay2 = queries;
+    expect(afterDay2).toBeGreaterThan(afterFirst);
+
+    // Interleaved midnight traffic alternating day2 and day1 hits the 4-day LRU with ZERO SQLite queries!
+    for (let i = 0; i < 10; i++) {
+      expect(db1.salts(day1)).toEqual(first);
+      expect(db1.salts(day2 + i * 1000)).toEqual(second);
+    }
+    expect(queries).toBe(afterDay2);
+
+    // Advancing to day3 retains day >= day3 - 2 (Oct 15, 16, 17) and prunes Oct 14.
+    db1.salts(day3);
+    expect(origQuery("SELECT day FROM daily_salts ORDER BY day").all()).toEqual([
+      { day: "2026-10-15" },
+      { day: "2026-10-16" },
+      { day: "2026-10-17" },
+    ]);
+
+    // Advancing to day4 prunes Oct 15 and retains Oct 16, 17, 18.
+    db1.salts(day4);
+    expect(origQuery("SELECT day FROM daily_salts ORDER BY day").all()).toEqual([
+      { day: "2026-10-16" },
+      { day: "2026-10-17" },
+      { day: "2026-10-18" },
+    ]);
+
+    // Two connections sharing the same SQLite file converge on identical salts without constraint errors.
+    const aSalts = connA.salts(day1);
+    const bSalts = connB.salts(day1);
+    expect(bSalts).toEqual(aSalts);
+    // Simulate a race where connB inserts after connA already inserted an uncached future day.
+    connA.salts(day4);
+    expect(connB.salts(day4)).toEqual(connA.salts(day4));
+  } finally {
+    connA.close();
+    connB.close();
+    rmSync(dir, { recursive: true, force: true });
+    db1.close();
+    db2.close();
+  }
+});
+
+test("ingestRevision increments immediately on site, domain, and preference mutations", () => {
+  const db = new ControlDatabase(":memory:");
+  try {
+    db.sqlite.query("INSERT INTO user(id,name,email,created_at,updated_at) VALUES ('owner','Owner','owner@test.local',1,1)").run();
+    const team = db.createTeam("owner", "Team");
+    const r0 = db.ingestRevision;
+    const site = db.createSite("owner", team.id, "rev.test", "UTC");
+    const r1 = db.ingestRevision;
+    expect(r1).toBeGreaterThan(r0);
+    savePreferences(db, "owner", site.id, { blockedCountries: ["KP"] });
+    const r2 = db.ingestRevision;
+    expect(r2).toBeGreaterThan(r1);
+    updateGeneral(db, "owner", site.id, { domain: "rev2.test" });
+    const r3 = db.ingestRevision;
+    expect(r3).toBeGreaterThan(r2);
+    db.setSiteVisibility("owner", site.id, true);
+    expect(db.ingestRevision).toBeGreaterThan(r3);
+  } finally {
+    db.close();
+  }
 });

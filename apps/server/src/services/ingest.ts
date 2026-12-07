@@ -32,11 +32,52 @@ export type IngestDependencies = Pick<ServerServices, "config" | "bots" | "getPe
   source: IngestSource | IngestSourceLoader;
 };
 
+const INGEST_CACHE_LIMIT = 1024;
+
 export function localIngestSource(db: ControlDatabase): IngestSource {
+  let revision = db.ingestRevision;
+  const domains = new Map<string, IntakeSite | null>();
+  const prefs = new Map<string, SitePreferences>();
+  const sync = () => {
+    if (revision !== db.ingestRevision) {
+      domains.clear();
+      prefs.clear();
+      revision = db.ingestRevision;
+    }
+  };
   return {
-    resolveDomain: domain => db.resolveDomain(domain),
-    preferences: siteId => sitePreferences(db, siteId),
-    salts: at => db.salts(at),
+    resolveDomain(domain) {
+      sync();
+      if (domains.has(domain)) {
+        const hit = domains.get(domain)!;
+        domains.delete(domain);
+        domains.set(domain, hit);
+        return hit;
+      }
+      const site = db.resolveDomain(domain);
+      const value = site
+        ? { id: site.id, teamId: site.teamId, domain: site.domain }
+        : null;
+      if (domains.size >= INGEST_CACHE_LIMIT)
+        domains.delete(domains.keys().next().value!);
+      domains.set(domain, value);
+      return value;
+    },
+    preferences(siteId) {
+      sync();
+      const hit = prefs.get(siteId);
+      if (hit) {
+        prefs.delete(siteId);
+        prefs.set(siteId, hit);
+        return hit;
+      }
+      const value = sitePreferences(db, siteId);
+      if (prefs.size >= INGEST_CACHE_LIMIT)
+        prefs.delete(prefs.keys().next().value!);
+      prefs.set(siteId, value);
+      return value;
+    },
+    salts: (at) => db.salts(at),
     nextSequence: () => db.nextSequence(),
   };
 }

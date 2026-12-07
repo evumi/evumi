@@ -1,4 +1,13 @@
-import { Bell, BellRing, Mail, MessageSquare, Send, Webhook } from "lucide-react";
+import {
+  Bell,
+  BellRing,
+  Hash,
+  Mail,
+  MessageCircle,
+  MessageSquare,
+  Send,
+  Webhook,
+} from "lucide-react";
 import * as m from "@evumi/i18n/messages";
 import type { NotificationProvider } from "@evumi/shared";
 import { notificationStatus } from "./notification-forms";
@@ -11,6 +20,8 @@ export function ProviderIcon({ provider }: { provider: NotificationProvider }) {
     webhook: Webhook,
     email: Mail,
     honk: BellRing,
+    slack: Hash,
+    discord: MessageCircle,
   }[provider];
   return <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden />;
 }
@@ -23,12 +34,15 @@ export const providerName = (provider: NotificationProvider) =>
     webhook: "Webhook",
     email: m.notification_provider_email(),
     honk: "Honk",
+    slack: "Slack",
+    discord: "Discord",
   })[provider];
 
 export const ruleKindLabel = (kind: string) =>
   ({
     daily: m.notification_daily(),
     weekly: m.notification_weekly(),
+    monthly: m.notification_monthly(),
     threshold: m.notification_threshold(),
     change: m.notification_change(),
     event: m.notification_event(),

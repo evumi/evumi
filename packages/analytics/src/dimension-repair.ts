@@ -63,5 +63,5 @@ export async function repairDimensions(connection: DuckDBConnection, db: string,
     await connection.run(`INSERT INTO ${db}.dimension_repairs VALUES (?,?,?,?,?)`,[v.id,q.siteId,digest,JSON.stringify({...receipt,applied:true}),Date.now()]);
     await connection.run('COMMIT');
     return {...receipt,applied:true};
-  } catch (error) { await connection.run('ROLLBACK'); throw error; }
+  } catch (error) { await connection.run('ROLLBACK').catch(() => {}); throw error; }
 }

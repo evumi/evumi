@@ -1,6 +1,7 @@
 import type { DuckDBConnection, DuckDBValue } from "@duckdb/node-api";
 import { DELIVERY_QUEUE_LIMIT_MS, type Receipt } from "@evumi/shared";
 
+import { checkpointCatalog } from "./checkpoint";
 import type { NativeMutation } from "./native-mutations";
 type Row = Record<string, any>;
 const attributionKeys = [
@@ -102,6 +103,7 @@ const jsonRows = "SELECT r.* FROM (SELECT unnest(from_json(?, ?)) r)";
  * Twice that limit leaves margin without scanning more history than needed.
  */
 export const receiptWindow = 2 * DELIVERY_QUEUE_LIMIT_MS;
+export const INGEST_BATCH_RETENTION_MS = 30 * 86_400_000;
 
 /**
  * Events once had a VARCHAR primary key. Its ART index grows with every event,
@@ -126,19 +128,99 @@ export async function dropEventsPrimaryKey(connection: DuckDBConnection, db: str
   const ddl = columns.map((c) => `${ident(c.column_name)} ${c.data_type}${c.column_default === null ? "" : ` DEFAULT ${c.column_default}`}${c.is_nullable ? "" : " NOT NULL"}`).join(",");
   const names = columns.map((c) => ident(c.column_name)).join(",");
   await connection.run("BEGIN TRANSACTION");
+  let copied: number;
   try {
     await connection.run(`DROP TABLE IF EXISTS ${db}.events_rebuild`);
     await connection.run(`CREATE TABLE ${db}.events_rebuild (${ddl})`);
     await connection.run(`INSERT INTO ${db}.events_rebuild (${names}) SELECT ${names} FROM ${db}.events`);
     await connection.run(`DROP TABLE ${db}.events`);
     await connection.run(`ALTER TABLE ${db}.events_rebuild RENAME TO events`);
-    const copied = Number((await rows(`SELECT count(*)::VARCHAR n FROM ${db}.events`))[0]!.n);
+    copied = Number((await rows(`SELECT count(*)::VARCHAR n FROM ${db}.events`))[0]!.n);
     await connection.run("COMMIT");
-    return copied;
   } catch (error) {
     await connection.run("ROLLBACK").catch(() => {});
     throw error;
   }
+  await checkpointCatalog(connection, db);
+  return copied;
+}
+
+/**
+ * Sessions once carried both an id VARCHAR PRIMARY KEY and a sessions_visitor ART
+ * index. Both stay resident in memory on updates and can exhaust the 256MB limit on
+ * multi-million-session databases. The constraint/index metadata marks the pending
+ * rebuild without changing schema_migrations.
+ */
+export async function sessionsHaveIndexes(connection: DuckDBConnection, db: string) {
+  const hasPk = (await connection.runAndReadAll(`SELECT 1 FROM duckdb_constraints() WHERE database_name=? AND schema_name='main' AND table_name='sessions' AND constraint_type='PRIMARY KEY'`, [db])).getRows().length > 0;
+  if (hasPk) return true;
+  return (await connection.runAndReadAll(`SELECT 1 FROM duckdb_indexes() WHERE database_name=? AND schema_name='main' AND table_name='sessions'`, [db])).getRows().length > 0;
+}
+
+/**
+ * Rebuilds sessions once without primary key or secondary ART indexes, preserving
+ * every column, default and NOT NULL, in one transaction. Returns row count, or null
+ * when already clean.
+ */
+export async function dropSessionsIndexes(connection: DuckDBConnection, db: string): Promise<number | null> {
+  const rows = async (sql: string, values: DuckDBValue[] = []) =>
+    (await connection.runAndReadAll(sql, values)).getRowObjectsJson() as Row[];
+  const hasPk = (await connection.runAndReadAll(`SELECT 1 FROM duckdb_constraints() WHERE database_name=? AND schema_name='main' AND table_name='sessions' AND constraint_type='PRIMARY KEY'`, [db])).getRows().length > 0;
+  const indexes = await rows(`SELECT index_name FROM duckdb_indexes() WHERE database_name=? AND schema_name='main' AND table_name='sessions' AND NOT is_primary`, [db]);
+  if (!hasPk && !indexes.length) return null;
+  const ident = (name: string) => '"' + name.replaceAll('"', '""') + '"';
+  const columns = hasPk
+    ? await rows(`SELECT column_name,data_type,column_default,is_nullable FROM duckdb_columns() WHERE database_name=? AND schema_name='main' AND table_name='sessions' ORDER BY column_index`, [db])
+    : [];
+  const ddl = columns.map((c) => `${ident(c.column_name)} ${c.data_type}${c.column_default === null ? "" : ` DEFAULT ${c.column_default}`}${c.is_nullable ? "" : " NOT NULL"}`).join(",");
+  const names = columns.map((c) => ident(c.column_name)).join(",");
+  await connection.run("BEGIN TRANSACTION");
+  let copied: number;
+  try {
+    if (hasPk) {
+      await connection.run(`DROP TABLE IF EXISTS ${db}.sessions_rebuild`);
+      await connection.run(`CREATE TABLE ${db}.sessions_rebuild (${ddl})`);
+      await connection.run(`INSERT INTO ${db}.sessions_rebuild (${names}) SELECT ${names} FROM ${db}.sessions`);
+    }
+    for (const index of indexes) {
+      await connection.run(`DROP INDEX IF EXISTS ${db}.${ident(index.index_name)}`);
+    }
+    if (hasPk) {
+      await connection.run(`DROP TABLE ${db}.sessions`);
+      await connection.run(`ALTER TABLE ${db}.sessions_rebuild RENAME TO sessions`);
+    }
+    copied = Number((await rows(`SELECT count(*)::VARCHAR n FROM ${db}.sessions`))[0]!.n);
+    await connection.run("COMMIT");
+  } catch (error) {
+    await connection.run("ROLLBACK").catch(() => {});
+    throw error;
+  }
+  await checkpointCatalog(connection, db);
+  return copied;
+}
+
+export async function hasExpiredIngestBatches(connection: DuckDBConnection, db: string, cutoff = Date.now() - INGEST_BATCH_RETENTION_MS) {
+  return (await connection.runAndReadAll(`SELECT 1 FROM ${db}.ingest_batches WHERE committed_at<? LIMIT 1`, [BigInt(cutoff)])).getRows().length > 0;
+}
+
+/**
+ * Prunes ingest_batches older than retention so its primary-key ART index remains bounded.
+ * Callers must fence native migration before invoking so baseline fingerprints stay intact.
+ */
+export async function pruneIngestBatches(connection: DuckDBConnection, db: string, cutoff = Date.now() - INGEST_BATCH_RETENTION_MS): Promise<number> {
+  const rows = (await connection.runAndReadAll(`SELECT count(*)::VARCHAR n FROM ${db}.ingest_batches WHERE committed_at<?`, [BigInt(cutoff)])).getRowObjectsJson() as Row[];
+  const expired = Number(rows[0]!.n);
+  if (!expired) return 0;
+  await connection.run("BEGIN TRANSACTION");
+  try {
+    await connection.run(`DELETE FROM ${db}.ingest_batches WHERE committed_at<?`, [BigInt(cutoff)]);
+    await connection.run("COMMIT");
+  } catch (error) {
+    await connection.run("ROLLBACK").catch(() => {});
+    throw error;
+  }
+  await checkpointCatalog(connection, db);
+  return expired;
 }
 export async function writeNativeRows(
   connection: DuckDBConnection,
@@ -201,30 +283,29 @@ export async function insertReceipts(
   ];
   const sites = [...new Set(events.map((e) => e.siteId))];
   const times = events.map((e) => e.receivedAt);
-  // A bounded parameterized IN filter lets DuckDB probe its single-column ART
-  // index. Composite indexes/correlated aliases force scans of active history.
-  // Candidate lookup below still keys by both site and visitor.
+  // Time-bounded scan lets DuckDB min/max zone maps skip historical session row
+  // groups without maintaining an in-memory ART index on latest_visitor_id.
   const candidates = await rows(
-    `WITH candidates AS MATERIALIZED (
-      SELECT * FROM ${db}.sessions
-      WHERE latest_visitor_id IN (${visitors.map(() => "?").join(",")})
-    ) SELECT s.* FROM candidates s
-      WHERE s.site_id IN (${sites.map(() => "?").join(",")})
-        AND s.last_at>=? AND s.started_at<=?`,
+    `SELECT * FROM ${db}.sessions
+      WHERE last_at>=? AND started_at<=?
+        AND site_id IN (${sites.map(() => "?").join(",")})
+        AND latest_visitor_id IN (${visitors.map(() => "?").join(",")})`,
     [
-      ...visitors,
-      ...sites,
       BigInt(Math.min(...times) - 1800000),
       BigInt(Math.max(...times) + 1800000),
+      ...sites,
+      ...visitors,
     ],
   );
   const legacy = candidates.filter((s) => !s.attribution);
   if (legacy.length) {
+    const legacyMin = Math.min(...legacy.map((s) => Number(s.started_at)));
+    const legacyMax = Math.max(...legacy.map((s) => Number(s.last_at)));
     const firsts = await rows(
       `SELECT session_id,${attributionColumns.join(",")} FROM ${db}.events
-      WHERE session_id IN (SELECT unnest(from_json(?, '["VARCHAR"]')))
+      WHERE received_at>=? AND received_at<=? AND session_id IN (SELECT unnest(from_json(?, '["VARCHAR"]')))
       QUALIFY row_number() OVER(PARTITION BY session_id ORDER BY received_at,sequence,id)=1`,
-      [JSON.stringify(legacy.map((s) => s.id))],
+      [BigInt(legacyMin), BigInt(legacyMax), JSON.stringify(legacy.map((s) => s.id))],
     );
     for (const first of firsts)
       legacy.find((s) => s.id === first.session_id)!.attribution =
@@ -244,6 +325,7 @@ export async function insertReceipts(
     group.push(session);
     lookup.set(k, group);
   }
+  const originalSessions = new Map<string, { startedAt: number; lastAt: number }>();
   for (const session of candidates) {
     for (const field of [
       "started_at",
@@ -253,11 +335,13 @@ export async function insertReceipts(
       "events",
     ])
       session[field] = Number(session[field]);
+    originalSessions.set(session.id, { startedAt: session.started_at, lastAt: session.last_at });
     if (typeof session.attribution === "string")
       session.attribution = JSON.parse(session.attribution);
     add(session);
   }
   const repair = new Set<string>();
+  const attributionChanged = new Set<string>();
   const dirty = new Map<string, Row>(),
     inserted: Row[] = [];
   for (const e of events) {
@@ -277,12 +361,24 @@ export async function insertReceipts(
     // only identities already matched above, within the same owner transaction.
     for (const other of overlapping.slice(1)) {
       repair.add(session!.id);
-      mutations?.push({ kind: "merge-session", into: session!.id, from: other.id, site: e.siteId });
-      await connection.run(`UPDATE ${db}.events SET session_id=? WHERE session_id=? AND site_id=?`, [session!.id, other.id, e.siteId]);
+      attributionChanged.add(session!.id);
+      const otherOrig = originalSessions.get(other.id);
+      if (otherOrig) {
+        mutations?.push({ kind: "merge-session", into: session!.id, from: other.id, site: e.siteId });
+        await connection.run(
+          `UPDATE ${db}.events SET session_id=? WHERE session_id=? AND site_id=? AND received_at>=? AND received_at<=?`,
+          [session!.id, other.id, e.siteId, BigInt(otherOrig.startedAt), BigInt(otherOrig.lastAt)],
+        );
+        await connection.run(
+          `DELETE FROM ${db}.sessions WHERE id=? AND site_id=? AND last_at=?`,
+          [other.id, e.siteId, BigInt(otherOrig.lastAt)],
+        );
+        originalSessions.delete(other.id);
+      }
       for (const row of inserted) if (row.session_id === other.id) row.session_id = session!.id;
-      await connection.run(`DELETE FROM ${db}.sessions WHERE id=? AND site_id=?`, [other.id, e.siteId]);
       dirty.delete(other.id);
       repair.delete(other.id);
+      attributionChanged.delete(other.id);
       for (const [k, group] of lookup) lookup.set(k, group.filter(s => s !== other));
       if (other.last_behavior_at > session!.last_behavior_at && session!.latest_visitor_id !== other.latest_visitor_id) {
         const oldKey = key(session!.site_id, session!.latest_visitor_id);
@@ -297,7 +393,8 @@ export async function insertReceipts(
       session!.is_bounce &&= other.is_bounce && session!.pageviews < 2;
     }
     const earlier = session && e.name !== "engagement" && e.receivedAt < session.started_at;
-    if (session && (earlier || e.receivedAt < session.last_at)) repair.add(session.id);
+    if (earlier) attributionChanged.add(session!.id);
+    if (session && e.name !== "engagement" && (earlier || e.receivedAt < session.last_at)) repair.add(session.id);
     const attribution =
       (!earlier && session?.attribution) ||
       Object.fromEntries(attributionKeys.map((k) => [k, e[k] ?? null]));
@@ -400,17 +497,41 @@ export async function insertReceipts(
   for (const id of repair) {
     const session = dirty.get(id);
     if (!session) continue;
-    const first = (await rows(`SELECT visitor_id,source,${attributionColumns.join(",")} FROM ${db}.events WHERE session_id=? AND name!='engagement' ORDER BY received_at,sequence,id LIMIT 1`, [id]))[0];
-    const pages = await rows(`SELECT first(pathname ORDER BY received_at,sequence,id) AS entry_page,last(pathname ORDER BY received_at,sequence,id) AS exit_page FROM ${db}.events WHERE session_id=? AND name='pageview'`, [id]);
+    const orig = originalSessions.get(id);
+    const minStartedAt = BigInt(Math.min(session.started_at, orig?.startedAt ?? session.started_at));
+    const maxLastAt = BigInt(Math.max(session.last_at, orig?.lastAt ?? session.last_at));
+    const pages = await rows(
+      `SELECT first(pathname ORDER BY received_at,sequence,id) AS entry_page,last(pathname ORDER BY received_at,sequence,id) AS exit_page FROM ${db}.events WHERE session_id=? AND site_id=? AND name='pageview' AND received_at>=? AND received_at<=?`,
+      [id, session.site_id, minStartedAt, maxLastAt],
+    );
     session.entry_page = pages[0]?.entry_page || "";
     session.exit_page = pages[0]?.exit_page || "";
-    if (first) {
-      session.visitor_id = first.visitor_id;
-      session.source = first.source;
-      session.attribution = Object.fromEntries(attributionKeys.map((k, i) => [k, first[attributionColumns[i]!] ?? null]));
-      mutations?.push({ kind: "attribution", session: id, source: first.source, values: attributionColumns.map(c => first[c] ?? null) });
-      await connection.run(`UPDATE ${db}.events SET source=?,${attributionColumns.map(c => `${c}=?`).join(",")} WHERE session_id=?`, [first.source, ...attributionColumns.map(c => first[c] ?? null), id]);
+    if (attributionChanged.has(id)) {
+      const first = (await rows(
+        `SELECT visitor_id,source,${attributionColumns.join(",")} FROM ${db}.events WHERE session_id=? AND site_id=? AND name!='engagement' AND received_at>=? AND received_at<=? ORDER BY received_at,sequence,id LIMIT 1`,
+        [id, session.site_id, minStartedAt, maxLastAt],
+      ))[0];
+      if (first) {
+        session.visitor_id = first.visitor_id;
+        session.source = first.source;
+        session.attribution = Object.fromEntries(attributionKeys.map((k, i) => [k, first[attributionColumns[i]!] ?? null]));
+        mutations?.push({ kind: "attribution", session: id, source: first.source, values: attributionColumns.map(c => first[c] ?? null) });
+        await connection.run(
+          `UPDATE ${db}.events SET source=?,${attributionColumns.map(c => `${c}=?`).join(",")} WHERE session_id=? AND site_id=? AND received_at>=? AND received_at<=?`,
+          [first.source, ...attributionColumns.map(c => first[c] ?? null), id, session.site_id, minStartedAt, maxLastAt],
+        );
+      }
     }
+  }
+  // Index-free transactional upsert: delete existing dirty session rows using their
+  // pre-update last_at bound so zone maps prune history, then bulk-insert updated rows.
+  const existingDirtyIds = [...dirty.keys()].filter((id) => originalSessions.has(id));
+  if (existingDirtyIds.length) {
+    const minOriginalLastAt = Math.min(...existingDirtyIds.map((id) => originalSessions.get(id)!.lastAt));
+    await connection.run(
+      `DELETE FROM ${db}.sessions WHERE last_at>=? AND id IN (${existingDirtyIds.map(() => "?").join(",")})`,
+      [BigInt(minOriginalLastAt), ...existingDirtyIds],
+    );
   }
   await writeNativeRows(
     connection,
@@ -418,7 +539,7 @@ export async function insertReceipts(
     "sessions",
     sessionTypes,
     [...dirty.values()],
-    true,
+    false,
   );
   if (dirty.size) mutations?.push({ kind: "sessions", rows: [...dirty.values()].map(row => Object.fromEntries(Object.keys(sessionTypes).map(key => [key, row[key]]))) });
   return inserted.length;

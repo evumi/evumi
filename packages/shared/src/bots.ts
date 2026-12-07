@@ -1,4 +1,12 @@
 export type BotDetector = "both" | "plausible" | "isbot" | "blocklist";
+export const BOT_CATEGORIES = [
+  "ai_crawler",
+  "crawler",
+  "preview",
+  "automation",
+  "blocked_network",
+] as const;
+export type BotCategory = (typeof BOT_CATEGORIES)[number];
 /** Diagnostic traffic has no visitor identity, session, revenue, properties, IP or raw UA. */
 export type BotReceipt = {
   id: string;
@@ -9,7 +17,7 @@ export type BotReceipt = {
   hostname: string;
   pathname: string;
   bot: string;
-  category: "crawler" | "preview" | "automation" | "blocked_network";
+  category: BotCategory;
   /** both/plausible: dropped by the Plausible-equivalent rule (and isbot, or not);
    *  isbot: counted as human, but the previous isbot rule would have dropped it.
    *  Absent in queue messages from releases before detector tracking. */

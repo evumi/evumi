@@ -83,6 +83,11 @@
   .evumi-range-menu { position: absolute; z-index: 10; right: 0; top: calc(100% + 4px); min-width: 11rem; padding: 4px; border: 1px solid var(--evumi-border); border-radius: 6px; background: var(--evumi-card); box-shadow: 0 4px 12px #0002; }
   .evumi-range-menu button { display: flex; width: 100%; justify-content: space-between; border: 0; border-radius: 4px; padding: .5rem .6rem; background: transparent; color: inherit; text-align: left; cursor: pointer; }
   .evumi-range-menu button:hover, .evumi-range-menu button[aria-pressed="true"] { background: var(--evumi-muted-surface); }
+  .evumi-filter-panel { min-width: 15rem; max-height: 20rem; overflow-y: auto; }
+  .evumi-filter-input { width: 100%; border: 1px solid var(--evumi-border); border-radius: 4px; padding: .35rem .5rem; background: var(--evumi-background); color: inherit; font-size: .8125rem; }
+  .evumi-filter-actions { display: flex; align-items: center; justify-content: space-between; gap: .5rem; margin-top: .4rem; }
+  .evumi-filter-apply { border: 0; border-radius: 4px; padding: .35rem .65rem; background: var(--evumi-primary); color: var(--evumi-primary-foreground); font-size: .75rem; font-weight: 500; cursor: pointer; }
+  .evumi-filter-apply:disabled { opacity: .5; cursor: default; }
   .evumi-metrics { display: flex; min-width: 0; overflow-x: auto; overscroll-behavior-x: contain; padding-bottom: 1rem; }
   .evumi-metric { display: flex; flex: 1 0 10.5rem; flex-direction: column; align-items: flex-start; gap: .25rem; padding: .5rem; border: 0; border-right: 1px solid var(--evumi-border); background: transparent; color: inherit; text-align: left; cursor: pointer; }
   .evumi-metric:last-child { border-right: 0; }

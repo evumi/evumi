@@ -225,9 +225,15 @@ export function ChannelForm({
     [pending, setPending] = useState(false),
     [error, setError] = useState("");
   const idem = useRef(crypto.randomUUID()),
+    tabsRef = useRef<HTMLDivElement>(null),
     descriptor = notificationProviderDescriptors.find(
       (p) => p.id === provider,
     )!;
+  useEffect(() => {
+    tabsRef.current
+      ?.querySelector<HTMLElement>('[data-state="active"]')
+      ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [provider]);
   const labels: Record<string, string> = {
     token: m.notification_bot_token(),
     chatId: m.notification_chat_id(),
@@ -235,7 +241,11 @@ export function ChannelForm({
     url:
       provider === "feishu"
         ? m.notification_feishu_url()
-        : m.notification_url(),
+        : provider === "slack"
+          ? m.notification_slack_url()
+          : provider === "discord"
+            ? m.notification_discord_url()
+            : m.notification_url(),
     signingSecret: m.notification_signing(),
     serverUrl:
       provider === "telegram"
@@ -253,13 +263,15 @@ export function ChannelForm({
     return () => onPending(false);
   }, [pending, onPending]);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
-  const providerHelp = {
+  const providerHelp: Record<NotificationProvider, string> = {
     telegram: m.notification_telegram_help(),
     feishu: m.notification_feishu_help(),
     bark: m.notification_bark_help(),
     webhook: m.notification_webhook_help(),
     email: m.notification_email_help(),
     honk: m.notification_honk_help(),
+    slack: m.notification_slack_help(),
+    discord: m.notification_discord_help(),
   };
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -434,8 +446,9 @@ export function ChannelForm({
       >
         <div className="overflow-y-auto px-4 py-4 sm:px-6 sm:py-5">
           {" "}
-          {/* Five providers do not fit 320px: scroll inside the track, never overflow it. */}
+          {/* Providers do not all fit 320px: scroll left-aligned inside the grey track, never overflow it. */}
           <TabsList
+            ref={tabsRef}
             aria-label={m.notification_provider()}
             className="w-full justify-start overflow-x-auto [scrollbar-width:none]"
           >
@@ -572,6 +585,7 @@ export function RuleForm({
   const [config, setConfig] = useState({
       ...defaults,
       ...rule?.config,
+      dayOfMonth: rule?.config.dayOfMonth ?? defaults.dayOfMonth,
       siteIds: rule?.config.siteIds ?? [],
       channelIds: rule?.config.channelIds ?? [],
     }),
@@ -590,11 +604,12 @@ export function RuleForm({
   const types = {
     daily: m.notification_daily(),
     weekly: m.notification_weekly(),
+    monthly: m.notification_monthly(),
     threshold: m.notification_threshold(),
     change: m.notification_change(),
     event: m.notification_event(),
   };
-  const alert = !["daily", "weekly"].includes(config.kind),
+  const alert = !["daily", "weekly", "monthly"].includes(config.kind),
     metricOptions = [
       "visitors",
       "visits",
@@ -997,6 +1012,29 @@ export function RuleForm({
                       onChange={(e) => patch("weekday", Number(e.target.value))}
                     />
                   </NotificationField>
+                )}
+                {config.kind === "monthly" && (
+                  <div className="min-w-0 space-y-2 sm:col-span-2">
+                    <NotificationField
+                      label={m.notification_day_of_month()}
+                      id="rule-dayOfMonth"
+                    >
+                      <Input
+                        disabled={pending}
+                        id="rule-dayOfMonth"
+                        type="number"
+                        min={1}
+                        max={28}
+                        value={config.dayOfMonth ?? 1}
+                        onChange={(e) =>
+                          patch("dayOfMonth", Number(e.target.value))
+                        }
+                      />
+                    </NotificationField>
+                    <p className="text-xs leading-5 text-muted-foreground">
+                      {m.notification_day_of_month_help()}
+                    </p>
+                  </div>
                 )}
               </div>
             ) : (

@@ -49,6 +49,9 @@ test('CE staging is invisible; publish atomically includes raw events and comple
   expect(JSON.parse(rows[0].props)['__proto__']).toBe('preserved');
   const late = await (db as any).rows(`SELECT max(last_at-last_behavior_at) n FROM ${catalog}.sessions`);
   expect(Number(late[0].n)).toBe(120000);
+  // Staged ce_records are pruned once published while retries and revoke remain intact.
+  const stagedRemaining = await (db as any).rows(`SELECT count(*)::INTEGER n FROM ${catalog}.ce_records WHERE import_id=?`, [spec.id]);
+  expect(stagedRemaining[0].n).toBe(0);
   await db.ingest({ id: 'native-after-cutover', teamId: spec.teamId, events: [receipt(spec.end + 1)] });
   await db.close(); stores.splice(stores.indexOf(db), 1);
   const reopened = await AnalyticsStore.open(join(root, 'db')); stores.push(reopened);

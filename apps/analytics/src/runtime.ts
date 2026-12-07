@@ -1,5 +1,6 @@
 import { migrationRequest } from './migration-http';
 import { Elysia } from 'elysia';
+import { validRetentionRequest, validRetentionDays, validOptionalCurrency, validExchangeRates, type BotCategory, type BreakdownOrder } from '@evumi/shared';
 import { timingSafeEqual } from 'node:crypto';
 import { AnalyticsStore, storageFromEnv, migrationLimitsFromEnv } from '@evumi/analytics';
 import { ingestWorker, importWorker, botWorker, IngestQueue } from '@evumi/queue';
@@ -9,7 +10,10 @@ import { remoteSpool } from '@evumi/imports/remote-spool';
 import { objectStoreFromEnv } from '@evumi/shared/object-store';
 import { config, HttpError, validateReport, object, string, validDimension, type GoalDefinition, type Receipt, type StatsV1Endpoint } from '@evumi/shared';
 
-export function createAnalyticsRuntime(cfg: ReturnType<typeof config>) {
+export function createAnalyticsRuntime(
+  cfg: ReturnType<typeof config>,
+  options: { startConsumers?: boolean } = {},
+) {
   const migrationMode = process.env.EVUMI_MIGRATION_MODE;
   const migrationSecret = process.env.EVUMI_MIGRATION_SECRET || '';
   if (migrationMode && !['source','receiver'].includes(migrationMode)) throw new Error('Invalid EVUMI_MIGRATION_MODE');
@@ -54,10 +58,10 @@ store = await AnalyticsStore.open(cfg.dataDir, {
 });
 // Consumers write; a lease lost while the store opened must not start them.
 if (!holds()) throw new Error('Lease lost while opening');
-if (migrationMode !== 'receiver') {
+if (migrationMode !== 'receiver' && options.startConsumers !== false) {
 consumer = ingestWorker<Receipt>(cfg.redisUrl, batch => store.ingest(batch));
 humanQueue = new IngestQueue(cfg.redisUrl);
-bots = botWorker(cfg.redisUrl, batch => store.ingestBots(batch), async () => (await humanQueue!.status()).pending > 0);
+bots = botWorker(cfg.redisUrl, batch => store.ingestBots(batch), async () => (await humanQueue!.pendingCount()) > 0);
 // Only multi-node mode: a single node keeps its spools on its volume as before.
 const objectStore=process.env.EVUMI_OWNERSHIP==='redis'?objectStoreFromEnv():null;
 const spool=objectStore?remoteSpool(objectStore):undefined;
@@ -85,9 +89,50 @@ app = new Elysia({ aot: false })
   // Internal operator API: no corresponding public application route.
   .post('/maintenance/dimensions', ({body}) => store.repairDimensions(validateReport(body), object(body).repair))
   .post('/maintenance/clock', ({body}) => store.repairClock(validateReport(body), object(body).repair))
-  .post('/stats/query',({body})=>{const v=object(body);return store.statsQuery({teamId:string(v.teamId,'teamId'),siteId:string(v.siteId,'siteId'),timezone:string(v.timezone,'timezone')},v.query,v.goals as GoalDefinition[]);})
+  .post('/stats/query',({body})=>{
+    const v=object(body);
+    const reportingCurrency=validOptionalCurrency(v.reportingCurrency);
+    const exchangeRates=v.exchangeRates===undefined?undefined:validExchangeRates(v.exchangeRates,reportingCurrency);
+    return store.statsQuery({
+      teamId:string(v.teamId,'teamId'),
+      siteId:string(v.siteId,'siteId'),
+      timezone:string(v.timezone,'timezone'),
+      ...(reportingCurrency?{reportingCurrency}:{}),
+      ...(exchangeRates&&Object.keys(exchangeRates).length?{exchangeRates}:{}),
+    },v.query,v.goals as GoalDefinition[]);
+  })
+  .post('/retention',({body})=>{
+    const v=object(body);
+    const req=validRetentionRequest(v);
+    const identityMode=v.identityMode==='browser'?'browser':'cookieless';
+    return store.retention({...validateReport({...v,interval:undefined}),...req,identityMode});
+  })
+  .post('/lifecycle/delete-site',({body})=>{
+    const v=object(body);
+    return store.deleteSiteData(string(v.teamId,'teamId',200),string(v.siteId,'siteId',200));
+  })
+  .post('/lifecycle/prune-retention',({body})=>{
+    const v=object(body);
+    const days=validRetentionDays(v.retentionDays);
+    if(days===null)throw new HttpError(400,'retentionDays must be a positive number to prune');
+    return store.pruneSiteRetention(string(v.teamId,'teamId',200),string(v.siteId,'siteId',200),days,typeof v.now==='number'?v.now:undefined);
+  })
+  .post('/lifecycle/export-plausible',({body})=>{
+    const v=object(body);
+    return store.exportPlausibleCsvTables(string(v.teamId,'teamId',200),string(v.siteId,'siteId',200),{start:Number(v.start),end:Number(v.end),timezone:string(v.timezone,'timezone',100)});
+  })
+  .post('/lifecycle/export-events',({body})=>{
+    const v=object(body);
+    const fmt=v.format==='ndjson'?'ndjson':'csv';
+    const hiddenProperties=v.hiddenProperties===undefined?undefined:v.hiddenProperties as string[];
+    return store.exportRawEvents(string(v.teamId,'teamId',200),string(v.siteId,'siteId',200),{start:Number(v.start),end:Number(v.end)},fmt,v.limit===undefined?undefined:Number(v.limit),hiddenProperties);
+  })
+  .post('/lifecycle/export-breakdown',({body})=>{
+    const v=object(body);
+    return store.exportFullBreakdownCsv(validateReport(body),{dimension:validDimension(v.dimension),search:typeof v.search==='string'?v.search:'',limit:v.limit===undefined?undefined:Number(v.limit),sort:v.sort as BreakdownOrder['sort']|undefined,direction:v.direction as BreakdownOrder['direction']|undefined});
+  })
   .post('/stats/v1',({body})=>{const v=object(body);return store.statsV1({teamId:string(v.teamId,'teamId'),siteId:string(v.siteId,'siteId'),timezone:string(v.timezone,'timezone')},v.endpoint as StatsV1Endpoint,v.params,v.goals as GoalDefinition[]);})
-  .post('/bots', ({body}) => {const v=object(body);return store.bots(validateReport(body),v.search as string || '',Number(v.offset||0),v.limit === undefined ? 25 : v.limit as number);})
+  .post('/bots', ({body}) => {const v=object(body);return store.bots(validateReport(body),v.search as string || '',Number(v.offset||0),v.limit === undefined ? 25 : v.limit as number,v.category === undefined ? undefined : v.category as BotCategory);})
   .post('/overview', ({ body }) => store.overview(validateReport(body)))
   .post('/overview-card', ({ body }) => store.overviewCard(validateReport(body)))
   .post('/overview-totals', ({ body }) => store.overviewTotals(validateReport(body)))

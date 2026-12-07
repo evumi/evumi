@@ -62,6 +62,41 @@ test("a replica answers only collection, tracker assets and health", () => {
     ["GET", "/", false], ["GET", "/login", false], ["POST", "/api/auth/sign-in/email", false], ["GET", "/api/v1/sites", false], ["POST", "/api/mcp", false],
   ];
   for (const [method, path, local] of cases) expect([method, path, intakeRoute(method, path)]).toEqual([method, path, local]);
+
+  // Validated CUSTOM_EVENT_PATH and CUSTOM_SCRIPT_PATH are accepted by intakeRoute.
+  const custom = { customEventPath: "/e", customScriptPath: "/s" };
+  expect(intakeRoute("POST", "/e", custom)).toBe(true);
+  expect(intakeRoute("OPTIONS", "/e/", custom)).toBe(true);
+  expect(intakeRoute("GET", "/e", custom)).toBe(false);
+  expect(intakeRoute("GET", "/s/script.js", custom)).toBe(true);
+  expect(intakeRoute("HEAD", "/s/LICENSE", custom)).toBe(true);
+  expect(intakeRoute("GET", "/s/a/b.js", custom)).toBe(false);
+  expect(intakeRoute("POST", "/s/script.js", custom)).toBe(false);
+  expect(intakeRoute("GET", "/s/", custom)).toBe(false);
+  expect(() => intakeRoute("POST", "/api/event", { customEventPath: "/api" })).toThrow();
+  expect(() => intakeRoute("GET", "/js/script.js", { customScriptPath: "/api" })).toThrow();
+});
+
+test("a replica handles validated CUSTOM_EVENT_PATH and CUSTOM_SCRIPT_PATH end-to-end", async () => {
+  const receipts: Receipt[] = [];
+  const handler = createIntakeHandler({
+    config,
+    classifier,
+    getPeer: () => "198.51.100.7",
+    directory: remoteIntakeDirectory({ primaryUrl, secret: config.internalSecret }),
+    queue: { async health() {}, async enqueue(batch: Receipt[]) { receipts.push(...batch); } },
+    customEventPath: "/collect",
+    customScriptPath: "/assets-js",
+  });
+  const postRes = await handler(event("https://intake.example.test/collect"));
+  expect(postRes.status).toBe(202);
+  expect(receipts).toHaveLength(1);
+  const optRes = await handler(new Request("https://intake.example.test/collect", { method: "OPTIONS" }));
+  expect(optRes.status).toBe(204);
+  const scriptRes = await handler(new Request("https://intake.example.test/assets-js/LICENSE"));
+  expect(scriptRes.status).toBe(200);
+  const blocked = await handler(new Request("https://intake.example.test/assets-js/a/b.js"));
+  expect(blocked.status).toBe(404);
 });
 
 test("everything else is 404 and never reaches the primary", async () => {
@@ -145,7 +180,11 @@ test("the primary's internal endpoint requires the derived token and bounds rese
   for (const count of ["0", "-5", "1.5", "x", String(intakeCache.maxSequenceBlock + 1)])
     expect((await call(`/_evumi/intake/sequence?count=${count}`, auth, "POST")).status).toBe(400);
   const { last } = await (await call("/_evumi/intake/sequence?count=50", auth, "POST")).json();
-  expect(Number(db.nextSequence())).toBe(last + 1);
+  // Primary's local block stays intact and strictly disjoint from the replica's reserved [last-49..last].
+  const primaryNext = Number(db.nextSequence());
+  expect(primaryNext).toBeLessThan(last - 49);
+  const { last: nextLast } = await (await call("/_evumi/intake/sequence?count=50", auth, "POST")).json();
+  expect(nextLast).toBe(last + 50);
   expect((await call("/_evumi/intake/sequence?count=50", auth, "GET")).status).toBe(404);
 });
 

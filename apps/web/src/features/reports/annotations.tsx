@@ -23,12 +23,13 @@ export const annotationsAvailable = (site: Site) => !site.publicAccess;
 const annotationsKey = (siteId: string) => ["annotations", siteId] as const;
 
 /** Everything from `start` on (a site keeps at most 1000), so refreshing "today" keeps the same query. */
-export function useAnnotations(site: Site, start?: number) {
+export function useAnnotations(site: Site, start?: number, enabled = true) {
 	return useQuery({
 		queryKey: [...annotationsKey(site.id), start ?? null],
 		queryFn: ({ signal }) => api<AnnotationList>(`/api/sites/${site.id}/annotations?limit=1000${start === undefined ? "" : `&start=${start}`}`, undefined, undefined, signal),
-		enabled: annotationsAvailable(site),
+		enabled: enabled && annotationsAvailable(site),
 		placeholderData: keepPreviousData,
+		staleTime: 30_000,
 	});
 }
 

@@ -40,7 +40,9 @@ function HostAnalytics({ client, controls }: { client: HostClient; controls: Rep
   const { messages } = useEvumi();
   const queryClient = useQueryClient();
   const key = ["evumi", clientId(client), "host-state"];
-  const [connectResult] = useState(() => takeConnectResult(window.location.href).result);
+  const [connectResult] = useState(() =>
+    typeof window !== "undefined" ? takeConnectResult(window.location.href).result : null,
+  );
 
   useEffect(() => {
     const next = takeConnectResult(window.location.href);

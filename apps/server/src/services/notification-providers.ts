@@ -4,6 +4,16 @@ import { BlockList, isIP } from "node:net";
 import { createHash, createHmac } from "node:crypto";
 import { renderHonkCard } from "./notification-honk";
 import {
+  copy as reportCopy,
+  delta as siteDelta,
+  formatDelta,
+  formatValue,
+  type Copy as ReportCopy,
+  type Ranked,
+  type ReportData,
+  type SiteReport,
+} from "./notification-email";
+import {
   validProviderParameters,
   type NotificationProvider,
   type ProviderParameters,
@@ -194,6 +204,560 @@ export function createNotificationTransport(
 }
 export const safeNotificationPost = createNotificationTransport();
 
+type AlertPayloadData = {
+  metric: string;
+  operator: "above" | "below";
+  threshold: number;
+  windowMinutes: number;
+  recovered: boolean;
+  values?: Record<string, number>;
+};
+type StructuredReportData = ReportData & { alert?: AlertPayloadData };
+
+export const DISCORD_COLOR_REPORT = 0x6366f1;
+export const DISCORD_COLOR_ALERT_RED = 0xef4444;
+export const DISCORD_COLOR_ALERT_AMBER = 0xf59e0b;
+export const DISCORD_COLOR_RECOVERED = 0x22c55e;
+
+const extraCopy = {
+  en: {
+    monthly: "Monthly report",
+    previousMonth: "vs previous month",
+    previousWindow: "vs previous window",
+    status: "Status",
+    triggered: "Triggered",
+    recovered: "Recovered",
+    above: "above",
+    below: "below",
+    changeAbove: "change above",
+    changeBelow: "change below",
+    window: (minutes: number) =>
+      minutes % 60 ? `last ${minutes} min` : `last ${minutes / 60} h`,
+    moreSites: (n: number) => `+${n} more sites`,
+  },
+  zh: {
+    monthly: "月报",
+    previousMonth: "较上月",
+    previousWindow: "较上一窗口",
+    status: "状态",
+    triggered: "已触发",
+    recovered: "已恢复",
+    above: "高于",
+    below: "低于",
+    changeAbove: "变化高于",
+    changeBelow: "变化低于",
+    window: (minutes: number) =>
+      minutes % 60 ? `最近 ${minutes} 分钟` : `最近 ${minutes / 60} 小时`,
+    moreSites: (n: number) => `另有 ${n} 个站点`,
+  },
+};
+
+const cutText = (value: string, max: number) =>
+  [...value].length > max
+    ? `${[...value].slice(0, Math.max(1, max - 1)).join("")}…`
+    : value;
+const escapeSlack = (value: unknown) =>
+  String(value)
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;");
+const safeHttpUrl = (raw: string): string => {
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === "https:" || parsed.protocol === "http:"
+      ? parsed.href
+      : "";
+  } catch {
+    return "";
+  }
+};
+const isSummaryKind = (kind?: string) =>
+  kind === "daily" || kind === "weekly" || kind === "monthly";
+
+function formatReportDate(at: number, timezone: string, language: "en" | "zh") {
+  return new Intl.DateTimeFormat(language === "zh" ? "zh-CN" : "en-US", {
+    timeZone: timezone,
+    year: "numeric",
+    month: language === "zh" ? "long" : "short",
+    day: "numeric",
+  }).format(at);
+}
+
+function reportPeriodText(
+  site: SiteReport,
+  kind: string,
+  language: "en" | "zh",
+) {
+  const start = formatReportDate(site.start, site.timezone, language);
+  return kind === "weekly" || kind === "monthly"
+    ? `${start} – ${formatReportDate(site.end - 1, site.timezone, language)}`
+    : start;
+}
+
+function reportLabels(kind: string, language: "en" | "zh") {
+  const t = reportCopy[language],
+    e = extraCopy[language];
+  const period =
+    kind === "monthly"
+      ? e.monthly
+      : kind === "weekly"
+        ? t.weekly
+        : t.daily;
+  const compare =
+    kind === "monthly"
+      ? e.previousMonth
+      : kind === "weekly"
+        ? t.previousWeek
+        : t.previousDay;
+  return { t, e, period, compare };
+}
+
+function selectedMetrics(data: StructuredReportData, sites: SiteReport[]) {
+  const canonical = [
+    "visitors",
+    "pageviews",
+    "visits",
+    "views_per_visit",
+    "visit_duration",
+    "bounce_rate",
+  ];
+  return [
+    ...new Set(
+      data.metrics ??
+        canonical.filter((metric) =>
+          sites.some((site) => Object.hasOwn(site.values, metric)),
+        ),
+    ),
+  ];
+}
+
+function alertConditionText(
+  alert: AlertPayloadData,
+  kind: string,
+  t: ReportCopy,
+  e: (typeof extraCopy)["en"],
+) {
+  const metricName = t[alert.metric as keyof ReportCopy] ?? alert.metric;
+  const isChange = kind === "change";
+  const thresholdText = isChange
+    ? formatDelta({
+        change: alert.threshold,
+        unit:
+          alert.metric === "bounce_rate" ? "percentage_points" : undefined,
+      }).replace(/^\+/, "")
+    : formatValue(alert.metric, alert.threshold, t);
+  const op = isChange
+    ? alert.operator === "above"
+      ? e.changeAbove
+      : e.changeBelow
+    : alert.operator === "above"
+      ? e.above
+      : e.below;
+  return `${metricName} ${op} ${thresholdText} · ${e.window(alert.windowMinutes)}`;
+}
+
+function formatRankingLines(
+  ranked: Ranked | undefined,
+  direct: string,
+  t: ReportCopy,
+  escape: (v: unknown) => string,
+) {
+  if (!ranked?.results.length) return "";
+  return ranked.results
+    .slice(0, 5)
+    .map(
+      (r, i) =>
+        `${i + 1}. ${escape(cutText(String(r.dimensions[0] || direct), 48))} — *${escape(formatValue("visitors", r.metrics[0] as number, t))}*`,
+    )
+    .join("\n");
+}
+
+const escapeDiscord = (value: unknown) =>
+  String(value).replace(/[\\[\]()*_~`<>]/g, "\\$&");
+
+function formatDiscordRankingLines(
+  ranked: Ranked | undefined,
+  direct: string,
+  t: ReportCopy,
+) {
+  if (!ranked?.results.length) return "";
+  return ranked.results
+    .slice(0, 5)
+    .map(
+      (r, i) =>
+        `${i + 1}. ${escapeDiscord(cutText(String(r.dimensions[0] || direct), 48))} — **${formatValue("visitors", r.metrics[0] as number, t)}**`,
+    )
+    .join("\n");
+}
+
+/** Build a Slack Block Kit payload (header, metric fields, rankings, alerts, link). */
+export function renderSlackPayload(message: NotificationMessage): {
+  text: string;
+  blocks: Record<string, unknown>[];
+} {
+  const data = (message.data ?? {}) as StructuredReportData;
+  const language: "en" | "zh" = data.language === "zh" ? "zh" : "en";
+  const t = reportCopy[language],
+    e = extraCopy[language];
+  const url = safeHttpUrl(message.reportUrl);
+  const blocks: Record<string, unknown>[] = [];
+  const sites = data.sites ?? [];
+
+  if (sites.length && isSummaryKind(data.kind)) {
+    const kind = data.kind!;
+    const { period, compare } = reportLabels(kind, language);
+    const metrics = selectedMetrics(data, sites);
+    const headerTitle =
+      sites.length === 1
+        ? `${sites[0]!.domain} · ${period}`
+        : `${message.title} · ${period}`;
+    blocks.push({
+      type: "header",
+      text: { type: "plain_text", text: cutText(headerTitle, 150), emoji: true },
+    });
+    const shown = sites.slice(0, 5);
+    shown.forEach((site, idx) => {
+      if (idx > 0) blocks.push({ type: "divider" });
+      const prefix = sites.length > 1 ? `*${escapeSlack(site.domain)}* · ` : "";
+      blocks.push({
+        type: "context",
+        elements: [
+          {
+            type: "mrkdwn",
+            text: `${prefix}${escapeSlack(reportPeriodText(site, kind, language))} (${escapeSlack(site.timezone)}) · ${escapeSlack(compare)}`,
+          },
+        ],
+      });
+      const metricFields = metrics.slice(0, 10).map((metric) => {
+        const label = t[metric as keyof ReportCopy] ?? metric;
+        const val = formatValue(metric, site.values[metric], t);
+        const chg = formatDelta(siteDelta(site, metric));
+        return {
+          type: "mrkdwn",
+          text: `*${escapeSlack(label)}*\n${escapeSlack(val)} (${escapeSlack(chg)})`,
+        };
+      });
+      if (metricFields.length) {
+        blocks.push({ type: "section", fields: metricFields });
+      }
+      const sources = formatRankingLines(
+        site.topSources,
+        t.direct,
+        t,
+        escapeSlack,
+      );
+      const pages = formatRankingLines(site.topPages, t.direct, t, escapeSlack);
+      if (sources && pages) {
+        blocks.push({
+          type: "section",
+          fields: [
+            { type: "mrkdwn", text: `*${escapeSlack(t.sources)}*\n${sources}` },
+            { type: "mrkdwn", text: `*${escapeSlack(t.pages)}*\n${pages}` },
+          ],
+        });
+      } else if (sources || pages) {
+        blocks.push({
+          type: "section",
+          text: {
+            type: "mrkdwn",
+            text: sources
+              ? `*${escapeSlack(t.sources)}*\n${sources}`
+              : `*${escapeSlack(t.pages)}*\n${pages}`,
+          },
+        });
+      }
+      if (site.seo) {
+        blocks.push({
+          type: "context",
+          elements: [
+            {
+              type: "mrkdwn",
+              text: `Search Console · ${escapeSlack(site.seo.date)} (${escapeSlack(site.seo.timezone)}) · ${escapeSlack(t.clicks)}: *${escapeSlack(formatValue("clicks", site.seo.data.summary.clicks, t))}* · ${escapeSlack(t.impressions)}: *${escapeSlack(formatValue("impressions", site.seo.data.summary.impressions, t))}*`,
+            },
+          ],
+        });
+      }
+    });
+    if (sites.length > shown.length) {
+      blocks.push({
+        type: "context",
+        elements: [
+          {
+            type: "mrkdwn",
+            text: escapeSlack(e.moreSites(sites.length - shown.length)),
+          },
+        ],
+      });
+    }
+    if (url) {
+      blocks.push({
+        type: "context",
+        elements: [
+          {
+            type: "mrkdwn",
+            text: `<${url}|${escapeSlack(sites.length > 1 ? t.settings : t.dashboard)} ↗>`,
+          },
+        ],
+      });
+    }
+    return {
+      text: cutText(`${headerTitle}\n${message.text}`, 3000),
+      blocks: blocks.slice(0, 50),
+    };
+  }
+
+  if (data.alert && sites.length) {
+    const alert = data.alert;
+    const kind = data.kind ?? "threshold";
+    const isChange = kind === "change";
+    const cleanTitle = alert.recovered
+      ? message.title.replace(/^(Recovered: |已恢复：)/, "")
+      : message.title;
+    const badge = alert.recovered
+      ? `✅ ${e.recovered}`
+      : `🚨 ${e.triggered}`;
+    const condition = alertConditionText(alert, kind, t, e);
+    blocks.push({
+      type: "header",
+      text: {
+        type: "plain_text",
+        text: cutText(`${badge}: ${cleanTitle}`, 150),
+        emoji: true,
+      },
+    });
+    blocks.push({
+      type: "section",
+      text: {
+        type: "mrkdwn",
+        text: `*${escapeSlack(e.status)}:* ${escapeSlack(badge)}\n${escapeSlack(condition)}`,
+      },
+    });
+    const siteFields = sites.slice(0, 10).map((site) => {
+      const current = formatValue(alert.metric, site.values[alert.metric], t);
+      const judged = alert.values?.[site.siteId ?? ""];
+      const change =
+        isChange && typeof judged === "number"
+          ? formatDelta({
+              change: judged,
+              unit:
+                alert.metric === "bounce_rate"
+                  ? "percentage_points"
+                  : undefined,
+            })
+          : formatDelta(siteDelta(site, alert.metric));
+      const detail = isChange
+        ? `*${escapeSlack(change)}* (${escapeSlack(e.previousWindow)} · ${escapeSlack(current)})`
+        : `*${escapeSlack(current)}* (${escapeSlack(change)} ${escapeSlack(e.previousWindow)})`;
+      return {
+        type: "mrkdwn",
+        text: `*${escapeSlack(site.domain)}*\n${detail}`,
+      };
+    });
+    blocks.push({ type: "section", fields: siteFields });
+    if (url) {
+      blocks.push({
+        type: "context",
+        elements: [
+          {
+            type: "mrkdwn",
+            text: `<${url}|${escapeSlack(sites.length > 1 ? t.settings : t.dashboard)} ↗>`,
+          },
+        ],
+      });
+    }
+    return {
+      text: cutText(`${badge}: ${cleanTitle} — ${condition}`, 3000),
+      blocks,
+    };
+  }
+
+  blocks.push({
+    type: "header",
+    text: { type: "plain_text", text: cutText(message.title, 150), emoji: true },
+  });
+  blocks.push({
+    type: "section",
+    text: { type: "mrkdwn", text: cutText(escapeSlack(message.text), 2900) },
+  });
+  if (url) {
+    blocks.push({
+      type: "context",
+      elements: [{ type: "mrkdwn", text: `<${url}|${escapeSlack(t.settings)} ↗>` }],
+    });
+  }
+  return {
+    text: cutText(`${message.title}\n${message.text}`, 3000),
+    blocks,
+  };
+}
+
+export type DiscordEmbed = {
+  title?: string;
+  description?: string;
+  url?: string;
+  color: number;
+  fields?: { name: string; value: string; inline?: boolean }[];
+  timestamp?: string;
+  footer?: { text: string };
+};
+
+function embedChars(embed: DiscordEmbed): number {
+  return (
+    (embed.title?.length ?? 0) +
+    (embed.description?.length ?? 0) +
+    (embed.footer?.text.length ?? 0) +
+    (embed.fields?.reduce((n, f) => n + f.name.length + f.value.length, 0) ?? 0)
+  );
+}
+
+/** Build a Discord Webhook Embeds payload with color-coded reports, alerts, and structured fields. */
+export function renderDiscordPayload(message: NotificationMessage): {
+  embeds: DiscordEmbed[];
+} {
+  const data = (message.data ?? {}) as StructuredReportData;
+  const language: "en" | "zh" = data.language === "zh" ? "zh" : "en";
+  const t = reportCopy[language],
+    e = extraCopy[language];
+  const url = safeHttpUrl(message.reportUrl) || undefined;
+  const timestamp = Number.isFinite(message.observedAt)
+    ? new Date(message.observedAt).toISOString()
+    : undefined;
+  const sites = data.sites ?? [];
+
+  if (sites.length && isSummaryKind(data.kind)) {
+    const kind = data.kind!;
+    const { period, compare } = reportLabels(kind, language);
+    const metrics = selectedMetrics(data, sites);
+    const embeds: DiscordEmbed[] = [];
+    let totalChars = 0;
+
+    for (const site of sites.slice(0, 10)) {
+      const fields: { name: string; value: string; inline?: boolean }[] =
+        metrics.slice(0, 18).map((metric) => {
+          const label = t[metric as keyof ReportCopy] ?? metric;
+          const val = formatValue(metric, site.values[metric], t);
+          const chg = formatDelta(siteDelta(site, metric));
+          return {
+            name: cutText(label, 256),
+            value: cutText(`**${val}** (${chg})`, 1024),
+            inline: true,
+          };
+        });
+      const sources = formatDiscordRankingLines(site.topSources, t.direct, t);
+      if (sources) {
+        fields.push({
+          name: cutText(t.sources, 256),
+          value: cutText(sources, 1024),
+          inline: true,
+        });
+      }
+      const pages = formatDiscordRankingLines(site.topPages, t.direct, t);
+      if (pages) {
+        fields.push({
+          name: cutText(t.pages, 256),
+          value: cutText(pages, 1024),
+          inline: true,
+        });
+      }
+      if (site.seo) {
+        fields.push({
+          name: "Search Console",
+          value: cutText(
+            `${site.seo.date} (${site.seo.timezone}) · ${t.clicks}: **${formatValue("clicks", site.seo.data.summary.clicks, t)}** · ${t.impressions}: **${formatValue("impressions", site.seo.data.summary.impressions, t)}**`,
+            1024,
+          ),
+          inline: false,
+        });
+      }
+      const embed: DiscordEmbed = {
+        title: cutText(`${site.domain} · ${period}`, 256),
+        ...(url ? { url } : {}),
+        color: DISCORD_COLOR_REPORT,
+        description: cutText(
+          `${reportPeriodText(site, kind, language)} · ${site.timezone} · ${compare}`,
+          4096,
+        ),
+        fields: fields.slice(0, 25),
+        ...(timestamp ? { timestamp } : {}),
+        footer: { text: "Evumi Analytics" },
+      };
+      const size = embedChars(embed);
+      if (embeds.length > 0 && totalChars + size > 5800) break;
+      embeds.push(embed);
+      totalChars += size;
+    }
+    return { embeds };
+  }
+
+  if (data.alert && sites.length) {
+    const alert = data.alert;
+    const kind = data.kind ?? "threshold";
+    const isChange = kind === "change";
+    const cleanTitle = alert.recovered
+      ? message.title.replace(/^(Recovered: |已恢复：)/, "")
+      : message.title;
+    const badge = alert.recovered
+      ? `✅ ${e.recovered}`
+      : `🚨 ${e.triggered}`;
+    const color = alert.recovered
+      ? DISCORD_COLOR_RECOVERED
+      : isChange
+        ? DISCORD_COLOR_ALERT_AMBER
+        : DISCORD_COLOR_ALERT_RED;
+    const condition = alertConditionText(alert, kind, t, e);
+    const fields = sites.slice(0, 25).map((site) => {
+      const current = formatValue(alert.metric, site.values[alert.metric], t);
+      const judged = alert.values?.[site.siteId ?? ""];
+      const change =
+        isChange && typeof judged === "number"
+          ? formatDelta({
+              change: judged,
+              unit:
+                alert.metric === "bounce_rate"
+                  ? "percentage_points"
+                  : undefined,
+            })
+          : formatDelta(siteDelta(site, alert.metric));
+      return {
+        name: cutText(site.domain, 256),
+        value: cutText(
+          isChange
+            ? `**${change}** (${e.previousWindow} · ${current})`
+            : `**${current}** (${change} ${e.previousWindow})`,
+          1024,
+        ),
+        inline: true,
+      };
+    });
+    return {
+      embeds: [
+        {
+          title: cutText(`${badge}: ${cleanTitle}`, 256),
+          ...(url ? { url } : {}),
+          color,
+          description: cutText(`**${e.status}:** ${badge}\n${condition}`, 4096),
+          fields,
+          ...(timestamp ? { timestamp } : {}),
+          footer: { text: "Evumi Analytics" },
+        },
+      ],
+    };
+  }
+
+  return {
+    embeds: [
+      {
+        title: cutText(message.title, 256),
+        ...(url ? { url } : {}),
+        color: DISCORD_COLOR_REPORT,
+        description: cutText(message.text, 4000),
+        ...(timestamp ? { timestamp } : {}),
+        footer: { text: "Evumi Analytics" },
+      },
+    ],
+  };
+}
+
 export type ProviderOutcome = {
   status: "accepted" | "failed" | "retrying" | "ambiguous";
   code?: string;
@@ -278,6 +842,12 @@ export async function sendNotification(
       url: message.reportUrl,
       ...(p.group ? { group: p.group } : {}),
     };
+  } else if (provider === "slack") {
+    url = String(p.url);
+    payload = renderSlackPayload(message);
+  } else if (provider === "discord") {
+    url = String(p.url);
+    payload = renderDiscordPayload(message);
   } else {
     url = String(p.url);
     payload = {
@@ -334,6 +904,7 @@ export async function sendNotification(
       0,
       Number.isFinite(retryMs) ? retryMs : 0,
       Number(data?.parameters?.retry_after || 0) * 1000,
+      Number(data?.retry_after || 0) * 1000,
     ),
   );
   const code =
@@ -383,6 +954,24 @@ export async function sendNotification(
             ? "invalid_credentials"
             : "provider_rejected",
     };
+  if (provider === "slack") {
+    if (response.body.trim() === "ok" || data?.ok === true) {
+      return { status: "accepted", receipt: { provider, acceptedAt: now } };
+    }
+    return { status: "failed", code: "provider_business_error" };
+  }
+  if (provider === "discord") {
+    return {
+      status: "accepted",
+      receipt: {
+        provider,
+        acceptedAt: now,
+        ...(typeof data?.id === "string" && /^\d{1,32}$/.test(data.id)
+          ? { messageId: data.id }
+          : {}),
+      },
+    };
+  }
   if (provider !== "webhook" && !data)
     return { status: "ambiguous", code: "invalid_provider_receipt" };
   const success =

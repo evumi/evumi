@@ -710,13 +710,21 @@ export class NotificationService {
   ) {
     const raw = object(input),
       existing = id ? this.rule(teamId, id) : undefined;
-    const config = validNotificationRule(raw.config ?? existing?.config),
-      status = raw.status ?? existing?.status ?? "draft";
+    const status = raw.status ?? existing?.status ?? "draft";
     if (
       !["draft", "active", "paused", "archived"].includes(String(status)) ||
       existing?.status === "archived"
     )
       throw new HttpError(400, "Invalid rule status");
+    // Allow archiving a paused rule whose sites were pruned by site deletion without requiring new sites.
+    const archivingEmptyRule =
+      !!existing &&
+      status === "archived" &&
+      raw.config === undefined &&
+      existing.config.siteIds.length === 0;
+    const config = archivingEmptyRule
+      ? existing.config
+      : validNotificationRule(raw.config ?? existing?.config);
     const sites = [
         ...new Set([...(existing?.config.siteIds || []), ...config.siteIds]),
       ],

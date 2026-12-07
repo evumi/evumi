@@ -1,3 +1,5 @@
+import type { Database } from "bun:sqlite";
+
 /** Additive control-plane migration. Never opens an analytics database. */
 export const notificationMigration = `
 CREATE TABLE team_mcp_grants (
@@ -139,3 +141,27 @@ INSERT INTO notification_credentials(id,team_id,provider,ciphertext,version,crea
  SELECT id,team_id,provider,ciphertext,version,created_by,created_at,updated_at FROM notification_credentials_copy;
 DROP TABLE notification_credentials_copy;
 `;
+
+/** SQL rebuilding notification_credentials CHECK constraint to also accept Slack and Discord. */
+export const notificationSlackDiscordMigrationSql = `
+PRAGMA defer_foreign_keys = ON;
+CREATE TABLE notification_credentials_copy AS SELECT * FROM notification_credentials;
+DROP TABLE notification_credentials;
+CREATE TABLE notification_credentials (
+ id TEXT PRIMARY KEY, team_id TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+ provider TEXT NOT NULL CHECK(provider IN ('telegram','feishu','bark','webhook','email','honk','slack','discord')), ciphertext TEXT NOT NULL,
+ version INTEGER NOT NULL DEFAULT 1, created_by TEXT NOT NULL REFERENCES user(id), created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+);
+INSERT INTO notification_credentials(id,team_id,provider,ciphertext,version,created_by,created_at,updated_at)
+ SELECT id,team_id,provider,ciphertext,version,created_by,created_at,updated_at FROM notification_credentials_copy;
+DROP TABLE notification_credentials_copy;
+`;
+
+/**
+ * Accept Slack and Discord destinations while preserving all existing credentials,
+ * channels, and rules (monthly schedules are stored in notification_rules.config JSON).
+ */
+export function notificationSlackDiscordMigration(db: Database) {
+  if (db.inTransaction) db.exec(notificationSlackDiscordMigrationSql);
+  else db.transaction(() => db.exec(notificationSlackDiscordMigrationSql))();
+}

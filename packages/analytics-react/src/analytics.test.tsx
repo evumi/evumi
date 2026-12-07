@@ -1,8 +1,8 @@
 import "../test/dom";
 import { afterEach, describe, expect, mock, test } from "bun:test";
 import { cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
+import { renderToString } from "react-dom/server";
 import { EvumiAnalytics } from "./analytics";
-import { MetricsBar } from "./report/metrics";
 import { BrandIcon } from "../../../apps/web/src/features/reports/brand-icon";
 import { dimensionLabel } from "../../../apps/web/src/features/reports/report-rows";
 import { getLocale } from "../../i18n/src/index";
@@ -43,29 +43,98 @@ test("shared brand icons use the supplied SDK asset resolver", () => {
   expect(view.container.querySelector("img")).toBeNull();
 });
 
-describe("tiles", () => {
-  test("renders the totals", () => {
-    render(
-      <EvumiProvider client={fakeSession()} timeZone="UTC">
-        <MetricsBar current={overview} pending={false} />
-      </EvumiProvider>,
-    );
-    expect(screen.getByText("1,234")).toBeTruthy();
-    expect(screen.getByText("42.5%")).toBeTruthy();
-    expect(screen.getByText("1:35")).toBeTruthy();
-  });
-});
-
 describe("host states", () => {
-  test("ready renders the trend, metrics and the four breakdown panels only", async () => {
+  test("ready renders the trend, metrics and the four expanded breakdown panels", async () => {
     mount(withState(hostState()));
     expect(await screen.findByText("1,234")).toBeTruthy();
     expect((await screen.findAllByText("google.com")).length).toBeGreaterThan(0);
-    for (const title of ["Top pages", "Channels", "Countries", "Browsers", "Sources", "Entry pages", "Exit pages"]) {
+    for (const title of [
+      "Channels",
+      "Sources",
+      "Campaigns",
+      "Top pages",
+      "Entry pages",
+      "Exit pages",
+      "Countries",
+      "Regions",
+      "Cities",
+      "Browsers",
+      "Operating systems",
+      "Devices",
+    ]) {
       expect(screen.getByRole("tab", { name: title })).toBeTruthy();
     }
-    for (const removed of ["Goals", "Properties", "Top events", "Devices", "Filters"]) {
+    for (const removed of ["Goals", "Properties", "Top events"]) {
       expect(screen.queryByText(removed)).toBeNull();
+    }
+  });
+
+  test("previous-period delta queries lightweight metrics card instead of full overview", async () => {
+    const query = mock(async (card: import("./types").CardName) => (await import("../test/fakes")).reportResult(card));
+    mount(fakeHost(hostState(), { query: query as import("./types").HostClient["query"] }));
+    expect(await screen.findByText("1,234")).toBeTruthy();
+    await waitFor(() => expect(query.mock.calls.some(([card]) => card === "metrics")).toBe(true));
+    const overviewCalls = query.mock.calls.filter(([card]) => card === "overview");
+    expect(overviewCalls).toHaveLength(1);
+  });
+
+  test("toolbar + Filter button lets users add a filter directly", async () => {
+    const query = mock(async (card: import("./types").CardName, _scope: import("./types").ReportScope) => (await import("../test/fakes")).reportResult(card));
+    mount(fakeHost(hostState(), { query: query as import("./types").HostClient["query"] }));
+    expect(await screen.findByText("1,234")).toBeTruthy();
+    fireEvent.click(document.querySelector('summary[aria-label="Filter"]')!);
+    fireEvent.click(screen.getByRole("button", { name: "Device" }));
+    const input = screen.getByPlaceholderText("Search or enter value…") as HTMLInputElement;
+    input.value = "Mobile";
+    fireEvent.input(input);
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await waitFor(() =>
+      expect(
+        query.mock.calls.some(
+          ([card, scope]) =>
+            card === "overview" &&
+            scope.filters?.some(
+              (f) => f.dimension === "device" && f.operator === "is" && f.values[0] === "Mobile",
+            ),
+        ),
+      ).toBe(true),
+    );
+    await waitFor(() =>
+      expect(
+        query.mock.calls.some(
+          ([card, scope]) =>
+            card === "metrics" &&
+            scope.filters?.some(
+              (f) => f.dimension === "device" && f.operator === "is" && f.values[0] === "Mobile",
+            ),
+        ),
+      ).toBe(true),
+    );
+  });
+
+  test("AddFilterMenu offers utm_content and utm_term dimensions", async () => {
+    mount(withState(hostState()));
+    expect(await screen.findByText("1,234")).toBeTruthy();
+    fireEvent.click(document.querySelector('summary[aria-label="Filter"]')!);
+    expect(screen.getByRole("button", { name: "UTM content" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "UTM term" })).toBeTruthy();
+  });
+
+  test("SSR render with HostClient and system theme does not crash or mismatch dark class", () => {
+    const savedWindow = globalThis.window;
+    const savedDescriptor = Object.getOwnPropertyDescriptor(globalThis, "window");
+    Object.defineProperty(globalThis, "window", { value: undefined, configurable: true, writable: true });
+    try {
+      const html = renderToString(
+        <EvumiProvider client={withState(hostState())} theme="system" timeZone="UTC">
+          <EvumiAnalytics />
+        </EvumiProvider>,
+      );
+      expect(html).toContain('class="evumi-root"');
+      expect(html).not.toContain('class="evumi-root dark"');
+    } finally {
+      if (savedDescriptor) Object.defineProperty(globalThis, "window", savedDescriptor);
+      else (globalThis as { window?: unknown }).window = savedWindow;
     }
   });
 
@@ -91,7 +160,7 @@ describe("host states", () => {
   });
 
   test("report row filters all requests and can be removed", async () => {
-    const query = mock(async (card: import("./types").CardName, _scope: import("./types").ReportScope) => card === "overview" ? overview : (await import("../test/fakes")).breakdown);
+    const query = mock(async (card: import("./types").CardName, _scope: import("./types").ReportScope) => (await import("../test/fakes")).reportResult(card));
     mount(fakeHost(hostState(), { query: query as import("./types").HostClient["query"] }));
     const row = (await screen.findAllByRole("button", { name: "google.com" }))[0]!;
     fireEvent.click(row);
@@ -103,11 +172,13 @@ describe("host states", () => {
     const remove = screen.getByRole("button", { name: /Remove filter/ });
     const callsBefore = query.mock.calls.length;
     fireEvent.click(remove);
-    await waitFor(() => expect(query.mock.calls.slice(callsBefore).some(([card, scope]) => card === "overview" && scope.filters?.length === 0)).toBe(true));
+    await waitFor(() => expect(screen.queryByRole("button", { name: /Remove filter/ })).toBeNull());
+    // Default staleTime (15s) serves the cached unfiltered overview without a redundant refetch.
+    expect(query.mock.calls.slice(callsBefore).filter(([card]) => card === "overview")).toHaveLength(0);
   });
 
   test("original report tabs query the selected dimension through the host client", async () => {
-    const query = mock(async (card: import("./types").CardName) => card === "overview" ? overview : (await import("../test/fakes")).breakdown);
+    const query = mock(async (card: import("./types").CardName) => (await import("../test/fakes")).reportResult(card));
     mount(fakeHost(hostState(), { query: query as import("./types").HostClient["query"] }));
     const tab = await screen.findByRole("tab", { name: "Entry pages" });
     fireEvent.mouseDown(tab, { button: 0, ctrlKey: false });

@@ -1,7 +1,9 @@
 import type { NativeMutation } from "./native-mutations";
 import type { DuckDBConnection } from "@duckdb/node-api";
 import {
+  BOT_CATEGORIES,
   HttpError,
+  type BotCategory,
   type BotReceipt,
   type BotReport,
   type QueueBatch,
@@ -36,9 +38,7 @@ export async function insertBots(
         !e.id ||
         !e.siteId ||
         !Number.isSafeInteger(e.receivedAt) ||
-        !["crawler", "preview", "automation", "blocked_network"].includes(
-          e.category,
-        ) ||
+        !(BOT_CATEGORIES as readonly string[]).includes(e.category) ||
         (e.detector !== undefined && !detectors.includes(e.detector)),
     )
   )
@@ -81,6 +81,7 @@ export async function botReport(
   search: string,
   offset: number,
   limit = 25,
+  category?: BotCategory,
 ): Promise<BotReport> {
   if (
     typeof search !== "string" ||
@@ -93,13 +94,27 @@ export async function botReport(
     limit > 100
   )
     throw new HttpError(400, "Invalid bot report search, offset or limit");
+  if (
+    category !== undefined &&
+    (typeof category !== "string" ||
+      !(BOT_CATEGORIES as readonly string[]).includes(category))
+  )
+    throw new HttpError(400, "Invalid bot category");
   if (q.filters?.length)
     throw new HttpError(400, "Bot reports use their own search filter");
   const start = Math.max(q.start, Date.now() - 30 * 86400000);
+  const categoryClause = category !== undefined ? " AND b.category=?" : "";
   const sql = `FROM (SELECT b.*,coalesce(d.detector,'') detector FROM ${db}.bot_events b LEFT JOIN ${db}.bot_event_detectors d ON d.id=b.id
-    WHERE b.site_id=? AND b.received_at>=? AND b.received_at<?
+    WHERE b.site_id=? AND b.received_at>=? AND b.received_at<?${categoryClause}
     AND (?='' OR contains(lower(b.bot || ' ' || b.hostname || b.pathname || ' ' || b.name),lower(?))))`;
-  const args = [q.siteId, BigInt(start), BigInt(q.end), search, search];
+  const args = [
+    q.siteId,
+    BigInt(start),
+    BigInt(q.end),
+    ...(category !== undefined ? [category] : []),
+    search,
+    search,
+  ];
   const summary = (
     await c.runAndReadAll(
       `SELECT count(*) AS events, count(*) FILTER (WHERE detector='isbot') AS counted, count(DISTINCT (bot, category, detector, hostname, pathname, name)) AS total ${sql}`,

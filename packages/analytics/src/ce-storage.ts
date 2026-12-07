@@ -2,6 +2,7 @@ import type { DuckDBConnection, DuckDBValue } from '@duckdb/node-api';
 import { HttpError } from '@evumi/shared';
 import { schemas, metricColumns, normalizeRow, day, validSpec, type ImportSpec, type Dataset } from '@evumi/imports';
 import { canonical, sha, uint64, ceReceiptId, type CeManifest, type CeConfig, type CeFile } from '@evumi/imports/ce';
+import { checkpointCatalog } from './checkpoint';
 
 export type CeTargetSpec = ImportSpec & { sourceSiteId: string; start: number; end: number };
 type Row = Record<string, any>;
@@ -64,7 +65,7 @@ export async function createCeTables(c: DuckDBConnection, db: string) {
 
 /** Trusted owner-process storage. Every call uses AnalyticsStore's one connection and serial gate. */
 export class CeStorage {
-  constructor(private c: DuckDBConnection, private db: string) {}
+  constructor(private c: DuckDBConnection, private db: string, private beforeCheckpoint?: () => void) {}
   private async rows(sql: string, args: DuckDBValue[] = []): Promise<Row[]> { return (await this.c.runAndReadAll(sql, args)).getRowObjectsJson() as Row[]; }
   private async transaction<T>(fn: () => Promise<T>) {
     await this.c.run('BEGIN');
@@ -227,7 +228,7 @@ export class CeStorage {
     return { id, state: m.state, summary: m.summary, ranges, conflicts, canPublish: !conflicts.length };
   }
   async publish(site: string, id: string) {
-    return this.transaction(async () => {
+    const result = await this.transaction(async () => {
       const m = await this.manifest(site, id);
       if (m.state === 'published') return { id, state: 'published', duplicate: true };
       const preview = await this.preview(site, id);
@@ -245,12 +246,17 @@ export class CeStorage {
       for (const r of preview.ranges) await this.c.run(`INSERT INTO ${this.db}.source_coverage VALUES (?,?,?,?,?,?)`, [r.import_id, site, r.dataset, BigInt(r.start_at), BigInt(r.end_at), m.spec.timezone]);
       await this.c.run(`UPDATE ${this.db}.import_manifests SET state='published',published_at=? WHERE ce_parent_id=?`, [BigInt(Date.now()), id]);
       await this.c.run(`UPDATE ${this.db}.ce_manifests SET state='published',published_at=? WHERE id=?`, [BigInt(Date.now()), id]);
+      // Staged raw payloads are never read after publish; revoke deletes by import_id and retries verify ce_chunks/ce_files.
+      await this.c.run(`DELETE FROM ${this.db}.ce_records WHERE import_id=?`, [id]);
       return { id, state: 'published', duplicate: false };
     });
+    this.beforeCheckpoint?.();
+    if (!result.duplicate) await checkpointCatalog(this.c, this.db);
+    return result;
   }
   async revoke(site: string, id: string) {
     await this.manifest(site, id);
-    return this.transaction(async () => {
+    const result = await this.transaction(async () => {
       for (const table of Object.keys(schemas)) await this.c.run(`DELETE FROM ${this.db}.${table} WHERE import_id IN (SELECT id FROM ${this.db}.import_manifests WHERE ce_parent_id=?)`, [id]);
       for (const table of ['source_coverage', 'import_files', 'import_chunks']) await this.c.run(`DELETE FROM ${this.db}.${table} WHERE import_id=? OR import_id IN (SELECT id FROM ${this.db}.import_manifests WHERE ce_parent_id=?)`, [id, id]);
       for (const table of ['events', 'sessions', 'ce_records', 'ce_files', 'ce_chunks']) await this.c.run(`DELETE FROM ${this.db}.${table} WHERE import_id=?`, [id]);
@@ -258,6 +264,9 @@ export class CeStorage {
       await this.c.run(`UPDATE ${this.db}.ce_manifests SET state='revoked' WHERE id=?`, [id]);
       return { id, state: 'revoked' };
     });
+    this.beforeCheckpoint?.();
+    await checkpointCatalog(this.c, this.db);
+    return result;
   }
   async fail(site: string, id: string) {
     await this.manifest(site, id);

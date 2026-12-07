@@ -19,7 +19,7 @@ export function VersionFooter() {
         <span aria-hidden="true">·</span>
         <span>{docs?"Release notes":m.release_notes_de6811()}</span>
       </a>
-      <a href="/docs" className="inline-flex min-h-8 items-center hover:text-foreground">Docs</a>
+      <a href="/docs" className="inline-flex min-h-8 items-center hover:text-foreground">{docs ? "Docs" : m.docs_link()}</a>
     </footer>
   );
 }

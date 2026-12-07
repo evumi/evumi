@@ -4,8 +4,8 @@ import { HttpError, type config } from '@evumi/shared';
 import { RuntimeCleanupError } from '@evumi/shared/runtime-cleanup';
 import { API_PREFIX, eventHeaders, isEventPath } from './constants';
 import { corsPolicy } from './middleware/cors';
-import { assetsModule } from './module/assets';
-import { ingestModule } from './module/ingest';
+import { assetsModule, parseCustomScriptPath } from './module/assets';
+import { ingestModule, parseCustomEventPath } from './module/ingest';
 import { remoteIntakeDirectory } from './services/intake-directory';
 import type { IngestDependencies } from './services/ingest';
 import { readiness, type ReadinessOptions } from './services/readiness';
@@ -14,10 +14,45 @@ import { version } from '../../../package.json';
 
 const noStore = { 'cache-control': 'no-store' };
 
+export type IntakeCustomPaths = {
+  customEventPath?: string | null;
+  customScriptPath?: string | null;
+};
+
+function matchesEventPath(pathname: string, customEvent: string | null) {
+  return (
+    isEventPath(pathname) ||
+    (customEvent !== null &&
+      (pathname === customEvent || pathname === `${customEvent}/`))
+  );
+}
+
 /** The only requests a replica answers; everything else is 404, never relayed. */
-export function intakeRoute(method: string, pathname: string) {
-  if (isEventPath(pathname)) return method === 'POST' || method === 'OPTIONS';
+export function intakeRoute(
+  method: string,
+  pathname: string,
+  custom?: IntakeCustomPaths,
+) {
+  const customEvent =
+    custom?.customEventPath !== undefined
+      ? parseCustomEventPath(custom.customEventPath ?? undefined)
+      : parseCustomEventPath(process.env.CUSTOM_EVENT_PATH);
+  const customScript =
+    custom?.customScriptPath !== undefined
+      ? parseCustomScriptPath(custom.customScriptPath ?? undefined)
+      : parseCustomScriptPath(process.env.CUSTOM_SCRIPT_PATH);
+  if (matchesEventPath(pathname, customEvent)) {
+    return method === 'POST' || method === 'OPTIONS';
+  }
   if (method !== 'GET' && method !== 'HEAD') return false;
+  if (
+    customScript !== null &&
+    pathname.startsWith(`${customScript}/`) &&
+    pathname.length > customScript.length + 1 &&
+    !pathname.slice(customScript.length + 1).includes('/')
+  ) {
+    return true;
+  }
   return /^\/(js|sdk)\/[^/]+$/.test(pathname) || ['/health/live', '/health/ready', '/_evumi/ready'].includes(pathname);
 }
 
@@ -25,6 +60,8 @@ export type IntakeOptions = Omit<IngestDependencies, 'source'> & {
   queue: IngestDependencies['queue'] & { health(connectMs?: number): Promise<unknown> };
   directory: Pick<ReturnType<typeof remoteIntakeDirectory>, 'load' | 'ready'>;
   readiness?: Pick<ReadinessOptions, 'deadlineMs' | 'log'>;
+  customEventPath?: string;
+  customScriptPath?: string;
 };
 
 /**
@@ -32,14 +69,27 @@ export type IntakeOptions = Omit<IngestDependencies, 'source'> & {
  * readiness, answered locally so visitors are never relayed across regions to the writer.
  */
 export function createIntakeHandler(options: IntakeOptions) {
+  const customEventPath = parseCustomEventPath(
+    options.customEventPath !== undefined
+      ? options.customEventPath
+      : process.env.CUSTOM_EVENT_PATH,
+  );
+  const customScriptPath = parseCustomScriptPath(
+    options.customScriptPath !== undefined
+      ? options.customScriptPath
+      : process.env.CUSTOM_SCRIPT_PATH,
+  );
+  const customPaths: IntakeCustomPaths = { customEventPath, customScriptPath };
   const ready = readiness({ role: 'intake', queue: options.queue, directory: options.directory, ...options.readiness });
   const app = new Elysia({ name: 'evumi-intake', aot: false })
     .use(corsPolicy(options.config.appUrl))
     // The app's error handler pulls in the control database; intake only needs HttpError mapping.
     .onError({ as: 'global' }, ({ error, code, set, request }) => {
-      if (isEventPath(new URL(request.url).pathname)) Object.assign(set.headers, eventHeaders);
+      const pathname = new URL(request.url).pathname;
+      const isEvent = matchesEventPath(pathname, customEventPath);
+      if (isEvent) Object.assign(set.headers, eventHeaders);
       set.status = error instanceof HttpError ? error.status : code === 'PARSE' || code === 'VALIDATION' ? 400 : code === 'NOT_FOUND' ? 404 : 500;
-      if (isEventPath(new URL(request.url).pathname) && set.status === 503) set.headers['retry-after'] = '1';
+      if (isEvent && set.status === 503) set.headers['retry-after'] = '1';
       return { error: error instanceof HttpError ? error.message : code === 'NOT_FOUND' ? 'Route not found' : 'Request could not be completed' };
     })
     .get('/health/live', () => ({ status: 'ok', service: 'evumi', role: 'intake', version }))
@@ -53,10 +103,10 @@ export function createIntakeHandler(options: IntakeOptions) {
       const ok = (await ready()).ready;
       return new Response(ok ? 'ok' : 'not ready', { status: ok ? 200 : 503, headers: noStore });
     })
-    .use(assetsModule())
+    .use(assetsModule({ customScriptPath: customScriptPath ?? "" }))
     .use(new Elysia({ name: 'evumi-intake-api', prefix: API_PREFIX, aot: false })
-      .use(ingestModule({ ...options, source: options.directory.load })));
-  return (request: Request): Promise<Response> | Response => intakeRoute(request.method, new URL(request.url).pathname)
+      .use(ingestModule({ ...options, source: options.directory.load }, { customEventPath: customEventPath ?? "" })));
+  return (request: Request): Promise<Response> | Response => intakeRoute(request.method, new URL(request.url).pathname, customPaths)
     ? app.handle(request)
     : new Response('Not found', { status: 404, headers: noStore });
 }

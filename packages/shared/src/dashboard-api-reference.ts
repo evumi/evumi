@@ -11,6 +11,7 @@ export const dashboardReportEndpoints: readonly (readonly [string, string])[] = 
   ["/reports/property-values", "Values of one property"],
   ["/reports/funnel", "One funnel calculation"],
   ["/reports/explore", "One journey expansion"],
+  ["/reports/retention", "Cohort retention matrix"],
   ["/reports/bots", "Retained bot traffic"],
   ["/reports/pages/details", "Page details"],
   ["/reports/events/details", "Event details"],
@@ -84,6 +85,13 @@ export function addDashboardSpecification<T extends { info: { description: strin
     if (suffix === "/reports/explore") schema = objectSchema({ ...scope, journey: objectSchema({
       direction: { enum: ["forward", "backward"] }, path: { type: "array", maxItems: 7, items: objectSchema({ kind: { enum: ["page", "event"] }, value: { type: "string", minLength: 1, maxLength: 2000 } }, ["kind", "value"]) },
     }, ["direction", "path"]) }, ["start", "end", "journey"]);
+    if (suffix === "/reports/retention") schema = objectSchema({
+      ...scope,
+      interval: { enum: ["day", "week", "month"], default: "day" },
+      maxBuckets: { type: "integer", minimum: 1, maximum: 30 },
+      cohortEvent: { type: "object", description: "Initial cohort event spec ({ kind: 'any' | 'pageview' | 'event' | 'goal', ... })." },
+      returnEvent: { type: "object", description: "Return event spec ({ kind: 'any' | 'pageview' | 'event' | 'goal', ... })." },
+    });
     if (suffix === "/reports/funnel") {
       schema = objectSchema({ ...scope, funnelId: { type: "string", description: "Public viewers must choose a saved funnel ID." }, definition: { type: "object", description: "Members supply a validated 2–8-step funnel definition. Public viewers cannot execute a supplied definition; the saved definition is used." } });
     }

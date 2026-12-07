@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { DuckDBConnection, DuckDBValue } from '@duckdb/node-api';
 import { HttpError, validTimezone } from '@evumi/shared';
 import { schemas, dataset, day, metricColumns, normalizeRow, parseFilename, validColumns, type ImportSpec, type ImportFile, type ImportChunk, type ParsedFile, type Dataset } from '@evumi/imports';
+import { checkpointCatalog } from './checkpoint';
 
 type Row = Record<string, any>;
 export type ImportPublishOptions = { nativePolicy?: 'preserve-sequences' };
@@ -46,7 +47,7 @@ export async function createImportTables(connection: DuckDBConnection, db: strin
 
 /** All calls must run under AnalyticsStore's serial gate and its single connection. */
 export class ImportStorage {
-  constructor(private connection: DuckDBConnection, private db: string) {}
+  constructor(private connection: DuckDBConnection, private db: string, private beforeCheckpoint?: () => void) {}
   private async rows(sql: string, values: DuckDBValue[] = []): Promise<Row[]> {
     return (await this.connection.runAndReadAll(sql, values)).getRowObjectsJson() as Row[];
   }
@@ -197,12 +198,15 @@ export class ImportStorage {
   }
   async revoke(siteId: string, id: string) {
     if ((await this.manifest(siteId,id)).ce_parent_id) throw new HttpError(409, 'Manage this history source through its CE migration');
-    return this.transaction(async () => {
+    const result = await this.transaction(async () => {
       for (const table of Object.keys(schemas)) await this.connection.run(`DELETE FROM ${this.db}.${table} WHERE import_id=?`, [id]);
       for (const table of ['import_native_precedence','source_coverage','import_chunks','import_files']) await this.connection.run(`DELETE FROM ${this.db}.${table} WHERE import_id=?`, [id]);
       await this.connection.run(`UPDATE ${this.db}.import_manifests SET state='revoked' WHERE id=?`, [id]);
       return { id, state: 'revoked' };
     });
+    this.beforeCheckpoint?.();
+    await checkpointCatalog(this.connection, this.db);
+    return result;
   }
   async fail(siteId: string, id: string, message: string) {
     await this.manifest(siteId,id);

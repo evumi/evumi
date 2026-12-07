@@ -20,7 +20,7 @@ export type OverviewMetric = "visitors" | "visits" | "pageviews" | "viewsPerVisi
  * `annotations` adds the dashboard's annotation markers and add button. Off by default: public
  * share pages and the analytics SDK (whose build stubs ./chart-annotations) never show them.
  */
-export function OverviewChart({ data, selection, site, metric, setMetric, locale, annotations = false }: { data: OverviewCardData; selection: DateSelection; site: Site; metric: OverviewMetric; setMetric: (metric: OverviewMetric) => void; locale?: "en" | "zh-CN"; annotations?: boolean }) {
+export function OverviewChart({ data, selection, site, metric, setMetric, locale, annotations = false, annotationsStart }: { data: OverviewCardData; selection: DateSelection; site: Site; metric: OverviewMetric; setMetric: (metric: OverviewMetric) => void; locale?: "en" | "zh-CN"; annotations?: boolean; annotationsStart?: number }) {
   const previousChart = data.previous && "series" in data.previous ? data.previous : undefined;
   const empty = {
       visitors: 0,
@@ -139,7 +139,7 @@ export function OverviewChart({ data, selection, site, metric, setMetric, locale
             </div>
           ))}
         </div>
-        {annotations ? <AnnotatedTrendChart site={site} range={data.range} chart={chart} /> : <TrendChart {...chart} />}
+        {annotations ? <AnnotatedTrendChart site={site} range={data.range} chart={chart} annotationsStart={annotationsStart} /> : <TrendChart {...chart} />}
         <div className="px-4 pb-2">
           {data.comparisonFailed && <p role="status" className="mt-2 text-xs text-muted-foreground">{m.metric_comparison_unavailable({}, { locale })}</p>}
           {(data.seriesInterval || previousChart?.seriesInterval) && (

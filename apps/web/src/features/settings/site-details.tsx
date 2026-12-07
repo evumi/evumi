@@ -122,7 +122,7 @@ export function SiteDetails({
           </div>
           {aliases.length > 0 && (
             <p className="break-words text-xs text-muted-foreground">
-              {m.previous_domain_aliases_6dbcfb()}{aliases.map((a) => a.domain).join("、")}
+              {m.previous_domain_aliases_list({ domains: aliases.map((a) => a.domain).join(m.list_separator()) })}
             </p>
           )}
           <div className="space-y-3">

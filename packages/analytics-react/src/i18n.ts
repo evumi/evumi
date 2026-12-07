@@ -78,6 +78,16 @@ const en = {
   noAccess: "You do not have access to this report.",
   rateLimited: "Too many requests. Try again shortly.",
   openInEvumi: "Open in Evumi",
+  addFilter: "Filter",
+  filterPlaceholder: "Search or enter value…",
+  filterApply: "Apply",
+  filterBack: "Back",
+  operatorIs: "is",
+  operatorIsNot: "is not",
+  operatorContains: "contains",
+  operatorDoesNotContain: "does not contain",
+  operatorIsSet: "is set",
+  operatorIsNotSet: "is not set",
 } as const;
 
 export type Messages = Record<keyof typeof en, string>;
@@ -160,6 +170,16 @@ const zhCN: Messages = {
   noAccess: "你没有权限查看此报表。",
   rateLimited: "请求过于频繁，请稍后再试。",
   openInEvumi: "在 Evumi 中打开",
+  addFilter: "筛选",
+  filterPlaceholder: "搜索或输入值…",
+  filterApply: "应用",
+  filterBack: "返回",
+  operatorIs: "等于",
+  operatorIsNot: "不等于",
+  operatorContains: "包含",
+  operatorDoesNotContain: "不包含",
+  operatorIsSet: "已设置",
+  operatorIsNotSet: "未设置",
 };
 
 const catalogs: Record<Locale, Messages> = { en, "zh-CN": zhCN };

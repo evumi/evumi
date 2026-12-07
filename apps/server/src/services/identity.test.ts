@@ -35,7 +35,19 @@ test("cookieless identity separates IP, UA and site; daily rotation retains only
     db.salts(t + 2 * 86400000);
     expect(
       db.sqlite.query("SELECT day FROM daily_salts ORDER BY day").all(),
-    ).toEqual([{ day: "2026-10-16" }, { day: "2026-10-17" }]);
+    ).toEqual([
+      { day: "2026-10-15" },
+      { day: "2026-10-16" },
+      { day: "2026-10-17" },
+    ]);
+    db.salts(t + 3 * 86400000);
+    expect(
+      db.sqlite.query("SELECT day FROM daily_salts ORDER BY day").all(),
+    ).toEqual([
+      { day: "2026-10-16" },
+      { day: "2026-10-17" },
+      { day: "2026-10-18" },
+    ]);
   } finally {
     db.close();
   }

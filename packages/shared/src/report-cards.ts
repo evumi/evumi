@@ -5,6 +5,7 @@ import { type ReportDimension, type dimensions } from "./reports";
 export const breakdownCardPaths = {
   source: "/reports/sources",
   channel: "/reports/channels",
+  referrer: "/reports/referrers",
   utm_source: "/reports/utm-source",
   utm_medium: "/reports/utm-medium",
   utm_campaign: "/reports/utm-campaign",
@@ -15,7 +16,9 @@ export const breakdownCardPaths = {
   exit_page: "/reports/exit-pages",
   hostname: "/reports/hostnames",
   browser: "/reports/browsers",
+  browser_version: "/reports/browser-versions",
   os: "/reports/operating-systems",
+  os_version: "/reports/os-versions",
   device: "/reports/devices",
   country: "/reports/countries",
   region: "/reports/regions",

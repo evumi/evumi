@@ -7,10 +7,15 @@ export * from "./annotations";
 export * from "./funnels";
 export * from "./settings";
 export * from "./goals";
+export * from "./revenue";
+export * from "./retention";
+export * from "./retention-cohorts";
 export * from "./public-sharing";
+export * from "./share-links";
 export * from "./team-slug";
 import type { PublicSettings } from "./public-sharing";
 import { validGoal } from "./goals";
+import { validExchangeRates, validOptionalCurrency, type ReportingRevenueTotal, type RevenueCurrencyTotal } from "./revenue";
 export type TeamRole = "owner" | "admin" | "editor" | "viewer" | "guest";
 export type Site = {
 	id: string;
@@ -92,16 +97,22 @@ export type ReportRequest = {
 	filters?: ReportFilter[];
 	/** Resolved by the authenticated server, never trusted from a public request. */
 	goalDefinitions?: GoalDefinition[];
+	/** Resolved by the authenticated server from site preferences for currency conversion. */
+	reportingCurrency?: string;
+	exchangeRates?: Record<string, number>;
 };
 export type Breakdown = {
 	name: string;
 	visitors: number | null;
 	pageviews: number | null;
 	events: number | null;
+	revenue?: RevenueCurrencyTotal[];
+	reportingRevenue?: ReportingRevenueTotal;
 };
 export type GoalDefinition = {
 	customProps?: Record<string,string>;
 	scrollThreshold?: number;
+	currency?: string;
 	id: string;
 	name: string;
 	kind: "event" | "page";
@@ -112,6 +123,8 @@ export type GoalReport = GoalDefinition & {
 	visitors: number | null;
 	events: number | null;
 	rate: number | null;
+	revenue?: RevenueCurrencyTotal[];
+	reportingRevenue?: ReportingRevenueTotal;
 };
 export type SiteSummary = {
 	visitors: number;
@@ -130,6 +143,8 @@ export type Overview = {
 	visits: number | null;
 	bounceRate: number | null;
 	visitDuration: number | null;
+	revenue?: RevenueCurrencyTotal[];
+	reportingRevenue?: ReportingRevenueTotal;
 	series: {
 		date: string;
 		visitors: number | null;
@@ -149,7 +164,7 @@ export type Overview = {
 /** Metrics and trend for the overview card, without unrelated rankings. */
 export type OverviewCard = Omit<Overview, 'pages' | 'sources' | 'eventNames' | 'breakdownHistory'>;
 /** Metric comparisons do not need trends or the site's full-history timestamps. */
-export type OverviewMetrics = Pick<OverviewCard, 'visitors' | 'visits' | 'pageviews' | 'events' | 'bounceRate' | 'visitDuration' | 'history' | 'rawOnly'>;
+export type OverviewMetrics = Pick<OverviewCard, 'visitors' | 'visits' | 'pageviews' | 'events' | 'bounceRate' | 'visitDuration' | 'revenue' | 'reportingRevenue' | 'history' | 'rawOnly'>;
 export class HttpError extends Error {
 	constructor(
 		public status: number,
@@ -230,6 +245,8 @@ export function validateReport(input: unknown): ReportRequest {
 		throw new HttpError(400, "Invalid interval");
 	const unit = v.interval === 'minute' ? 60000 : v.interval === 'hour' ? 3600000 : v.interval === 'month' ? 28*86400000 : 86400000;
  if (v.interval && (end-start)/unit > 5000) throw new HttpError(422, 'Choose a coarser chart interval for this date range');
+	const reportingCurrency = validOptionalCurrency(v.reportingCurrency, "reportingCurrency");
+	const exchangeRates = v.exchangeRates === undefined ? undefined : validExchangeRates(v.exchangeRates, reportingCurrency);
 	return {
 		interval: v.interval as ReportRequest["interval"],
  includeImported: v.includeImported !== false,
@@ -240,6 +257,8 @@ export function validateReport(input: unknown): ReportRequest {
 		timezone: validTimezone(v.timezone),
 		filters: validFilters(v.filters),
 		...(v.goalDefinitions === undefined ? {} : {goalDefinitions: validGoalDefinitions(v.goalDefinitions)}),
+		...(reportingCurrency !== undefined ? { reportingCurrency } : {}),
+		...(exchangeRates && Object.keys(exchangeRates).length ? { exchangeRates } : {}),
 	};
 }
 export * from './details';

@@ -53,7 +53,7 @@ export function TrackingInstallation({site,features,origin,visitorIdentity="cook
   </div>
   <CodeBlock code={script} label="HTML / Script"/>
   <div>
-   <h3 className="text-sm font-medium">{m.choose_an_integration_14b91c()}</h3><p className="mt-1.5 text-xs leading-5 text-muted-foreground">{m.view_framework_specific_instructions_prefilled_59a21b()} {site.domain}。</p>
+   <h3 className="text-sm font-medium">{m.choose_an_integration_14b91c()}</h3><p className="mt-1.5 text-xs leading-5 text-muted-foreground">{m.view_framework_instructions_for({ domain: site.domain })}</p>
    <div className="mt-4 grid grid-cols-1 gap-3 min-[480px]:grid-cols-2">{frameworks.map(({id,name,icon:Icon,description})=><Button key={id} variant="outline" className="h-auto min-h-14 w-full justify-start gap-3 whitespace-normal px-4 py-3 text-left" aria-label={m.value_integration_guide_db3007({p0: name})} onClick={event=>{trigger.current=event.currentTarget;setFramework(id);}}><Icon className="size-5 shrink-0 text-muted-foreground"/><span className="min-w-0 flex-1"><span className="block text-sm font-medium">{name}</span><span className="mt-0.5 block text-xs font-normal text-muted-foreground">{description}</span></span><ChevronRight className="size-4 text-muted-foreground"/></Button>)}</div>
   </div>
   <p className="text-xs leading-6 text-muted-foreground">{m.after_installation_visit_your_site_645bcc()}</p>

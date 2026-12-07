@@ -1,8 +1,9 @@
 import { canFilterDimension, validDashboardFilters, type Site } from "@evumi/shared";
-import { periods, type DateSelection, type Period } from "./report-range";
+import { periods, validDate, type DateSelection, type Period } from "./report-range";
 
-const views = ["overview", "settings", "pages", "events", "sessions", "realtime", "bots", "seo"] as const;
-export const conversionPanels = ["goals", "properties", "funnels", "explore", "events"] as const;
+const views = ["overview", "settings", "pages", "events", "sessions", "realtime", "retention", "bots", "seo"] as const;
+export const conversionPanels = ["goals", "properties", "funnels", "explore", "retention", "events"] as const;
+export type EmbedTheme = "light" | "dark" | "system";
 export type SiteSearch = DateSelection & {
   view: typeof views[number];
   period: Period;
@@ -13,6 +14,8 @@ export type SiteSearch = DateSelection & {
   google?: "denied";
   includeImported?: false;
   filters?: string;
+  embed?: "true";
+  theme?: EmbedTheme;
 };
 
 /** Explicit property links can load their values while the menu's keys are pending. */
@@ -30,9 +33,28 @@ export function validateSiteSearch(s: Record<string, unknown>, settingSections: 
   } catch {}
   const text = (key: string) => typeof s[key] === "string" ? s[key] as string : undefined;
   const legacy: Record<number, Period> = { 1: "today", 7: "7d", 28: "28d", 30: "28d", 90: "91d", 91: "91d" };
+  let period: Period = periods.some(p => p.id === s.period) ? s.period as Period : legacy[Number(s.days)] || "today";
+  let from = text("from");
+  let to = text("to");
+  if (period === "custom" && (!validDate(from) || !validDate(to) || from > to)) {
+    period = "today";
+    from = undefined;
+    to = undefined;
+  }
+  let comparison = ["previous_period", "previous_year", "custom"].includes(String(s.comparison)) ? s.comparison as DateSelection["comparison"] : undefined;
+  let compareFrom = text("compareFrom");
+  let compareTo = text("compareTo");
+  if (comparison === "custom" && (!validDate(compareFrom) || !validDate(compareTo) || compareFrom > compareTo)) {
+    comparison = undefined;
+    compareFrom = undefined;
+    compareTo = undefined;
+  }
+  const matchDayOfWeek = (comparison === "previous_period" || comparison === "previous_year") && (s.matchDayOfWeek === true || s.matchDayOfWeek === "true") ? true : undefined;
+  const embed = s.embed === "true" || s.embed === true ? "true" : undefined;
+  const theme = s.theme === "light" || s.theme === "dark" || s.theme === "system" ? s.theme : undefined;
   return {
     view: views.includes(s.view as typeof views[number]) ? s.view as SiteSearch["view"] : "overview",
-    period: periods.some(p => p.id === s.period) ? s.period as Period : legacy[Number(s.days)] || "today",
+    period,
     settingsTab: settingSections.includes(String(s.settingsTab)) ? String(s.settingsTab) : "general",
     importSource: s.importSource === "ce" || s.importSource === "ga4" ? s.importSource : "csv",
     panel: conversionPanels.includes(s.panel as typeof conversionPanels[number]) ? String(s.panel) : undefined,
@@ -40,9 +62,12 @@ export function validateSiteSearch(s: Record<string, unknown>, settingSections: 
     google: s.google === "denied" ? "denied" : undefined,
     includeImported: s.includeImported === false || s.includeImported === "false" ? false : undefined,
     filters,
-    from: text("from"), to: text("to"),
-    comparison: ["previous_period", "previous_year", "custom"].includes(String(s.comparison)) ? s.comparison as DateSelection["comparison"] : undefined,
-    compareFrom: text("compareFrom"), compareTo: text("compareTo"),
+    from, to,
+    comparison,
+    compareFrom, compareTo,
+    matchDayOfWeek,
+    embed,
+    theme,
   };
 }
 
@@ -54,9 +79,12 @@ export function compactSiteSearch(s: Partial<SiteSearch>, view?: SiteSearch["vie
   if (s.comparison && s.period !== "realtime") {
     result.comparison = s.comparison;
     if (s.comparison === "custom") { result.compareFrom = s.compareFrom; result.compareTo = s.compareTo; }
+    else if (s.matchDayOfWeek === true) result.matchDayOfWeek = true;
   }
   if (s.filters) result.filters = s.filters;
   if (s.includeImported === false) result.includeImported = false;
+  if (s.embed === "true") result.embed = "true";
+  if (s.theme === "light" || s.theme === "dark" || s.theme === "system") result.theme = s.theme;
   if (!view || view === "overview") {
     if (s.panel && s.panel !== "goals") result.panel = s.panel;
     if (s.panel === "properties" && s.property) result.property = s.property;

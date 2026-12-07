@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { ControlDatabase } from "@evumi/db";
+import { ControlDatabase, deleteSiteControl } from "@evumi/db";
 import { validNotificationRule, statsDayStart } from "@evumi/shared";
 import { NotificationService } from "./notifications";
 import { NotificationEngine } from "./notification-engine";
@@ -698,6 +698,41 @@ test("idempotent retry replays, channel limits spare team budget and deleted cli
       grant_id: null,
       last_state: "authorization_revoked",
     });
+  } finally {
+    f.db.close();
+  }
+});
+
+test("paused notification rules emptied by site deletion can be archived cleanly without adding sites", () => {
+  const f = fixture();
+  try {
+    const c = f.channel();
+    const r = f.rule(c.id);
+    deleteSiteControl(f.db, f.site.id);
+
+    const paused = f.service.rule(f.team.id, r.id);
+    expect(paused.status).toBe("paused");
+    expect(paused.lastState).toBe("site_deleted");
+    expect(paused.config.siteIds).toEqual([]);
+
+    // Re-activating without configuring a site is still rejected with 400.
+    expect(() =>
+      f.service.saveRule(
+        f.actor,
+        f.team.id,
+        { status: "active", version: paused.version },
+        r.id,
+      ),
+    ).toThrow("siteIds");
+
+    // Archiving the paused empty rule succeeds cleanly.
+    const archived = f.service.saveRule(
+      f.actor,
+      f.team.id,
+      { status: "archived", version: paused.version },
+      r.id,
+    );
+    expect(archived.status).toBe("archived");
   } finally {
     f.db.close();
   }

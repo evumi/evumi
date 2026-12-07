@@ -1,8 +1,9 @@
 import { HttpError, type BotReceipt } from "@evumi/shared";
 import { IngestQueue, ingestWorker } from "./teams";
-import { redis } from "./index";
+import { connected, redis } from "./index";
 
 const prefix = "evumi-bots-v1";
+const backpressureTtlMs = 5_000;
 const options = {
   namespace: prefix,
   legacyName: `${prefix}-legacy`,
@@ -18,24 +19,65 @@ export class BotQueue {
   private connection;
   private queue;
   private pending = 0;
-  constructor(url: string, namespace = prefix) {
+  private checkAt = 0;
+  private memoryPaused = false;
+  private estimatedPending = 0;
+  private inFlightDelta = 0;
+  private refreshCommitted = 0;
+  private refreshing?: Promise<void>;
+  private checkIntervalMs: number;
+  constructor(url: string, namespace = prefix, checkIntervalMs = backpressureTtlMs) {
+    this.checkIntervalMs = checkIntervalMs;
     this.connection = redis(url);
     this.connection.on("error", () => {});
     this.queue = new IngestQueue<BotReceipt>(url, {
       ...options,
       namespace,
       legacyName: `${namespace}-legacy`,
-      beforeAppend: async () => {
-        const memory = await this.connection.info("memory");
-        const used = Number(memory.match(/\r?\nused_memory:(\d+)/)?.[1]);
-        const maximum = Number(memory.match(/\r?\nmaxmemory:(\d+)/)?.[1]);
-        // Leave at least half of configured Redis capacity for normal ingestion.
-        if (maximum && used >= maximum * 0.5)
-          throw new HttpError(503, "Bot buffer paused");
-        if ((await this.queue.status()).pending >= 128)
-          throw new HttpError(503, "Bot buffer full");
+      beforeAppend: async (batchCount = 1) => {
+        await this.checkBackpressure(batchCount);
+      },
+      afterAppend: (batchCount, committed) => {
+        this.completeAppend(batchCount, committed);
       },
     });
+  }
+  private async refreshBackpressure() {
+    this.refreshing ??= (async () => {
+      this.refreshCommitted = 0;
+      await connected(this.connection);
+      const [memory, pending] = await Promise.all([
+        this.connection.info("memory"),
+        this.queue.pendingCount(),
+      ]);
+      const used = Number(memory.match(/\r?\nused_memory:(\d+)/)?.[1]);
+      const maximum = Number(memory.match(/\r?\nmaxmemory:(\d+)/)?.[1]);
+      // Leave at least half of configured Redis capacity for normal ingestion.
+      this.memoryPaused = !!(maximum && used >= maximum * 0.5);
+      // Include batches that committed while pendingCount() was in flight; inFlightDelta
+      // remains separate so concurrent appends are never dropped on refresh.
+      this.estimatedPending = pending + this.refreshCommitted;
+      this.checkAt = Date.now();
+    })().finally(() => {
+      this.refreshing = undefined;
+    });
+    await this.refreshing;
+  }
+  private async checkBackpressure(batchCount: number) {
+    if (!this.checkAt || Date.now() - this.checkAt >= this.checkIntervalMs)
+      await this.refreshBackpressure();
+    if (this.memoryPaused)
+      throw new HttpError(503, "Bot buffer paused");
+    if (this.estimatedPending + this.inFlightDelta + batchCount > 128)
+      throw new HttpError(503, "Bot buffer full");
+    this.inFlightDelta += batchCount;
+  }
+  private completeAppend(batchCount: number, committed: boolean) {
+    this.inFlightDelta = Math.max(0, this.inFlightDelta - batchCount);
+    if (committed) {
+      this.estimatedPending += batchCount;
+      if (this.refreshing) this.refreshCommitted += batchCount;
+    }
   }
   async enqueue(events: BotReceipt[]) {
     if (this.pending >= 64) return false;

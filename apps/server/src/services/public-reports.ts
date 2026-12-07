@@ -88,6 +88,7 @@ export function publicReportData<T>(
     return value;
   };
   const overview = input.report === "overview";
+  const hideRevenue = !canViewSection(site, "goals");
   const pathRows =
     ["page", "entry_page", "exit_page"].includes(String(input.dimension)) ||
     (input.report === "details" && object(input.options).kind === "pages");
@@ -113,6 +114,8 @@ export function publicReportData<T>(
     if (!value || typeof value !== "object") return value;
     const result: Record<string, unknown> = {};
     for (const [key, item] of Object.entries(value)) {
+      if (hideRevenue && (key === "revenue" || key === "reportingRevenue"))
+        continue;
       if (
         overview &&
         depth === 0 &&

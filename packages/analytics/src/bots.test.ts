@@ -134,3 +134,69 @@ test("bot batches from the previous release, mixed batches, replays and rollback
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("bot reports filter by category server-side with accurate totals, pagination and validation", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "evumi-bot-category-"));
+  const db = await AnalyticsStore.open(dir, { maxAttached: 1 });
+  const now = Date.now(),
+    q = {
+      teamId: "team",
+      siteId: "site",
+      timezone: "UTC",
+      start: now - 3600000,
+      end: now + 1000,
+    };
+  const make = (
+    id: string,
+    bot: string,
+    category: BotReceipt["category"],
+    detector: BotReceipt["detector"] = "both",
+  ): BotReceipt => ({
+    id,
+    teamId: q.teamId,
+    siteId: q.siteId,
+    receivedAt: now,
+    name: "pageview",
+    hostname: "example.test",
+    pathname: `/${id}`,
+    bot,
+    category,
+    detector,
+  });
+  try {
+    await db.ingestBots({
+      id: "cat-batch",
+      teamId: q.teamId,
+      events: [
+        make("ai-1", "GPTBot", "ai_crawler"),
+        make("ai-2", "ClaudeBot", "ai_crawler"),
+        make("ai-3", "PerplexityBot", "ai_crawler"),
+        make("crawl-1", "Googlebot", "crawler"),
+        make("auto-1", "HeadlessChrome", "automation", "isbot"),
+        make("prev-1", "Slackbot", "preview"),
+      ],
+    });
+    const aiPage1 = await db.bots(q, "", 0, 2, "ai_crawler");
+    expect(aiPage1).toMatchObject({ total: 3, events: 3, counted: 0, hasMore: true });
+    expect(aiPage1.rows).toHaveLength(2);
+    expect(aiPage1.rows.every((r) => r.category === "ai_crawler")).toBe(true);
+
+    const aiPage2 = await db.bots(q, "", 2, 2, "ai_crawler");
+    expect(aiPage2).toMatchObject({ total: 3, events: 3, counted: 0, hasMore: false });
+    expect(aiPage2.rows).toHaveLength(1);
+
+    const aiSearch = await db.bots(q, "claude", 0, 25, "ai_crawler");
+    expect(aiSearch).toMatchObject({ total: 1, events: 1, hasMore: false });
+    expect(aiSearch.rows[0]?.bot).toBe("ClaudeBot");
+
+    const autoOnly = await db.bots(q, "", 0, 25, "automation");
+    expect(autoOnly).toMatchObject({ total: 1, events: 1, counted: 1, hasMore: false });
+
+    for (const bad of ["unknown", "", null, 123]) {
+      await expect(db.bots(q, "", 0, 25, bad as never)).rejects.toThrow("category");
+    }
+  } finally {
+    await db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

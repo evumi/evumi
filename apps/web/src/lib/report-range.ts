@@ -52,6 +52,7 @@ export type DateSelection = {
 	comparison?: "previous_period" | "previous_year" | "custom";
 	compareFrom?: string;
 	compareTo?: string;
+	matchDayOfWeek?: boolean;
 };
 export type TimeRange = {
 	start: number;
@@ -90,6 +91,182 @@ export function monthShift(date: string, delta: number) {
 		).getUTCDate();
 	target.setUTCDate(Math.min(d!, last));
 	return target.toISOString().slice(0, 10);
+}
+function lastDayOfMonth(ym: string) {
+	const [y, m] = ym.split("-").map(Number);
+	return new Date(Date.UTC(y!, m!, 0)).toISOString().slice(0, 10);
+}
+function calendarDays(from: string, to: string) {
+	return (
+		Math.round(
+			(Date.parse(to + "T12:00:00Z") - Date.parse(from + "T12:00:00Z")) / day,
+		) + 1
+	);
+}
+const STEP_ORIGIN = Symbol("stepOrigin");
+type StepOrigin = "12mo" | "year";
+type TrackedDateSelection = DateSelection & { [STEP_ORIGIN]?: StepOrigin };
+
+function withStepOrigin(
+	selection: DateSelection,
+	origin?: StepOrigin,
+): DateSelection {
+	if (origin) {
+		Object.defineProperty(selection, STEP_ORIGIN, {
+			value: origin,
+			enumerable: false,
+			configurable: true,
+		});
+	}
+	return selection;
+}
+
+/** Shift the selected calendar period backward (-1) or forward (+1) without entering the future. */
+export function stepPeriod(
+	selection: DateSelection,
+	direction: -1 | 1,
+	timezone: string,
+	now = Date.now(),
+	preferredPreset?: Period,
+): DateSelection | null {
+	const p = selection.period || "today";
+	if (p === "realtime" || p === "all") return null;
+	const today = calendarDate(now, timezone);
+	const yesterday = shiftDate(today, -1);
+	const thisMonthStart = today.slice(0, 8) + "01";
+	const lastMonthStart = monthShift(thisMonthStart, -1);
+	const preset = (period: Period): DateSelection => ({
+		...selection,
+		period,
+		from: undefined,
+		to: undefined,
+	});
+	const custom = (from: string, to: string): DateSelection => ({
+		...selection,
+		period: "custom",
+		from,
+		to,
+	});
+	const matchRange = (from: string, to: string): DateSelection => {
+		const n = calendarDays(from, to);
+		if (n === 1) {
+			if (from === today) return preset("today");
+			if (from === yesterday) return preset("yesterday");
+		}
+		if (to === yesterday) {
+			if (n === 7) return preset("7d");
+			if (n === 28) return preset("28d");
+			if (n === 91) return preset("91d");
+		}
+		return custom(from, to);
+	};
+	switch (p) {
+		case "today":
+		case "24h":
+			return direction === -1 ? preset("yesterday") : null;
+		case "yesterday":
+			return direction === 1
+				? preset("today")
+				: custom(shiftDate(today, -2), shiftDate(today, -2));
+		case "7d":
+		case "28d":
+		case "91d": {
+			if (direction === 1) return null;
+			const n = parseInt(p);
+			return custom(shiftDate(today, -2 * n), shiftDate(today, -n - 1));
+		}
+		case "month":
+			return direction === -1 ? preset("lastmonth") : null;
+		case "lastmonth": {
+			if (direction === 1) return preset("month");
+			const prev2 = monthShift(thisMonthStart, -2);
+			return custom(prev2, lastDayOfMonth(prev2.slice(0, 7)));
+		}
+		case "year": {
+			if (direction === 1) return null;
+			const prevYear = Number(today.slice(0, 4)) - 1;
+			return withStepOrigin(
+				custom(`${prevYear}-01-01`, `${prevYear}-12-31`),
+				"year",
+			);
+		}
+		case "12mo": {
+			if (direction === 1) return null;
+			const curStart = monthShift(thisMonthStart, -11);
+			return withStepOrigin(
+				custom(monthShift(curStart, -12), shiftDate(curStart, -1)),
+				"12mo",
+			);
+		}
+		case "custom": {
+			if (
+				!validDate(selection.from) ||
+				!validDate(selection.to) ||
+				selection.from > selection.to
+			)
+				return null;
+			const { from, to } = selection;
+			const origin =
+				(preferredPreset === "12mo" || preferredPreset === "year"
+					? preferredPreset
+					: undefined) ?? (selection as TrackedDateSelection)[STEP_ORIGIN];
+			const twelveMoStart = monthShift(thisMonthStart, -11);
+			if (
+				origin === "12mo" &&
+				from.endsWith("-01") &&
+				to === lastDayOfMonth(monthShift(from, 11).slice(0, 7))
+			) {
+				const nextStart = monthShift(from, direction * 12);
+				if (direction === 1 && nextStart > today) return null;
+				if (direction === 1 && nextStart === twelveMoStart)
+					return preset("12mo");
+				const nextEnd = lastDayOfMonth(monthShift(nextStart, 11).slice(0, 7));
+				return withStepOrigin(
+					custom(nextStart, nextEnd > today ? today : nextEnd),
+					"12mo",
+				);
+			}
+			if (from.endsWith("-01-01") && to === `${from.slice(0, 4)}-12-31`) {
+				const targetYear = Number(from.slice(0, 4)) + direction;
+				const currentYear = Number(today.slice(0, 4));
+				if (direction === 1 && targetYear === currentYear) return preset("year");
+				if (direction === 1 && targetYear > currentYear) return null;
+				return withStepOrigin(
+					custom(`${targetYear}-01-01`, `${targetYear}-12-31`),
+					origin,
+				);
+			}
+			if (from.endsWith("-01") && to === lastDayOfMonth(from.slice(0, 7))) {
+				const nextStart = monthShift(from, direction);
+				if (direction === 1 && nextStart > today) return null;
+				if (nextStart === thisMonthStart) return preset("month");
+				if (nextStart === lastMonthStart) return preset("lastmonth");
+				const nextEnd = lastDayOfMonth(nextStart.slice(0, 7));
+				return custom(nextStart, nextEnd > today ? today : nextEnd);
+			}
+			if (
+				from.endsWith("-01") &&
+				to === lastDayOfMonth(monthShift(from, 11).slice(0, 7))
+			) {
+				const nextStart = monthShift(from, direction * 12);
+				if (direction === 1 && nextStart > today) return null;
+				if (direction === 1 && nextStart === twelveMoStart)
+					return preset("12mo");
+				const nextEnd = lastDayOfMonth(monthShift(nextStart, 11).slice(0, 7));
+				return withStepOrigin(
+					custom(nextStart, nextEnd > today ? today : nextEnd),
+					"12mo",
+				);
+			}
+			if (direction === 1 && to >= today) return null;
+			const n = calendarDays(from, to);
+			const nextFrom = shiftDate(from, direction * n);
+			const nextTo = shiftDate(to, direction * n);
+			if (direction === 1 && nextFrom > today) return null;
+			const clampedTo = direction === 1 && nextTo > today ? today : nextTo;
+			return matchRange(nextFrom, clampedTo);
+		}
+	}
 }
 export function reportRange(
 	selection: DateSelection,
@@ -160,6 +337,33 @@ export function reportRange(
 	}
 	return { start, end, interval };
 }
+/** Non-throwing variant of reportRange for URL/render paths; malformed custom ranges fall back to today. */
+export function safeReportRange(
+	selection: DateSelection,
+	now: number,
+	timezone: string,
+	firstEvent?: number | null,
+): TimeRange {
+	try {
+		return reportRange(selection, now, timezone, firstEvent);
+	} catch {
+		return reportRange({ period: "today" }, now, timezone, firstEvent);
+	}
+}
+/** Normalize a DateSelection so invalid/future custom dates fall back cleanly to today. */
+export function safeDateSelection(
+	selection: DateSelection,
+	now: number,
+	timezone: string,
+): DateSelection {
+	if (selection.period !== "custom") return selection;
+	try {
+		reportRange(selection, now, timezone);
+		return selection;
+	} catch {
+		return { ...selection, period: "today", from: undefined, to: undefined };
+	}
+}
 /** Preserve the same local clock time across calendar/DST shifts. */
 function shiftInstant(at: number, days: number, timezone: string) {
 	const date = calendarDate(at, timezone),
@@ -197,24 +401,61 @@ export function comparisonRange(
 	timezone: string,
 ): TimeRange | undefined {
 	if (!selection.comparison || selection.period === "realtime") return;
-	if (selection.comparison === "custom")
-		return reportRange(
-			{
-				period: "custom",
-				from: selection.compareFrom,
-				to: selection.compareTo,
-			},
-			Date.now(),
-			timezone,
-		);
+	if (selection.comparison === "custom") {
+		try {
+			return reportRange(
+				{
+					period: "custom",
+					from: selection.compareFrom,
+					to: selection.compareTo,
+				},
+				Date.now(),
+				timezone,
+			);
+		} catch {
+			return undefined;
+		}
+	}
 	const startDate = calendarDate(current.start, timezone),
 		endDate = calendarDate(current.end - 1, timezone);
-	let days =
-		Math.round((Date.parse(endDate) - Date.parse(startDate)) / day) + 1;
+	const days = calendarDays(startDate, endDate);
 	if (selection.comparison === "previous_year") {
-    const shiftYear=(at:number)=>{const date=calendarDate(at,timezone),delta=Math.round((Date.parse(monthShift(date,-12))-Date.parse(date))/day);return shiftInstant(at,delta,timezone);};
-    return {...current,start:shiftYear(current.start),end:shiftYear(current.end)};
-  }
+		if (selection.matchDayOfWeek) {
+			const yearDelta = Math.round(
+				(Date.parse(monthShift(startDate, -12) + "T12:00:00Z") -
+					Date.parse(startDate + "T12:00:00Z")) /
+					day,
+			);
+			let shiftDays = Math.round(yearDelta / 7) * 7;
+			if (days > -shiftDays) shiftDays = -Math.ceil(days / 7) * 7;
+			return {
+				...current,
+				start: Math.max(0, shiftInstant(current.start, shiftDays, timezone)),
+				end: shiftInstant(current.end, shiftDays, timezone),
+			};
+		}
+		const shiftYear = (at: number) => {
+			const date = calendarDate(at, timezone),
+				delta = Math.round(
+					(Date.parse(monthShift(date, -12)) - Date.parse(date)) / day,
+				);
+			return shiftInstant(at, delta, timezone);
+		};
+		return {
+			...current,
+			start: shiftYear(current.start),
+			end: shiftYear(current.end),
+		};
+	}
+	if (selection.matchDayOfWeek) {
+		const alignedDays =
+			selection.period === "24h" ? 7 : Math.ceil(days / 7) * 7;
+		return {
+			...current,
+			start: Math.max(0, shiftInstant(current.start, -alignedDays, timezone)),
+			end: shiftInstant(current.end, -alignedDays, timezone),
+		};
+	}
 	if (selection.period === "24h" && selection.comparison === "previous_period")
 		return { ...current, start: current.start - day, end: current.end - day };
 	if (

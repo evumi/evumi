@@ -1,12 +1,15 @@
 import {
   HttpError,
+  formatCurrencyAmount,
   object,
   string,
   statsDate,
+  statsDayStart,
   shiftStatsDate,
   notificationDefaults,
   type NotificationMessage,
   type NotificationRule,
+  type NotificationRuleConfig,
   type StatsFilter,
   type StatsMetric,
 } from "@evumi/shared";
@@ -52,6 +55,104 @@ type AlertBaseline = {
   metric: number | null;
   observedAt: number;
 };
+
+export function isSummaryRuleKind(kind: NotificationRuleConfig["kind"]): boolean {
+  return kind === "daily" || kind === "weekly" || kind === "monthly";
+}
+
+function previousCalendarMonth(year: number, month: number): [number, number] {
+  return month === 1 ? [year - 1, 12] : [year, month - 1];
+}
+
+function monthStartDate(year: number, month: number): string {
+  return `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-01`;
+}
+
+/**
+ * Resolve the next scheduled occurrence for daily, weekly, monthly, or alert rules.
+ * Monthly runs on dayOfMonth (1–28, default 1) at (hour, minute) in config.timezone,
+ * applying the same DST gap (move forward) and fold (first occurrence) semantics.
+ */
+export function nextScheduleOccurrence(
+  config: NotificationRuleConfig,
+  after: number,
+): number {
+  if (config.kind !== "monthly") return nextNotificationOccurrence(config, after);
+  const day = Math.min(28, Math.max(1, config.dayOfMonth ?? 1));
+  const date = statsDate(after, config.timezone);
+  const baseYear = Number(date.slice(0, 4));
+  const baseMonth = Number(date.slice(5, 7));
+  const format = new Intl.DateTimeFormat("en-GB", {
+    timeZone: config.timezone,
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  });
+  for (let offset = 0; offset < 3; offset++) {
+    const total = baseYear * 12 + (baseMonth - 1) + offset;
+    const year = Math.floor(total / 12);
+    const month = (total % 12) + 1;
+    const target = `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+    const start = statsDayStart(target, config.timezone);
+    const end = statsDayStart(shiftStatsDate(target, 1), config.timezone);
+    const minute = config.hour * 60 + config.minute;
+    let resolved: number | null = null;
+    for (let at = start; at < end; at += 60000) {
+      const parts = format.formatToParts(at);
+      const wall =
+        Number(parts.find((p) => p.type === "hour")!.value) * 60 +
+        Number(parts.find((p) => p.type === "minute")!.value);
+      if (wall >= minute) {
+        resolved = at;
+        break;
+      }
+    }
+    // If a DST spring-forward skips the 23:xx hour into the next day, advance to `end`
+    // (first instant after the gap) instead of skipping the entire month.
+    if (resolved === null) resolved = end;
+    if (resolved > after) return resolved;
+  }
+  throw new Error("Unable to resolve monthly notification schedule");
+}
+
+/**
+ * Resolve the reporting window [start, end) in the site's timezone.
+ * Monthly rules determine the target calendar month from `config.timezone` (the rule's
+ * schedule timezone) and map that month's boundaries in the site's timezone so
+ * cross-timezone rules never duplicate or skip a month.
+ */
+export function scheduleWindow(
+  config: NotificationRuleConfig,
+  timezone: string,
+  at: number,
+): { start: number; end: number } {
+  if (config.kind !== "monthly") return notificationWindow(config, timezone, at);
+  const date = statsDate(at, config.timezone);
+  const year = Number(date.slice(0, 4));
+  const month = Number(date.slice(5, 7));
+  const [prevYear, prevMonth] = previousCalendarMonth(year, month);
+  return {
+    start: statsDayStart(monthStartDate(prevYear, prevMonth), timezone),
+    end: statsDayStart(monthStartDate(year, month), timezone),
+  };
+}
+
+/** Full calendar month immediately preceding the monthly report's reporting month. */
+export function monthlyComparisonWindow(
+  timezone: string,
+  at: number,
+  scheduleTimezone = timezone,
+): { start: number; end: number } {
+  const date = statsDate(at, scheduleTimezone);
+  const year = Number(date.slice(0, 4));
+  const month = Number(date.slice(5, 7));
+  const [prevYear, prevMonth] = previousCalendarMonth(year, month);
+  const [prevPrevYear, prevPrevMonth] = previousCalendarMonth(prevYear, prevMonth);
+  return {
+    start: statsDayStart(monthStartDate(prevPrevYear, prevPrevMonth), timezone),
+    end: statsDayStart(monthStartDate(prevYear, prevMonth), timezone),
+  };
+}
 function setting(name: string, fallback: number, min: number, max: number) {
   const value = Number(process.env[name] ?? fallback);
   if (!Number.isInteger(value) || value < min || value > max)
@@ -151,7 +252,7 @@ export class NotificationEngine {
     const reports = [];
     for (const siteId of config.siteIds) {
       const site = this.db.site(actor.userId, siteId),
-        window = notificationWindow(config, site.timezone, at),
+        window = scheduleWindow(config, site.timezone, at),
         filters: StatsFilter[] = [...config.filters];
       if (config.goals.length) {
         const goals = siteGoals(this.db, siteId);
@@ -172,15 +273,22 @@ export class NotificationEngine {
         date_range: statsTimestamps(window),
         include: { imports: false },
       };
+      const comparisonRange =
+        config.kind === "monthly"
+          ? statsTimestamps(
+              monthlyComparisonWindow(site.timezone, at, config.timezone),
+            )
+          : undefined;
       const comparison = await this.queries.compare(
         actor.userId,
         site.id,
         input,
+        comparisonRange,
       );
       const base = comparison.results[0];
       if (
         !base ||
-        (!["daily", "weekly"].includes(config.kind) &&
+        (!isSummaryRuleKind(config.kind) &&
           ["visitors", config.metric].some(
             (metric) =>
               base.metrics[metrics.indexOf(metric as StatsMetric)] === null,
@@ -198,7 +306,7 @@ export class NotificationEngine {
         > | null = null,
         topPages: Awaited<ReturnType<AnalyticsQueryService["query"]>> | null =
           null;
-      if (config.kind === "daily" || config.kind === "weekly") {
+      if (isSummaryRuleKind(config.kind)) {
         topSources = await this.queries.query(actor.userId, site.id, {
           ...input,
           metrics: ["visitors"],
@@ -213,9 +321,7 @@ export class NotificationEngine {
         });
       }
       let series: { label: string; visitors: number }[] | undefined;
-      if (
-        config.kind === "daily" || config.kind === "weekly"
-      ) {
+      if (isSummaryRuleKind(config.kind)) {
         const dimension = config.kind === "daily" ? "time:hour" : "time:day";
         const trend = await this.queries.query(actor.userId, site.id, {
           ...input,
@@ -306,6 +412,8 @@ export class NotificationEngine {
       pageviews: zh ? "页面浏览" : "Pageviews",
       bounce_rate: zh ? "跳出率" : "Bounce rate",
       visit_duration: zh ? "访问时长" : "Visit duration",
+      total_revenue: zh ? "总收入" : "Total revenue",
+      average_revenue: zh ? "平均收入" : "Average revenue",
     };
     const text = reports
       .map((report) => {
@@ -329,8 +437,21 @@ export class NotificationEngine {
             delta?.change === null || delta?.change === undefined
               ? "—"
               : `${delta.change > 0 ? "+" : ""}${delta.change.toFixed(1)}${delta.unit === "percentage_points" ? " pp" : "%"}`;
+          const formattedValue =
+            value === null || value === undefined
+              ? "—"
+              : typeof value === "object" &&
+                  typeof (value as { value?: unknown }).value === "number" &&
+                  Number.isFinite((value as { value: number }).value) &&
+                  typeof (value as { currency?: unknown }).currency === "string"
+                ? formatCurrencyAmount(
+                    (value as { value: number }).value,
+                    (value as { currency: string }).currency,
+                    zh ? "zh-CN" : "en",
+                  )
+                : `${value}${unit}`;
           lines.push(
-            `${labels[metric] || metric}: ${value ?? "—"}${value === null ? "" : unit} (${change})`,
+            `${labels[metric] || metric}: ${formattedValue} (${change})`,
           );
         }
         const top = (title: string, result: typeof report.topPages) => {
@@ -446,7 +567,7 @@ export class NotificationEngine {
       destinations: rule.config.channelIds.map((id) =>
         this.service.channelView(this.service.channel(teamId, id)),
       ),
-      nextRunAt: nextNotificationOccurrence(rule.config, now),
+      nextRunAt: nextScheduleOccurrence(rule.config, now),
     };
   }
   private createRun(
@@ -1065,14 +1186,14 @@ export class NotificationEngine {
       now = this.now();
     // Check expiry before querying analytics, including after a long process outage.
     if (
-      ["daily", "weekly"].includes(rule.config.kind) &&
+      isSummaryRuleKind(rule.config.kind) &&
       now - at >= 86400000
     ) {
       this.db.sqlite
         .query(
           "UPDATE notification_rules SET next_run_at=?,occurrence_at=NULL,last_state='occurrence_expired' WHERE id=? AND version=?",
         )
-        .run(nextNotificationOccurrence(rule.config, now), id, rule.version);
+        .run(nextScheduleOccurrence(rule.config, now), id, rule.version);
       return;
     }
     // First enable establishes a future occurrence. No surprise historical summary on save.
@@ -1081,13 +1202,15 @@ export class NotificationEngine {
         .query(
           "UPDATE notification_rules SET next_run_at=?,occurrence_at=NULL,last_state='scheduled' WHERE id=? AND version=?",
         )
-        .run(nextNotificationOccurrence(rule.config, now), id, rule.version);
+        .run(nextScheduleOccurrence(rule.config, now), id, rule.version);
       return;
     }
     const occurrence =
-      rule.config.kind === "daily" || rule.config.kind === "weekly"
-        ? `${id}:${statsDate(at, rule.config.timezone)}`
-        : `${id}:${Math.floor(at / 300000)}`;
+      rule.config.kind === "monthly"
+        ? `${id}:${statsDate(at, rule.config.timezone).slice(0, 7)}`
+        : rule.config.kind === "daily" || rule.config.kind === "weekly"
+          ? `${id}:${statsDate(at, rule.config.timezone)}`
+          : `${id}:${Math.floor(at / 300000)}`;
     if (
       this.db.sqlite
         .query(
@@ -1099,7 +1222,7 @@ export class NotificationEngine {
         .query(
           "UPDATE notification_rules SET next_run_at=?,occurrence_at=NULL WHERE id=? AND version=?",
         )
-        .run(nextNotificationOccurrence(rule.config, now), id, rule.version);
+        .run(nextScheduleOccurrence(rule.config, now), id, rule.version);
       return;
     }
     try {
@@ -1115,7 +1238,7 @@ export class NotificationEngine {
       this.db.sqlite.transaction(() => {
         if (this.service.rule(teamId, id).version !== rule.version) return;
         if (
-          ["daily", "weekly"].includes(rule.config.kind) &&
+          isSummaryRuleKind(rule.config.kind) &&
           this.now() - at >= 86400000
         ) {
           this.db.sqlite
@@ -1123,7 +1246,7 @@ export class NotificationEngine {
               "UPDATE notification_rules SET next_run_at=?,occurrence_at=NULL,last_state='occurrence_expired' WHERE id=? AND version=?",
             )
             .run(
-              nextNotificationOccurrence(rule.config, this.now()),
+              nextScheduleOccurrence(rule.config, this.now()),
               id,
               rule.version,
             );
@@ -1148,7 +1271,7 @@ export class NotificationEngine {
             "SELECT consecutive,last_sent_at,alerting FROM notification_rules WHERE id=?",
           )
           .get(id)!;
-        const summary = ["daily", "weekly"].includes(rule.config.kind);
+        const summary = isSummaryRuleKind(rule.config.kind);
         const previousEvidence =
           !summary && rule.config.operator === "below"
             ? this.db.sqlite
@@ -1309,7 +1432,7 @@ export class NotificationEngine {
             "UPDATE notification_rules SET next_run_at=?,occurrence_at=NULL,last_state=?,consecutive=?,last_sent_at=?,alerting=? WHERE id=? AND version=?",
           )
           .run(
-            nextNotificationOccurrence(rule.config, now),
+            nextScheduleOccurrence(rule.config, now),
             fire ? "queued" : qualifies ? "qualifying" : "healthy",
             consecutive,
             fire && !recovery ? now : state.last_sent_at,
@@ -1323,7 +1446,7 @@ export class NotificationEngine {
         denied = [403, 404].includes(status),
         // Missing goals, oversized reports and disabled channels never clear by retrying.
         invalid = [400, 409, 413].includes(status),
-        summary = ["daily", "weekly"].includes(rule.config.kind);
+        summary = isSummaryRuleKind(rule.config.kind);
       if (denied || invalid) {
         this.db.sqlite
           .query(
@@ -1343,7 +1466,7 @@ export class NotificationEngine {
           "UPDATE notification_rules SET next_run_at=?,occurrence_at=?,last_state=? WHERE id=? AND version=?",
         )
         .run(
-          expired ? nextNotificationOccurrence(rule.config, now) : now + 300000,
+          expired ? nextScheduleOccurrence(rule.config, now) : now + 300000,
           summary && !expired ? at : null,
           expired ? "occurrence_expired" : "evaluation_deferred",
           id,

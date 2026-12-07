@@ -19,6 +19,7 @@ import { Skeleton } from "@evumi/ui/components/skeleton";
 import { EmptyState, ErrorState, Sparkline, formatNumber } from "@evumi/ui";
 import {
 	ArrowUpRight,
+	BarChart3,
 	ChevronLeft,
 	ChevronRight,
 	Globe,
@@ -49,6 +50,22 @@ export function SiteDirectory({ me, teamId }: { me: Me | null; teamId?: string }
   const source = scoped ? (me?.sites.filter(s => s.teamId === teamId) || []) : (listed.data || []);
   const sites = source.filter(s => `${s.name || ""} ${s.domain}`.toLowerCase().includes(search.toLowerCase()));
   const currentPage = Math.min(page, Math.max(0, Math.ceil(sites.length / 12) - 1));
+  const visibleSites = sites.slice(currentPage * 12, (currentPage + 1) * 12);
+  const visibleSiteIds = visibleSites.map(s => s.id);
+  const batchSummaries = useQuery({
+    queryKey: ["team-summaries", teamId, visibleSiteIds],
+    queryFn: ({ signal }) =>
+      api<{ summaries: Record<string, SiteSummary | null> }>(
+        `/api/teams/${encodeURIComponent(teamId!)}/summaries`,
+        { siteIds: visibleSiteIds },
+        "POST",
+        signal,
+      ),
+    enabled: scoped && !!teamId && visibleSiteIds.length > 0,
+    refetchInterval: 30000,
+    retry: false,
+  });
+  const useBatch = scoped && !!teamId && !batchSummaries.isError;
   const chooseTeam = (id: string) => {
     if (!me) return;
     const selected = me.teams.find(t => t.id === id);
@@ -73,12 +90,31 @@ export function SiteDirectory({ me, teamId }: { me: Me | null; teamId?: string }
             void navigate(checked === true ? teamSitesLocation(team) : exploreSitesLocation());
           }}/>{m.only_current_team()}
         </Label>
-        {canAdd && <Button asChild><Link to="/sites/new" search={{team:team!.id}}><Plus/>{m.add_website_618167()}</Link></Button>}
+        {scoped && team && (
+          <Button asChild variant="outline" className="min-h-11 sm:min-h-9">
+            <Link to="/$teamSlug/rollup" params={{ teamSlug: team.slug }} search={{}}>
+              <BarChart3 className="size-4" />
+              {m.team_rollup_button()}
+            </Link>
+          </Button>
+        )}
+        {canAdd && <Button asChild className="min-h-11 sm:min-h-9"><Link to="/sites/new" search={{team:team!.id}}><Plus/>{m.add_website_618167()}</Link></Button>}
       </div>}
     </div>
     {!scoped && listed.isPending ? <Skeleton className="mt-6 h-48"/> : !scoped && listed.error ?
       <ErrorState error={listed.error} retry={() => void listed.refetch()}/> : sites.length ? <>
-      <div className="mt-6 grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">{sites.slice(currentPage*12,(currentPage+1)*12).map(site => <SiteCard key={site.id} site={site}/>)}</div>
+      <div className="mt-6 grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">
+        {visibleSites.map(site => (
+          <SiteCard
+            key={site.id}
+            site={site}
+            batch={useBatch ? {
+              isPending: batchSummaries.isPending,
+              data: batchSummaries.data?.summaries[site.id] ?? null,
+            } : undefined}
+          />
+        ))}
+      </div>
       {sites.length > 12 && <div className="mt-6 flex items-center justify-end gap-4">
         <span className="text-sm text-muted-foreground">{currentPage+1} / {Math.ceil(sites.length/12)}</span>
         <Button variant="outline" size="icon" disabled={currentPage===0} aria-label={m.previous_c9b9ae()} onClick={() => setPage(currentPage-1)}><ChevronLeft/></Button>
@@ -90,14 +126,26 @@ export function SiteDirectory({ me, teamId }: { me: Me | null; teamId?: string }
     </EmptyState>}
   </AppFrame>;
 }
-function SiteCard({ site }: { site: Site }) {
-	const query = useQuery({
+function SiteCard({
+	site,
+	batch,
+}: {
+	site: Site;
+	batch?: { isPending: boolean; data: SiteSummary | null };
+}) {
+	const single = useQuery({
 		queryKey: ["site-summary", site.publicAccess ? "public" : "member", site.teamId, site.id],
 		queryFn: () => api<SiteSummary>(`/api/sites/${site.id}/summary`),
+		enabled: !batch,
 		refetchInterval: 30000,
 	});
-	const change = query.data?.previousVisitors
-		? Math.round((query.data.visitors / query.data.previousVisitors - 1) * 100)
+	const isPending = batch ? batch.isPending : single.isPending;
+	const data = batch ? batch.data : single.data;
+	const error = batch
+		? (!batch.isPending && !batch.data ? new Error(m.could_not_load_please_try_dc9144()) : null)
+		: single.error;
+	const change = data?.previousVisitors
+		? Math.round((data.visitors / data.previousVisitors - 1) * 100)
 		: null;
 	return (
 		<Card className="group relative gap-0 py-0">
@@ -112,22 +160,22 @@ function SiteCard({ site }: { site: Site }) {
 						<h2 className="truncate text-base font-medium group-hover:text-primary">{site.name || site.domain}</h2>
 					</div>
 					{site.name && site.name !== site.domain && <p className="mt-1 truncate text-xs text-muted-foreground">{site.domain}</p>}
-					{query.isPending ? (
+					{isPending ? (
 						<div className="mt-6 grid gap-4">
 							<Skeleton className="h-16 w-full" />
 							<Skeleton className="h-5 w-40" />
 						</div>
-					) : query.error ? (
-						<ErrorState error={query.error} />
+					) : error || !data ? (
+						<ErrorState error={error} />
 					) : (
 						<>
 							<div className="mt-5 -mx-4">
-								<Sparkline data={query.data!.hours} />
+								<Sparkline data={data.hours} />
 							</div>
 							<div className="mt-2 flex items-baseline justify-between gap-2">
 								<p className="text-xs text-muted-foreground">
 									<strong className="mr-1 text-lg font-semibold tabular-nums text-foreground">
-										{formatNumber(query.data!.visitors)}
+										{formatNumber(data.visitors)}
 									</strong>
 									{m.visitors_last_24_hours_7c36f4()}</p>
 								{change !== null && (

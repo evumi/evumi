@@ -1,8 +1,10 @@
 import type { HistoryCoverage } from './history';
+import type { ReportingRevenueTotal, RevenueCurrencyTotal } from './revenue';
 import { HttpError, object } from "./index";
 export const dimensions = [
 	"source",
 	"channel",
+	"referrer",
 	"utm_source",
 	"utm_medium",
 	"utm_campaign",
@@ -13,7 +15,9 @@ export const dimensions = [
 	"exit_page",
 	"hostname",
 	"browser",
+	"browser_version",
 	"os",
+	"os_version",
 	"device",
 	"country",
 	"region",
@@ -96,10 +100,17 @@ export type DimensionReport = {
 		/** Session-weighted metrics; null when imported history lacks the required counts. */
 		bounceRate?: number | null;
 		visitDuration?: number | null;
+		/** Page rows only: average max scroll depth (0–100) and engagement time (seconds) across engaged sessions. */
+		scrollDepth?: number | null;
+		timeOnPage?: number | null;
 		/** City rows only: most frequent country and approximate (0.1°) coordinates, when known. */
 		country?: string;
 		latitude?: number;
 		longitude?: number;
+		/** Per-currency attributed revenue when matching revenue events exist. */
+		revenue?: RevenueCurrencyTotal[];
+		/** Converted total when a reporting currency and complete fixed rates are configured. */
+		reportingRevenue?: ReportingRevenueTotal;
 	}[];
 	totalVisitors: number | null;
 	hasMore: boolean;

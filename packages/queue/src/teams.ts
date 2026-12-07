@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { appendAcrossQueues } from "./order";
+import { appendAcrossQueues, orderKeys } from "./order";
 import { outage } from "./outage";
 import type { QueueBatch, QueueEvent, Receipt } from "@evumi/shared";
 import { HttpError } from "@evumi/shared";
@@ -19,6 +19,7 @@ type TeamOptions = Options & {
   maxWorkers?: number;
   pollMs?: number;
   quantumMs?: number;
+  idleTtlMs?: number;
 };
 const namespace = "evumi-ingest-v2";
 const digest = (value: string) =>
@@ -41,12 +42,15 @@ function integer(value: unknown, fallback: number, max: number) {
 export class IngestQueue<T extends QueueEvent = Receipt> {
   private legacy: OrderedIngestQueue<T>;
   private connection: ReturnType<typeof redis>;
+  private fanoutConnection?: ReturnType<typeof redis>;
   private lanes = new Map<
     string,
     { queue: OrderedIngestQueue<T>; users: number }
   >();
   private routes = new Map<string, number>();
+  private registeredQueues = new Set<string>();
   private gate: Promise<unknown> = Promise.resolve();
+  private fanoutGate: Promise<unknown> = Promise.resolve();
   private migrated = false;
   private closed = false;
   private fanouts = new Set<Promise<void>>();
@@ -68,6 +72,23 @@ export class IngestQueue<T extends QueueEvent = Receipt> {
     });
     this.connection = redis(url);
     this.connection.on("error", () => {});
+    this.connection.on("ready", () => {
+      this.registeredQueues.clear();
+      this.routes.clear();
+    });
+    this.connection.on("close", () => {
+      this.registeredQueues.clear();
+      this.routes.clear();
+    });
+  }
+  private async registerQueue(name: string) {
+    if (this.registeredQueues.has(name)) return;
+    // Register BEFORE append: a crash cannot strand an accepted job without discovery.
+    // NX avoids resetting a hot team's scheduling position on every request.
+    await this.connection.zadd(`${this.prefix}:queues`, "NX", 0, name);
+    if (this.registeredQueues.size >= 1024)
+      this.registeredQueues.delete(this.registeredQueues.values().next().value!);
+    this.registeredQueues.add(name);
   }
   // Explicitly named queues retain the v1 API for isolated recovery tooling/tests.
   get queue() {
@@ -154,9 +175,7 @@ export class IngestQueue<T extends QueueEvent = Receipt> {
     }
     await Promise.all(
       [...groups].map(async ([name, batch]) => {
-        // Register BEFORE append: a crash cannot strand an accepted job without discovery.
-        // NX avoids resetting a hot team's scheduling position on every request.
-        await this.connection.zadd(`${this.prefix}:queues`, "NX", 0, name);
+        await this.registerQueue(name);
         const lane = await this.acquire(name);
         try {
           await lane.queue.enqueue(batch);
@@ -166,48 +185,58 @@ export class IngestQueue<T extends QueueEvent = Receipt> {
       }),
     );
   }
-  private async enqueueFanout(groups: Map<string, T[]>) {
+  private enqueueFanout(groups: Map<string, T[]>) {
     // A request can target sites in different teams. A full/blocked destination
     // must not leave only some destinations enqueued before an HTTP 503.
-    const connection = redis(this.url);
-    connection.on("error", () => {});
-    // Use BullMQ queues on one connection so WATCH and MULTI share their transaction.
-    const { Queue } = await import("bullmq");
-    const targets = [...groups].map(([name, events]) => ({
-      queue: new Queue<QueueBatch<T>>(name, {
-        connection,
-        defaultJobOptions: {
-          attempts: this.options.attempts || 8,
-          backoff: {
-            type: "exponential",
-            delay: this.options.retryDelay || 1000,
-          },
-          removeOnComplete: this.options.removeCompleted ? true : { age: 3600, count: 1000 },
-          removeOnFail: false,
-        },
-      }),
-      batches: [{ id: crypto.randomUUID(), teamId: events[0]!.teamId, events }],
-    }));
-    try {
-      for (const { queue } of targets) {
-        queue.on("error", () => {});
-        await this.connection.zadd(
-          `${this.prefix}:queues`,
-          "NX",
-          0,
-          queue.name,
-        );
+    // Serialize WATCH/MULTI transactions on a single reusable fan-out connection.
+    const operation = this.fanoutGate.then(async () => {
+      if (this.closed) throw new HttpError(503, "Event queue is closed");
+      if (!this.fanoutConnection || this.fanoutConnection.status === "end") {
+        this.fanoutConnection = redis(this.url);
+        this.fanoutConnection.on("error", () => {});
       }
-      await this.options.beforeAppend?.();
-      await appendAcrossQueues(
-        connection,
-        targets,
-        this.options.capacity || 2000,
-      );
-    } finally {
-      await Promise.all(targets.map(({ queue }) => queue.close()));
-      connection.disconnect();
-    }
+      const connection = this.fanoutConnection;
+      await connected(connection);
+      // Use BullMQ queues on one connection so WATCH and MULTI share their transaction.
+      const { Queue } = await import("bullmq");
+      const targets = [...groups].map(([name, events]) => ({
+        queue: new Queue<QueueBatch<T>>(name, {
+          connection,
+          defaultJobOptions: {
+            attempts: this.options.attempts || 8,
+            backoff: {
+              type: "exponential",
+              delay: this.options.retryDelay || 1000,
+            },
+            removeOnComplete: this.options.removeCompleted ? true : { age: 3600, count: 1000 },
+            removeOnFail: false,
+          },
+        }),
+        batches: [{ id: crypto.randomUUID(), teamId: events[0]!.teamId, events }],
+      }));
+      try {
+        for (const { queue } of targets) {
+          queue.on("error", () => {});
+          await this.registerQueue(queue.name);
+        }
+        await this.options.beforeAppend?.(targets.length);
+        let appended = false;
+        try {
+          await appendAcrossQueues(
+            connection,
+            targets,
+            this.options.capacity || 2000,
+          );
+          appended = true;
+        } finally {
+          this.options.afterAppend?.(targets.length, appended);
+        }
+      } finally {
+        await Promise.all(targets.map(({ queue }) => queue.close()));
+      }
+    });
+    this.fanoutGate = operation.catch(() => {});
+    return operation;
   }
   async teamStatus(teamId: string) {
     await this.ready();
@@ -224,6 +253,34 @@ export class IngestQueue<T extends QueueEvent = Receipt> {
       }
     }
     return { teamId, partitions, legacy: await this.legacy.status() };
+  }
+  /** Lightweight pending batch count (LLEN only; skips full job-state inspection). */
+  async pendingCount() {
+    await this.ready();
+    if (this.options.name) {
+      await this.legacy.queue.waitUntilReady();
+      return this.connection.llen(orderKeys(this.legacy.queue).pending);
+    }
+    let total = await this.connection.llen(orderKeys(this.legacy.queue).pending);
+    let cursor = "0";
+    do {
+      const page = await this.connection.zscan(
+        `${this.prefix}:queues`,
+        cursor,
+        "COUNT",
+        64,
+      );
+      cursor = page[0];
+      const names = page[1].filter((_, i) => i % 2 === 0);
+      if (!names.length) continue;
+      const pipeline = this.connection.pipeline();
+      for (const name of names) pipeline.llen(`bull:${name}:ingest-order`);
+      const data = await pipeline.exec();
+      if (data?.some(([error]) => error))
+        throw new Error("Unable to inspect ingestion queue depth");
+      for (const [, value] of data!) total += Number(value || 0);
+    } while (cursor !== "0");
+    return total;
   }
   async status() {
     await this.ready();
@@ -311,12 +368,45 @@ export class IngestQueue<T extends QueueEvent = Receipt> {
     this.closed = true;
     await this.gate;
     await Promise.allSettled([...this.fanouts]);
+    await this.fanoutGate;
     await Promise.all(
       [...this.lanes.values()].map((lane) => lane.queue.close()),
     );
     await this.legacy.close();
+    this.fanoutConnection?.disconnect();
+    this.fanoutConnection = undefined;
     this.connection.disconnect();
   }
+}
+
+export function selectWorkerEvictions(
+  active: ReadonlyMap<string, { since: number }>,
+  idleActive: readonly string[],
+  readyCount: number,
+  maxWorkers: number,
+  now: number,
+  quantumMs: number,
+): string[] {
+  const needed = active.size + readyCount - maxWorkers;
+  if (readyCount <= 0 || needed <= 0) return [];
+  let toClose = Math.min(readyCount, needed);
+  const evict: string[] = [];
+  for (const name of idleActive) {
+    if (toClose <= 0) break;
+    if (!active.has(name)) continue;
+    evict.push(name);
+    toClose--;
+  }
+  if (toClose > 0) {
+    const evicted = new Set(evict);
+    const expired = [...active]
+      .filter(
+        ([name, item]) => !evicted.has(name) && now - item.since >= quantumMs,
+      )
+      .sort((a, b) => a[1].since - b[1].since);
+    for (const [name] of expired.slice(0, toClose)) evict.push(name);
+  }
+  return evict;
 }
 
 /** Bound the number of live workers; rotate busy teams so a hot tenant cannot monopolize slots. */
@@ -357,6 +447,8 @@ export function ingestWorker<T extends QueueEvent = Receipt>(
     if (states?.some(([error]) => error))
       throw new Error("Queue discovery failed");
     const ready: string[] = [];
+    const idleActive: string[] = [];
+    const idleTtlMs = options.idleTtlMs ?? 60_000;
     const now = Date.now();
     for (let i = 0; i < names.length && !stopping; i++) {
       const name = names[i]!;
@@ -365,10 +457,16 @@ export function ingestWorker<T extends QueueEvent = Receipt>(
       const pending = Number(states![i * 2]![1]),
         paused = !!states![i * 2 + 1]![1];
       const existing = active.get(name);
-      if (existing && (paused || (!pending && now - existing.busyAt > 5000))) {
-        await existing.owner.close();
-        active.delete(name);
-      } else if (existing && pending) existing.busyAt = now;
+      if (existing) {
+        if (paused || (!pending && now - existing.busyAt > idleTtlMs)) {
+          await existing.owner.close();
+          active.delete(name);
+        } else if (pending) {
+          existing.busyAt = now;
+        } else {
+          idleActive.push(name);
+        }
+      }
       if (pending && !paused && !active.has(name)) ready.push(name);
     }
     // Inspect old/idle entries in bounded pages, including active workers on every pass.
@@ -377,15 +475,26 @@ export function ingestWorker<T extends QueueEvent = Receipt>(
         `${prefix}:queues`,
         ...discovered.flatMap((name) => [now, name]),
       );
-    if (ready.length && active.size >= max) {
-      const expired = [...active].filter(
-        ([, item]) => now - item.since >= (options.quantumMs || 2000),
-      );
-      for (const [name, item] of expired.slice(0, ready.length)) {
-        await item.owner.close();
-        active.delete(name);
-      }
+    // Sort idle active workers longest-idle first so eviction prefers the stalest worker.
+    idleActive.sort(
+      (a, b) => (active.get(a)?.busyAt ?? 0) - (active.get(b)?.busyAt ?? 0),
+    );
+    // Only rotate active workers when waiting teams exceed available worker slots.
+    const evictNow = Date.now();
+    for (const name of selectWorkerEvictions(
+      active,
+      idleActive,
+      ready.length,
+      max,
+      evictNow,
+      options.quantumMs || 2000,
+    )) {
+      const item = active.get(name);
+      if (!item) continue;
+      await item.owner.close();
+      active.delete(name);
     }
+    const startedAt = Date.now();
     for (const name of ready) {
       if (stopping || active.size >= max) break;
       const owner = orderedWorker<T>(
@@ -397,7 +506,7 @@ export function ingestWorker<T extends QueueEvent = Receipt>(
         },
         { ...options, name },
       );
-      active.set(name, { owner, since: now, busyAt: now });
+      active.set(name, { owner, since: startedAt, busyAt: startedAt });
     }
   }
   // While Redis is down every pass fails: back off and log the outage once, not every 100 ms.

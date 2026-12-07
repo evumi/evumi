@@ -10,6 +10,7 @@ import { createAgentClassifier } from "./services/ua-classifier";
 import type { ServerConfig } from "./types";
 import { NotificationService } from "./services/notifications";
 import { NotificationEngine } from "./services/notification-engine";
+import { createSiteLifecycleService } from "./services/site-lifecycle";
 import { HostEnrollment } from "./services/host-enrollment";
 import { identityKey } from "./services/instance-identity";
 import { objectStoreFromEnv } from "@evumi/shared/object-store";
@@ -53,11 +54,17 @@ export async function createRuntime(config: ServerConfig) {
     Number(process.env.CE_IMPORT_SPOOL_BYTES || 8 * 1024 ** 3),
   );
   const analytics = createAnalyticsClient(config);
+  const lifecycle = createSiteLifecycleService({ db, analytics });
   const notificationQueue=own(new NotificationQueue(config.redisUrl));
   const notificationEngine=new NotificationEngine(new NotificationService(db),{appUrl:config.appUrl,analytics,google:ga4.google,queue});
   let notificationTimer:ReturnType<typeof setInterval>|undefined;
   let notificationSchedule: Promise<unknown> | undefined;
   let notificationDispatch: Promise<unknown> | undefined;
+  let retentionTimer: ReturnType<typeof setInterval> | undefined;
+  let retentionSweep: Promise<unknown> | undefined;
+  const runRetentionSweep = () => {
+    if (!retentionSweep) retentionSweep = lifecycle.runScheduledRetentionSweep().catch(() => {}).finally(() => { retentionSweep = undefined; });
+  };
   const dispatchNotifications = () => {
     if (!notificationSchedule) notificationSchedule = notificationEngine.schedule().catch(() => {}).finally(() => { notificationSchedule = undefined; });
     if (!notificationDispatch) notificationDispatch = notificationEngine.dispatch(notificationQueue).catch(() => {}).finally(() => { notificationDispatch = undefined; });
@@ -87,14 +94,16 @@ export async function createRuntime(config: ServerConfig) {
       notificationTimer=setInterval(dispatchNotifications,2000);
       dispatch();
       timer = setInterval(dispatch, 2000);
+      retentionTimer = setInterval(runRetentionSweep, 3_600_000);
     },
     async close() {
       clearInterval(timer);
       clearInterval(notificationTimer);
+      clearInterval(retentionTimer);
       timer = undefined;
       await enrollment?.close();
       await pending;
-      await Promise.allSettled([notificationSchedule, notificationDispatch]);
+      await Promise.allSettled([notificationSchedule, notificationDispatch, retentionSweep]);
       await notificationQueue.close();
       await ga4.close();
       await imports.close();

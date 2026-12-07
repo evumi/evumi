@@ -20,7 +20,10 @@ import type { Site } from "@evumi/shared";
 import { api } from "../lib/api";
 import type { Me } from "../lib/session";
 import { AuthGate, AppFrame } from "../components/app-frame";
+import { TimezoneSelect, detectBrowserTimezone } from "../components/timezone-select";
+import { noIndexHead } from "../lib/route-meta";
 export const Route = createFileRoute("/sites/new")({
+	head: noIndexHead,
 	validateSearch: (s: Record<string, unknown>) => ({
 		team: typeof s.team === "string" ? s.team : "",
 	}),
@@ -35,14 +38,14 @@ function NewSite({ me }: { me: Me }) {
 			teams.find((t) => t.id === search.team)?.id || teams[0]?.id || "",
 		),
 		[domain, setDomain] = useState(""),
-		[timezone, setTimezone] = useState("Asia/Shanghai");
+		[timezone, setTimezone] = useState(detectBrowserTimezone);
 	const save = useMutation({meta:{successMessage:m.site_created_528b7d()},
 		mutationFn: () => api<Site>("/api/sites", { teamId, domain, timezone }),
 		onSuccess: async (site) => {
 			await client.invalidateQueries({ queryKey: ["workspace"] });
 			void navigate({
 				to: "/$domain/settings/$section",
-				params: { domain: site.domain, section: "general" },
+				params: { domain: site.domain, section: "installation" },
 				search: {},
 			});
 		},
@@ -102,28 +105,11 @@ function NewSite({ me }: { me: Me }) {
 							</div>
 							<div className="grid gap-2">
 								<Label htmlFor="new-timezone">{m.report_timezone_f23415()}</Label>
-								<Select value={timezone} onValueChange={setTimezone}>
-									<SelectTrigger id="new-timezone">
-										<SelectValue />
-									</SelectTrigger>
-									<SelectContent>
-										{[
-											"Asia/Shanghai",
-											"Asia/Hong_Kong",
-											"Asia/Tokyo",
-											"Asia/Singapore",
-											"UTC",
-											"Europe/London",
-											"Europe/Berlin",
-											"America/New_York",
-											"America/Los_Angeles",
-										].map((tz) => (
-											<SelectItem value={tz} key={tz}>
-												{tz}
-											</SelectItem>
-										))}
-									</SelectContent>
-								</Select>
+								<TimezoneSelect
+									id="new-timezone"
+									value={timezone}
+									onChange={setTimezone}
+								/>
 								<p className="text-xs text-muted-foreground">
 									{m.daily_traffic_is_grouped_using_1f6e63()}</p>
 							</div>

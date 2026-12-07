@@ -1,5 +1,8 @@
 import {
 	HttpError, matchesGoalPath,
+	aggregateRevenueBuckets,
+	divideAndRoundMilliunits,
+	parseDecimalToMilliunits,
 	type FunnelDefinition,
 	type FunnelResult,
 	type FunnelStep,
@@ -7,6 +10,8 @@ import {
 	type ReportRequest,
 	type ExploreRequest,
 	type ExploreResult,
+	type RevenueCurrencyBucket,
+	type RevenueMetricValue,
 } from "@evumi/shared";
 export type JourneyEvent = {
 	id: string;
@@ -21,19 +26,67 @@ export type JourneyEvent = {
 	lastAt: number;
 	orderQuality?: string;
 	scrollDepth?: number | null;
+	revenueAmount?: string | number | null;
+	revenueCurrency?: string | null;
+	revenueReportingAmount?: string | number | null;
+	revenueReportingCurrency?: string | null;
 };
+function isReliableOrderQuality(orderQuality?: string): boolean {
+	return (
+		orderQuality === undefined ||
+		orderQuality === "received" ||
+		orderQuality === "reliable"
+	);
+}
 /** Receipt/file order is not behavioral order. All sequential analyses exclude tied CE sessions. */
-export function journeyCoverage(events: JourneyEvent[]) {
-	const sessions = new Set<string>(), timestampOnly = new Set<string>(), ambiguous = new Set<string>();
+export function journeyCoverage(
+	events: JourneyEvent[],
+	options: { crossSession?: boolean; strict?: boolean } = {},
+) {
+	const sessions = new Set<string>(),
+		timestampOnly = new Set<string>(),
+		ambiguous = new Set<string>();
 	const seen = new Map<string, boolean>();
+	const visitorSessions = new Map<string, Set<string>>();
+	const ambiguousVisitors = new Set<string>();
 	for (const e of events) {
 		sessions.add(e.session);
-		const uncertain = e.orderQuality === 'timestamp-only', key = JSON.stringify([e.session, e.time]);
-		if (uncertain) timestampOnly.add(e.session);
-		if (seen.has(key) && (uncertain || seen.get(key))) ambiguous.add(e.session);
+		if (options.crossSession) {
+			let vs = visitorSessions.get(e.visitor);
+			if (!vs) {
+				vs = new Set<string>();
+				visitorSessions.set(e.visitor, vs);
+			}
+			vs.add(e.session);
+		}
+		const uncertain = !isReliableOrderQuality(e.orderQuality);
+		if (e.orderQuality === "timestamp-only") timestampOnly.add(e.session);
+		if (options.crossSession && options.strict && uncertain) {
+			ambiguousVisitors.add(e.visitor);
+		}
+		const key = `${e.time}:${options.crossSession ? e.visitor : e.session}`;
+		if (seen.has(key) && (uncertain || seen.get(key))) {
+			ambiguous.add(e.session);
+			if (options.crossSession) ambiguousVisitors.add(e.visitor);
+		}
 		seen.set(key, uncertain || !!seen.get(key));
 	}
-	return { events: events.filter(e => !ambiguous.has(e.session)), coverage: { totalSessions: sessions.size, analyzedSessions: sessions.size - ambiguous.size, excludedAmbiguousSessions: ambiguous.size, timestampOnlySessions: timestampOnly.size } };
+	if (options.crossSession) {
+		for (const visitor of ambiguousVisitors) {
+			for (const session of visitorSessions.get(visitor) || []) {
+				ambiguous.add(session);
+			}
+		}
+	}
+	return {
+		events: events.filter((e) => !ambiguous.has(e.session)),
+		coverage: {
+			totalSessions: sessions.size,
+			analyzedSessions: sessions.size - ambiguous.size,
+			excludedAmbiguousSessions: ambiguous.size,
+			timestampOnlySessions: timestampOnly.size,
+		},
+	};
 }
 export function matchesCondition(
 	props: Record<string, string>,
@@ -74,6 +127,14 @@ function matches(e: JourneyEvent, s: FunnelStep) {
 		(!s.condition || matchesCondition(e.props, s.condition))
 	);
 }
+function compareSequence(a: string, b: string): number {
+	if (/^-?\d+$/.test(a) && /^-?\d+$/.test(b)) {
+		const ba = BigInt(a),
+			bb = BigInt(b);
+		return ba < bb ? -1 : ba > bb ? 1 : 0;
+	}
+	return a < b ? -1 : a > b ? 1 : 0;
+}
 export function funnelResult(
 	events: JourneyEvent[],
 	definition: FunnelDefinition,
@@ -81,13 +142,86 @@ export function funnelResult(
 	now = Date.now(),
 ): FunnelResult {
 	// Passive pings only participate when a scroll step actually matches; they never break strict behavioral sequences.
-  events=events.filter(e=>e.name!=='engagement'||definition.steps.some(s=>s.scrollThreshold!==undefined&&matches(e,s)));
-	const assessed = journeyCoverage(events); events = assessed.events;
+	events = events.filter(
+		(e) =>
+			e.name !== "engagement" ||
+			definition.steps.some(
+				(s) => s.scrollThreshold !== undefined && matches(e, s),
+			),
+	);
+	const crossSession = Boolean(
+		definition.crossSession && definition.counting === "visitors",
+	);
+	const assessed = journeyCoverage(events, {
+		crossSession,
+		strict: definition.mode === "strict",
+	});
+	events = assessed.events;
+	if (crossSession) {
+		events = [...events].sort(
+			(a, b) =>
+				(a.visitor < b.visitor ? -1 : a.visitor > b.visitor ? 1 : 0) ||
+				a.time - b.time ||
+				compareSequence(a.sequence, b.sequence) ||
+				(a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+		);
+	}
 	const count = definition.steps.length,
 		hits = Array.from({ length: count }, () => new Set<string>()),
+		stepRevenue = Array.from({ length: count }, () => new Map<string, { amountMilli: bigint; currency: string }>()),
 		durations = new Map<string, number>(),
 		pending = new Set<string>();
-	let session = "",
+	const recordRevenue = (stepIndex: number, e: JourneyEvent) => {
+		const bucket = stepRevenue[stepIndex]!;
+		if (bucket.has(e.id)) return;
+		const stepCurrency = definition.steps[stepIndex]?.currency;
+		const srcCur = e.revenueCurrency?.trim().toUpperCase() || "";
+		const srcAmt = srcCur ? parseDecimalToMilliunits(e.revenueAmount) : null;
+		const repCur = e.revenueReportingCurrency?.trim().toUpperCase() || "";
+		const repAmt = repCur ? parseDecimalToMilliunits(e.revenueReportingAmount) : null;
+		const rates = q.exchangeRates || {};
+		const repTarget = q.reportingCurrency?.trim().toUpperCase() || "";
+		const hasValidSrc = srcAmt !== null && /^[A-Z]{3}$/.test(srcCur);
+		const hasValidRep = repAmt !== null && /^[A-Z]{3}$/.test(repCur);
+		const hasRate = (cur: string) => typeof rates[cur] === "number" && rates[cur]! > 0;
+		let amountMilli: bigint | null = null;
+		let currency = "";
+		if (stepCurrency) {
+			if (hasValidSrc && srcCur === stepCurrency) {
+				amountMilli = srcAmt;
+				currency = srcCur;
+			} else if (hasValidRep && repCur === stepCurrency) {
+				amountMilli = repAmt;
+				currency = repCur;
+			} else if (repTarget === stepCurrency && hasValidSrc && hasRate(srcCur)) {
+				amountMilli = srcAmt;
+				currency = srcCur;
+			} else if (repTarget === stepCurrency && hasValidRep && hasRate(repCur)) {
+				amountMilli = repAmt;
+				currency = repCur;
+			}
+		} else if (repTarget && hasValidSrc && srcCur === repTarget) {
+			amountMilli = srcAmt;
+			currency = srcCur;
+		} else if (repTarget && hasValidRep && repCur === repTarget) {
+			amountMilli = repAmt;
+			currency = repCur;
+		} else if (repTarget && hasValidSrc && hasRate(srcCur)) {
+			amountMilli = srcAmt;
+			currency = srcCur;
+		} else if (repTarget && hasValidRep && hasRate(repCur)) {
+			amountMilli = repAmt;
+			currency = repCur;
+		} else if (hasValidSrc) {
+			amountMilli = srcAmt;
+			currency = srcCur;
+		} else if (hasValidRep) {
+			amountMilli = repAmt;
+			currency = repCur;
+		}
+		if (amountMilli !== null && currency) bucket.set(e.id, { amountMilli, currency });
+	};
+	let group = "",
 		states = new Map<
 			string,
 			{ progress: number; start: number; key: string }
@@ -102,8 +236,9 @@ export function funnelResult(
 				422,
 				"Funnel query exceeded its budget; narrow the date range",
 			);
-		if (e.session !== session) {
-			session = e.session;
+		const nextGroup = crossSession ? e.visitor : e.session;
+		if (nextGroup !== group) {
+			group = nextGroup;
 			states = new Map();
 		}
 		const matched = definition.steps.map((s) => matches(e, s));
@@ -131,12 +266,14 @@ export function funnelResult(
           if ((progress & (1 << i)) || !matched[i]) continue;
           const bits = progress | (1 << i);
           hits[i]!.add(candidate.key);
+          recordRevenue(i, e);
           if (i === count - 1) durations.set(candidate.key, Math.min(durations.get(candidate.key) ?? Infinity, (e.time-candidate.start)/1000));
           else remember(bits, candidate);
         }
 			} else {
 				if (matched[progress]) {
 					hits[progress]!.add(candidate.key);
+					recordRevenue(progress, e);
 					if (progress === count - 1)
 						durations.set(
 							candidate.key,
@@ -153,12 +290,15 @@ export function funnelResult(
 		if (matched[0] && e.eligible && e.time >= q.start && e.time < q.end) {
 			const key = definition.counting === "sessions" ? e.session : e.visitor;
 			hits[0]!.add(key);
+			recordRevenue(0, e);
 			remember(1, { start: e.time, key });
-			if (
-				e.lastAt > now - 1800000 &&
-				(!definition.windowMinutes || e.time + window > now)
-			)
-				pending.add(e.session);
+			const isPending = crossSession
+				? definition.windowMinutes > 0
+					? now - e.time <= window
+					: q.end > now
+				: e.lastAt > now - 1800000 &&
+					(!definition.windowMinutes || e.time + window > now);
+			if (isPending) pending.add(crossSession ? key : e.session);
 		}
 		states = next;
 	}
@@ -171,27 +311,81 @@ export function funnelResult(
 			hi = Math.ceil(i);
 		return samples[lo]! + (samples[hi]! - samples[lo]!) * (i - lo);
 	};
+	let watermark: number | null = null;
+	if (events.length) {
+		let maxTime = -Infinity;
+		for (const e of events) if (e.time > maxTime) maxTime = e.time;
+		watermark = maxTime;
+	}
 	return {
 		coverage: assessed.coverage,
-		steps: definition.steps.map((s, i) => ({
-			name: s.name,
-			count: counts[i]!,
-			rate: counts[0] ? (counts[i]! / counts[0]) * 100 : null,
-			continuation:
-				i && definition.mode !== "flexible" && counts[i - 1]
-					? (counts[i]! / counts[i - 1]!) * 100
-					: null,
-			dropped:
-				i && definition.mode !== "flexible"
-					? counts[i - 1]! - counts[i]!
-					: null,
-		})),
+		steps: definition.steps.map((s, i) => {
+			const byCurrency = new Map<string, RevenueCurrencyBucket>();
+			for (const entry of stepRevenue[i]!.values()) {
+				const prev = byCurrency.get(entry.currency);
+				if (prev) {
+					prev.totalMilliunits += entry.amountMilli;
+					prev.conversions += 1;
+				} else {
+					byCurrency.set(entry.currency, {
+						currency: entry.currency,
+						totalMilliunits: entry.amountMilli,
+						conversions: 1,
+					});
+				}
+			}
+			const buckets = [...byCurrency.values()].sort((a, b) =>
+				a.currency < b.currency ? -1 : a.currency > b.currency ? 1 : 0,
+			);
+			const agg = buckets.length
+				? aggregateRevenueBuckets(buckets, {
+						reportingCurrency: q.reportingCurrency,
+						exchangeRates: q.exchangeRates,
+					})
+				: null;
+			const entrants = counts[0]!;
+			const revenuePerVisitor: RevenueMetricValue[] | undefined =
+				agg && agg.revenue.length && entrants > 0
+					? buckets.map((b) => ({
+							currency: b.currency,
+							value: divideAndRoundMilliunits(b.totalMilliunits, BigInt(entrants), 2),
+						}))
+					: undefined;
+			const reportingRevenuePerVisitor: RevenueMetricValue | undefined =
+				agg?.reportingRevenue && agg.reportingTotalMilliunits !== undefined && entrants > 0
+					? {
+							currency: agg.reportingRevenue.currency,
+							value: divideAndRoundMilliunits(
+								agg.reportingTotalMilliunits,
+								BigInt(entrants),
+								2,
+							),
+						}
+					: undefined;
+			return {
+				name: s.name,
+				count: counts[i]!,
+				rate: counts[0] ? (counts[i]! / counts[0]) * 100 : null,
+				continuation:
+					i && definition.mode !== "flexible" && counts[i - 1]
+						? (counts[i]! / counts[i - 1]!) * 100
+						: null,
+				dropped:
+					i && definition.mode !== "flexible"
+						? counts[i - 1]! - counts[i]!
+						: null,
+				...(agg && agg.revenue.length ? { revenue: agg.revenue } : {}),
+				...(agg?.reportingRevenue ? { reportingRevenue: agg.reportingRevenue } : {}),
+				...(revenuePerVisitor?.length ? { revenuePerVisitor } : {}),
+				...(reportingRevenuePerVisitor ? { reportingRevenuePerVisitor } : {}),
+			};
+		}),
 		medianSeconds: percentile(0.5),
 		p90Seconds: percentile(0.9),
 		pendingSessions: pending.size,
 		counting: definition.counting,
 		mode: definition.mode,
-		watermark: events.length ? Math.max(...events.map((e) => e.time)) : null,
+		watermark,
 	};
 }
 export function exploreResult(
@@ -212,14 +406,11 @@ export function exploreResult(
 		total = new Set<string>(),
 		ended = new Set<string>(),
 		hasNext = new Set<string>();
-	const point = (e: JourneyEvent) => ({
-		kind: e.name === "pageview" ? ("page" as const) : ("event" as const),
-		value: e.name === "pageview" ? e.page : e.name,
-	});
 	const add = (e: JourneyEvent) => {
-		const p = point(e),
-			key = JSON.stringify(p),
-			row = counts.get(key) || { ...p, sessions: new Set<string>() };
+		const kind = e.name === "pageview" ? ("page" as const) : ("event" as const),
+			value = e.name === "pageview" ? e.page : e.name,
+			key = `${kind}:${value}`,
+			row = counts.get(key) || { kind, value, sessions: new Set<string>() };
 		row.sessions.add(e.session);
 		counts.set(key, row);
 	};
@@ -239,7 +430,10 @@ export function exploreResult(
 			if (
 				!request.path.every((p, j) => {
 					const e = rows[i + j];
-					return e && JSON.stringify(point(e)) === JSON.stringify(p);
+					if (!e) return false;
+					const kind = e.name === "pageview" ? "page" : "event";
+					const value = e.name === "pageview" ? e.page : e.name;
+					return kind === p.kind && value === p.value;
 				})
 			)
 				continue;

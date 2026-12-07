@@ -23,6 +23,8 @@ export const notificationProviders = [
   "webhook",
   "email",
   "honk",
+  "slack",
+  "discord",
 ] as const;
 export type NotificationProvider = (typeof notificationProviders)[number];
 export type ProviderField = {
@@ -220,6 +222,38 @@ export const notificationProviderDescriptors: {
       },
     ],
   },
+  {
+    id: "slack",
+    name: "Slack",
+    fields: [
+      {
+        key: "url",
+        label: "Incoming webhook URL",
+        placeholder: "https://hooks.slack.com/services/T00000000/B00000000/…",
+        type: "string",
+        inputType: "url",
+        required: true,
+        secret: true,
+        maxLength: 2048,
+      },
+    ],
+  },
+  {
+    id: "discord",
+    name: "Discord",
+    fields: [
+      {
+        key: "url",
+        label: "Discord webhook URL",
+        placeholder: "https://discord.com/api/webhooks/…",
+        type: "string",
+        inputType: "url",
+        required: true,
+        secret: true,
+        maxLength: 2048,
+      },
+    ],
+  },
 ];
 export type ProviderParameters = Record<string, string | number>;
 export function validNotificationProvider(
@@ -289,6 +323,29 @@ export function validProviderParameters(
           url.search)
       )
         throw new HttpError(400, "url: use a Feishu custom bot webhook");
+      if (
+        provider === "slack" &&
+        (url.hostname !== "hooks.slack.com" ||
+          !/^\/services\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+$/.test(
+            url.pathname,
+          ) ||
+          url.search)
+      )
+        throw new HttpError(400, "url: use a Slack incoming webhook URL");
+      if (
+        provider === "discord" &&
+        (![
+          "discord.com",
+          "discordapp.com",
+          "canary.discord.com",
+          "ptb.discord.com",
+        ].includes(url.hostname) ||
+          !/^\/api\/(?:v\d+\/)?webhooks\/[0-9]+\/[A-Za-z0-9_-]+$/.test(
+            url.pathname,
+          ) ||
+          url.search)
+      )
+        throw new HttpError(400, "url: use a Discord webhook URL");
       if (field === "serverUrl" && (url.search || url.pathname !== "/"))
         throw new HttpError(400, "serverUrl: use an HTTPS origin");
     }
@@ -322,7 +379,7 @@ export const notificationReportTemplates = [
 export type NotificationReportTemplate =
   (typeof notificationReportTemplates)[number];
 export type NotificationRuleConfig = {
-  kind: "daily" | "weekly" | "threshold" | "change" | "event";
+  kind: "daily" | "weekly" | "monthly" | "threshold" | "change" | "event";
   /** Summary layout. Stored rules from before templates read as overview. */
   template: NotificationReportTemplate;
   siteIds: string[];
@@ -332,6 +389,8 @@ export type NotificationRuleConfig = {
   hour: number;
   minute: number;
   weekday: number;
+  /** Calendar day of month (1–28) for monthly summary reports. Defaults to 1. */
+  dayOfMonth: number;
   metrics: StatsMetric[];
   filters: StatsFilter[];
   goals: string[];
@@ -386,7 +445,7 @@ export function validNotificationRule(value: unknown): NotificationRuleConfig {
     return raw[key] === true;
   };
   if (
-    !["daily", "weekly", "threshold", "change", "event"].includes(
+    !["daily", "weekly", "monthly", "threshold", "change", "event"].includes(
       String(raw.kind),
     )
   )
@@ -463,6 +522,7 @@ export function validNotificationRule(value: unknown): NotificationRuleConfig {
     hour: num("hour", 9, 0, 23),
     minute: num("minute", 0, 0, 59),
     weekday: num("weekday", 1, 0, 6),
+    dayOfMonth: num("dayOfMonth", 1, 1, 28),
     metrics: metrics as StatsMetric[],
     filters: goals.length ? query.filters.slice(0, -1) : query.filters,
     goals,

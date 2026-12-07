@@ -20,7 +20,7 @@ export type Dimension =
 
 export type ReportInterval = "minute" | "hour" | "day" | "month";
 
-export type DetailSort = "name" | "visitors" | "visits" | "events" | "pageviews" | "bounceRate" | "duration";
+export type DetailSort = "name" | "visitors" | "visits" | "events" | "pageviews" | "bounceRate" | "visitDuration";
 
 export type ReportFilter = {
   dimension: Dimension;
@@ -98,13 +98,15 @@ export type SiteSummary = {
   features: Record<string, boolean>;
 };
 
-export type CardName = "overview" | `breakdown/${Dimension}`;
+export type CardName = "overview" | "metrics" | `breakdown/${Dimension}`;
 
 export type CardResult<C extends CardName> = C extends "overview"
   ? OverviewCard
-  : C extends `breakdown/${string}`
-    ? DimensionReport
-    : unknown;
+  : C extends "metrics"
+    ? OverviewMetrics
+    : C extends `breakdown/${string}`
+      ? DimensionReport
+      : unknown;
 
 export type QueryOptions = { signal: AbortSignal };
 

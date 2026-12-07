@@ -11,6 +11,8 @@ import {
   type SiteMember,
   type GoalDefinition,
   validGoal, goalRule,
+  validOptionalCurrency,
+  validExchangeRates,
 } from "@evumi/shared";
 import type { ControlDatabase } from "./index";
 export function sitePreferences(
@@ -67,6 +69,7 @@ export function savePreferences(
       "INSERT INTO site_preferences VALUES (?,?,?) ON CONFLICT(site_id) DO UPDATE SET preferences=excluded.preferences,updated_at=excluded.updated_at",
     )
     .run(siteId, JSON.stringify(next), Date.now());
+  db.bumpIngestRevision();
   return next;
 }
 export function validatePreferences(current: SitePreferences, raw: unknown): SitePreferences {
@@ -120,6 +123,44 @@ export function validatePreferences(current: SitePreferences, raw: unknown): Sit
       throw new HttpError(400, "Invalid collection state");
     next.collectionEnabled = v.collectionEnabled;
   }
+  if (v.reportingCurrency !== undefined) {
+    const reportingCurrency = validOptionalCurrency(
+      v.reportingCurrency,
+      "reporting currency",
+    );
+    if (reportingCurrency === undefined) {
+      delete next.reportingCurrency;
+      if (v.exchangeRates === undefined) delete next.exchangeRates;
+    } else {
+      next.reportingCurrency = reportingCurrency;
+      if (v.exchangeRates === undefined && next.exchangeRates) {
+        const remaining = Object.fromEntries(
+          Object.entries(next.exchangeRates).filter(
+            ([code]) => code !== reportingCurrency,
+          ),
+        );
+        if (Object.keys(remaining).length) next.exchangeRates = remaining;
+        else delete next.exchangeRates;
+      }
+    }
+  }
+  if (v.exchangeRates !== undefined) {
+    if (v.exchangeRates === null) {
+      delete next.exchangeRates;
+    } else {
+      const rates = validExchangeRates(v.exchangeRates, next.reportingCurrency);
+      if (Object.keys(rates).length) {
+        if (!next.reportingCurrency)
+          throw new HttpError(
+            400,
+            "Configure a reporting currency before setting exchange rates",
+          );
+        next.exchangeRates = rates;
+      } else {
+        delete next.exchangeRates;
+      }
+    }
+  }
   return next;
 }
 
@@ -154,7 +195,7 @@ export function allowsCollection(prefs: SitePreferences, hostname: string, origi
     return ["http:", "https:"].includes(url.protocol) && url.origin === origin && allowsHostname(prefs, url.hostname);
   } catch { return false; }
 }
-const glob = (pattern: string, value: string) =>
+const globRegex = (pattern: string) =>
   new RegExp(
     "^" +
       pattern
@@ -162,46 +203,91 @@ const glob = (pattern: string, value: string) =>
         .map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
         .join(".*") +
       "$",
-  ).test(value);
-/** CE treats both * and ** as any substring. Avoid backtracking regexes on intake. */
-export function matchesHostnameRule(pattern: string, hostname: string) {
-  const parts = pattern.split(/\*+/);
-  if (parts.length === 1) return hostname === pattern;
+  );
+function matchesHostnameParts(parts: readonly string[], hostname: string) {
+  if (parts.length === 1) return hostname === parts[0];
   const first = parts[0]!, last = parts.at(-1)!;
   if (!hostname.startsWith(first) || !hostname.endsWith(last)) return false;
   let position = first.length;
   const end = hostname.length - last.length;
-  for (const part of parts.slice(1, -1)) {
+  for (let i = 1; i < parts.length - 1; i++) {
+    const part = parts[i]!;
     const found = hostname.indexOf(part, position);
     if (found < 0 || found + part.length > end) return false;
     position = found + part.length;
   }
   return position <= end;
 }
+/** CE treats both * and ** as any substring. Avoid backtracking regexes on intake. */
+export function matchesHostnameRule(pattern: string, hostname: string) {
+  return matchesHostnameParts(pattern.split(/\*+/), hostname);
+}
+export type CompiledExclusions = {
+  collectionEnabled: boolean;
+  allowedHostnameParts: string[][] | null;
+  blockedCountries: Set<string>;
+  blockedPages: RegExp[];
+  blockedHostnames: RegExp[];
+  blockedIPs: BlockList | null;
+};
+export function compileExclusions(prefs: SitePreferences): CompiledExclusions {
+  let blockedIPs: BlockList | null = null;
+  if (prefs.blockedIPs.length) {
+    blockedIPs = new BlockList();
+    for (const value of prefs.blockedIPs) {
+      const p = ipBlock(value);
+      if (p.prefix === undefined) blockedIPs.addAddress(p.ip, p.family);
+      else blockedIPs.addSubnet(p.ip, p.prefix, p.family);
+    }
+  }
+  return {
+    collectionEnabled: prefs.collectionEnabled,
+    allowedHostnameParts:
+      prefs.allowedHostnames === null
+        ? null
+        : prefs.allowedHostnames.map((pattern) => pattern.split(/\*+/)),
+    blockedCountries: new Set(prefs.blockedCountries),
+    blockedPages: prefs.blockedPages.map(globRegex),
+    blockedHostnames: prefs.blockedHostnames.map((p) => globRegex(p.toLowerCase())),
+    blockedIPs,
+  };
+}
+const compiledExclusionsCache = new WeakMap<SitePreferences, CompiledExclusions>();
+export function matchesExclusions(
+  compiled: CompiledExclusions,
+  input: { pathname: string; hostname: string; country?: string },
+  ip: string,
+) {
+  if (
+    !compiled.collectionEnabled ||
+    (compiled.allowedHostnameParts !== null &&
+      !compiled.allowedHostnameParts.some((parts) =>
+        matchesHostnameParts(parts, input.hostname),
+      )) ||
+    (!!input.country && compiled.blockedCountries.has(input.country)) ||
+    compiled.blockedPages.some((re) => re.test(input.pathname)) ||
+    (compiled.blockedHostnames.length > 0 &&
+      compiled.blockedHostnames.some((re) =>
+        re.test(input.hostname.toLowerCase()),
+      ))
+  )
+    return true;
+  if (!compiled.blockedIPs) return false;
+  const family = isIP(ip);
+  if (!family) return false;
+  return compiled.blockedIPs.check(ip, family === 4 ? "ipv4" : "ipv6");
+}
 export function excludes(
   prefs: SitePreferences,
   input: { pathname: string; hostname: string; country?: string },
   ip: string,
 ) {
-  if (
-    !prefs.collectionEnabled ||
-    (prefs.allowedHostnames !== null && !prefs.allowedHostnames.some(pattern =>
-      matchesHostnameRule(pattern, input.hostname))) ||
-    (!!input.country && prefs.blockedCountries.includes(input.country)) ||
-    prefs.blockedPages.some((p) => glob(p, input.pathname)) ||
-    prefs.blockedHostnames.some((p) =>
-      glob(p.toLowerCase(), input.hostname.toLowerCase()),
-    )
-  )
-    return true;
-  if (!isIP(ip) || !prefs.blockedIPs.length) return false;
-  const blocks = new BlockList();
-  for (const value of prefs.blockedIPs) {
-    const p = ipBlock(value);
-    if (p.prefix === undefined) blocks.addAddress(p.ip, p.family);
-    else blocks.addSubnet(p.ip, p.prefix, p.family);
+  let compiled = compiledExclusionsCache.get(prefs);
+  if (!compiled) {
+    compiled = compileExclusions(prefs);
+    compiledExclusionsCache.set(prefs, compiled);
   }
-  return blocks.check(ip, isIP(ip) === 4 ? "ipv4" : "ipv6");
+  return matchesExclusions(compiled, input, ip);
 }
 export function updateGeneral(
   db: ControlDatabase,
@@ -227,7 +313,7 @@ export function updateGeneral(
     )
   )
     throw new HttpError(400, "请输入有效的网站域名");
-  return db.sqlite.transaction(() => {
+  const updated = db.sqlite.transaction(() => {
     const existing = db.resolveDomain(domain);
     if (existing && existing.id !== siteId)
       throw new HttpError(409, "该域名已属于其他站点");
@@ -239,6 +325,8 @@ export function updateGeneral(
       .run(domain, timezone, name, siteId);
     return { ...site, domain, timezone, name };
   })();
+  db.bumpIngestRevision();
+  return updated;
 }
 export function saveGoal(
   db: ControlDatabase,

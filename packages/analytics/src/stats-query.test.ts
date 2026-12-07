@@ -97,3 +97,45 @@ test('Page engagement averages exclude sessions with no engagement report',async
  const legacy=await db.statsV1(scope,'breakdown',{site_id:'api.test',period:'day',date:'2026-10-01',property:'event:page',metrics:'time_on_page'});
  expect(legacy).toEqual({results:[{page:'/landing',time_on_page:5},{page:'/checkout',time_on_page:null}]});
 });
+
+test('Stats skips session_meta, denominator and redundant count queries when not needed, and falls back when offset passes total',async()=>{
+ const db=await fixture();
+ const conn=(db as any).connection,origRead=conn.runAndReadAll.bind(conn);
+ const queries:string[]=[];
+ conn.runAndReadAll=(sql:string,...args:any[])=>{queries.push(sql);return origRead(sql,...args);};
+ try {
+  // Event-only dimensions + metrics without bounce_rate/visit_duration/conversion_rate: 1 SQL query, no session_meta, no sessions join, window total_rows.
+  const pages=await db.statsQuery(scope,request({metrics:['visitors','pageviews'],dimensions:['event:page'],include:{total_rows:true},pagination:{limit:1,offset:0}}));
+  expect(pages.results).toEqual([{dimensions:['/landing'],metrics:[2,2]}]);
+  expect(pages.meta.total_rows).toBe(2);
+  expect(queries).toHaveLength(1);
+  expect(queries[0]).not.toContain('session_meta');
+  expect(queries[0]).not.toContain('site_sessions');
+  expect(queries[0]).toContain('count(*) OVER()');
+
+  // Offset beyond the last row falls back cleanly to count query so total_rows stays accurate.
+  queries.length=0;
+  const pastEnd=await db.statsQuery(scope,request({metrics:['visitors'],dimensions:['event:page'],include:{total_rows:true},pagination:{limit:1,offset:5}}));
+  expect(pastEnd.results).toEqual([]);
+  expect(pastEnd.meta.total_rows).toBe(2);
+  expect(queries).toHaveLength(2);
+
+  // Visit dimension projects only needed scalar columns (never full event struct) and skips denominator when conversion_rate is absent.
+  queries.length=0;
+  const countries=await db.statsQuery(scope,request({metrics:['visitors'],dimensions:['visit:country'],include:{total_rows:true}}));
+  expect(countries.results).toEqual([{dimensions:['US'],metrics:[2]},{dimensions:['DE'],metrics:[1]}]);
+  expect(countries.meta.total_rows).toBe(2);
+  expect(queries).toHaveLength(1);
+  expect(queries[0]).toContain('arg_min(a.country,');
+  expect(queries[0]).not.toContain('arg_min(a,');
+ } finally { conn.runAndReadAll=origRead; }
+});
+
+test('Stats bounded session_meta resolves cross-day entry/exit pages and classifies google.com channel',async()=>{
+ const db=await fixture();
+ // Session starts 5 minutes before midnight on 2026-09-30 with google.com referrer and finishes on 2026-10-01.
+ const e=(second:number,pathname:string,extra:Partial<Receipt>={}):Receipt=>({id:crypto.randomUUID(),sequence:String(100+second),receivedAt:at+second*1000,siteId:scope.siteId,teamId:scope.teamId,visitorId:'cross-day',previousVisitorId:'cross-day',name:'pageview',hostname:'api.test',pathname,referrer:'https://google.com/',source:'google.com',props:{},interactive:true,scrollDepth:null,engagementTime:0,trackerVersion:1,utmSource:'',utmMedium:'',utmCampaign:'',utmContent:'',utmTerm:'',browser:'Chrome',os:'Linux',device:'Desktop',country:'JP',revenue:null,...extra});
+ await db.ingest({id:'cross-day-batch',teamId:scope.teamId,events:[e(-300,'/day1-entry'),e(60,'/day2-exit')]});
+ const result=await db.statsQuery(scope,request({metrics:['visitors'],dimensions:['visit:entry_page','visit:exit_page','visit:channel'],filters:[['is','visit:country',['JP']]]}));
+ expect(result.results).toEqual([{dimensions:['/day1-entry','/day2-exit','Organic Search'],metrics:[1]}]);
+});

@@ -1,0 +1,265 @@
+import { afterEach, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { AnalyticsStore } from "@evumi/analytics";
+import type { BotReceipt, Receipt } from "@evumi/shared";
+import { createAnalyticsRuntime } from "./runtime";
+
+const dirs: string[] = [];
+const closers: Array<() => Promise<void>> = [];
+
+afterEach(async () => {
+  for (const close of closers.splice(0).reverse()) await close();
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+const secret = "s".repeat(32);
+const at = Date.UTC(2026, 9, 1, 12, 0, 0);
+
+function makeConfig(dataDir: string) {
+  return {
+    appUrl: "http://localhost:8787",
+    port: 8787,
+    sqlitePath: join(dataDir, "control.sqlite"),
+    redisUrl: "redis://localhost:6379/0",
+    analyticsUrl: "http://localhost:8788",
+    analyticsPort: 8788,
+    dataDir,
+    importsDir: join(dataDir, "imports"),
+    authSecret: "a".repeat(32),
+    internalSecret: secret,
+    trustProxy: false,
+    allowSignup: false,
+  };
+}
+
+function makeReceipt(overrides: Partial<Receipt> = {}): Receipt {
+  return {
+    id: crypto.randomUUID(),
+    sequence: "1",
+    receivedAt: at,
+    siteId: "site-rt",
+    teamId: "team-rt",
+    visitorId: "v1",
+    previousVisitorId: "v1",
+    name: "Purchase",
+    hostname: "shop.test",
+    pathname: "/checkout",
+    referrer: "",
+    source: "Google",
+    props: { plan: "pro", secret_token: "hide-me", email: "user@example.com" },
+    interactive: true,
+    scrollDepth: null,
+    engagementTime: 0,
+    trackerVersion: 3,
+    utmSource: "",
+    utmMedium: "",
+    utmCampaign: "",
+    utmContent: "",
+    utmTerm: "",
+    browser: "Chrome",
+    os: "macOS",
+    device: "Desktop",
+    country: "US",
+    revenue: { amount: "25.00", currency: "USD" },
+    ...overrides,
+  };
+}
+
+function post(
+  runtime: ReturnType<typeof createAnalyticsRuntime>,
+  path: string,
+  body: unknown,
+) {
+  return runtime.fetch(
+    new Request(`http://localhost${path}`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${secret}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(body),
+    }),
+  );
+}
+
+test("POST /stats/query succeeds when exchangeRates is omitted and validates when provided", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "evumi-runtime-test-"));
+  dirs.push(dir);
+  const seed = await AnalyticsStore.open(dir);
+  await seed.ingest({
+    id: "rt-seed-1",
+    teamId: "team-rt",
+    events: [
+      makeReceipt({ id: "e-usd", sequence: "1", visitorId: "v1", revenue: { amount: "25.00", currency: "USD" } }),
+      makeReceipt({ id: "e-eur", sequence: "2", visitorId: "v2", receivedAt: at + 1000, revenue: { amount: "40.00", currency: "EUR" } }),
+    ],
+  });
+  await seed.close();
+
+  const runtime = createAnalyticsRuntime(makeConfig(dir), { startConsumers: false });
+  await runtime.open();
+  closers.push(() => runtime.close());
+
+  // Omitting both reportingCurrency and exchangeRates must succeed (not 400).
+  const resNoRates = await post(runtime, "/stats/query", {
+    teamId: "team-rt",
+    siteId: "site-rt",
+    timezone: "UTC",
+    query: {
+      site_id: "shop.test",
+      date_range: ["2026-10-01", "2026-10-01"],
+      metrics: ["visitors", "events"],
+    },
+    goals: [],
+  });
+  expect(resNoRates.status).toBe(200);
+  expect((await resNoRates.json()).results).toEqual([{ dimensions: [], metrics: [2, 2] }]);
+
+  // Providing reportingCurrency without exchangeRates must also succeed.
+  const resRepOnly = await post(runtime, "/stats/query", {
+    teamId: "team-rt",
+    siteId: "site-rt",
+    timezone: "UTC",
+    reportingCurrency: "USD",
+    query: {
+      site_id: "shop.test",
+      date_range: ["2026-10-01", "2026-10-01"],
+      metrics: ["visitors", "total_revenue"],
+    },
+    goals: [],
+  });
+  expect(resRepOnly.status).toBe(200);
+  const repOnlyBody = await resRepOnly.json();
+  expect(repOnlyBody.results).toEqual([{ dimensions: [], metrics: [2, null] }]);
+  expect(repOnlyBody.meta.metric_warnings.total_revenue.code).toBe("mixed_currencies_without_rates");
+
+  // Providing valid exchangeRates converts cleanly.
+  const resWithRates = await post(runtime, "/stats/query", {
+    teamId: "team-rt",
+    siteId: "site-rt",
+    timezone: "UTC",
+    reportingCurrency: "USD",
+    exchangeRates: { EUR: 1.1 },
+    query: {
+      site_id: "shop.test",
+      date_range: ["2026-10-01", "2026-10-01"],
+      metrics: ["total_revenue"],
+    },
+    goals: [],
+  });
+  expect(resWithRates.status).toBe(200);
+  expect((await resWithRates.json()).results).toEqual([
+    { dimensions: [], metrics: [{ value: 69, currency: "USD" }] },
+  ]);
+
+  // Invalid exchangeRates still returns 400.
+  const resBadRates = await post(runtime, "/stats/query", {
+    teamId: "team-rt",
+    siteId: "site-rt",
+    timezone: "UTC",
+    reportingCurrency: "USD",
+    exchangeRates: { USD: 1.5 },
+    query: {
+      site_id: "shop.test",
+      date_range: ["2026-10-01", "2026-10-01"],
+      metrics: ["visitors"],
+    },
+    goals: [],
+  });
+  expect(resBadRates.status).toBe(400);
+});
+
+test("POST /bots filters by category server-side and rejects invalid categories with 400", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "evumi-runtime-bots-"));
+  dirs.push(dir);
+  const now = Date.now();
+  const seed = await AnalyticsStore.open(dir);
+  const botEvents: BotReceipt[] = [
+    { id: "b1", teamId: "team-rt", siteId: "site-rt", receivedAt: now, name: "pageview", hostname: "shop.test", pathname: "/", bot: "GPTBot", category: "ai_crawler", detector: "both" },
+    { id: "b2", teamId: "team-rt", siteId: "site-rt", receivedAt: now, name: "pageview", hostname: "shop.test", pathname: "/docs", bot: "Googlebot", category: "crawler", detector: "both" },
+    { id: "b3", teamId: "team-rt", siteId: "site-rt", receivedAt: now, name: "pageview", hostname: "shop.test", pathname: "/api", bot: "HeadlessChrome", category: "automation", detector: "isbot" },
+  ];
+  await seed.ingestBots({ id: "rt-bots", teamId: "team-rt", events: botEvents });
+  await seed.close();
+
+  const runtime = createAnalyticsRuntime(makeConfig(dir), { startConsumers: false });
+  await runtime.open();
+  closers.push(() => runtime.close());
+
+  const base = {
+    teamId: "team-rt",
+    siteId: "site-rt",
+    timezone: "UTC",
+    start: now - 3600_000,
+    end: now + 10_000,
+  };
+
+  const aiOnly = await post(runtime, "/bots", { ...base, category: "ai_crawler" });
+  expect(aiOnly.status).toBe(200);
+  const aiBody = await aiOnly.json();
+  expect(aiBody).toMatchObject({ total: 1, events: 1, counted: 0 });
+  expect(aiBody.rows[0]).toMatchObject({ bot: "GPTBot", category: "ai_crawler" });
+
+  const autoOnly = await post(runtime, "/bots", { ...base, category: "automation" });
+  expect(autoOnly.status).toBe(200);
+  expect(await autoOnly.json()).toMatchObject({ total: 1, events: 1, counted: 1 });
+
+  const invalid = await post(runtime, "/bots", { ...base, category: "not_a_category" });
+  expect(invalid.status).toBe(400);
+});
+
+test("POST /lifecycle/export-events strips hiddenProperties in CSV and NDJSON and rejects invalid input", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "evumi-runtime-export-"));
+  dirs.push(dir);
+  const seed = await AnalyticsStore.open(dir);
+  await seed.ingest({
+    id: "rt-export-seed",
+    teamId: "team-rt",
+    events: [makeReceipt()],
+  });
+  await seed.close();
+
+  const runtime = createAnalyticsRuntime(makeConfig(dir), { startConsumers: false });
+  await runtime.open();
+  closers.push(() => runtime.close());
+
+  const ndjsonRes = await post(runtime, "/lifecycle/export-events", {
+    teamId: "team-rt",
+    siteId: "site-rt",
+    start: at - 1000,
+    end: at + 1000,
+    format: "ndjson",
+    hiddenProperties: ["secret_token", "email"],
+  });
+  expect(ndjsonRes.status).toBe(200);
+  const ndjsonBody = await ndjsonRes.json();
+  const row = JSON.parse(ndjsonBody.content.trim());
+  expect(row.props).toEqual({ plan: "pro" });
+
+  const csvRes = await post(runtime, "/lifecycle/export-events", {
+    teamId: "team-rt",
+    siteId: "site-rt",
+    start: at - 1000,
+    end: at + 1000,
+    format: "csv",
+    hiddenProperties: ["secret_token"],
+  });
+  expect(csvRes.status).toBe(200);
+  const csvBody = await csvRes.json();
+  expect(csvBody.content).not.toContain("secret_token");
+  expect(csvBody.content).not.toContain("hide-me");
+  expect(csvBody.content).toContain("plan");
+  expect(csvBody.content).toContain("email");
+
+  const badRes = await post(runtime, "/lifecycle/export-events", {
+    teamId: "team-rt",
+    siteId: "site-rt",
+    start: at - 1000,
+    end: at + 1000,
+    format: "ndjson",
+    hiddenProperties: "not-an-array",
+  });
+  expect(badRes.status).toBe(400);
+});

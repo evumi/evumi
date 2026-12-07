@@ -446,3 +446,34 @@ test('late events across a salt rotation join the next-day session without movin
   expect((await db.breakdown(q, 'entry_page')).rows[0]!.name).toBe('/previous-day');
   expect((await db.breakdown(q, 'exit_page')).rows[0]!.name).toBe('/last');
 });
+
+test('event-only scopes omit sessions join unless filtered by entry or exit page', async () => {
+  const { db } = await store();
+  await db.ingest({ id: 'opt-join', teamId: q.teamId, events: [
+    event({ sequence: '1', receivedAt: t, pathname: '/landing', props: { tier: 'pro' } }),
+    event({ sequence: '2', receivedAt: t + 1000, name: 'Signup', pathname: '/signup', props: { tier: 'pro' } }),
+  ] });
+  const conn = (db as any).connection, origRead = conn.runAndReadAll.bind(conn);
+  const queries: string[] = [];
+  conn.runAndReadAll = (sql: string, ...args: any[]) => { queries.push(sql); return origRead(sql, ...args); };
+  try {
+    expect(await db.currentVisitors({ ...q, end: t + 10_000 })).toEqual({ currentVisitors: 1 });
+    expect(queries.some(s => s.includes('.sessions'))).toBe(false);
+    queries.length = 0;
+    expect(await db.properties({ ...q, includeImported: false })).toEqual(['tier']);
+    expect(queries.some(s => s.includes('.sessions'))).toBe(false);
+    queries.length = 0;
+    expect((await db.details(q, { kind: 'realtime' })).rows).toHaveLength(2);
+    expect(queries.some(s => s.includes('.sessions'))).toBe(false);
+    queries.length = 0;
+    // Filtering by entry_page automatically opts back into the sessions join.
+    expect(await db.properties({ ...q, includeImported: false, filters: [{ dimension: 'entry_page', operator: 'is', values: ['/landing'] }] })).toEqual(['tier']);
+    expect(queries.some(s => s.includes('.sessions'))).toBe(true);
+    queries.length = 0;
+    // Event breakdown skips sessions join for its native query (only totals denominator uses sessions).
+    expect((await db.breakdown({ ...q, includeImported: false }, 'event')).rows[0]).toMatchObject({ name: 'Signup', visitors: 1 });
+    expect(queries.some(s => s.includes("e.name NOT IN ('pageview','engagement')") && !s.includes('.sessions'))).toBe(true);
+  } finally {
+    conn.runAndReadAll = origRead;
+  }
+});

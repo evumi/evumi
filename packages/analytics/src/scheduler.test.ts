@@ -146,3 +146,50 @@ test("close waits for queued work before releasing the database", async () => {
 	expect(await queued).toBe("finished");
 	await closing;
 });
+
+test("writes to another team do not invalidate cached sharedTotals for an untouched team", async () => {
+	const db = await store();
+	await db.ingest({ id: "team-a-1", teamId: "team-a", events: visits(3, { pathname: "/a" }) });
+	await db.ingest({ id: "team-b-1", teamId: "team-b", events: visits(2, { teamId: "team-b", siteId: "site-b", pathname: "/b" }) });
+	expect((await db.breakdown(q, "page")).rows[0]?.visitors).toBe(3);
+	const before = (await db.health()).sharedTotals;
+	// Writing to team-b must NOT evict team-a's cached totals.
+	await db.ingest({ id: "team-b-2", teamId: "team-b", events: visits(1, { teamId: "team-b", siteId: "site-b", pathname: "/b2", visitorId: "v-b-new" }) });
+	expect((await db.breakdown(q, "source")).rows.length).toBeGreaterThan(0);
+	expect((await db.health()).sharedTotals).toBe(before + 1);
+	// Writing to team-a DOES invalidate team-a's cache so fresh data is returned.
+	await db.ingest({ id: "team-a-2", teamId: "team-a", events: visits(1, { pathname: "/a2", visitorId: "v-a-new" }) });
+	expect((await db.breakdown(q, "page")).totalVisitors).toBe(4);
+});
+
+test("funnel and explore JS computation runs outside the DuckDB serial lock", async () => {
+	const db = await store();
+	await db.ingest({ id: "j1", teamId: q.teamId, events: [
+		event({ sequence: "1", receivedAt: t, name: "pageview", pathname: "/step1" }),
+		event({ sequence: "2", receivedAt: t + 1000, name: "pageview", pathname: "/step2" }),
+	] });
+	const raw = db as unknown as { running?: unknown; mapJourneys: (rows: any[]) => any[] };
+	const origMap = raw.mapJourneys.bind(db);
+	const runningDuringMap: boolean[] = [];
+	raw.mapJourneys = (rows: any[]) => {
+		runningDuringMap.push(raw.running !== undefined);
+		return origMap(rows);
+	};
+	try {
+		const funnel = await db.funnel(q, {
+			mode: "sequential",
+			counting: "sessions",
+			windowMinutes: 0,
+			steps: [
+				{ name: "S1", kind: "page", value: "/step1", match: "exact" },
+				{ name: "S2", kind: "page", value: "/step2", match: "exact" },
+			],
+		});
+		expect(funnel.steps.map(s => s.count)).toEqual([1, 1]);
+		const explore = await db.explore(q, { direction: "forward", path: [{ kind: "page", value: "/step1" }] });
+		expect(explore.rows).toEqual([{ kind: "page", value: "/step2", count: 1 }]);
+		expect(runningDuringMap).toEqual([false, false]);
+	} finally {
+		raw.mapJourneys = origMap;
+	}
+});

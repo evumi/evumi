@@ -7,6 +7,7 @@ import {
   createAnnotation,
   deleteAnnotation,
   deleteGoal,
+  deleteSiteControl,
   siteAnnotations,
   updateAnnotation,
   propertyKeys,
@@ -27,6 +28,8 @@ import {
   type GoalDefinition,
   type Site,
 } from "@evumi/shared";
+import { createJsonBodyParser } from "../middleware/json-body";
+import { findOrCreateNamedShareLink } from "../../../../packages/db/src/share-links";
 
 type SetHeaders = { headers: Record<string, unknown> };
 type Query = Record<string, string>;
@@ -141,6 +144,7 @@ const publicGoal = (g: GoalDefinition) => ({
   ...(g.scrollThreshold !== undefined
     ? { scroll_threshold: g.scrollThreshold }
     : {}),
+  ...(g.currency !== undefined ? { currency: g.currency } : {}),
 });
 const publicAnnotation = (a: Annotation) => ({
   id: a.id,
@@ -178,6 +182,8 @@ export function sitesApiModule(
   db: ControlDatabase,
   secret: string,
   observedProperties: (site: Site) => Promise<string[]>,
+  deleteSite?: (site: Site) => Promise<{ deleted: boolean }>,
+  appUrl?: string,
 ) {
   const pages = new CursorPages(db, secret);
   function access(request: Request, set: SetHeaders, write = false) {
@@ -217,14 +223,12 @@ export function sitesApiModule(
     prefix: "/v1/sites",
     aot: false,
   })
-    .onParse(async ({ request, contentType }) => {
-      if (contentType === "application/json")
-        try {
-          return await request.json();
-        } catch {
-          throw new HttpError(400, "Invalid JSON body");
-        }
-    })
+    .onParse(
+      createJsonBodyParser({
+        invalidMessage: "Invalid JSON body",
+        allowFormUrlEncoded: true,
+      }),
+    )
     .get("", ({ request, set }) => {
       const key = access(request, set),
         q = query(request);
@@ -313,9 +317,16 @@ export function sitesApiModule(
         "event_name",
         "page_path",
         "custom_props",
+        "currency",
+        "scroll_threshold",
       ]);
       const site = apiKeySite(db, key, input.site_id),
         value = input.goal_type === "page" ? input.page_path : input.event_name;
+      const scrollThreshold =
+        typeof input.scroll_threshold === "string" &&
+        /^\d+$/.test(input.scroll_threshold.trim())
+          ? Number(input.scroll_threshold.trim())
+          : input.scroll_threshold;
       const goal = validGoal({
         kind: input.goal_type,
         value,
@@ -325,6 +336,8 @@ export function sitesApiModule(
             ? `Visit ${string(value, "page_path", 2000)}`
             : value),
         customProps: input.custom_props,
+        ...(input.currency !== undefined ? { currency: input.currency } : {}),
+        ...(scrollThreshold !== undefined ? { scrollThreshold } : {}),
       });
       return db.sqlite.transaction(() => {
         const existing = siteGoals(db, site.id).find(
@@ -432,7 +445,15 @@ export function sitesApiModule(
       const site = apiKeySite(db, key, input.site_id ?? query(request).site_id);
       return deleteAnnotation(db, { kind: "apiKey", userId: key.userId, keyId: key.keyId }, site.id, params.annotation_id);
     })
-    .put("/shared-links", ({ request, set }) => unavailable(request, set))
+    .put("/shared-links", ({ request, body, set }) => {
+      const key = access(request, set, true),
+        input = object(body);
+      fields(input, ["site_id", "name"]);
+      const site = apiKeySite(db, key, input.site_id);
+      const link = findOrCreateNamedShareLink(db, site.id, key.userId, input.name);
+      const base = (appUrl || new URL(request.url).origin).replace(/\/+$/, "");
+      return { name: link.name, url: `${base}/share/${link.slug}` };
+    })
     .put("/guests", ({ request, set }) => unavailable(request, set))
     .delete("/guests/:email", ({ request, set }) => unavailable(request, set))
     .get("/:site_id", async ({ request, params, set }) => {
@@ -454,5 +475,12 @@ export function sitesApiModule(
         updated = updateGeneral(db, key.userId, site.id, input);
       return { domain: updated.domain, timezone: updated.timezone };
     })
-    .delete("/:site_id", ({ request, set }) => unavailable(request, set));
+    .delete("/:site_id", async ({ request, params, set }) => {
+      const key = access(request, set, true);
+      owner(key);
+      const site = apiKeySite(db, key, params.site_id);
+      if (deleteSite) return await deleteSite(site);
+      deleteSiteControl(db, site.id);
+      return { deleted: true };
+    });
 }

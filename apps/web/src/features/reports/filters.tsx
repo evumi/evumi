@@ -41,7 +41,7 @@ import type {
 } from "@evumi/shared";
 import { dimensionLabel } from "./report-panel";
 import { api } from "../../lib/api";
-import { reportRange, type DateSelection } from "../../lib/report-range";
+import { safeReportRange, type DateSelection } from "../../lib/report-range";
 type FilterProps = {
 	/** Report filters and saved-segment references; the server expands segments. */
 	filters: DashboardFilter[];
@@ -72,7 +72,7 @@ export function describeFilter(f: ReportFilter, goals?: GoalDefinition[]) {
 const groups: { label: string; items: ReportDimension[] }[] = [
 	{ get label() { return m.pages_452c7b(); }, items: ["page", "entry_page", "exit_page"] },
 	{ get label() { return m.hostnames_0224c3(); }, items: ["hostname"] },
-	{ get label() { return m.sources_a488e9(); }, items: ["source", "channel"] },
+	{ get label() { return m.sources_a488e9(); }, items: ["source", "channel", "referrer"] },
 	{
 		get label() { return m.utm_tags_118628(); },
 		items: [
@@ -85,8 +85,8 @@ const groups: { label: string; items: ReportDimension[] }[] = [
 	},
 	{ get label() { return m.location_1fb4d5(); }, items: ["country", "region", "city"] },
 	{ get label() { return m.devices_e15064(); }, items: ["device"] },
-	{ get label() { return m.browsers_e19c3b(); }, items: ["browser"] },
-	{ get label() { return m.operating_systems_360480(); }, items: ["os"] },
+	{ get label() { return m.browsers_e19c3b(); }, items: ["browser", "browser_version"] },
+	{ get label() { return m.operating_systems_360480(); }, items: ["os", "os_version"] },
 	{ get label() { return m.custom_event_430dfe(); }, items: ["event"] },
 ];
 export function FilterButton(props: FilterProps & {
@@ -100,7 +100,7 @@ export function FilterButton(props: FilterProps & {
 	const full = (props.filterCount ?? props.filters.length) >= maxReportFilters;
 	const [menu, setMenu] = useState(false),
 		[draft, setDraft] = useState<ReportFilter | null>(null);
-	const scope = reportRange(props.selection, Date.now(), props.site.timezone);
+	const scope = safeReportRange(props.selection, Date.now(), props.site.timezone);
 	const properties = useQuery({
 		queryKey: ["filter-properties", props.site.id, props.selection, props.filters, props.includeImported],
 		enabled: menu && canViewSection(props.site,"properties"),
@@ -250,7 +250,7 @@ function DimensionFilterEditor({
 	const [operator, setOperator] = useState(initial.operator),
 		[values, setValues] = useState(initial.values),
 		[search, setSearch] = useState("");
-	const scope = props.adapter ? undefined : reportRange(props.selection, Date.now(), props.site.timezone), card = breakdownCard(initial.dimension);
+	const scope = props.adapter ? undefined : safeReportRange(props.selection, Date.now(), props.site.timezone), card = breakdownCard(initial.dimension);
 	const query = useQuery({
 		queryKey: [
 			"filter-values",

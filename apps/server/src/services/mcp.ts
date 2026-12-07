@@ -373,7 +373,7 @@ export class McpService {
           }),
         ),
     );
-    registerReportTools(server, reports, userId, requireSite, result);
+    registerReportTools(server, reports, userId, requireSite, result, this.services.retention?.forRequest(request.signal));
     server.registerTool(
       "list_goals",
       {

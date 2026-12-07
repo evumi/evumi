@@ -14,6 +14,25 @@ if redis.call('HGET', KEYS[3], 'mizuCommitted') == '1' then return 0 end
 if redis.call('SADD', KEYS[2], ARGV[1]) == 1 then redis.call('RPUSH', KEYS[1], ARGV[1]) end
 return 1`;
 
+const inspectOrder = `
+local head = redis.call('LINDEX', KEYS[1], 0)
+local headMissing = 0
+if head and redis.call('HEXISTS', ARGV[1] .. head, 'data') == 0 then
+  headMissing = 1
+end
+local blockedVal = redis.call('HGET', KEYS[2], 'evumiIntakeBlocked')
+local blocked = (blockedVal and blockedVal ~= '') and 1 or 0
+local length = redis.call('LLEN', KEYS[1])
+return { headMissing, blocked, length }`;
+
+const definedConnections = new WeakSet<IORedis>();
+function ensureOrderCommands(connection: IORedis) {
+  if (definedConnections.has(connection)) return;
+  connection.defineCommand("evumiEnlistV1", { numberOfKeys: 3, lua: enlist });
+  connection.defineCommand("evumiInspectV1", { numberOfKeys: 2, lua: inspectOrder });
+  definedConnections.add(connection);
+}
+
 /** BullMQ insertion and its FIFO position become visible in the same Redis transaction. */
 export async function appendOrdered<T extends QueueEvent>(
   queue: Queue<QueueBatch<T>>,
@@ -30,9 +49,10 @@ export async function appendAcrossQueues<T extends QueueEvent>(
   targets: { queue: Queue<QueueBatch<T>>; batches: QueueBatch<T>[] }[],
   capacity: number,
 ) {
+  if (!targets.length) return;
   for (const { queue } of targets) await queue.waitUntilReady();
   const client = await targets[0]!.queue.getBackend().client;
-  connection.defineCommand("evumiEnlistV1", { numberOfKeys: 3, lua: enlist });
+  ensureOrderCommands(connection);
   for (let attempt = 0; attempt < 8; attempt++) {
     await connection.watch(
       ...targets.flatMap(({ queue }) => [
@@ -41,21 +61,31 @@ export async function appendAcrossQueues<T extends QueueEvent>(
       ]),
     );
     try {
-      for (const { queue, batches } of targets) {
+      const pipeline = connection.pipeline() as ReturnType<IORedis["pipeline"]> & {
+        evumiInspectV1(pendingKey: string, metaKey: string, jobPrefix: string): unknown;
+      };
+      for (const { queue } of targets) {
         const keys = orderKeys(queue);
-        const head = await connection.lindex(keys.pending, 0);
-        if (head && !(await connection.hexists(queue.toKey(head), "data"))) {
-          await connection.hset(queue.toKey('meta'), 'evumiIntakeBlocked', '1');
+        pipeline.evumiInspectV1(keys.pending, queue.toKey("meta"), queue.toKey(""));
+      }
+      const inspections = await pipeline.exec();
+      if (!inspections || inspections.length !== targets.length)
+        throw new Error("Unable to inspect ingest order");
+      for (let i = 0; i < targets.length; i++) {
+        const [error, state] = inspections[i]!;
+        if (error || !Array.isArray(state))
+          throw error || new Error("Unable to inspect ingest order");
+        const [headMissing, blocked, length] = state as [number, number, number];
+        const { queue, batches } = targets[i]!;
+        if (headMissing) {
+          await connection.hset(queue.toKey("meta"), "evumiIntakeBlocked", "1");
           await queue.pause();
           throw new HttpError(
             503,
             "Ingest head missing; restore this team queue",
           );
         }
-        if (
-          (await connection.hget(queue.toKey('meta'), 'evumiIntakeBlocked')) ||
-          (await connection.llen(keys.pending)) + batches.length > capacity
-        )
+        if (blocked || length + batches.length > capacity)
           throw new HttpError(503, "Event queue requires repair or is at capacity");
       }
       const transaction = client.multi();
@@ -92,7 +122,7 @@ export async function appendAcrossQueues<T extends QueueEvent>(
         throw new Error("Ingest transaction did not complete");
       return;
     } finally {
-      await connection.unwatch();
+      await connection.unwatch().catch(() => {});
     }
   }
   throw new HttpError(503, "Event queue is busy");

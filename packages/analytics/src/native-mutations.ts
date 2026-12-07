@@ -52,7 +52,17 @@ export async function applyMutations(c: DuckDBConnection, db: string, mutations:
   for (const m of mutations) {
     switch (m.kind) {
       case 'events': await writeNativeRows(c, db, 'events', eventTypes, m.rows); break;
-      case 'sessions': await writeNativeRows(c, db, 'sessions', sessionTypes, m.rows, true); break;
+      case 'sessions':
+        if (m.rows.length) {
+          const ids = m.rows.map(r => r.id);
+          const minStartedAt = m.rows.reduce((min, r) => {
+            const v = BigInt(r.started_at);
+            return v < min ? v : min;
+          }, BigInt(m.rows[0]!.started_at));
+          await c.run(`DELETE FROM ${db}.sessions WHERE last_at>=? AND id IN (${ids.map(() => '?').join(',')})`, [minStartedAt, ...ids]);
+          await writeNativeRows(c, db, 'sessions', sessionTypes, m.rows, false);
+        }
+        break;
       case 'merge-session':
         await c.run(`UPDATE ${db}.events SET session_id=? WHERE session_id=? AND site_id=?`,[m.into,m.from,m.site]);
         await c.run(`DELETE FROM ${db}.sessions WHERE id=? AND site_id=?`,[m.from,m.site]); break;

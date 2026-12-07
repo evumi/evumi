@@ -4,6 +4,7 @@ export type AnalyticsClient = ReturnType<typeof createAnalyticsClient>;
 const readRoutes = new Set([
   '/stats/query', '/stats/v1', '/bots', '/overview', '/overview-card', '/overview-totals', '/current-visitors', '/breakdown',
   '/goals', '/properties', '/funnel', '/explore', '/details', '/session-timeline', '/summary',
+  '/retention', '/lifecycle/export-plausible', '/lifecycle/export-events', '/lifecycle/export-breakdown',
 ]);
 type Transport = { fetch: (input: string | URL | Request, init?: RequestInit) => Promise<Response>; now: () => number; sleep: (ms: number) => Promise<void> };
 export function createAnalyticsClient(cfg: ServerConfig, transport: Transport = {

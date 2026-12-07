@@ -1,5 +1,6 @@
 import { defaultStringifySearch, notFound, redirect, type SearchMiddleware, type SearchSchemaInput } from "@tanstack/react-router";
 import { compactSiteSearch, validateSiteSearch, type SiteSearch } from "./site-search";
+import { noIndexHead } from "./route-meta";
 import { siteRouteKey, type Site } from "@evumi/shared";
 
 export function siteReportLocation(site: Site, view = "overview") {
@@ -15,7 +16,7 @@ export function siteReportLocation(site: Site, view = "overview") {
     : { to: "/$domain/$view" as const, params: { domain: key, view } };
 }
 
-export const reportViews = ["pages", "events", "sessions", "realtime", "bots", "seo"] as const;
+export const reportViews = ["pages", "events", "sessions", "realtime", "retention", "bots", "seo"] as const;
 export type SiteView = "overview" | "settings" | typeof reportViews[number];
 export const settingSections: readonly string[] = ["general", "visibility", "people", "goals", "properties", "annotations", "integrations", "imports", "installation", "ai", "mcp", "countries", "ip", "pages", "hostnames", "danger"] as const;
 
@@ -70,6 +71,7 @@ const middleware: SearchMiddleware<SiteSearch> = ({ search, next }) => {
   return clean as SiteSearch;
 };
 export const siteRouteOptions = {
+  head: noIndexHead,
   validateSearch: (s: Record<string, unknown> & SearchSchemaInput) => validateSiteSearch(s, settingSections),
   search: { middlewares: [middleware] },
   beforeLoad: ({ search, location }: { search: SiteSearch; location: { pathname: string; searchStr: string } }) => {

@@ -7,7 +7,17 @@ import { trustedProxiesFromEnv } from "./services/trusted-proxies";
 
 const cfg = config();
 // An invalid TRUSTED_PROXIES entry fails here, before any listener, in every deployment mode.
-trustedProxiesFromEnv();
+const trustedProxies = trustedProxiesFromEnv();
+if (
+  cfg.appUrl.startsWith("https://") &&
+  !trustedProxies &&
+  !process.env.ORIGIN_SECRET?.trim() &&
+  !process.env.EVUMI_ORIGIN_SECRET?.trim()
+) {
+  console.warn(
+    "Security warning: APP_URL uses HTTPS without TRUSTED_PROXIES configured. Set TRUSTED_PROXIES behind a reverse proxy so forwarded client IP and geo headers are trusted only from your proxy.",
+  );
+}
 const { storageCutoverFromEnv } = await import('@evumi/shared/storage-cutover');
 const cutover = storageCutoverFromEnv('app');
 if (process.env.EVUMI_OWNERSHIP === 'redis') {

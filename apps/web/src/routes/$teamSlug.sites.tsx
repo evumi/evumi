@@ -9,8 +9,10 @@ import { SiteDirectory } from "../features/sites/site-directory";
 import { api } from "../lib/api";
 import type { Me } from "../lib/session";
 import { directoryPreference, rememberDirectory, teamSitesLocation } from "../lib/team-sites";
+import { noIndexHead } from "../lib/route-meta";
 
 export const Route = createFileRoute("/$teamSlug/sites")({
+  head: noIndexHead,
   component: () => <AuthGate>{me => <TeamSites me={me}/>}</AuthGate>,
 });
 function TeamSites({me}:{me:Me}) {

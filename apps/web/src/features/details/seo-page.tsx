@@ -14,7 +14,7 @@ import { Skeleton } from '@evumi/ui/components/skeleton';
 import { DataTable } from '@evumi/data-table';
 import { Search,ArrowUpRight,ChevronLeft,ChevronRight,Plug,Unplug,Loader2 } from 'lucide-react';
 import { api } from '../../lib/api';
-import { calendarDate,reportRange,type DateSelection } from '../../lib/report-range';
+import { calendarDate,safeReportRange,type DateSelection } from '../../lib/report-range';
 type Status={needsReconnect?:boolean;configured:boolean;connected:boolean;property:string|null;canManage:boolean};
 type SeoRow={keys?:string[];clicks:number;impressions:number;ctr:number;position:number};
 type SeoReport={summary:SeoRow;trend:SeoRow[];rows:SeoRow[];hasMore:boolean;property:string;timezone:string};
@@ -35,7 +35,7 @@ export function SeoPage({ site, selection, authorizationDenied }: { site: Site; 
   const manageButton = useRef<HTMLButtonElement>(null);
   const [dimension, setDimension] = useState("query"), [search, setSearch] = useState(""), [offset, setOffset] = useState(0), [connection, setConnection] = useState(false), deferred = useDeferredValue(search);
   const status = useQuery({ queryKey: ["seo-status", site.id, site.canManage], queryFn: () => api<Status>(`/api/sites/${site.id}/seo/status`) });
-  const range = useMemo(() => reportRange(selection, Date.now(), "America/Los_Angeles"), [selection.period, selection.from, selection.to]);
+  const range = useMemo(() => safeReportRange(selection, Date.now(), "America/Los_Angeles"), [selection.period, selection.from, selection.to]);
   const startDate = calendarDate(range.start, "America/Los_Angeles"), endDate = calendarDate(range.end - 1, "America/Los_Angeles");
   const overview = useQuery({
     queryKey: ["seo", site.id, "overview", startDate, endDate, status.data?.property],

@@ -11,11 +11,13 @@ import {
 } from "@evumi/db";
 import { HttpError } from "@evumi/shared";
 import { sitesApiModule } from "./module/sites-api";
+import { shareLinksMigration } from "../../../packages/db/src/share-links";
 const sitesApi = (...args: Parameters<typeof sitesApiModule>) =>
   new Elysia({ prefix: "/api", aot: false }).use(sitesApiModule(...args));
 
 function fixture() {
   const db = new ControlDatabase(":memory:");
+  shareLinksMigration(db.sqlite);
   for (const id of ["owner", "admin", "editor", "guest"])
     db.sqlite
       .query("INSERT INTO user(id,name,email,email_verified,image,created_at,updated_at) VALUES (?,?,?,0,NULL,0,0)")
@@ -184,8 +186,11 @@ test("Site creation and rename validate before writing, persists rename aliases 
       (await f.request("/newer.test", "PUT", { domain: "outside.test" }))
         .status,
     ).toBe(409);
-    expect((await f.request("/newer.test", "DELETE", {})).status).toBe(501);
-    expect(f.db.resolveDomain("newer.test")).not.toBeNull();
+    expect((await f.request("/newer.test", "DELETE", {})).data).toEqual({
+      deleted: true,
+    });
+    expect(f.db.resolveDomain("newer.test")).toBeNull();
+    expect((await f.request("/newer.test", "DELETE", {})).status).toBe(404);
   } finally {
     f.db.close();
   }
@@ -439,14 +444,89 @@ test("guest list exposes site grants only, supports forms, and never pretends an
         })
       ).status,
     ).toBe(501);
+  } finally {
+    f.db.close();
+  }
+});
+
+test("Sites API PUT /shared-links creates named share links idempotently and enforces scopes", async () => {
+  const f = fixture();
+  try {
+    // Stats (read-only) key cannot create shared links
+    expect(
+      (
+        await f.request(
+          "/shared-links",
+          "PUT",
+          { site_id: "site-0.test", name: "Partner" },
+          f.stats.token,
+        )
+      ).status,
+    ).toBe(403);
+
+    // Scoped key cannot access out-of-scope site
+    expect(
+      (
+        await f.request(
+          "/shared-links",
+          "PUT",
+          { site_id: "site-1.test", name: "Partner" },
+          f.limited.token,
+        )
+      ).status,
+    ).toBe(404);
+
+    // Invalid payloads rejected
+    expect(
+      (await f.request("/shared-links", "PUT", { site_id: "site-0.test", name: "" })).status,
+    ).toBe(400);
     expect(
       (
         await f.request("/shared-links", "PUT", {
           site_id: "site-0.test",
-          name: "Share",
+          name: "Partner",
+          password: "not-allowed-here",
         })
       ).status,
-    ).toBe(501);
+    ).toBe(400);
+
+    // Idempotent creation
+    const first = await f.request(
+      "/shared-links",
+      "PUT",
+      { site_id: "site-0.test", name: "Partner" },
+      f.limited.token,
+    );
+    expect(first.status).toBe(200);
+    expect(first.data.name).toBe("Partner");
+    expect(first.data.url).toMatch(/^http:\/\/localhost\/share\/[a-z0-9]{12}$/);
+
+    const second = await f.request("/shared-links", "PUT", {
+      site_id: "site-0.test",
+      name: "Partner",
+    });
+    expect(second.status).toBe(200);
+    expect(second.data).toEqual(first.data);
+
+    // Different name gets a distinct slug
+    const other = await f.request("/shared-links", "PUT", {
+      site_id: "site-0.test",
+      name: "Board",
+    });
+    expect(other.status).toBe(200);
+    expect(other.data.name).toBe("Board");
+    expect(other.data.url).not.toBe(first.data.url);
+
+    // Form-encoded body works like other Plausible Sites API PUT endpoints
+    const formRes = await f.app.handle(
+      new Request("http://localhost/api/v1/sites/shared-links", {
+        method: "PUT",
+        headers: { authorization: "Bearer " + f.management.token },
+        body: new URLSearchParams({ site_id: "site-0.test", name: "Partner" }),
+      }),
+    );
+    expect(formRes.status).toBe(200);
+    expect(await formRes.json()).toEqual(first.data);
   } finally {
     f.db.close();
   }

@@ -3,21 +3,32 @@ import * as m from "@evumi/i18n/messages";
 import { useDeferredValue, useState, useMemo } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Bot, ChevronLeft, ChevronRight, Search } from "lucide-react";
-import type { BotReport, Site } from "@evumi/shared";
+import type { BotCategory, BotReport, Site } from "@evumi/shared";
 import { DataTable } from "@evumi/data-table";
 import { Button } from "@evumi/ui/components/button";
 import { Input } from "@evumi/ui/components/input";
 import { Skeleton } from "@evumi/ui/components/skeleton";
 import { ErrorState, formatNumber } from "@evumi/ui";
 import { api } from "../../lib/api";
-import { reportRange, type DateSelection } from "../../lib/report-range";
+import { safeReportRange, type DateSelection } from "../../lib/report-range";
 
-const categories = {
-  get crawler() { return m.search_ai_crawler_9f5092(); },
-  get preview() { return m.link_preview_42e80d(); },
-  get automation() { return m.automation_cafa42(); },
-  get blocked_network() { return m.known_bot_network_3e7cc5(); },
+type CategoryFilter = "all" | BotCategory;
+
+const categories: Record<BotCategory, () => string> = {
+  ai_crawler: () => m.bot_category_ai_crawler(),
+  crawler: () => m.bot_category_search_crawler(),
+  preview: () => m.link_preview_42e80d(),
+  automation: () => m.automation_cafa42(),
+  blocked_network: () => m.known_bot_network_3e7cc5(),
 };
+const categoryFilters: readonly { value: CategoryFilter; label: () => string }[] = [
+  { value: "all", label: () => m.bot_category_all() },
+  { value: "ai_crawler", label: () => m.bot_category_ai_crawlers() },
+  { value: "crawler", label: () => m.bot_category_crawlers() },
+  { value: "preview", label: () => m.bot_category_previews() },
+  { value: "automation", label: () => m.bot_category_automation() },
+  { value: "blocked_network", label: () => m.bot_category_blocked_network() },
+];
 const detectors: Record<string, () => string> = {
   "": () => m.bot_detector_unrecorded(),
   both: () => m.bot_detector_both(),
@@ -33,19 +44,23 @@ export function BotPage({
   selection: DateSelection;
 }) {
   const [search, setSearch] = useState(""),
+    [category, setCategory] = useState<CategoryFilter>("all"),
     [page, setPage] = useState(0);
   const deferred = useDeferredValue(search),
+    limit = 25,
     range = useMemo(
-      () => reportRange(selection, Date.now(), site.timezone),
+      () => safeReportRange(selection, Date.now(), site.timezone),
       [selection.period, selection.from, selection.to, site.timezone],
     );
   const query = useQuery({
-    queryKey: ["bots", site.id, range.start, range.end, deferred, page],
+    queryKey: ["bots", site.id, range.start, range.end, deferred, category, page, limit],
     queryFn: ({ signal }: { signal: AbortSignal }) =>
       api<BotReport>(`/api/sites/${site.id}/reports/bots`, {
         ...range,
         search: deferred,
-        offset: page * 25,
+        ...(category !== "all" ? { category } : {}),
+        offset: page * limit,
+        limit,
       }, undefined, signal),
     placeholderData: keepPreviousData,
   });
@@ -83,6 +98,31 @@ export function BotPage({
           </p>
         )}
       </div>
+      <div
+        role="group"
+        aria-label={m.bot_category_filter_label()}
+        className="flex flex-wrap items-center gap-1.5"
+      >
+        {categoryFilters.map((option) => {
+          const active = category === option.value;
+          return (
+            <Button
+              key={option.value}
+              type="button"
+              size="32"
+              variant={active ? "secondary" : "ghost"}
+              aria-pressed={active}
+              className={active ? "text-foreground" : "text-muted-foreground"}
+              onClick={() => {
+                setCategory(option.value);
+                setPage(0);
+              }}
+            >
+              {option.label()}
+            </Button>
+          );
+        })}
+      </div>
       {query.error ? (
         <ErrorState error={query.error} retry={() => void query.refetch()} />
       ) : query.isPending ? (
@@ -98,7 +138,9 @@ export function BotPage({
             enableSorting={false}
             minWidth={660}
             empty={
-              search ? m.no_matching_bot_records_424bda() : m.no_bot_records_for_this_0f0143()
+              search || category !== "all"
+                ? m.no_matching_bot_records_424bda()
+                : m.no_bot_records_for_this_0f0143()
             }
             columns={[
               {
@@ -109,7 +151,15 @@ export function BotPage({
                   <div>
                     <span className="font-medium">{row.original.bot}</span>
                     <p className="text-xs text-muted-foreground">
-                      {categories[row.original.category]}
+                      <span
+                        className={
+                          row.original.category === "ai_crawler"
+                            ? "font-medium text-primary"
+                            : undefined
+                        }
+                      >
+                        {categories[row.original.category]?.() ?? row.original.category}
+                      </span>
                       {detectors[row.original.detector] && <> · {detectors[row.original.detector]!()}</>}
                     </p>
                   </div>

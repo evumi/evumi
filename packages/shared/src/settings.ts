@@ -47,6 +47,10 @@ export type SitePreferences = {
   /** Plausible Shield allowlist: null disables it; [] rejects every hostname. */
   allowedHostnames: string[] | null;
   collectionEnabled: boolean;
+  /** Optional ISO 4217 currency code for unified revenue reporting. */
+  reportingCurrency?: string;
+  /** Optional fixed exchange rates mapping source ISO 4217 currency -> reportingCurrency. */
+  exchangeRates?: Record<string, number>;
 };
 export const defaultPreferences = (): SitePreferences => ({
   allowedDomains: [],

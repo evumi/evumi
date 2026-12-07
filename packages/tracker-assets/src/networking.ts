@@ -1,6 +1,7 @@
 import { createDelivery } from './reliable-transport';
 declare const COMPILE_COMPAT: boolean;
 let delivery: ReturnType<typeof createDelivery> | undefined;
+const identities = new Map<string, string>();
 export function sendRequest(endpoint: string, payload: Record<string, unknown>, options?: { callback?: (result: { status?: number; error?: Error }) => void }) {
   if (!delivery) {
     let storage: Storage | undefined;
@@ -42,5 +43,22 @@ export function sendRequest(endpoint: string, payload: Record<string, unknown>, 
     });
     window.addEventListener('pagehide', () => delivery!.flush());
   }
-  delivery.send(endpoint, payload, options?.callback);
+  const key = typeof payload.d === 'string' ? JSON.stringify([endpoint, payload.d]) : undefined;
+  const id = typeof payload.evumi_id === 'string' && payload.evumi_id ? payload.evumi_id : undefined;
+  let outgoing = payload;
+  if (key) {
+    if (payload.n === 'engagement') {
+      if (!id) {
+        const stored = identities.get(key);
+        if (stored) outgoing = { ...payload, evumi_id: stored };
+      }
+    } else if (id) {
+      identities.delete(key);
+      identities.set(key, id);
+      if (identities.size > 64) identities.delete(identities.keys().next().value!);
+    } else if (payload.n === 'pageview') {
+      identities.delete(key);
+    }
+  }
+  delivery.send(endpoint, outgoing, options?.callback);
 }

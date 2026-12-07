@@ -1,4 +1,4 @@
-import { siteGoals, type ControlDatabase } from "@evumi/db";
+import { siteGoals, sitePreferences, type ControlDatabase } from "@evumi/db";
 import {
   HttpError,
   object,
@@ -66,11 +66,44 @@ export function previousAnalyticsRange(
   return { start, end };
 }
 
+function isRevenueMetricValue(
+  value: unknown,
+): value is { value: number; currency: string } {
+  return (
+    !!value &&
+    typeof value === "object" &&
+    typeof (value as { value?: unknown }).value === "number" &&
+    Number.isFinite((value as { value: number }).value) &&
+    typeof (value as { currency?: unknown }).currency === "string"
+  );
+}
+
 export function metricDelta(
   metric: StatsMetric,
   current: unknown,
   previous: unknown,
 ) {
+  if (isRevenueMetricValue(current) && isRevenueMetricValue(previous)) {
+    if (current.currency !== previous.currency) {
+      return {
+        absolute: null,
+        change: null,
+        unit: "percent",
+        reason: "currency_mismatch",
+      };
+    }
+    const absolute = Math.round((current.value - previous.value) * 100) / 100;
+    return {
+      absolute,
+      change:
+        previous.value === 0
+          ? null
+          : (absolute / Math.abs(previous.value)) * 100,
+      unit: "percent",
+      currency: current.currency,
+      ...(previous.value === 0 ? { reason: "zero_baseline" } : {}),
+    };
+  }
   if (typeof current !== "number" || typeof previous !== "number")
     return {
       absolute: null,
@@ -189,6 +222,7 @@ export class AnalyticsQueryService {
     running.set(key, active + 1);
     totalRunning++;
     try {
+      const prefs = this.db.sqlite ? sitePreferences(this.db, site.id) : undefined;
       const result = (await this.analytics(
         "/stats/query",
         {
@@ -197,6 +231,10 @@ export class AnalyticsQueryService {
           timezone: site.timezone,
           query,
           goals: siteGoals(this.db, site.id),
+          ...(prefs?.reportingCurrency
+            ? { reportingCurrency: prefs.reportingCurrency }
+            : {}),
+          ...(prefs?.exchangeRates ? { exchangeRates: prefs.exchangeRates } : {}),
         },
         { signal, maxBytes: queryLimits.maxResponseBytes },
       )) as StatsResult;

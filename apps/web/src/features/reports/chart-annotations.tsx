@@ -12,9 +12,9 @@ import {
  * dashboard renders it (OverviewChart's `annotations`); the analytics SDK build replaces this
  * module with a stub (packages/analytics-react/bundle.ts), so hosts never load or run it.
  */
-export function AnnotatedTrendChart({ site, range, chart }: { site: Site; range: TimeRange; chart: ComponentProps<typeof TrendChart> }) {
+export function AnnotatedTrendChart({ site, range, chart, annotationsStart }: { site: Site; range: TimeRange; chart: ComponentProps<typeof TrendChart>; annotationsStart?: number }) {
   // One list per site-timezone day, so rolling ranges keep their query across refreshes.
-  const query = useAnnotations(site, annotationListStart(range.start, site.timezone));
+  const query = useAnnotations(site, annotationsStart ?? annotationListStart(range.start, site.timezone));
   const [dialog, setDialog] = useState<AnnotationDialogState | null>(null);
   const [picked, setPicked] = useState<string | null>(null);
   const keys = useMemo(() => chart.data.map((p) => p.date), [chart.data]);

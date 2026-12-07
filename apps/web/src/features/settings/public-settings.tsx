@@ -16,6 +16,7 @@ import { Checkbox } from "@evumi/ui/components/checkbox";
 import { toast } from "@evumi/ui/components/sonner";
 import { Copy, ExternalLink } from "lucide-react";
 import { api } from "../../lib/api";
+import { ShareLinksPanel } from "./share-links-panel";
 
 export function PublicSettingsPanel({
   site,
@@ -44,6 +45,7 @@ export function PublicSettingsPanel({
     realtime: m.realtime_c69ec2(),
     seo: "SEO",
     bots: m.bot_traffic_a5e738(),
+    retention: m.retention_title(),
   };
   const save = useMutation({
     meta: { successMessage: m.saved_1bd91a() },
@@ -74,6 +76,7 @@ export function PublicSettingsPanel({
   const link =
     typeof window === "undefined" ? path : window.location.origin + path;
   return (
+    <div className="space-y-6">
     <Card className="gap-0 py-0">
       <CardContent className="space-y-7 p-5 sm:p-6">
         <div>
@@ -256,5 +259,7 @@ export function PublicSettingsPanel({
         )}
       </CardContent>
     </Card>
+    <ShareLinksPanel site={site} canManage={canManage} />
+    </div>
   );
 }

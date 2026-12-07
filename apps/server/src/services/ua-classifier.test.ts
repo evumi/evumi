@@ -1,5 +1,8 @@
 import { expect, test } from "bun:test";
-import { resolve } from "node:path";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { createAgentClassifier } from "./ua-classifier";
 
 // The hostile work runs in a fixture process with an external deadline. If a change
 // moved regex matching back onto the event loop, the fixture would stall, be killed
@@ -39,7 +42,13 @@ test("hostile User-Agents are bounded, counted as unclassified, and never block 
   expect(result.tooLong.value.status).toBe("too_long");
   expect(result.tooLong.ms).toBeLessThan(50);
   expect(result.tightTimeout.value).toEqual({ bot: false, detector: null, label: null, status: "timeout" });
-  expect(result.guarded).toBe("too_long");
+  // Per-UA hash timeout isolation: repeat hostile UA returns cached timeout immediately with no extra restart,
+  // while unrelated >256-char UAs continue classifying normally.
+  expect(result.repeatHostile.value).toEqual({ bot: false, detector: null, label: null, status: "timeout" });
+  expect(result.repeatHostile.ms).toBeLessThan(50);
+  expect(result.repeatHostileExtraRestarts).toBe(0);
+  expect(result.unrelatedLongAfterTimeout).toMatchObject({ bot: true, detector: "both", status: "classified" });
+  expect(result.overMax).toBe("too_long");
 
   // Collector: unknown domains skip classification; hostile and human events are accepted and counted.
   expect(result.unknownDomainCalls).toBe(0);
@@ -53,7 +62,7 @@ test("hostile User-Agents are bounded, counted as unclassified, and never block 
   expect(result.googlebot).toBe("1");
   expect(result.diagnostics).toContainEqual(["Known bot network", "blocklist"]);
   expect(result.diagnostics).toContainEqual(["Googlebot", "both"]);
-  expect(result.health.uaClassifier).toMatchObject({ too_long: 1, timeout: 1 });
+  expect(result.health.uaClassifier).toMatchObject({ too_long: 1, timeout: 2 });
   expect(result.leaked).toBe(false);
 }, 30_000);
 
@@ -74,3 +83,33 @@ test("unexpected exits back off between sequential requests and shutdown cancels
     child.kill();
   }
 }, 20_000);
+
+test("repeated nonce-randomized timeout floods trigger >=1s respawn backoff instead of tight kill loops", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "evumi-classifier-timeout-backoff-"));
+  const stall = join(dir, "stall.ts");
+  // Child signals ready, then hangs forever on any message to trigger deterministic timeouts.
+  writeFileSync(
+    stall,
+    'process.on("message", () => { /* hang until SIGKILL */ }); process.send!({ ready: true }); setInterval(() => {}, 1000);',
+  );
+  const classifier = createAgentClassifier({
+    entry: stall,
+    timeoutMs: 40,
+    maxWaitMs: 3000,
+  });
+  try {
+    // 1st timeout recovers immediately
+    expect((await classifier.classify("hostile-nonce-1")).status).toBe("timeout");
+    // 2nd distinct nonce times out and arms >=1000ms restart backoff
+    expect((await classifier.classify("hostile-nonce-2")).status).toBe("timeout");
+    // 3rd distinct nonce must wait through the >=1000ms backoff before respawning
+    const started = performance.now();
+    expect((await classifier.classify("hostile-nonce-3")).status).toBe("timeout");
+    const elapsed = performance.now() - started;
+    expect(elapsed).toBeGreaterThanOrEqual(950);
+    expect(classifier.stats().restarts).toBe(2);
+  } finally {
+    classifier.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 15_000);

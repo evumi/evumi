@@ -4,8 +4,8 @@ import { repairDimensions } from "./dimension-repair";
 import { RuntimeCleanupError } from '@evumi/shared/runtime-cleanup';
 import { repairClock } from "./clock-repair";
 import { createBotTable, insertBots, botReport } from "./bots";
-import type { BotReceipt, QueueBatch } from "@evumi/shared";
-import { dropEventsPrimaryKey, eventsHavePrimaryKey, insertReceipts } from './ingest-batch';
+import type { BotCategory, BotReceipt, QueueBatch } from "@evumi/shared";
+import { dropEventsPrimaryKey, dropSessionsIndexes, eventsHavePrimaryKey, hasExpiredIngestBatches, INGEST_BATCH_RETENTION_MS, insertReceipts, pruneIngestBatches, sessionsHaveIndexes } from './ingest-batch';
 import { initializeStorage, type StorageOptions } from './storage';
 export { storageFromEnv, installObjectStorage } from './storage';
 export { migrationLimitsFromEnv } from './native-migration';
@@ -15,7 +15,21 @@ import { HistoryReports, type SharedTotals } from './history-reports';
 import { CeStorage, createCeTables, validCeTarget, type CeTargetSpec } from './ce-storage';
 import { readCePackageHeader, inspectCeRows, fileBytes, canonical } from '@evumi/imports/ce';
 import { funnelResult, exploreResult, type JourneyEvent } from "./funnels";
-import { validFunnel, validExplore } from "@evumi/shared";
+import { queryRetention } from "./retention";
+import {
+	deleteSiteAnalytics,
+	pruneSiteRetention,
+	exportPlausibleCsvTables,
+	exportRawEvents,
+	exportFullBreakdownCsv,
+	type FullBreakdownExportOptions,
+} from "./site-lifecycle";
+import {
+	validFunnel,
+	validExplore,
+	type RetentionEventSpec,
+	type RetentionInterval,
+} from "@evumi/shared";
 import {
 	DuckDBInstance,
 	type DuckDBConnection,
@@ -49,7 +63,8 @@ const teamAlias = (id: string) =>
 	`t_${createHash("sha256").update(id).digest("hex")}`;
 type Row = Record<string, any>;
 type Lane = "light" | "read" | "write" | "background";
-type Job = { kind: Lane; queuedAt: number; signal?: AbortSignal; abort?: () => void; interrupted?: boolean; run: () => Promise<unknown>; resolve: (value: unknown) => void; reject: (error: unknown) => void };
+type Job = { kind: Lane; team?: string; queuedAt: number; signal?: AbortSignal; abort?: () => void; interrupted?: boolean; run: () => Promise<unknown>; resolve: (value: unknown) => void; reject: (error: unknown) => void };
+const INGEST_BATCH_PRUNE_INTERVAL_MS = 86_400_000;
 /** One instance, one connection, bounded attached catalogs. All access passes the serial gate. */
 export class AnalyticsStore {
 	private lanes: Record<Lane, Job[]> = { light: [], read: [], write: [], background: [] };
@@ -57,7 +72,8 @@ export class AnalyticsStore {
 	private idle: (() => void)[] = [];
 	private request = new AsyncLocalStorage<{ signal?: AbortSignal }>();
 	private aging = { write: 1000, background: 10000 };
-	private writes = 0;
+	private writesByTeam = new Map<string, number>();
+	private globalWrites = 0;
 	private totalsCache = new Map<string, ReturnType<SharedTotals>>();
 	private totalHits = 0;
 	private cancelled = 0;
@@ -70,6 +86,14 @@ export class AnalyticsStore {
   private nativeMigration?: NativeMigration;
   /** Teams whose keyed events table has a rebuild queued or attempted in this process. */
   private keyRebuilds = new Set<string>();
+  /** Teams whose events key rebuild was rejected by transient 503 backpressure and should retry. */
+  private pendingKeyRebuilds = new Set<string>();
+  /** Teams whose indexed sessions table has a rebuild queued or attempted in this process. */
+  private sessionRebuilds = new Set<string>();
+  /** Teams whose sessions index rebuild was rejected by transient 503 backpressure and should retry. */
+  private pendingSessionRebuilds = new Set<string>();
+  /** Last wall-clock timestamp when each team's ingest_batches retention was checked. */
+  private batchPruneCheckedAt = new Map<string, number>();
 	private constructor(
 		private instance: DuckDBInstance,
 		private connection: DuckDBConnection,
@@ -128,14 +152,15 @@ export class AnalyticsStore {
 	 * background work. A queued write waits at most `aging.write` ms and background
 	 * work `aging.background` ms behind reads. Aborted reads leave the queue or are interrupted.
 	 */
-	private serial<T>(operation: () => Promise<T>, kind: Lane = "write"): Promise<T> {
+	private serial<T>(operation: () => Promise<T>, kind: Lane = "write", teamId?: string): Promise<T> {
 		if (this.closed) return Promise.reject(new HttpError(503, "Analytics store is closed"));
 		if (this.pending >= 64) return Promise.reject(new HttpError(503, "Analytics is busy"));
 		const signal = kind === "read" || kind === "light" ? this.request.getStore()?.signal : undefined;
 		if (signal?.aborted) { this.cancelled++; return Promise.reject(new HttpError(499, "Analytics request cancelled")); }
 		this.pending++;
+		const team = teamId ? teamAlias(teamId) : undefined;
 		return new Promise<T>((resolve, reject) => {
-			const job: Job = { kind, queuedAt: performance.now(), signal, run: operation as () => Promise<unknown>, resolve: resolve as (v: unknown) => void, reject };
+			const job: Job = { kind, team, queuedAt: performance.now(), signal, run: operation as () => Promise<unknown>, resolve: resolve as (v: unknown) => void, reject };
 			if (signal) {
 				job.abort = () => {
 					if (this.running === job) { job.interrupted = true; this.interrupted++; this.connection.interrupt(); return; }
@@ -167,7 +192,24 @@ export class AnalyticsStore {
 			catch (error) { job.reject(job.interrupted ? new HttpError(499, "Analytics request cancelled") : error); }
 			finally {
 				if (job.abort) job.signal!.removeEventListener("abort", job.abort);
-				if (job.kind === "write" || job.kind === "background") this.writes++;
+				if (job.kind === "write" || job.kind === "background") {
+					if (job.team) {
+						const next = (this.writesByTeam.get(job.team) ?? 0) + 1;
+						this.writesByTeam.delete(job.team);
+						this.writesByTeam.set(job.team, next);
+						if (this.writesByTeam.size > 4096) {
+							const oldest = this.writesByTeam.keys().next().value!;
+							this.writesByTeam.delete(oldest);
+							const oldPrefix = `${oldest}:`;
+							for (const k of this.totalsCache.keys()) if (k.startsWith(oldPrefix)) this.totalsCache.delete(k);
+						}
+						const prefix = `${job.team}:`;
+						for (const k of this.totalsCache.keys()) if (k.startsWith(prefix)) this.totalsCache.delete(k);
+					} else {
+						this.globalWrites++;
+						this.totalsCache.clear();
+					}
+				}
 				this.running = undefined; this.pending--;
 				this.drain();
 			}
@@ -179,24 +221,28 @@ export class AnalyticsStore {
 	}
 	/**
 	 * Identical denominators within one page share a single computation. A cached value is
-	 * only reused while no write or migration operation has completed since it was computed,
-	 * so a response never mixes data from different committed states.
+	 * only reused while no write or migration operation for that team has completed since
+	 * it was computed, so writes to another team never evict this team's totals.
 	 */
-	private sharedTotals: SharedTotals = (key, compute) => {
-		const scoped = `${this.writes}:${key}`;
-		let entry = this.totalsCache.get(scoped);
-		if (entry) { this.totalsCache.delete(scoped); this.totalsCache.set(scoped, entry); this.totalHits++; }
-		else {
-			entry = compute();
-			entry.catch(() => this.totalsCache.delete(scoped));
-			this.totalsCache.set(scoped, entry);
-			for (const stale of this.totalsCache.keys())
-				if (!stale.startsWith(`${this.writes}:`) || this.totalsCache.size > 32) this.totalsCache.delete(stale);
-		}
-		return entry.then(value => structuredClone(value));
-	};
+	private sharedTotalsFor(db: string): SharedTotals {
+		return (key, compute) => {
+			const writes = this.writesByTeam.get(db) ?? 0;
+			const scoped = `${db}:${this.globalWrites}:${writes}:${key}`;
+			let entry = this.totalsCache.get(scoped);
+			if (entry) { this.totalsCache.delete(scoped); this.totalsCache.set(scoped, entry); this.totalHits++; }
+			else {
+				entry = compute();
+				entry.catch(() => this.totalsCache.delete(scoped));
+				this.totalsCache.set(scoped, entry);
+				while (this.totalsCache.size > 32) {
+					this.totalsCache.delete(this.totalsCache.keys().next().value!);
+				}
+			}
+			return entry.then(value => structuredClone(value));
+		};
+	}
 	private reports(db: string, q: ReportRequest) {
-		return new HistoryReports(this.connection, db, q, { totals: this.sharedTotals });
+		return new HistoryReports(this.connection, db, q, { totals: this.sharedTotalsFor(db) });
 	}
 	private async rows(sql: string, values: DuckDBValue[] = []): Promise<Row[]> {
 		const reader = await this.connection.runAndReadAll(sql, values);
@@ -212,6 +258,7 @@ export class AnalyticsStore {
 	private queueKeyRebuild(alias: string, teamId: string) {
 		if (this.keyRebuilds.has(alias)) return;
 		this.keyRebuilds.add(alias);
+		this.pendingKeyRebuilds.delete(alias);
 		this.serial(async () => {
 			if (this.closed) return;
 			const db = await this.catalog(teamId);
@@ -221,14 +268,59 @@ export class AnalyticsStore {
 			}
 			const started = performance.now(), copied = await dropEventsPrimaryKey(this.connection, db);
 			if (copied !== null) console.info(`Rebuilt events without primary key for ${db}: ${copied} rows in ${Math.round(performance.now() - started)} ms`);
-		}, "background").catch(error =>
-			console.warn(`Events key rebuild failed for ${alias}; the keyed table stays in use until restart: ${error instanceof Error ? error.message : String(error)}`));
+		}, "background", teamId).catch(error => {
+			if (error instanceof HttpError && error.status === 503 && !this.closed) {
+				this.keyRebuilds.delete(alias);
+				this.pendingKeyRebuilds.add(alias);
+			}
+			console.warn(`Events key rebuild failed for ${alias}; the keyed table stays in use until restart: ${error instanceof Error ? error.message : String(error)}`);
+		});
+	}
+	/**
+	 * Rebuilds a sessions table that still carries a primary key or secondary ART index
+	 * as background work, deferred while a native migration is active for the team.
+	 */
+	private queueSessionsRebuild(alias: string, teamId: string) {
+		if (this.sessionRebuilds.has(alias)) return;
+		this.sessionRebuilds.add(alias);
+		this.pendingSessionRebuilds.delete(alias);
+		this.serial(async () => {
+			if (this.closed) return;
+			const db = await this.catalog(teamId);
+			if (this.nativeMigration) {
+				try { await this.nativeMigration.fence(db); }
+				catch { console.warn(`Sessions index rebuild deferred for ${db} until restart: native migration is active`); return; }
+			}
+			const started = performance.now(), copied = await dropSessionsIndexes(this.connection, db);
+			if (copied !== null) console.info(`Rebuilt sessions without indexes for ${db}: ${copied} rows in ${Math.round(performance.now() - started)} ms`);
+		}, "background", teamId).catch(error => {
+			if (error instanceof HttpError && error.status === 503 && !this.closed) {
+				this.sessionRebuilds.delete(alias);
+				this.pendingSessionRebuilds.add(alias);
+			}
+			console.warn(`Sessions index rebuild failed for ${alias}; the indexed table stays in use until restart: ${error instanceof Error ? error.message : String(error)}`);
+		});
+	}
+	private queueIngestBatchPrune(alias: string, teamId: string) {
+		this.serial(async () => {
+			if (this.closed) return;
+			const db = await this.catalog(teamId);
+			if (this.nativeMigration) {
+				try { await this.nativeMigration.fence(db); }
+				catch { return; }
+			}
+			const removed = await pruneIngestBatches(this.connection, db);
+			if (removed > 0) console.info(`Pruned ${removed} expired ingest_batches rows for ${db}`);
+		}, "background", teamId).catch(error =>
+			console.warn(`Ingest batch prune failed for ${alias}: ${error instanceof Error ? error.message : String(error)}`));
 	}
 	private async catalog(teamId: string): Promise<string> {
 		const alias = teamAlias(teamId);
 		if (this.attached.has(alias)) {
 			this.attached.delete(alias);
 			this.attached.set(alias, teamId);
+			if (this.pendingKeyRebuilds.has(alias)) this.queueKeyRebuild(alias, teamId);
+			if (this.pendingSessionRebuilds.has(alias)) this.queueSessionsRebuild(alias, teamId);
 			return alias;
 		}
 		if (this.attached.size >= this.maxAttached) {
@@ -241,7 +333,12 @@ export class AnalyticsStore {
 			`ATTACH ${quote(this.storagePath(alias))} AS ${alias}`,
 		);
 		try {
-      if (this.initialized.has(alias)) { this.attached.set(alias, teamId); return alias; }
+      if (this.initialized.has(alias)) {
+        this.attached.set(alias, teamId);
+        if (this.pendingKeyRebuilds.has(alias)) this.queueKeyRebuild(alias, teamId);
+        if (this.pendingSessionRebuilds.has(alias)) this.queueSessionsRebuild(alias, teamId);
+        return alias;
+      }
 			await this.connection.run(`
         CREATE TABLE IF NOT EXISTS ${alias}.schema_migrations (version INTEGER PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS ${alias}.ingest_batches (id VARCHAR PRIMARY KEY, committed_at BIGINT NOT NULL, event_count INTEGER NOT NULL);
@@ -257,13 +354,12 @@ export class AnalyticsStore {
         );
         DROP INDEX IF EXISTS ${alias}.events_site_time;
         CREATE TABLE IF NOT EXISTS ${alias}.sessions (
-          id VARCHAR PRIMARY KEY, site_id VARCHAR NOT NULL, visitor_id VARCHAR NOT NULL, latest_visitor_id VARCHAR NOT NULL,
+          id VARCHAR NOT NULL, site_id VARCHAR NOT NULL, visitor_id VARCHAR NOT NULL, latest_visitor_id VARCHAR NOT NULL,
           started_at BIGINT NOT NULL, last_at BIGINT NOT NULL, last_behavior_at BIGINT NOT NULL,
           pageviews BIGINT NOT NULL, events BIGINT NOT NULL, is_bounce BOOLEAN NOT NULL,
           entry_page VARCHAR NOT NULL, exit_page VARCHAR NOT NULL, source VARCHAR NOT NULL
         );
         DROP INDEX IF EXISTS ${alias}.sessions_lookup;
-        CREATE INDEX IF NOT EXISTS sessions_visitor ON ${alias}.sessions(latest_visitor_id);
         ALTER TABLE ${alias}.events ADD COLUMN IF NOT EXISTS region VARCHAR DEFAULT '';
         ALTER TABLE ${alias}.events ADD COLUMN IF NOT EXISTS city VARCHAR DEFAULT '';
         ALTER TABLE ${alias}.events ADD COLUMN IF NOT EXISTS latitude DOUBLE;
@@ -277,6 +373,10 @@ export class AnalyticsStore {
       await this.connection.run(`ALTER TABLE ${alias}.sessions ADD COLUMN IF NOT EXISTS attribution JSON;
         INSERT INTO ${alias}.schema_migrations VALUES (6) ON CONFLICT DO NOTHING;`);
       if (await eventsHavePrimaryKey(this.connection, alias)) this.queueKeyRebuild(alias, teamId);
+      if (await sessionsHaveIndexes(this.connection, alias)) this.queueSessionsRebuild(alias, teamId);
+      if (this.batchPruneCheckedAt.size >= 4096) this.batchPruneCheckedAt.delete(this.batchPruneCheckedAt.keys().next().value!);
+      this.batchPruneCheckedAt.set(alias, Date.now());
+      if (await hasExpiredIngestBatches(this.connection, alias).catch(() => false)) this.queueIngestBatchPrune(alias, teamId);
       if (this.initialized.size >= 4096) this.initialized.delete(this.initialized.values().next().value!);
       if (this.nativeMigration) await this.nativeMigration.initialize(alias);
       this.initialized.add(alias);
@@ -291,9 +391,9 @@ export class AnalyticsStore {
 		if (typeof teamId !== 'string' || !teamId || teamId.length > 200) throw new HttpError(422, 'Invalid import team');
 		return this.serial(async () => {
 			const db = await this.catalog(teamId), timer = setTimeout(() => this.connection.interrupt(), 15000);
-			try { if (mutates) await this.nativeMigration?.fence(db); return await operation(new CeStorage(this.connection, db)); }
+			try { if (mutates) await this.nativeMigration?.fence(db); return await operation(new CeStorage(this.connection, db, () => clearTimeout(timer))); }
 			finally { clearTimeout(timer); }
-		});
+		}, mutates ? "write" : "read", mutates ? teamId : undefined);
 	}
 	/** Internal only: the directory must come from a controlled spool, not an HTTP path. */
 	async stageCeImport(input: CeTargetSpec, directory: string) {
@@ -337,9 +437,9 @@ export class AnalyticsStore {
 		return this.serial(async () => {
 			const db = await this.catalog(teamId);
 			const timer = setTimeout(() => this.connection.interrupt(), 15000);
-			try { if (mutates) await this.nativeMigration?.fence(db); return await operation(new ImportStorage(this.connection, db)); }
+			try { if (mutates) await this.nativeMigration?.fence(db); return await operation(new ImportStorage(this.connection, db, () => clearTimeout(timer))); }
 			finally { clearTimeout(timer); }
-		});
+		}, mutates ? "write" : "read", mutates ? teamId : undefined);
 	}
 	/** Internal owner-process API. Paths must come from the trusted import spool, never HTTP input. */
 	async stageImport(input: ImportSpec, sources: SourceFile[]) {
@@ -379,6 +479,7 @@ export class AnalyticsStore {
 		return this.serial(async () => {
 			const db = await this.catalog(batch.teamId);
 			const mutations: NativeMutation[] | undefined = await this.nativeMigration?.capturing(db) ? [] : undefined;
+      let committedAt = 0, written = 0, skipped = 0;
       await this.connection.run("BEGIN TRANSACTION");
 			try {
 				if (
@@ -391,7 +492,7 @@ export class AnalyticsStore {
 					await this.connection.run("ROLLBACK");
 					return { duplicate: true, written: 0 };
 				}
-				let written = 0, kept = batch.events;
+				let kept = batch.events;
 				if (batch.events.length) {
 					// A late native event inside a published aggregate day would double count it.
 					// Skip only those events: a deterministic data rule must not fail the batch,
@@ -403,7 +504,7 @@ export class AnalyticsStore {
 					const inside = (ranges: Row[], e: Receipt) => ranges.some(c => c.site_id === e.siteId && e.receivedAt >= Number(c.start_at) && e.receivedAt < Number(c.end_at));
 					kept = batch.events.filter(e => !inside(coverage, e) || inside(precedence, e));
 				}
-				const skipped = batch.events.length - kept.length;
+				skipped = batch.events.length - kept.length;
 				if (skipped) console.warn(`Skipped ${skipped} native events inside published import coverage`);
 				const events = [...kept].sort(
 					(a, b) =>
@@ -411,35 +512,44 @@ export class AnalyticsStore {
 						(BigInt(a.sequence) < BigInt(b.sequence) ? -1 : 1),
 				);
 				written = await insertReceipts(this.connection, db, events, mutations);
-        const committedAt = Date.now();
+        committedAt = Date.now();
 				await this.connection.run(
 					`INSERT INTO ${db}.ingest_batches VALUES (?, ?, ?)`,
 					[batch.id, BigInt(committedAt), written],
 				);
         if (mutations) { mutations.push({kind:"batch",id:batch.id,at:committedAt,written}); await this.nativeMigration!.append(db, mutations); }
 				await this.connection.run("COMMIT");
-				return { duplicate: false, written, ...(skipped ? { skipped } : {}) };
 			} catch (error) {
 				await this.connection.run("ROLLBACK").catch(() => {});
 				throw error;
 			}
-		});
+			// Best-effort post-commit retention check: never fail an already-committed batch.
+			const lastCheck = this.batchPruneCheckedAt.get(db) ?? 0;
+			if (committedAt - lastCheck >= INGEST_BATCH_PRUNE_INTERVAL_MS) {
+				this.batchPruneCheckedAt.set(db, committedAt);
+				const expired = await hasExpiredIngestBatches(this.connection, db, committedAt - INGEST_BATCH_RETENTION_MS).catch(() => false);
+				if (expired) {
+					this.queueIngestBatchPrune(db, batch.teamId);
+				}
+			}
+			return { duplicate: false, written, ...(skipped ? { skipped } : {}) };
+		}, "write", batch.teamId);
 	}
   async ingestBots(batch: QueueBatch<BotReceipt>) {
     if (this.pending) throw new HttpError(503, 'Interactive analytics has priority');
     return this.serial(async () => {
       const db = await this.catalog(batch.teamId), capture = await this.nativeMigration?.capturing(db);
       return insertBots(this.connection, db, batch, capture ? mutation => this.nativeMigration!.append(db,[mutation]) : undefined);
-    }, "background");
+    }, "background", batch.teamId);
   }
-  async bots(q: ReportRequest, search = '', offset = 0, limit = 25) {
+  async bots(q: ReportRequest, search = '', offset = 0, limit = 25, category?: BotCategory) {
     return this.serial(async () => {
       const db = await this.catalog(q.teamId), timer = setTimeout(() => this.connection.interrupt(), 15000);
-      try { return await botReport(this.connection, db, q, search, offset, limit); }
+      try { return await botReport(this.connection, db, q, search, offset, limit, category); }
       finally { clearTimeout(timer); }
     }, "read");
   }
-  async statsQuery(scope: {teamId:string;siteId:string;timezone:string},input:unknown,definitions:GoalDefinition[]=[],now=Date.now()) {
+  async statsQuery(scope: {teamId:string;siteId:string;timezone:string;reportingCurrency?:string;exchangeRates?:Record<string,number>},input:unknown,definitions:GoalDefinition[]=[],now=Date.now()) {
     const query=validStatsQuery(input),range=statsRange(query.date_range,scope.timezone,now),goals=validGoalDefinitions(definitions);
     return this.serial(async()=>{
       const db=await this.catalog(scope.teamId),timer=setTimeout(()=>this.connection.interrupt(),15000);
@@ -484,7 +594,7 @@ export class AnalyticsStore {
   async currentVisitors(q: ReportRequest): Promise<{ currentVisitors: number }> {
     return this.serial(async () => {
       const db = await this.catalog(q.teamId);
-      const { from, values } = reportScope({ ...q, start: q.end - 300000, includeImported: false }, db);
+      const { from, values } = reportScope({ ...q, start: q.end - 300000, includeImported: false }, db, false, false, false);
       const timer = setTimeout(() => this.connection.interrupt(), 15000);
       try {
         const counts = await this.rows(`SELECT count(DISTINCT e.visitor_id) AS visitors ${from}`, values);
@@ -536,18 +646,22 @@ export class AnalyticsStore {
     const sort = options.sort || (kind === 'sessions' || kind === 'realtime' ? 'startedAt' : kind === 'pages' ? 'pageviews' : 'events');
     if (!allowedSort.includes(sort)) throw new HttpError(400, 'Invalid detail sort');
     return this.serial(async () => {
-      const db = await this.catalog(q.teamId), { from, values } = reportScope(q, db);
+      const db = await this.catalog(q.teamId), { from, values } = reportScope(q, db, false, false, kind === 'pages' || kind === 'events');
       const timer = setTimeout(() => this.connection.interrupt(), 15000);
       try {
         let rows: Row[];
         if (kind === 'sessions') {
-          rows = await this.rows(`WITH eligible AS (SELECT DISTINCT e.session_id ${from}), details AS (
+          rows = await this.rows(`WITH eligible AS (SELECT DISTINCT e.session_id ${from}), selected AS (
+            SELECT s.id,s.started_at,s.last_at,s.last_behavior_at,s.entry_page,s.exit_page,s.source,s.pageviews,s.events,s.is_bounce
+            FROM ${db}.sessions s JOIN eligible x ON x.session_id=s.id
+            WHERE s.site_id=? AND s.last_at>=? AND s.started_at<? AND (contains(lower(s.id),lower(?)) OR contains(lower(s.entry_page),lower(?)))
+          ), details AS (
             SELECT s.id,s.id AS name,s.started_at "startedAt",s.entry_page "entryPage",s.exit_page "exitPage",s.source,
             s.pageviews,s.events,1 visitors,1 visits,CASE WHEN s.is_bounce THEN 100 ELSE 0 END "bounceRate",(s.last_behavior_at-s.started_at)/1000.0 duration,
             arg_min(e.country,e.sequence) country,arg_min(e.city,e.sequence) city,arg_min(e.browser,e.sequence) browser,arg_min(e.os,e.sequence) os,arg_min(e.device,e.sequence) device
-            FROM ${db}.sessions s JOIN eligible x ON x.session_id=s.id JOIN ${db}.events e ON e.session_id=s.id AND e.site_id=s.site_id
-            WHERE s.site_id=? AND (contains(lower(s.id),lower(?)) OR contains(lower(s.entry_page),lower(?))) GROUP BY ALL)
-            SELECT *,count(*) OVER() total FROM details ORDER BY "${sort}" ${direction},id LIMIT ? OFFSET ?`, [...values,q.siteId,search,search,limit+1,offset]);
+            FROM selected s JOIN ${db}.events e ON e.session_id=s.id AND e.site_id=? AND e.received_at>=s.started_at AND e.received_at<=s.last_at
+            WHERE e.received_at>=(SELECT min(started_at) FROM selected) AND e.received_at<=(SELECT max(last_at) FROM selected) GROUP BY ALL)
+            SELECT *,count(*) OVER() total FROM details ORDER BY "${sort}" ${direction},id LIMIT ? OFFSET ?`, [...values,q.siteId,BigInt(q.start),BigInt(q.end),search,search,q.siteId,limit+1,offset]);
         } else if (kind === 'realtime') {
           rows = await this.rows(`SELECT e.id,CASE WHEN e.name='pageview' THEN e.pathname ELSE e.name END AS name,e.received_at "startedAt",e.pathname "entryPage",e.source,e.country,e.city,e.latitude,e.longitude,e.browser,e.os,e.device,1 visitors,1 visits,CASE WHEN e.name='pageview' THEN 1 ELSE 0 END pageviews,1 events,NULL "bounceRate",NULL duration,count(*) OVER() total ${from} AND (contains(lower(e.name),lower(?)) OR contains(lower(e.pathname),lower(?))) ORDER BY e.received_at DESC,e.sequence DESC LIMIT ? OFFSET ?`, [...values,search,search,limit+1,offset]);
         } else {
@@ -560,7 +674,8 @@ export class AnalyticsStore {
           SELECT c.name AS id,c.*,s."bounceRate",s.duration,count(*) OVER() total FROM counts c JOIN sessions s USING(name) ORDER BY "${sort}" ${direction},c.name LIMIT ? OFFSET ?`, [...bounce.values,...values,search,limit+1,offset]);
           // One bounded aggregate for the displayed rows, not one query per sparkline.
           if (rows.length) {
-            const trends = await this.rows(`SELECT ${column} AS name,floor((e.received_at-?)/?) AS date,count(*) AS value ${from} AND ${condition} AND ${column} IN (${rows.slice(0,limit).map(()=>'?').join(',')}) GROUP BY 1,2 ORDER BY 2`, [q.start,Math.max(1,Math.ceil((q.end-q.start)/28)),...values,...rows.slice(0,limit).map(r=>r.name)]);
+            const trendScope = reportScope(q, db, false, false, false);
+            const trends = await this.rows(`SELECT ${column} AS name,floor((e.received_at-?)/?) AS date,count(*) AS value ${trendScope.from} AND ${condition} AND ${column} IN (${rows.slice(0,limit).map(()=>'?').join(',')}) GROUP BY 1,2 ORDER BY 2`, [q.start,Math.max(1,Math.ceil((q.end-q.start)/28)),...trendScope.values,...rows.slice(0,limit).map(r=>r.name)]);
             for (const row of rows) row.trend=Array.from({length:28},(_,index)=>({date:String(q.start+index*Math.ceil((q.end-q.start)/28)),value:Number(trends.find(t=>t.name===row.name&&Number(t.date)===index)?.value||0)}));
           }
         }
@@ -571,7 +686,7 @@ export class AnalyticsStore {
   async sessionTimeline(q: ReportRequest, sessionId: unknown): Promise<import('@evumi/shared').TimelineEvent[]> {
     if (typeof sessionId !== 'string' || sessionId.length > 200) throw new HttpError(400,'Invalid session');
     return this.serial(async()=>{
-      const db=await this.catalog(q.teamId), {from,values}=reportScope(q,db);
+      const db=await this.catalog(q.teamId), {from,values}=reportScope(q,db,false,false,false);
       const timer=setTimeout(()=>this.connection.interrupt(),15000);
       try {
         // Authorize the selected session against the same site, range and filters before revealing its history.
@@ -600,7 +715,7 @@ export class AnalyticsStore {
 	async properties(q: ReportRequest): Promise<string[]> {
 		return this.serial(async () => {
 			const db = await this.catalog(q.teamId),
-				{ from, values } = reportScope(q, db);
+				{ from, values } = reportScope(q, db, false, false, false);
 			const timer = setTimeout(() => this.connection.interrupt(), 15000);
 			try {
 				const native = (
@@ -616,18 +731,32 @@ export class AnalyticsStore {
 			}
 		}, "read");
 	}
-	private async journeys(
+	private async fetchJourneys(
 		q: ReportRequest,
 		direction: "forward" | "backward" = "forward",
     includeEngagement=false,
-	): Promise<JourneyEvent[]> {
+    crossSession=false,
+    windowMinutes=0,
+	): Promise<Row[]> {
 		const db = await this.catalog(q.teamId),
-			{ from, values } = reportScope(q, db, includeEngagement);
-		const cte = `WITH eligible AS (SELECT e.id,e.session_id ${from}), selected AS (SELECT e.*,s.last_at,EXISTS(SELECT 1 FROM eligible c WHERE c.id=e.id) eligible FROM ${db}.events e JOIN ${db}.sessions s ON s.id=e.session_id WHERE e.site_id=? ${includeEngagement?'':"AND e.name!='engagement'"} AND e.session_id IN (SELECT DISTINCT session_id FROM eligible) AND e.received_at<? ${direction === "forward" ? "AND e.received_at>=?" : ""})`;
+			{ from, values } = reportScope(q, db, includeEngagement, false, false);
+		const now = Date.now();
+		const upper = Math.max(q.end, now);
+		const followUpEnd = crossSession
+			? (windowMinutes > 0 ? Math.min(upper, q.end + windowMinutes * 60_000) : upper)
+			: q.end;
+		const eventEnd = crossSession ? followUpEnd : upper;
+		const sessionFilter = crossSession
+			? "(s.visitor_id IN (SELECT DISTINCT visitor_id FROM eligible) OR s.latest_visitor_id IN (SELECT DISTINCT visitor_id FROM eligible) OR s.id IN (SELECT DISTINCT session_id FROM eligible))"
+			: "s.id IN (SELECT DISTINCT session_id FROM eligible)";
+		const cte = `WITH eligible AS (SELECT e.id,e.session_id,e.visitor_id ${from}), selected_sessions AS (SELECT s.id,s.started_at,s.last_at FROM ${db}.sessions s WHERE s.site_id=? AND s.last_at>=? AND s.started_at<? AND ${sessionFilter}), selected AS (SELECT e.id,e.session_id,e.visitor_id,e.received_at,e.sequence,e.name,e.pathname,e.props,s.last_at,e.order_quality,e.scroll_depth,e.revenue_amount,e.revenue_currency,e.revenue_reporting_amount,e.revenue_reporting_currency,EXISTS(SELECT 1 FROM eligible c WHERE c.id=e.id) eligible FROM ${db}.events e JOIN selected_sessions s ON s.id=e.session_id WHERE e.site_id=? ${includeEngagement?'':"AND e.name!='engagement'"} AND e.received_at>=(SELECT min(started_at) FROM selected_sessions) AND e.received_at<=(SELECT max(last_at) FROM selected_sessions) AND e.received_at<? ${direction === "forward" ? "AND e.received_at>=?" : ""})`;
 		const params = [
 			...values,
 			q.siteId,
-			BigInt(Math.max(q.end, Date.now())),
+			BigInt(q.start),
+			BigInt(followUpEnd),
+			q.siteId,
+			BigInt(eventEnd),
 			...(direction === "forward" ? [BigInt(q.start)] : []),
 		];
 		const budget = (
@@ -641,10 +770,12 @@ export class AnalyticsStore {
 				422,
 				"Too many events for this query; narrow the date range",
 			);
-		const rows = await this.rows(
-			`${cte} SELECT id,session_id,visitor_id,received_at,sequence,name,pathname,props,eligible,last_at,order_quality,scroll_depth FROM selected ORDER BY session_id,received_at,sequence,id`,
+		return this.rows(
+			`${cte} SELECT id,session_id,visitor_id,received_at,sequence,name,pathname,props,eligible,last_at,order_quality,scroll_depth,revenue_amount,revenue_currency,revenue_reporting_amount,revenue_reporting_currency FROM selected ORDER BY session_id,received_at,sequence,id`,
 			params,
 		);
+	}
+	private mapJourneys(rows: Row[]): JourneyEvent[] {
 		return rows.map((e) => ({
 			id: e.id,
 			session: e.session_id,
@@ -657,39 +788,144 @@ export class AnalyticsStore {
 			eligible: e.eligible,
 			lastAt: Number(e.last_at),
 			orderQuality: e.order_quality,
-      scrollDepth:e.scroll_depth==null?null:Number(e.scroll_depth),
+			scrollDepth: e.scroll_depth == null ? null : Number(e.scroll_depth),
+			revenueAmount: e.revenue_amount ?? null,
+			revenueCurrency: e.revenue_currency ?? null,
+			revenueReportingAmount: e.revenue_reporting_amount ?? null,
+			revenueReportingCurrency: e.revenue_reporting_currency ?? null,
 		}));
 	}
 	async funnel(q: ReportRequest, input: unknown) {
 		const definition = validFunnel(input);
-		return this.serial(async () => {
+		const crossSession = Boolean(definition.crossSession && definition.counting === "visitors");
+		const rows = await this.serial(async () => {
 			const timer = setTimeout(() => this.connection.interrupt(), 15000);
 			try {
-				return funnelResult(await this.journeys(q,"forward",definition.steps.some(s=>s.scrollThreshold!==undefined)), definition, q);
+				return await this.fetchJourneys(
+					q,
+					"forward",
+					definition.steps.some((s) => s.scrollThreshold !== undefined),
+					crossSession,
+					definition.windowMinutes,
+				);
 			} finally {
 				clearTimeout(timer);
 			}
 		}, "read");
+		if (this.request.getStore()?.signal?.aborted) throw new HttpError(499, "Analytics request cancelled");
+		return funnelResult(this.mapJourneys(rows), definition, q);
 	}
 	async explore(q: ReportRequest, input: unknown) {
 		const request = validExplore(input);
-		return this.serial(async () => {
+		const rows = await this.serial(async () => {
 			const timer = setTimeout(() => this.connection.interrupt(), 15000);
 			try {
-				return exploreResult(
-					await this.journeys(q, request.direction),
-					request,
+				return await this.fetchJourneys(q, request.direction);
+			} finally {
+				clearTimeout(timer);
+			}
+		}, "read");
+		if (this.request.getStore()?.signal?.aborted) throw new HttpError(499, "Analytics request cancelled");
+		return exploreResult(this.mapJourneys(rows), request);
+	}
+	async retention(
+		q: Omit<ReportRequest, "interval"> & {
+			interval: RetentionInterval;
+			maxBuckets: number;
+			cohortEvent: RetentionEventSpec;
+			returnEvent: RetentionEventSpec;
+			identityMode?: "cookieless" | "browser";
+		},
+	) {
+		return this.serial(async () => {
+			const db = await this.catalog(q.teamId);
+			const timer = setTimeout(() => this.connection.interrupt(), 15000);
+			try {
+				return await queryRetention(
+					this.connection,
+					db,
+					{
+						siteId: q.siteId,
+						start: q.start,
+						end: q.end,
+						timezone: q.timezone,
+						filters: q.filters,
+						goalDefinitions: q.goalDefinitions,
+						identityMode: q.identityMode,
+						includeImported: q.includeImported,
+					},
+					{
+						interval: q.interval,
+						maxBuckets: q.maxBuckets,
+						cohortEvent: q.cohortEvent,
+						returnEvent: q.returnEvent,
+					},
 				);
 			} finally {
 				clearTimeout(timer);
 			}
 		}, "read");
 	}
+	async deleteSiteData(teamId: string, siteId: string) {
+		return this.serial(async () => {
+			const db = await this.catalog(teamId);
+			await this.nativeMigration?.fence(db);
+			return deleteSiteAnalytics(this.connection, db, siteId);
+		}, "write", teamId);
+	}
+	async pruneSiteRetention(teamId: string, siteId: string, retentionDays: number, now = Date.now()) {
+		return this.serial(async () => {
+			const db = await this.catalog(teamId);
+			await this.nativeMigration?.fence(db);
+			return pruneSiteRetention(this.connection, db, siteId, retentionDays, now);
+		}, "background", teamId);
+	}
+	async exportPlausibleCsvTables(teamId: string, siteId: string, range: { start: number; end: number; timezone: string }) {
+		return this.serial(async () => {
+			const db = await this.catalog(teamId);
+			const timer = setTimeout(() => this.connection.interrupt(), 30000);
+			try {
+				return await exportPlausibleCsvTables(this.connection, db, siteId, range);
+			} finally {
+				clearTimeout(timer);
+			}
+		}, "read");
+	}
+	async exportRawEvents(teamId: string, siteId: string, range: { start: number; end: number }, format: "csv" | "ndjson", limit?: number, hiddenProperties?: string[]) {
+		return this.serial(async () => {
+			const db = await this.catalog(teamId);
+			const timer = setTimeout(() => this.connection.interrupt(), 30000);
+			try {
+				return await exportRawEvents(this.connection, db, siteId, range, format, limit, hiddenProperties);
+			} finally {
+				clearTimeout(timer);
+			}
+		}, "read");
+	}
+	async exportFullBreakdownCsv(q: ReportRequest, options: FullBreakdownExportOptions) {
+		return this.serial(async () => {
+			const db = await this.catalog(q.teamId);
+			const timer = setTimeout(() => this.connection.interrupt(), 30000);
+			try {
+				return await exportFullBreakdownCsv(this.connection, db, q, options);
+			} finally {
+				clearTimeout(timer);
+			}
+		}, "read");
+	}
   async repairDimensions(q: ReportRequest, input: unknown) {
-    return this.serial(async () => { const db=await this.catalog(q.teamId); await this.nativeMigration?.fence(db); return repairDimensions(this.connection, db, q, input); });
+    return this.serial(async () => {
+      const db=await this.catalog(q.teamId), timer = setTimeout(() => this.connection.interrupt(), 15000);
+      try { await this.nativeMigration?.fence(db); return await repairDimensions(this.connection, db, q, input); }
+      finally { clearTimeout(timer); }
+    }, "write", q.teamId);
   }
   async repairClock(q: ReportRequest, input: unknown) {
-    return this.serial(async () => { const db=await this.catalog(q.teamId); await this.nativeMigration?.fence(db); return repairClock(this.connection, db, q, input); });
+    return this.serial(async () => {
+      const db=await this.catalog(q.teamId), timer = setTimeout(() => this.connection.interrupt(), 15000);
+      try { await this.nativeMigration?.fence(db); return await repairClock(this.connection, db, q, input); }
+      finally { clearTimeout(timer); }
+    }, "write", q.teamId);
   }
 	async health() {
 		return this.serial(async () => ({
@@ -707,35 +943,38 @@ export class AnalyticsStore {
 			const db = await this.catalog(q.teamId),
 				end = q.end,
 				start = end - 86400000;
-			const counts = (
-				await this.rows(
-					`SELECT count(DISTINCT visitor_id) FILTER(WHERE received_at>=?) AS visitors,count(DISTINCT visitor_id) FILTER(WHERE received_at<?) AS previous_visitors,count(DISTINCT visitor_id) FILTER(WHERE received_at>=?) AS current_visitors FROM ${db}.events WHERE site_id=? AND received_at>=? AND received_at<? AND name!='engagement'`,
-					[
-						BigInt(start),
-						BigInt(start),
-						BigInt(end - 300000),
-						q.siteId,
-						BigInt(start - 86400000),
-						BigInt(end),
-					],
-				)
-			)[0]!;
-			const hours = await this.rows(
-				`SELECT floor(received_at/3600000) AS hour,count(DISTINCT visitor_id) AS visitors FROM ${db}.events WHERE site_id=? AND received_at>=? AND received_at<? AND name!='engagement' GROUP BY 1`,
-				[q.siteId, BigInt(start), BigInt(end)],
-			);
-			const countsByHour = new Map(
-				hours.map((h) => [Number(h.hour), Number(h.visitors)]),
-			);
-			return {
-				visitors: Number(counts.visitors),
-				previousVisitors: Number(counts.previous_visitors),
-				currentVisitors: Number(counts.current_visitors),
-				hours: Array.from({ length: 25 }, (_, i) => {
-					const hour = Math.floor(start / 3600000) + i;
-					return { hour: String(hour), visitors: countsByHour.get(hour) || 0 };
-				}),
-			};
+			const timer = setTimeout(() => this.connection.interrupt(), 15000);
+			try {
+				const counts = (
+					await this.rows(
+						`SELECT count(DISTINCT visitor_id) FILTER(WHERE received_at>=?) AS visitors,count(DISTINCT visitor_id) FILTER(WHERE received_at<?) AS previous_visitors,count(DISTINCT visitor_id) FILTER(WHERE received_at>=?) AS current_visitors FROM ${db}.events WHERE site_id=? AND received_at>=? AND received_at<? AND name!='engagement'`,
+						[
+							BigInt(start),
+							BigInt(start),
+							BigInt(end - 300000),
+							q.siteId,
+							BigInt(start - 86400000),
+							BigInt(end),
+						],
+					)
+				)[0]!;
+				const hours = await this.rows(
+					`SELECT floor(received_at/3600000) AS hour,count(DISTINCT visitor_id) AS visitors FROM ${db}.events WHERE site_id=? AND received_at>=? AND received_at<? AND name!='engagement' GROUP BY 1`,
+					[q.siteId, BigInt(start), BigInt(end)],
+				);
+				const countsByHour = new Map(
+					hours.map((h) => [Number(h.hour), Number(h.visitors)]),
+				);
+				return {
+					visitors: Number(counts.visitors),
+					previousVisitors: Number(counts.previous_visitors),
+					currentVisitors: Number(counts.current_visitors),
+					hours: Array.from({ length: 25 }, (_, i) => {
+						const hour = Math.floor(start / 3600000) + i;
+						return { hour: String(hour), visitors: countsByHour.get(hour) || 0 };
+					}),
+				};
+			} finally { clearTimeout(timer); }
 		}, "read");
 	}
   /** Opt-in, authenticated operator transport. Accepts typed commands only, never SQL or paths. */
@@ -768,7 +1007,7 @@ export class AnalyticsStore {
         case 'fingerprints': return m.fingerprints(db,id);
         case 'end': return m.end(db,id,v.cursor);
       }
-    });
+    }, "write", v.teamId);
   }
 	async close() {
 		this.closed = true;

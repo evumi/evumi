@@ -15,6 +15,7 @@ export const publicSections = [
   "realtime",
   "seo",
   "bots",
+  "retention",
 ] as const;
 export type PublicSection = (typeof publicSections)[number];
 export type PublicSettings = {
@@ -29,29 +30,33 @@ export function defaultPublicSettings(): PublicSettings {
     label: "***",
     hidePaths: false,
     sections: Object.fromEntries(
-      publicSections.map((key) => [key, true]),
+      publicSections.map((key) => [key, key !== "retention"]),
     ) as PublicSettings["sections"],
   };
 }
 export function validPublicSettings(raw: unknown): PublicSettings {
   const input = object(raw),
     sections = object(input.sections);
+  const resolvedSections = Object.fromEntries(
+    publicSections.map((key) => [
+      key,
+      key === "retention" && sections[key] === undefined ? false : sections[key],
+    ]),
+  );
   if (
     typeof input.hideName !== "boolean" ||
     typeof input.hidePaths !== "boolean" ||
     typeof input.label !== "string" ||
     !input.label.trim() ||
     input.label.length > 80 ||
-    publicSections.some((key) => typeof sections[key] !== "boolean")
+    publicSections.some((key) => typeof resolvedSections[key] !== "boolean")
   )
     throw new HttpError(400, "Invalid public settings");
   return {
     hideName: input.hideName,
     hidePaths: input.hidePaths,
     label: input.label.trim(),
-    sections: Object.fromEntries(
-      publicSections.map((key) => [key, sections[key]]),
-    ) as PublicSettings["sections"],
+    sections: resolvedSections as PublicSettings["sections"],
   };
 }
 export function canViewSection(site: Site, section: string): boolean {
@@ -92,11 +97,12 @@ export function dimensionSection(
   if (["page", "entry_page", "exit_page", "hostname"].includes(dimension))
     return "pages";
   if (["country", "region", "city"].includes(dimension)) return "geography";
-  if (["browser", "os", "device"].includes(dimension)) return "devices";
+  if (["browser", "browser_version", "os", "os_version", "device"].includes(dimension)) return "devices";
   if (
     [
       "source",
       "channel",
+      "referrer",
       "utm_source",
       "utm_medium",
       "utm_campaign",

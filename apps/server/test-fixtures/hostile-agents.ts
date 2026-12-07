@@ -76,8 +76,14 @@ await post(hostile, "unknown.test");
 result.unknownDomainCalls = classifyCalls;
 maxLag = 0;
 const responses = await timed(Promise.all([post(hostile), post(shortHostile), post(human), post(shortHostile), post(human)]));
-// After a timeout the guard keeps long input out of the child for a minute.
-result.guarded = (await inner.classify(shortHostile)).status;
+// Repeat floods of the same timed-out UA (HTTP Headers trims trailing whitespace) hit the
+// per-hash timeout cache immediately without respawning the child or degrading unrelated UAs.
+const restartsBeforeRepeat = inner.stats().restarts;
+result.repeatHostile = await timed(inner.classify(hostile.trim()));
+result.repeatHostileExtraRestarts = inner.stats().restarts - restartsBeforeRepeat;
+const longGooglebot = "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html) " + "x".repeat(300);
+result.unrelatedLongAfterTimeout = await inner.classify(longGooglebot);
+result.overMax = (await inner.classify("x".repeat(10_001))).status;
 result.collector = { ms: responses.ms, statuses: responses.value.map((r) => r.status), dropped: responses.value.map((r) => r.headers.get("x-plausible-dropped")) };
 result.collectorLag = Math.round(maxLag);
 // A blocklisted network is still recorded; a named bot is still dropped.

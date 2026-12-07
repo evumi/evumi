@@ -11,9 +11,10 @@ import type { BotDecision } from "./bot-rules";
 // Fallback: a User-Agent that is too long, times out, waits too long, or arrives
 // while the child is unavailable is *unclassified*. It is counted as a human
 // visit, gets no bot diagnostic, and increments a counter in /health/ready.
-// It is never treated as a confirmed bot. After a timeout, the length cap drops to
-// 256 characters for a minute, which keeps repeated hostile input cheap; known
-// worst-case rules finish in well under a millisecond at that length.
+// It is never treated as a confirmed bot. A timed-out User-Agent is cached by
+// its digest in the bounded LRU for a minute so repeat floods of that hostile
+// input return immediately without respawning the child or degrading unrelated
+// User-Agents.
 
 export type AgentStatus = "classified" | "too_long" | "timeout" | "overloaded" | "unavailable";
 export type AgentClassification = BotDecision & { status: AgentStatus };
@@ -31,6 +32,8 @@ export type AgentClassifierOptions = {
   maxQueue?: number;
   maxLength?: number;
   cacheSize?: number;
+  /** How long a timed-out User-Agent digest stays cached before retrying classification. */
+  timeoutCacheTtlMs?: number;
   entry?: string;
 };
 
@@ -42,9 +45,11 @@ export function createAgentClassifier(options: AgentClassifierOptions = {}): Age
   const maxQueue = options.maxQueue ?? 256;
   const maxLength = options.maxLength ?? 1024;
   const cacheSize = options.cacheSize ?? 5000;
+  const timeoutCacheTtlMs = options.timeoutCacheTtlMs ?? 60_000;
   const entry = options.entry ?? resolve(import.meta.dir, "ua-classifier-process.ts");
+  type CacheEntry = { result: AgentClassification; expiresAt?: number };
   // Keyed by a digest, so the cache does not retain raw User-Agent strings.
-  const cache = new Map<string, BotDecision>();
+  const cache = new Map<string, CacheEntry>();
   type Item = { id: number; ua: string; key: string; resolve: (r: AgentClassification) => void; wait?: ReturnType<typeof setTimeout> };
   const queue: Item[] = [];
   const stats: AgentClassifierStats = { too_long: 0, timeout: 0, overloaded: 0, unavailable: 0, restarts: 0 };
@@ -52,7 +57,10 @@ export function createAgentClassifier(options: AgentClassifierOptions = {}): Age
   let current: Item | null = null, timer: ReturnType<typeof setTimeout> | undefined;
   let startup: ReturnType<typeof setTimeout> | undefined;
   let restart: ReturnType<typeof setTimeout> | undefined;
-  let nextId = 0, lastWarning = 0, restartAfter = 0, spawns = 0, generation = 0, guardUntil = 0;
+  let nextId = 0, lastWarning = 0, restartAfter = 0, spawns = 0, generation = 0;
+  const recentTimeouts: number[] = [];
+  const timeoutBackoffWindowMs = 10_000;
+  const timeoutBackoffMs = 1000;
 
   function warn(status: AgentStatus) {
     stats[status as keyof AgentClassifierStats]++;
@@ -93,8 +101,9 @@ export function createAgentClassifier(options: AgentClassifierOptions = {}): Age
             if (!current || message.id !== current.id || !message.result) return;
             clearTimeout(timer);
             const item = current; current = null;
-            remember(item.key, message.result);
-            finish(item, { ...message.result, status: "classified" });
+            const classification: AgentClassification = { ...message.result, status: "classified" };
+            remember(item.key, classification);
+            finish(item, classification);
             pump();
           },
           onExit() {
@@ -118,13 +127,30 @@ export function createAgentClassifier(options: AgentClassifierOptions = {}): Age
       startup = setTimeout(() => { if (proc === child && !ready) { kill(); restartAfter = performance.now() + 1000; if (queue.length) spawn(); } }, 10_000);
     }, delay);
   }
-  function remember(key: string, decision: BotDecision) {
+  function cachedResult(key: string): AgentClassification | undefined {
+    const entry = cache.get(key);
+    if (!entry) return undefined;
+    if (entry.expiresAt !== undefined && Date.now() >= entry.expiresAt) {
+      cache.delete(key);
+      return undefined;
+    }
     cache.delete(key);
-    cache.set(key, decision);
+    cache.set(key, entry);
+    return { ...entry.result };
+  }
+  function remember(key: string, result: AgentClassification, expiresAt?: number) {
+    cache.delete(key);
+    cache.set(key, { result, expiresAt });
     if (cache.size > cacheSize) cache.delete(cache.keys().next().value!);
   }
   function pump() {
-    if (closed || current || !queue.length) return;
+    if (closed || current) return;
+    while (queue.length) {
+      const hit = cachedResult(queue[0]!.key);
+      if (!hit) break;
+      finish(queue.shift()!, hit);
+    }
+    if (!queue.length) return;
     if (!child || !ready) return spawn();
     const item = queue.shift()!;
     clearTimeout(item.wait);
@@ -133,7 +159,18 @@ export function createAgentClassifier(options: AgentClassifierOptions = {}): Age
       if (current !== item) return;
       current = null;
       kill();
-      guardUntil = Date.now() + 60_000;
+      // Bounded timeout-rate backoff: a single stray timeout recovers immediately, while
+      // repeated / nonce-randomized ReDoS floods back off >=1s instead of tight respawn loops.
+      const nowMono = performance.now();
+      while (recentTimeouts.length && nowMono - recentTimeouts[0]! > timeoutBackoffWindowMs) {
+        recentTimeouts.shift();
+      }
+      recentTimeouts.push(nowMono);
+      if (recentTimeouts.length > 16) recentTimeouts.shift();
+      if (recentTimeouts.length >= 2) {
+        restartAfter = Math.max(restartAfter, nowMono + timeoutBackoffMs);
+      }
+      remember(item.key, unclassified("timeout"), Date.now() + timeoutCacheTtlMs);
       finish(item, unclassified("timeout"));
       pump();
     }, timeoutMs);
@@ -146,11 +183,13 @@ export function createAgentClassifier(options: AgentClassifierOptions = {}): Age
       // Plausible never treats an empty User-Agent as a bot; no regex work is needed.
       if (!userAgent) return unclassified("classified");
       if (closed) { warn("unavailable"); return unclassified("unavailable"); }
-      const limit = Date.now() < guardUntil ? Math.min(maxLength, 256) : maxLength;
-      if (userAgent.length > limit) { warn("too_long"); return unclassified("too_long"); }
+      if (userAgent.length > maxLength) { warn("too_long"); return unclassified("too_long"); }
       const key = createHash("sha256").update(userAgent).digest("base64");
-      const cached = cache.get(key);
-      if (cached) { remember(key, cached); return { ...cached, status: "classified" }; }
+      const cached = cachedResult(key);
+      if (cached) {
+        if (cached.status !== "classified") warn(cached.status);
+        return cached;
+      }
       if (queue.length >= maxQueue) { warn("overloaded"); return unclassified("overloaded"); }
       return new Promise<AgentClassification>((resolve) => {
         const item: Item = { id: ++nextId, ua: userAgent, key, resolve };

@@ -3,6 +3,7 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { journeyQuery, reportFilters, reportOptions, requireReportRange } from "./mcp-query";
 import type { ReportService } from "./reports";
+import type { RetentionService } from "./retention";
 import { userPrincipal } from "./report-principal";
 
 export const cardRange = {
@@ -26,7 +27,7 @@ const paging = {
 type Result = (action: () => unknown) => Promise<{ content: { type: "text"; text: string }[]; isError?: boolean }>;
 
 /** Each tool has one resource and one bounded query; no tool selects a report type. */
-export function registerReportTools(server: McpServer, reports: ReportService, userId: string, requireSite: (id: string) => Site, result: Result) {
+export function registerReportTools(server: McpServer, reports: ReportService, userId: string, requireSite: (id: string) => Site, result: Result, retention?: RetentionService) {
   const principal = userPrincipal(userId);
   const annotations = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
   function register<S extends Record<string, z.ZodType>>(name: string, description: string, inputSchema: S, run: (args: z.infer<z.ZodObject<S>>) => unknown) {
@@ -70,6 +71,23 @@ export function registerReportTools(server: McpServer, reports: ReportService, u
   register("query_explore", "Read a single forward/backward journey expansion from raw events; never returns other dashboard cards. Imported aggregates cannot supply journeys.", {
     ...scope, journey: journeyQuery,
   }, args => reports.explore(principal, args.siteId, args));
+  if (retention) {
+    const retentionEvent = z.discriminatedUnion("kind", [
+      z.object({ kind: z.literal("any") }),
+      z.object({ kind: z.literal("pageview"), pathname: z.string().min(1).max(2000).optional() }),
+      z.object({ kind: z.literal("event"), name: z.string().min(1).max(200) }),
+      z.object({ kind: z.literal("goal"), goalId: z.string().min(1).max(200) }),
+    ]);
+    register("query_retention", "Read a cohort retention matrix (day, week or month) for an authorized site. Reports whether the site uses cookieless daily hashes or persistent browser anonymous IDs.", {
+      ...cardRange,
+      interval: z.enum(["day", "week", "month"]).default("day"),
+      maxBuckets: z.number().int().min(1).max(30).optional(),
+      cohortEvent: retentionEvent.optional(),
+      returnEvent: retentionEvent.optional(),
+      filters: reportFilters.optional(),
+      includeImported: z.boolean().default(true),
+    }, args => retention.query(principal, args.siteId, args, false));
+  }
   register("query_bots", "Read retained bot traffic only. Search and pagination are supported; analytics filters do not apply.", {
     ...cardRange, search: z.string().max(200).optional(), limit: z.number().int().min(1).max(100).default(25), offset: z.number().int().min(0).max(10000).default(0),
   }, args => reports.bots(principal, args.siteId, args));

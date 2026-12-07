@@ -29,16 +29,20 @@ export function nextNotificationOccurrence(
     const start = statsDayStart(target, config.timezone),
       end = statsDayStart(shiftStatsDate(target, 1), config.timezone),
       minute = config.hour * 60 + config.minute;
+    let resolved: number | null = null;
     for (let at = start; at < end; at += 60000) {
       const parts = format.formatToParts(at),
         wall =
           Number(parts.find((p) => p.type === "hour")!.value) * 60 +
           Number(parts.find((p) => p.type === "minute")!.value);
       if (wall >= minute) {
-        if (at > after) return at;
+        resolved = at;
         break;
       }
     }
+    // If DST springs forward across 23:xx into the next day, advance to `end` (instant after the gap).
+    if (resolved === null) resolved = end;
+    if (resolved > after) return resolved;
   }
   throw new Error("Unable to resolve notification schedule");
 }

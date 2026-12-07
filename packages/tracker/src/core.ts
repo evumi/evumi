@@ -4,8 +4,10 @@ import { upstream, type Payload, type Upstream } from "./upstream.js";
 export type Properties = Record<string, string | number | boolean>;
 export interface TrackerOptions {
   domain: string;
-  /** Origin of your Evumi server, e.g. https://stats.example.com. */
+  /** Origin or subpath prefix of your Evumi server, e.g. https://stats.example.com or https://myapp.com/_stats. */
   apiHost: string;
+  /** Optional explicit event endpoint URL override, e.g. https://myapp.com/_collect. */
+  endpoint?: string;
   /** Explicit templates; more specific static paths win. */
   routePatterns?: readonly string[];
   /** Defaults to campaign attribution parameters only. Hashes are never sent. */
@@ -52,15 +54,30 @@ export interface TrackerEnvironment {
   resolveUrl: (url: string) => string;
   omitReferrer?: boolean;
 }
+/** Validate and resolve the event collection endpoint from apiHost (origin or subpath prefix) and optional endpoint override. */
+export function resolveEventEndpoint(apiHost: string, endpointOverride?: string): { endpoint: string; hostOrigin: string; basePath: string; endpointUrl: URL } {
+  let host: URL;
+  try { host = new URL(apiHost); } catch { throw new Error("apiHost must be an HTTP(S) URL"); }
+  if (!/^https?:$/.test(host.protocol) || host.username || host.password || host.search || host.hash)
+    throw new Error("apiHost must be an HTTP(S) URL without credentials, query, or hash");
+  const basePath = host.pathname.replace(/\/+$/, "");
+  if (endpointOverride !== undefined) {
+    let custom: URL;
+    try { custom = new URL(endpointOverride); } catch { throw new Error("endpoint must be an HTTP(S) URL"); }
+    if (!/^https?:$/.test(custom.protocol) || custom.username || custom.password || custom.search || custom.hash)
+      throw new Error("endpoint must be an HTTP(S) URL without credentials, query, or hash");
+    return { endpoint: custom.href, hostOrigin: host.origin, basePath, endpointUrl: custom };
+  }
+  const endpointUrl = new URL(`${basePath}/api/event`, host.origin);
+  return { endpoint: endpointUrl.href, hostOrigin: host.origin, basePath, endpointUrl };
+}
 export function createTracker(options: TrackerOptions): Tracker {
   return createTrackerRuntime(options);
 }
 export function createTrackerRuntime(options: TrackerOptions, environment?: TrackerEnvironment): Tracker {
   if (options.identity && !["cookieless", "browser"].includes(options.identity)) throw new Error("Invalid identity mode");
-  if (!options.domain.trim() || /[\s/,]/.test(options.domain)) throw new Error("A single site domain is required");
-  const host = new URL(options.apiHost);
-  if (!/^https?:$/.test(host.protocol) || host.username || host.password || host.search || host.hash || host.pathname !== "/") throw new Error("apiHost must be an HTTP(S) origin");
-  const endpoint = new URL("/api/event", host).href;
+  if (!options.domain.trim() || /[\s/,@?#]/.test(options.domain)) throw new Error("A single site domain is required");
+  const { endpoint, hostOrigin, basePath, endpointUrl } = resolveEventEndpoint(options.apiHost, options.endpoint);
   const routes = compileRoutes(options.routePatterns);
   const fingerprint = JSON.stringify([options.domain, endpoint, options.routePatterns || [], options.includeSearchParams || null, !!options.captureOnLocalhost, !!options.outboundLinks, !!options.fileDownloads, !!options.formSubmissions, environment?.key || "web", options.identity || "cookieless", options.captureReferrer !== false]);
   const fail = (cause: unknown): TrackResult => {
@@ -77,7 +94,22 @@ export function createTrackerRuntime(options: TrackerOptions, environment?: Trac
     }
     // Plausible's own script may share the page; only an Evumi script reporting here would double count.
     const scripts = typeof document.querySelectorAll === "function" ? Array.from(document.querySelectorAll<HTMLScriptElement>("script[data-domain]")) : [];
-    if (scripts.some(script => { try { return new URL(script.getAttribute("data-api") || script.src, location.href).origin === host.origin; } catch { return false; } }))
+    const isRootApiHost = basePath === "";
+    if (scripts.some(script => { try {
+      const dataApi = script.getAttribute("data-api");
+      if (dataApi) {
+        const target = new URL(dataApi, location.href);
+        if (target.href === endpointUrl.href) return true;
+        return isRootApiHost && options.endpoint === undefined && target.origin === hostOrigin && target.origin !== location.origin;
+      }
+      if (!script.src) return false;
+      const target = new URL(script.src, location.href);
+      const effectiveEndpoint = new URL("/api/event", target.origin).href;
+      if (effectiveEndpoint === endpointUrl.href) return true;
+      if (isRootApiHost && options.endpoint === undefined && target.origin === hostOrigin) return true;
+      if (!isRootApiHost && target.origin === hostOrigin && (target.pathname === basePath || target.pathname.startsWith(`${basePath}/`))) return true;
+      return false;
+    } catch { return false; } }))
       throw new Error("Remove the Evumi script tag reporting to this server before enabling the SDK to avoid double counting");
     const state: Runtime = { fingerprint, routes, ready: undefined!, serial: Promise.resolve(), pending: 0 };
     state.ready = Promise.resolve().then(async () => {

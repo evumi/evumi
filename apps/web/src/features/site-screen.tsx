@@ -4,19 +4,30 @@ import { canViewSection, canFilterDimension, siteRouteKey } from "@evumi/shared"
 import { getLocale } from "@evumi/i18n";
 import * as m from "@evumi/i18n/messages";
 import { onReportResume, reportBody, reportQueryOptions, reportRefreshWindow, siteReportQuery } from "../lib/report-query";
-import { BotPage } from "../features/details/bot-page";
 import { HistoryNote, mergeHistory } from "../features/reports/history-note";
-import { DetailPage, detailTitles } from "../features/details/detail-page";
-import { RealtimePage } from "../features/details/realtime-page";
-import { SeoPage } from "../features/details/seo-page";
-import { SiteSettings } from "../features/settings/site-settings";
-import { Funnels } from "../features/reports/funnels";
-import { Explore } from "../features/reports/explore";
 import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { compactSiteSearch, selectedReportProperty, type SiteSearch } from "../lib/site-search";
 import { importLocation, siteReportLocation, type SiteView } from "../lib/site-routes";
-import { QueryClient, QueryClientProvider, useMutation, useQuery, useQueryClient, useIsFetching } from "@tanstack/react-query";
-import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
+import { QueryClient, QueryClientProvider, useQuery, useQueryClient, useIsFetching } from "@tanstack/react-query";
+import { lazy, Suspense, useEffect, useState, type CSSProperties, type ReactNode } from "react";
+
+const LazySiteSettings = lazy(() => import("../features/settings/site-settings").then((mod) => ({ default: mod.SiteSettings })));
+const LazyRealtimePage = lazy(() => import("../features/details/realtime-page").then((mod) => ({ default: mod.RealtimePage })));
+const LazyDetailPage = lazy(() => import("../features/details/detail-page").then((mod) => ({ default: mod.DetailPage })));
+const LazySeoPage = lazy(() => import("../features/details/seo-page").then((mod) => ({ default: mod.SeoPage })));
+const LazyBotPage = lazy(() => import("../features/details/bot-page").then((mod) => ({ default: mod.BotPage })));
+const LazyFunnels = lazy(() => import("../features/reports/funnels").then((mod) => ({ default: mod.Funnels })));
+const LazyExplore = lazy(() => import("../features/reports/explore").then((mod) => ({ default: mod.Explore })));
+const LazyRetentionView = lazy(() => import("../features/reports/retention-view").then((mod) => ({ default: mod.RetentionView })));
+const LazyRetentionPage = lazy(() => import("../features/reports/retention-view").then((mod) => ({ default: mod.RetentionPage })));
+const detailTitles = {
+  get pages() { return m.pages_452c7b(); },
+  get events() { return m.events_c56020(); },
+  get sessions() { return m.sessions_a63280(); },
+  get realtime() { return m.realtime_c69ec2(); },
+  get retention() { return m.retention_title(); },
+  seo: "SEO",
+};
 import { Button } from "@evumi/ui/components/button";
 import { Card, CardContent } from "@evumi/ui/components/card";
 import { Input } from "@evumi/ui/components/input";
@@ -104,9 +115,11 @@ import {
 import {
   ReportPanel,
   ExpandedReport,
+  dimensionLabel,
   type Scope,
   reportTabClass,
 } from "../features/reports/report-panel";
+import { GoalReportRows } from "../features/reports/report-rows";
 import {
   PropertyReport,
   usePropertyKeys,
@@ -114,14 +127,18 @@ import {
 import { FilterButton, FilterChips } from "../features/reports/filters";
 import { SaveSegmentButton, SegmentChip, SegmentDialogs, SegmentMenu, applySegment, expandedFilterCount, fitFilterLimit, segmentsAvailable, useSegments, type SegmentDialogState } from "../features/reports/segments";
 import {
-  reportRange,
+  safeDateSelection,
+  safeReportRange,
   seriesPoints,
   type DateSelection,
 } from "../lib/report-range";
 import { overviewCardData, overviewComparisonQueryOptions, overviewCurrentQueryOptions, type OverviewCardData } from "../lib/overview-query";
 import { MetricChange } from "./reports/metric-change";
 import { DatePicker } from "../features/reports/date-picker";
-import { AuthGate, AppFrame } from "../components/app-frame";
+import { AppFrame, AuthError, useSignedInWorkspace } from "../components/app-frame";
+import { annotationListStart } from "../lib/annotations";
+import { useAnnotations } from "./reports/annotations";
+
 export function SiteScreen({ view = "overview", section = "general", source = "csv" }: { view?: SiteView; section?: string; source?: "csv" | "ce" | "ga4" }) {
   const { domain, publicSiteId } = useParams({ strict: false }) as { domain?: string; publicSiteId?: string };
   const accessKey = publicSiteId ? `share/${publicSiteId}` : domain!;
@@ -138,13 +155,97 @@ export function SiteScreen({ view = "overview", section = "general", source = "c
       ? <EmptyState title={m.site_not_found_or_access_67525f()} action={<Button asChild><Link to="/sites">{m.back_to_sites_bb182f()}</Link></Button>}>{m.private_sites_are_available_only_d917bf()}</EmptyState>
       : <ErrorState error={new Error(error.message || m.could_not_load_the_site_e2e104())} retry={() => { void session.refetch(); void access.refetch(); }} />}
   </AppFrame>;
+  if (session.data?.user) {
+    return (
+      <SignedInSiteScreen
+        key={session.data.user.id}
+        user={session.data.user}
+        site={access.data}
+        view={view}
+        section={section}
+        source={source}
+      />
+    );
+  }
   if (!access.data) return <AppFrame><Skeleton className="h-96" /></AppFrame>;
-  const render = (me: Me | null) => {
-    const page = <SitePage me={me} site={access.data!} view={view} section={section} source={source} />;
-    return access.data!.publicAccess ? <PublicReportCache key={JSON.stringify([access.data!.id, session.data?.user.id, access.data!.publicSettings])}>{page}</PublicReportCache> : page;
-  };
-  if (session.data) return <AuthGate>{render}</AuthGate>;
-  return render(null);
+  const page = <SitePage me={null} site={access.data} view={view} section={section} source={source} />;
+  return access.data.publicAccess
+    ? <PublicReportCache key={JSON.stringify([access.data.id, undefined, access.data.publicSettings])}>{page}</PublicReportCache>
+    : page;
+}
+
+function isUnauthorizedError(error: unknown): boolean {
+  if (error instanceof ApiError) return error.status === 401;
+  if (error && typeof error === "object") {
+    const candidate = error as { status?: unknown; statusCode?: unknown; code?: unknown };
+    if (candidate.status === 401 || candidate.statusCode === 401) return true;
+    if (candidate.code === "UNAUTHORIZED") return true;
+  }
+  return false;
+}
+
+// Start loading workspace and organizations in parallel with site-access, and never
+// block SitePage report cards behind the header's workspace/organization queries.
+function SignedInSiteScreen({
+  user,
+  site,
+  view,
+  section,
+  source,
+}: {
+  user: Me["user"];
+  site?: Site;
+  view: SiteView;
+  section: string;
+  source: "csv" | "ce" | "ga4";
+}) {
+  const workspace = useSignedInWorkspace(user);
+  const unauthorized = isUnauthorizedError(workspace.error);
+  if (unauthorized && !site?.publicAccess) {
+    return <AuthError error={workspace.error!} retry={workspace.retry} />;
+  }
+  if (!site) {
+    return (
+      <AppFrame
+        me={workspace.me}
+        loadingUser={workspace.me || unauthorized ? null : user}
+        onWorkspaceRetry={workspace.error && !unauthorized ? workspace.retry : undefined}
+      >
+        <Skeleton className="h-96" />
+      </AppFrame>
+    );
+  }
+  if (unauthorized && site.publicAccess) {
+    const page = (
+      <SitePage
+        me={null}
+        loadingUser={null}
+        site={site}
+        view={view}
+        section={section}
+        source={source}
+      />
+    );
+    return (
+      <PublicReportCache key={JSON.stringify([site.id, undefined, site.publicSettings])}>
+        {page}
+      </PublicReportCache>
+    );
+  }
+  const page = (
+    <SitePage
+      me={workspace.me}
+      loadingUser={workspace.me ? null : user}
+      onWorkspaceRetry={workspace.error ? workspace.retry : undefined}
+      site={site}
+      view={view}
+      section={section}
+      source={source}
+    />
+  );
+  return site.publicAccess
+    ? <PublicReportCache key={JSON.stringify([site.id, user.id, site.publicSettings])}>{page}</PublicReportCache>
+    : page;
 }
 // Anonymous/unauthorized views never reuse a member's report cache, even when
 // a session expires, membership is revoked, or sharing settings change.
@@ -155,7 +256,7 @@ function PublicReportCache({ children }: { children: ReactNode }) {
   return <QueryClientProvider client={client}>{children}</QueryClientProvider>;
 }
 
-function SitePage({ me, site, view, section, source }: { me: Me | null; site: Site; view: SiteView; section: string; source: "csv" | "ce" | "ga4" }) {
+function SitePage({ me, loadingUser, onWorkspaceRetry, site, view, section, source }: { me: Me | null; loadingUser?: Me["user"] | null; onWorkspaceRetry?: () => void; site: Site; view: SiteView; section: string; source: "csv" | "ce" | "ga4" }) {
   const search = useSearch({ strict: false }) as SiteSearch;
   const navigate = useNavigate();
   const [segmentDialog, setSegmentDialog] = useState<SegmentDialogState | null>(null);
@@ -175,7 +276,7 @@ function SitePage({ me, site, view, section, source }: { me: Me | null; site: Si
   }, [needsPublicRedirect, site.routeKey, currentRoute, view, navigate]);
   // The canonical page owns the report requests; mounting them before this
   // redirect would issue another full batch when the public cache remounts.
-  if (needsPublicRedirect) return <AppFrame me={me}><Skeleton className="h-96" /></AppFrame>;
+  if (needsPublicRedirect) return <AppFrame me={me} loadingUser={loadingUser} onWorkspaceRetry={onWorkspaceRetry}><Skeleton className="h-96" /></AppFrame>;
   const updateSearch = (next: Partial<SiteSearch>) => navigate({
     ...siteReportLocation(site, view),
     search: compactSiteSearch(next, view), resetScroll: false,
@@ -213,6 +314,8 @@ function SitePage({ me, site, view, section, source }: { me: Me | null; site: Si
   return (
     <AppFrame
       me={me}
+      loadingUser={loadingUser}
+      onWorkspaceRetry={onWorkspaceRetry}
       teamId={site.teamId}
       onTeamChange={(team) => {
         void navigate(teamSitesLocation(me?.teams.find(t => t.id === team)));
@@ -221,35 +324,37 @@ function SitePage({ me, site, view, section, source }: { me: Me | null; site: Si
       {view === "settings" && !site.canEdit ? (
         <EmptyState title={m.no_permission_to_manage_this_a483a7()}>{m.public_sharing_provides_read_only_81e89b()}</EmptyState>
       ) : view === "settings" ? (
-        <SiteSettings
-          site={site}
-          section={section}
-          importSource={source}
-          onImport={(importSource) => {
-            void navigate({
-              ...importLocation(site.domain, importSource),
-              resetScroll: false,
-            });
-          }}
-          onSection={(settingsTab) => {
-            void navigate({
-              to: "/$domain/settings/$section", params: { domain: siteRouteKey(site), section: settingsTab }, search: {},
-              resetScroll: false,
-            });
-          }}
-          onSiteChanged={(updated) => {
-            if (updated.domain === site.domain) return;
-            void navigate({
-              to: "/$domain/settings/$section",
-              params: { domain: updated.domain, section },
-              search: {},
-              resetScroll: false,
-            });
-          }}
-        />
+        <Suspense fallback={<Skeleton className="h-96 w-full" />}>
+          <LazySiteSettings
+            site={site}
+            section={section}
+            importSource={source}
+            onImport={(importSource) => {
+              void navigate({
+                ...importLocation(site.domain, importSource),
+                resetScroll: false,
+              });
+            }}
+            onSection={(settingsTab) => {
+              void navigate({
+                to: "/$domain/settings/$section", params: { domain: siteRouteKey(site), section: settingsTab }, search: {},
+                resetScroll: false,
+              });
+            }}
+            onSiteChanged={(updated) => {
+              if (updated.domain === site.domain) return;
+              void navigate({
+                to: "/$domain/settings/$section",
+                params: { domain: updated.domain, section },
+                search: {},
+                resetScroll: false,
+              });
+            }}
+          />
+        </Suspense>
       ) : (
         <>
-          <div className="mb-4 flex min-w-0 items-center justify-between gap-1 sm:mb-5 sm:gap-2">
+          <div className="mb-4 flex min-w-0 flex-wrap items-center justify-between gap-x-1 gap-y-1 sm:mb-5 sm:flex-nowrap sm:gap-2">
             <div className="flex min-w-0 flex-1 items-center gap-1 sm:gap-5">
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
@@ -313,6 +418,7 @@ function SitePage({ me, site, view, section, source }: { me: Me | null; site: Si
                     comparison: search.comparison,
                     compareFrom: search.compareFrom,
                     compareTo: search.compareTo,
+                    matchDayOfWeek: search.matchDayOfWeek,
                   }}
                 />
               )}
@@ -346,6 +452,7 @@ function SitePage({ me, site, view, section, source }: { me: Me | null; site: Si
                     {key:'events', title:m.events_c56020(), icon:ListFilter},
                     {key:'sessions', title:m.sessions_a63280(), icon:Users},
                     {key:'realtime', title:m.realtime_c69ec2(), icon:Radio},
+                    {key:'retention', title:m.retention_title(), icon:CalendarDays},
                     {key:'seo', title:'SEO', icon:Search},
                     {key:'bots', title:m.bot_traffic_a5e738(), icon:Bot},
                   ].filter(({key}) => canViewSection(site,key)).map(({key,title,icon:Icon}) => (
@@ -395,36 +502,57 @@ function SitePage({ me, site, view, section, source }: { me: Me | null; site: Si
                 comparison: search.comparison,
                 compareFrom: search.compareFrom,
                 compareTo: search.compareTo,
+                matchDayOfWeek: search.matchDayOfWeek,
               }}
             />
           )}
           <SegmentDialogs site={site} filters={filters} state={segmentDialog} onState={setSegmentDialog} onChange={setFilters} />
-          {!canViewSection(site,view) ? <EmptyState title={m.public_report_unavailable()}>{m.public_report_unavailable_help()}</EmptyState> : view === "bots" ? (<BotPage key={site.id+JSON.stringify([search.period,search.from,search.to])} site={site} selection={search}/>) : view === "seo" ? (
-            <SeoPage
-              site={site}
-              selection={search}
-              authorizationDenied={search.google === "denied"}
-            />
+          {!canViewSection(site,view) ? <EmptyState title={m.public_report_unavailable()}>{m.public_report_unavailable_help()}</EmptyState> : view === "bots" ? (
+            <Suspense fallback={<Skeleton className="h-96 w-full" />}>
+              <LazyBotPage key={site.id+JSON.stringify([search.period,search.from,search.to])} site={site} selection={search}/>
+            </Suspense>
+          ) : view === "seo" ? (
+            <Suspense fallback={<Skeleton className="h-96 w-full" />}>
+              <LazySeoPage
+                site={site}
+                selection={search}
+                authorizationDenied={search.google === "denied"}
+              />
+            </Suspense>
+          ) : view === "retention" ? (
+            <Suspense fallback={<Skeleton className="h-96 w-full" />}>
+              <LazyRetentionPage
+                key={site.id}
+                site={site}
+                selection={search}
+                filters={filters}
+                includeImported={search.includeImported !== false}
+              />
+            </Suspense>
           ) : view === "realtime" ? (
-            <RealtimePage
-              site={site}
-              filters={filters}
-              onFilter={(dimension, value) =>
-                addFilter({ dimension, operator: "is", values: [value] })
-              }
-            />
+            <Suspense fallback={<Skeleton className="h-[34rem] w-full" />}>
+              <LazyRealtimePage
+                site={site}
+                filters={filters}
+                onFilter={(dimension, value) =>
+                  addFilter({ dimension, operator: "is", values: [value] })
+                }
+              />
+            </Suspense>
           ) : ["pages", "events", "sessions"].includes(view) ? (
-            <DetailPage
-              key={
-                site.id +
-                view +
-                JSON.stringify([search.period, search.from, search.to, filters])
-              }
-              site={site}
-              kind={view as "pages" | "events" | "sessions"}
-              selection={search}
-              filters={filters}
-            />
+            <Suspense fallback={<Skeleton className="h-96 w-full" />}>
+              <LazyDetailPage
+                key={
+                  site.id +
+                  view +
+                  JSON.stringify([search.period, search.from, search.to, filters])
+                }
+                site={site}
+                kind={view as "pages" | "events" | "sessions"}
+                selection={search}
+                filters={filters}
+              />
+            </Suspense>
           ) : (
             <Analytics
               key={site.id}
@@ -437,6 +565,7 @@ function SitePage({ me, site, view, section, source }: { me: Me | null; site: Si
                 comparison: search.comparison,
                 compareFrom: search.compareFrom,
                 compareTo: search.compareTo,
+                matchDayOfWeek: search.matchDayOfWeek,
               }}
               filters={filters}
               onFilter={(dimension, value, missing) =>
@@ -511,19 +640,23 @@ function Analytics({
     const stopResume = onReportResume(refresh);
     return () => { clearInterval(timer); stopResume(); };
   }, [selection.period, client, site.id, site.teamId]);
+  const effectiveSelection = safeDateSelection(selection, now, site.timezone);
   const scope: Scope = {
-    site, ...reportRange(selection, now, site.timezone), includeImported, filters, refreshAt: now,
-    refreshWindow: reportRefreshWindow(selection, now, site.timezone),
+    site, ...safeReportRange(effectiveSelection, now, site.timezone), includeImported, filters, refreshAt: now,
+    refreshWindow: reportRefreshWindow(effectiveSelection, now, site.timezone),
   };
-  const query = useQuery(overviewCurrentQueryOptions(client, scope, selection));
-  const comparison = useQuery(overviewComparisonQueryOptions(scope, selection, query.data, !query.isPlaceholderData));
-  const data = query.data && overviewCardData(query.data, comparison.data, selection, site.timezone);
+  const annotationStart = effectiveSelection.period === "all" ? 0 : annotationListStart(scope.start, site.timezone);
+  // Start loading annotations in parallel with overview instead of waiting for OverviewChart to mount.
+  useAnnotations(site, annotationStart, !site.publicAccess);
+  const query = useQuery(overviewCurrentQueryOptions(client, scope, effectiveSelection));
+  const comparison = useQuery(overviewComparisonQueryOptions(scope, effectiveSelection, query.data, !query.isPlaceholderData));
+  const data = query.data && overviewCardData(query.data, comparison.data, effectiveSelection, site.timezone);
   const error = query.error || comparison.error;
   return (
     <div className="grid min-w-0 grid-cols-1 gap-6">
       {error ? <ErrorState error={error} retry={() => void (query.error ? query.refetch() : comparison.refetch())} />
         : !data ? <Skeleton className="h-96 w-full" />
-        : <OverviewChart data={data} selection={selection} site={site} metric={metric} setMetric={setMetric} annotations={!site.publicAccess} />}
+        : <OverviewChart data={data} selection={effectiveSelection} site={site} metric={metric} setMetric={setMetric} annotations={!site.publicAccess} annotationsStart={annotationStart} />}
       <div className="grid min-w-0 grid-cols-1 items-stretch gap-6 md:grid-cols-2">
         {canViewSection(site,"sources") && <ReportPanel
           scope={scope}
@@ -532,9 +665,12 @@ function Analytics({
           tabs={[
             { id: "channel", label: m.channels_c35ffb() },
             { id: "source", label: m.sources_a488e9() },
+            { id: "referrer", label: dimensionLabel("referrer") },
             { id: "utm_campaign", label: m.campaigns_dc4fb5() },
             { id: "utm_source", label: m.utm_source_4ef45a() },
             { id: "utm_medium", label: m.utm_medium_2ed975() },
+            { id: "utm_content", label: m.utm_content_fb9d3d() },
+            { id: "utm_term", label: m.utm_term_3ad242() },
           ]}
         />}
         {canViewSection(site,"pages") && <ReportPanel
@@ -544,6 +680,9 @@ function Analytics({
             { id: "page", label: m.top_pages_89d9db() },
             { id: "entry_page", label: m.entry_pages_b2fc1f() },
             { id: "exit_page", label: m.exit_pages_68962c() },
+            ...(!(site.publicAccess && site.publicSettings?.hideName)
+              ? [{ id: "hostname" as const, label: m.hostnames_0224c3() }]
+              : []),
           ]}
         />}
         {canViewSection(site,"geography") && <ReportPanel
@@ -561,7 +700,9 @@ function Analytics({
           onFilter={onFilter}
           tabs={[
             { id: "browser", label: m.browsers_e19c3b() },
+            { id: "browser_version", label: dimensionLabel("browser_version") },
             { id: "os", label: m.operating_systems_360480() },
+            { id: "os_version", label: dimensionLabel("os_version") },
             { id: "device", label: m.devices_e15064() },
           ]}
         />}
@@ -583,7 +724,7 @@ function Analytics({
         </div>
       )}
       <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-muted-foreground">
-        <span>{m.timezone_7e70ca()}{site.timezone}</span>
+        <span>{m.site_timezone_label({ timezone: site.timezone })}</span>
         <Button
           variant="ghost"
           size="sm"
@@ -613,7 +754,7 @@ function Conversions({
   const search = useSearch({ strict: false }) as SiteSearch;
   const navigate = useNavigate();
   const [expanded, setExpanded] = useState(false);
-  const panels = ['goals','properties','funnels','explore','events'].filter(key => canViewSection(scope.site,key));
+  const panels = ['goals','properties','funnels','explore','retention','events'].filter(key => canViewSection(scope.site,key));
   const panel = panels.includes(search.panel || '') ? search.panel! : panels[0];
   const [propertyMenu, setPropertyMenu] = useState(false);
   const properties = usePropertyKeys(scope, panel === "properties" || propertyMenu);
@@ -672,6 +813,8 @@ function Conversions({
                 {m.funnels_895948()} </TabsTrigger>}
               {canViewSection(scope.site,"explore") && <TabsTrigger value="explore" className={reportTabClass}>
                 {m.explore_98ceb5()} </TabsTrigger>}
+              {canViewSection(scope.site,"retention") && <TabsTrigger value="retention" className={reportTabClass}>
+                {m.retention_title()} </TabsTrigger>}
               {canViewSection(scope.site,"events") && <TabsTrigger value="events" className={reportTabClass}>
                 {m.custom_event_430dfe()} </TabsTrigger>}
             </TabsList>
@@ -715,14 +858,23 @@ function Conversions({
               <p className="mb-3 text-xs leading-5 text-muted-foreground">
                 {m.funnels_use_collected_raw_events_9f1ff1()} </p>
             )}
-            <Funnels scope={scope} />
+            <Suspense fallback={<Skeleton className="h-48 w-full" />}>
+              <LazyFunnels scope={scope} />
+            </Suspense>
           </TabsContent>}
           {canViewSection(scope.site,"explore") && <TabsContent value="explore">
             {hasHistory && (
               <p className="mb-3 text-xs leading-5 text-muted-foreground">
                 {m.path_exploration_uses_collected_raw_f49ea9()} </p>
             )}
-            <Explore scope={scope} />
+            <Suspense fallback={<Skeleton className="h-48 w-full" />}>
+              <LazyExplore scope={scope} />
+            </Suspense>
+          </TabsContent>}
+          {canViewSection(scope.site,"retention") && <TabsContent value="retention">
+            <Suspense fallback={<Skeleton className="h-48 w-full" />}>
+              <LazyRetentionView scope={scope} embedded />
+            </Suspense>
           </TabsContent>}
           {canViewSection(scope.site,"properties") && <TabsContent value="properties">
             <PropertyReport scope={scope} name={property} onFilter={onFilter} />
@@ -814,57 +966,12 @@ function Goals({
   });
   if (query.error) return <ErrorState error={query.error} />;
   if (query.isPending) return <Skeleton className="h-48" />;
-  const ranked = [...query.data].sort(
-      (a, b) => (b.visitors ?? -1) - (a.visitors ?? -1),
-    ),
-    max = Math.max(1, ...ranked.map((g) => g.visitors ?? 0));
   return (
     <>
-      <DataTable
-        ranking
-        enableSorting={expanded}
-        data={expanded ? ranked : ranked.slice(0, 9)}
-        label={m.conversion_goals_9caa16()}
-        empty={m.no_goals_yet_add_one_152a83()}
-        columns={[
-          {
-            accessorKey: "name",
-            header: m.goals_57060c(),
-            cell: ({ row }) => (
-              <Button
-                variant="ghost"
-                className="report-bar h-8 min-h-8 w-full justify-start px-2 font-normal hover:underline"
-                style={
-                  {
-                    "--share": `${(100 * (row.original.visitors ?? 0)) / max}%`,
-                  } as CSSProperties
-                }
-                onClick={() => onFilter("goal", row.original.id)}
-              >
-                <span className="truncate">{row.original.name}</span>
-              </Button>
-            ),
-          },
-          {
-            accessorKey: "visitors",
-            header: m.unique_conversions_561b2a(),
-            size: 88,
-            cell: ({ getValue }) => formatNumber(getValue()),
-          },
-          {
-            accessorKey: "events",
-            header: m.total_completions_daff30(),
-            size: 88,
-            cell: ({ getValue }) => formatNumber(getValue()),
-          },
-          {
-            accessorKey: "rate",
-            header: m.conversion_rate_2acef1(),
-            size: 88,
-            cell: ({ getValue }) =>
-              getValue() === null ? "—" : Number(getValue()).toFixed(1) + "%",
-          },
-        ]}
+      <GoalReportRows
+        goals={query.data}
+        expanded={expanded}
+        onFilter={onFilter}
       />
       {query.data.some((g) => g.scrollThreshold !== undefined) && (
         <p className="mt-3 text-xs text-muted-foreground">

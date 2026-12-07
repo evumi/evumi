@@ -26,7 +26,7 @@ export async function repairClock(connection: DuckDBConnection, db: string, q: R
   }
   const overlap = await rows(`SELECT id FROM ${db}.clock_repairs WHERE site_id=? AND window_start<? AND window_end+offset_ms>?`, [q.siteId,q.end,q.start]);
   if (overlap.length) throw new HttpError(409, 'Clock repair overlaps an earlier correction');
-  const events = await rows(`SELECT id,session_id,received_at FROM ${db}.events WHERE site_id=? AND source_id='native' AND received_at>=? AND received_at<? ORDER BY id LIMIT 100001`, [q.siteId,q.start,q.end]);
+  const events = await rows(`SELECT id,session_id,received_at,name FROM ${db}.events WHERE site_id=? AND source_id='native' AND received_at>=? AND received_at<? ORDER BY id LIMIT 100001`, [q.siteId,q.start,q.end]);
   if (!events.length || events.length > 100000) throw new HttpError(422, 'Clock repair requires 1–100000 native events');
   // Session fields can straddle the repair boundary; apply the same transform to
   // each stored instant. Keep visitor IDs, attribution, ordering and durations intact
@@ -57,18 +57,27 @@ export async function repairClock(connection: DuckDBConnection, db: string, q: R
   try {
     for (const e of events) await connection.run(`INSERT INTO ${db}.clock_repair_rows VALUES (?,?,?,?,?)`, [v.id,'event',e.id,JSON.stringify({received_at:Number(e.received_at)}),JSON.stringify({received_at:Number(e.received_at)+v.offsetMs})]);
     for (const b of bots) await connection.run(`INSERT INTO ${db}.clock_repair_rows VALUES (?,?,?,?,?)`, [v.id,'bot',b.id,JSON.stringify({received_at:Number(b.received_at)}),JSON.stringify({received_at:Number(b.received_at)+v.offsetMs})]);
+    const sessionAfter = new Map<string, { started_at: number; last_at: number; last_behavior_at: number }>();
     for (const s of sessions) {
       const before = {started_at:Number(s.started_at),last_at:Number(s.last_at),last_behavior_at:Number(s.last_behavior_at)};
       const after = {started_at:shifted(s.started_at),last_at:shifted(s.last_at),last_behavior_at:shifted(s.last_behavior_at)};
       if (after.started_at > after.last_behavior_at || after.last_behavior_at > after.last_at)
         throw new HttpError(409, 'Clock repair would invert session chronology');
+      sessionAfter.set(String(s.id), after);
       await connection.run(`INSERT INTO ${db}.clock_repair_rows VALUES (?,?,?,?,?)`, [v.id,'session',s.id,JSON.stringify(before),JSON.stringify(after)]);
       await connection.run(`UPDATE ${db}.sessions SET started_at=?,last_at=?,last_behavior_at=? WHERE site_id=? AND id=?`, [after.started_at,after.last_at,after.last_behavior_at,q.siteId,s.id]);
+    }
+    for (const e of events) {
+      const after = sessionAfter.get(String(e.session_id));
+      if (!after) continue;
+      const newTime = Number(e.received_at) + v.offsetMs;
+      if (newTime < after.started_at || newTime > after.last_at || (e.name !== 'engagement' && newTime > after.last_behavior_at))
+        throw new HttpError(409, 'Clock repair would invert session chronology by moving an event outside session bounds');
     }
     await connection.run(`UPDATE ${db}.events SET received_at=received_at+? WHERE site_id=? AND source_id='native' AND received_at>=? AND received_at<?`, [v.offsetMs,q.siteId,q.start,q.end]);
     await connection.run(`UPDATE ${db}.bot_events SET received_at=received_at+? WHERE site_id=? AND received_at>=? AND received_at<?`, [v.offsetMs,q.siteId,q.start,q.end]);
     await connection.run(`INSERT INTO ${db}.clock_repairs VALUES (?,?,?,?,?,?,?,?)`, [v.id,q.siteId,q.start,q.end,v.offsetMs,digest,JSON.stringify({...receipt,applied:true}),Date.now()]);
     await connection.run('COMMIT');
     return { ...receipt, applied:true };
-  } catch (error) { await connection.run('ROLLBACK'); throw error; }
+  } catch (error) { await connection.run('ROLLBACK').catch(() => {}); throw error; }
 }

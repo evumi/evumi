@@ -17,10 +17,11 @@ import {
 } from "@evumi/shared";
 import * as schema from "./schema";
 import { migrateSiteDirectory, uniqueSlug } from "./slugs";
-import { notificationMigration, notificationOwnershipMigration, notificationEmailMigration, notificationHonkMigration } from "./notifications";
+import { notificationMigration, notificationOwnershipMigration, notificationEmailMigration, notificationHonkMigration, notificationSlackDiscordMigration } from "./notifications";
 import { segmentsMigration } from "./segments";
 import { annotationsMigration } from "./annotations";
 import { twoFactorHardeningMigration, twoFactorMigration } from "./two-factor";
+import { shareLinksLockedFiltersMigration, shareLinksMigration } from "./share-links";
 export { uniqueSlug, validateTeamSlug } from "./slugs";
 export { schema };
 export * from "./settings";
@@ -31,6 +32,8 @@ export * from "./integration-grants";
 export * from "./segments";
 export * from "./annotations";
 export * from "./two-factor";
+export * from "./site-lifecycle";
+export * from "./share-links";
 
 // One grant per host domain: a client that serves several domains of a team (Berth services) gets
 // a grant for each, so consenting for one domain no longer replaces the sites of another. Rows and
@@ -233,6 +236,9 @@ CREATE UNIQUE INDEX host_enrollments_token_hash ON host_enrollments(token_hash) 
   annotationsMigration,
   twoFactorMigration,
   twoFactorHardeningMigration,
+  notificationSlackDiscordMigration,
+  shareLinksMigration,
+  shareLinksLockedFiltersMigration,
 ];
 
 /** Versions the integration grant upgrade tests replay. */
@@ -249,6 +255,14 @@ export const notificationOwnershipVersion = migrations.indexOf(notificationOwner
 export class ControlDatabase {
 	readonly sqlite: OwnedSQLite;
 	readonly orm: ReturnType<typeof drizzle<typeof schema>>;
+	private static readonly SEQUENCE_BLOCK = 1000;
+	private _ingestRevision = 0;
+	private sequenceNext = 1;
+	private sequenceEnd = 0;
+	private closed = false;
+	private saltPairCache = new Map<number, [string, string]>();
+	private saltByDay = new Map<string, string>();
+	private saltPrunedBefore?: string;
 	constructor(path: string) {
 		if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
 		this.sqlite = new OwnedSQLite(path, { create: true, strict: true });
@@ -280,8 +294,31 @@ export class ControlDatabase {
 			throw error;
 		}
 	}
+	get ingestRevision(): number {
+		return this._ingestRevision;
+	}
+	bumpIngestRevision() {
+		this._ingestRevision++;
+	}
+	private releaseUnusedSequence() {
+		if (this.sequenceNext <= this.sequenceEnd) {
+			const lastUsed = this.sequenceNext - 1;
+			const reservedEnd = this.sequenceEnd;
+			this.sequenceNext = 1;
+			this.sequenceEnd = 0;
+			this.sqlite
+				.query("UPDATE counters SET value=? WHERE name='ingress' AND value=?")
+				.run(lastUsed, reservedEnd);
+		}
+	}
 	close() {
-		this.sqlite.close();
+		if (this.closed) return;
+		this.closed = true;
+		try {
+			this.releaseUnusedSequence();
+		} finally {
+			this.sqlite.close();
+		}
 	}
 	createTeam(userId: string, name: string) {
 		const id = crypto.randomUUID();
@@ -378,6 +415,7 @@ export class ControlDatabase {
 				.query("INSERT INTO site_domains VALUES (?, ?)")
 				.run(domain, site.id);
 		})();
+		this.bumpIngestRevision();
 		return site;
 	}
 	resolveDomain(domain: string): Site | null {
@@ -467,6 +505,7 @@ export class ControlDatabase {
         const listed = !!isPublic && (isListed ?? this.reportSite(userId, siteId).isListed ?? false);
         this.sqlite.query("UPDATE sites SET is_public=?,is_listed=?,public_settings=?,public_slug=COALESCE(public_slug,?) WHERE id=?")
           .run(isPublic ? 1 : 0, listed ? 1 : 0, JSON.stringify(policy), uniqueSlug(this.sqlite, "site"), siteId);
+        this.bumpIngestRevision();
         return this.reportSite(userId, siteId);
     }
 
@@ -539,17 +578,22 @@ export class ControlDatabase {
 		return { archived: true };
 	}
 	nextSequence(): string {
-		return String(
-			this.sqlite
-				.query<{ value: number }, []>(
-					"UPDATE counters SET value=value+1 WHERE name='ingress' RETURNING value",
+		if (this.sequenceNext > this.sequenceEnd) {
+			const end = this.sqlite
+				.query<{ value: number }, [number]>(
+					"UPDATE counters SET value=value+? WHERE name='ingress' RETURNING value",
 				)
-				.get()!.value,
-		);
+				.get(ControlDatabase.SEQUENCE_BLOCK)!.value;
+			this.sequenceNext = end - ControlDatabase.SEQUENCE_BLOCK + 1;
+			this.sequenceEnd = end;
+		}
+		return String(this.sequenceNext++);
 	}
 	/** Reserves `count` consecutive ingress sequence values for an intake replica; returns the last. */
 	reserveSequence(count: number): number {
 		if (!Number.isSafeInteger(count) || count < 1) throw new Error("Invalid sequence reservation");
+		// Allocate directly from SQLite without flushing the primary's local 1000-block cache;
+		// ranges are strictly disjoint because the counter already reflects the primary's reserved end.
 		return this.sqlite
 			.query<{ value: number }, [number]>(
 				"UPDATE counters SET value=value+? WHERE name='ingress' RETURNING value",
@@ -557,15 +601,61 @@ export class ControlDatabase {
 			.get(count)!.value;
 	}
 	salts(now: number): [string, string] {
-    const days = [0, 1].map(offset => new Date(now - offset * 86400000).toISOString().slice(0, 10));
-    // Only current and previous UTC day are needed for the 30-minute session bridge.
-    this.sqlite.query('DELETE FROM daily_salts WHERE day < ?').run(days[1]!);
-    return days.map(day => {
-      const found = this.sqlite.query<{salt:string},[string]>('SELECT salt FROM daily_salts WHERE day=?').get(day);
-      if (found) return found.salt;
-      const salt = randomBytes(32).toString('hex');
-      this.sqlite.query('INSERT INTO daily_salts VALUES (?,?)').run(day,salt);
-      return salt;
-    }) as [string,string];
+		const dayIndex = Math.floor(now / 86400000);
+		const cachedPair = this.saltPairCache.get(dayIndex);
+		if (cachedPair) {
+			this.saltPairCache.delete(dayIndex);
+			this.saltPairCache.set(dayIndex, cachedPair);
+			return cachedPair;
+		}
+		const today = new Date(dayIndex * 86400000).toISOString().slice(0, 10);
+		const yesterday = new Date((dayIndex - 1) * 86400000).toISOString().slice(0, 10);
+		const retainFrom = new Date((dayIndex - 2) * 86400000).toISOString().slice(0, 10);
+		// Retain day >= currentDay - 2 (2-day window) so delayed retries crossing UTC midnight
+		// never resurrect a pruned D-1 salt with a fresh random value.
+		if (!this.saltPrunedBefore || retainFrom > this.saltPrunedBefore) {
+			this.sqlite.query("DELETE FROM daily_salts WHERE day < ?").run(retainFrom);
+			this.saltPrunedBefore = retainFrom;
+			for (const day of this.saltByDay.keys()) {
+				if (day < retainFrom) this.saltByDay.delete(day);
+			}
+			for (const cachedDay of this.saltPairCache.keys()) {
+				if (cachedDay < dayIndex - 1) this.saltPairCache.delete(cachedDay);
+			}
+		}
+		const resolveDay = (day: string) => {
+			const cached = this.saltByDay.get(day);
+			if (cached) return cached;
+			const found = this.sqlite
+				.query<{ salt: string }, [string]>("SELECT salt FROM daily_salts WHERE day=?")
+				.get(day);
+			if (found) {
+				this.saltByDay.set(day, found.salt);
+				return found.salt;
+			}
+			// INSERT OR IGNORE + SELECT avoids SQLITE_CONSTRAINT_PRIMARYKEY across concurrent connections.
+			const candidate = randomBytes(32).toString("hex");
+			this.sqlite
+				.query("INSERT OR IGNORE INTO daily_salts VALUES (?,?)")
+				.run(day, candidate);
+			const stored = this.sqlite
+				.query<{ salt: string }, [string]>("SELECT salt FROM daily_salts WHERE day=?")
+				.get(day)!;
+			this.saltByDay.set(day, stored.salt);
+			return stored.salt;
+		};
+		const pair: [string, string] = [resolveDay(today), resolveDay(yesterday)];
+		if (this.saltByDay.size > 8) {
+			for (const day of this.saltByDay.keys()) {
+				if (this.saltByDay.size <= 8) break;
+				if (day !== today && day !== yesterday) this.saltByDay.delete(day);
+			}
+		}
+		this.saltPairCache.delete(dayIndex);
+		this.saltPairCache.set(dayIndex, pair);
+		while (this.saltPairCache.size > 4) {
+			this.saltPairCache.delete(this.saltPairCache.keys().next().value!);
+		}
+		return pair;
 	}
 }

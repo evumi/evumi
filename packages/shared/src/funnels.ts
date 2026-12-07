@@ -1,4 +1,5 @@
 import { HttpError, object, string } from "./index";
+import { validOptionalCurrency, type ReportingRevenueTotal, type RevenueCurrencyTotal, type RevenueMetricValue } from "./revenue";
 export type PropertyCondition =
 	| { group: "and" | "or"; conditions: PropertyCondition[] }
 	| {
@@ -21,6 +22,7 @@ export type FunnelStep = {
 	value: string;
 	match: "exact" | "prefix" | "glob";
 	scrollThreshold?: number;
+	currency?: string;
 	condition?: PropertyCondition;
 };
 export type FunnelDefinition = {
@@ -28,6 +30,7 @@ export type FunnelDefinition = {
 	mode: "sequential" | "strict" | "flexible";
 	windowMinutes: 0 | 5 | 15 | 30 | 60;
 	counting: "sessions" | "visitors";
+	crossSession?: boolean;
 };
 export type Funnel = {
 	id: string;
@@ -45,6 +48,10 @@ export type FunnelResult = {
 		rate: number | null;
 		continuation: number | null;
 		dropped: number | null;
+		revenue?: RevenueCurrencyTotal[];
+		reportingRevenue?: ReportingRevenueTotal;
+		revenuePerVisitor?: RevenueMetricValue[];
+		reportingRevenuePerVisitor?: RevenueMetricValue;
 	}[];
 	medianSeconds: number | null;
 	p90Seconds: number | null;
@@ -70,9 +77,13 @@ export function validFunnel(raw: unknown): FunnelDefinition {
 	if (
 		!["sequential", "strict", "flexible"].includes(String(d.mode)) ||
 		!["sessions", "visitors"].includes(String(d.counting)) ||
-		![0, 5, 15, 30, 60].includes(Number(d.windowMinutes))
+		![0, 5, 15, 30, 60].includes(Number(d.windowMinutes)) ||
+		(d.crossSession !== undefined && typeof d.crossSession !== "boolean")
 	)
 		throw new HttpError(400, "Invalid funnel options");
+	const crossSession = d.crossSession === true;
+	if (crossSession && d.counting !== "visitors")
+		throw new HttpError(400, "Cross-session funnels require visitor counting");
 	if (!Array.isArray(d.steps) || d.steps.length < 2 || d.steps.length > 8)
 		throw new HttpError(400, "A funnel needs 2–8 steps");
 	let nodes = 0;
@@ -120,6 +131,7 @@ export function validFunnel(raw: unknown): FunnelDefinition {
 		mode: d.mode as FunnelDefinition["mode"],
 		counting: d.counting as FunnelDefinition["counting"],
 		windowMinutes: Number(d.windowMinutes) as FunnelDefinition["windowMinutes"],
+		...(crossSession ? { crossSession: true } : {}),
 		steps: d.steps.map((raw) => {
 			const s = object(raw);
 			if (
@@ -132,8 +144,12 @@ export function validFunnel(raw: unknown): FunnelDefinition {
 			if (s.kind === "page" && !value.startsWith("/"))
 				throw new HttpError(400, "Page paths must begin with /");
       if(s.scrollThreshold!==undefined&&(s.kind!=='page'||!Number.isInteger(s.scrollThreshold)||Number(s.scrollThreshold)<0||Number(s.scrollThreshold)>100))throw new HttpError(400,'Invalid scroll threshold');
+			const currency = validOptionalCurrency(s.currency, "step currency");
+			if (currency !== undefined && s.kind !== "event")
+				throw new HttpError(400, "Step currency is only supported for event steps");
 			return {
         ...(s.scrollThreshold!==undefined?{scrollThreshold:Number(s.scrollThreshold)}:{}),
+				...(currency !== undefined ? { currency } : {}),
 				name: string(s.name, "step name"),
 				kind: s.kind as FunnelStep["kind"],
 				value,

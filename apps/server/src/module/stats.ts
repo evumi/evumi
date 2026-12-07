@@ -1,6 +1,6 @@
 import { parseJsonBody } from "../middleware/json-body";
 import { Elysia } from "elysia";
-import { authenticateApiKey, apiKeySite, siteGoals } from "@evumi/db";
+import { authenticateApiKey, apiKeySite, siteGoals, sitePreferences } from "@evumi/db";
 import {
   HttpError,
   object,
@@ -57,13 +57,16 @@ export function statsModule({ db, analytics }: ServerServices) {
       // expand within the key's scope before Stats validation.
       const raw = object(body),
         site = apiKeySite(db, access, raw.site_id),
-        query = validStatsQuery(expandStatsSegments(db, access.userId, site, raw));
+        query = validStatsQuery(expandStatsSegments(db, access.userId, site, raw)),
+        prefs = sitePreferences(db, site.id);
       return analytics("/stats/query", {
         teamId: site.teamId,
         siteId: site.id,
         timezone: site.timezone,
         query,
         goals: siteGoals(db, site.id),
+        ...(prefs.reportingCurrency ? { reportingCurrency: prefs.reportingCurrency } : {}),
+        ...(prefs.exchangeRates ? { exchangeRates: prefs.exchangeRates } : {}),
       });
     })
     .get("/v1/stats/realtime/visitors", ({ request, set }) =>

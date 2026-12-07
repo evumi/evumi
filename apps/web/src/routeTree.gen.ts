@@ -15,6 +15,7 @@ import { Route as LoginRouteImport } from './routes/login'
 import { Route as RegisterRouteImport } from './routes/register'
 import { Route as SitesRouteImport } from './routes/sites'
 import { Route as DomainViewRouteImport } from './routes/$domain_.$view'
+import { Route as TeamSlugRollupRouteImport } from './routes/$teamSlug.rollup'
 import { Route as TeamSlugSitesRouteImport } from './routes/$teamSlug.sites'
 import { Route as DocsIndexRouteImport } from './routes/docs.index'
 import { Route as DocsSplatRouteImport } from './routes/docs.$'
@@ -63,6 +64,11 @@ const SitesRoute = SitesRouteImport.update({
 const DomainViewRoute = DomainViewRouteImport.update({
   id: '/$domain_/$view',
   path: '/$domain/$view',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const TeamSlugRollupRoute = TeamSlugRollupRouteImport.update({
+  id: '/$teamSlug/rollup',
+  path: '/$teamSlug/rollup',
   getParentRoute: () => rootRouteImport,
 } as any)
 const TeamSlugSitesRoute = TeamSlugSitesRouteImport.update({
@@ -171,6 +177,7 @@ export interface FileRoutesByFullPath {
   '/register': typeof RegisterRoute
   '/sites': typeof SitesRouteWithChildren
   '/$domain/$view': typeof DomainViewRoute
+  '/$teamSlug/rollup': typeof TeamSlugRollupRoute
   '/$teamSlug/sites': typeof TeamSlugSitesRoute
   '/docs/$': typeof DocsSplatRoute
   '/invitations/$invitationId': typeof InvitationsInvitationIdRoute
@@ -198,6 +205,7 @@ export interface FileRoutesByTo {
   '/register': typeof RegisterRoute
   '/sites': typeof SitesRouteWithChildren
   '/$domain/$view': typeof DomainViewRoute
+  '/$teamSlug/rollup': typeof TeamSlugRollupRoute
   '/$teamSlug/sites': typeof TeamSlugSitesRoute
   '/docs/$': typeof DocsSplatRoute
   '/invitations/$invitationId': typeof InvitationsInvitationIdRoute
@@ -224,6 +232,7 @@ export interface FileRoutesById {
   '/register': typeof RegisterRoute
   '/sites': typeof SitesRouteWithChildren
   '/$domain_/$view': typeof DomainViewRoute
+  '/$teamSlug/rollup': typeof TeamSlugRollupRoute
   '/$teamSlug/sites': typeof TeamSlugSitesRoute
   '/docs/$': typeof DocsSplatRoute
   '/invitations/$invitationId': typeof InvitationsInvitationIdRoute
@@ -253,6 +262,7 @@ export interface FileRouteTypes {
     | '/register'
     | '/sites'
     | '/$domain/$view'
+    | '/$teamSlug/rollup'
     | '/$teamSlug/sites'
     | '/docs/$'
     | '/invitations/$invitationId'
@@ -280,6 +290,7 @@ export interface FileRouteTypes {
     | '/register'
     | '/sites'
     | '/$domain/$view'
+    | '/$teamSlug/rollup'
     | '/$teamSlug/sites'
     | '/docs/$'
     | '/invitations/$invitationId'
@@ -305,6 +316,7 @@ export interface FileRouteTypes {
     | '/register'
     | '/sites'
     | '/$domain_/$view'
+    | '/$teamSlug/rollup'
     | '/$teamSlug/sites'
     | '/docs/$'
     | '/invitations/$invitationId'
@@ -333,6 +345,7 @@ export interface RootRouteChildren {
   RegisterRoute: typeof RegisterRoute
   SitesRoute: typeof SitesRouteWithChildren
   DomainViewRoute: typeof DomainViewRoute
+  TeamSlugRollupRoute: typeof TeamSlugRollupRoute
   TeamSlugSitesRoute: typeof TeamSlugSitesRoute
   DocsSplatRoute: typeof DocsSplatRoute
   InvitationsInvitationIdRoute: typeof InvitationsInvitationIdRoute
@@ -391,6 +404,13 @@ declare module '@tanstack/react-router' {
       path: '/$domain/$view'
       fullPath: '/$domain/$view'
       preLoaderRoute: typeof DomainViewRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/$teamSlug/rollup': {
+      id: '/$teamSlug/rollup'
+      path: '/$teamSlug/rollup'
+      fullPath: '/$teamSlug/rollup'
+      preLoaderRoute: typeof TeamSlugRollupRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/$teamSlug/sites': {
@@ -573,6 +593,7 @@ const rootRouteChildren: RootRouteChildren = {
   RegisterRoute: RegisterRoute,
   SitesRoute: SitesRouteWithChildren,
   DomainViewRoute: DomainViewRoute,
+  TeamSlugRollupRoute: TeamSlugRollupRoute,
   TeamSlugSitesRoute: TeamSlugSitesRoute,
   DocsSplatRoute: DocsSplatRoute,
   InvitationsInvitationIdRoute: InvitationsInvitationIdRoute,

@@ -1,6 +1,7 @@
 import { getLocale } from "@evumi/i18n";
 import * as m from "@evumi/i18n/messages";
-import { goalRuleLabel, type GoalDefinition } from '@evumi/shared';
+import type { GoalDefinition } from '@evumi/shared';
+import { formatGoalRule } from '../../lib/goal-rule';
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Button } from '@evumi/ui/components/button';
@@ -17,10 +18,11 @@ type Record = { state: 'applied'|'rolled-back'; appliedAt: number; rolledBackAt:
 type Result = { preview: { token: string; sourceDomain: string; items: Item[]; notices: string[]; missingTables: string[]; missingColumns: {[key:string]:string[]} }|null; application: Record|null };
 const labels = { get add() { return m.new_0006d6(); }, get update() { return m.update_3055a0(); }, get unchanged() { return m.already_matches_47db22(); }, get conflict() { return m.conflict_45fb95(); }, get unsupported() { return m.unsupported_f20094(); } };
 function describe(value: unknown, type?: string): string {
-  if (type === 'allowedHostnames') return value === null ? m.all_hostnames_allowed_6aaa3a() : Array.isArray(value) && !value.length ? m.all_hostnames_rejected_65193c() : (value as string[]).join('、');
+  const sep = m.list_separator();
+  if (type === 'allowedHostnames') return value === null ? m.all_hostnames_allowed_6aaa3a() : Array.isArray(value) && !value.length ? m.all_hostnames_rejected_65193c() : (value as string[]).join(sep);
   if (value === null || value === undefined) return m.none_484d55();
-  if (Array.isArray(value)) return value.length ? value.join('、') : m.none_484d55();
-  if (typeof value === 'object') { const g = value as {name?:string;kind?:string;value?:string}; return `${g.name} · ${goalRuleLabel(value as GoalDefinition)}`; }
+  if (Array.isArray(value)) return value.length ? value.join(sep) : m.none_484d55();
+  if (typeof value === 'object') { const g = value as {name?:string;kind?:string;value?:string}; return `${g.name} · ${formatGoalRule(value as GoalDefinition)}`; }
   return String(value);
 }
 export function CeConfigurationDialog({siteId,run,onClose,restoreFocus}:{siteId:string;run:{id:string;snapshotId:string};onClose:()=>void;restoreFocus:(event:Event)=>void}) {
@@ -50,7 +52,7 @@ export function CeConfigurationDialog({siteId,run,onClose,restoreFocus}:{siteId:
       {pages>1&&<div className="flex items-center justify-between gap-2"><span className="text-xs text-muted-foreground">{page+1} / {pages}</span><div className="flex gap-1"><Button variant="ghost" size="sm" disabled={page===0} onClick={()=>setPage(page-1)}>{m.previous_c9b9ae()}</Button><Button variant="ghost" size="sm" disabled={page+1>=pages} onClick={()=>setPage(page+1)}>{m.next_8a8542()}</Button></div></div>}
       {p&&<div className="space-y-2 border-t border-border pt-3 text-xs leading-5 text-muted-foreground">{p.notices.map((n,i)=><p key={i}>{n}</p>)}{p.missingTables.length>0&&<p>{m.the_source_instance_is_missing_05b916()} {p.missingTables.length} {m.configuration_tables_those_sections_were_8c56c1()}</p>}{Object.keys(p.missingColumns).length>0&&<p>{m.some_source_fields_are_missing_dd30f8()}</p>}</div>}
       {record?.state==='applied'&&<p className="text-xs leading-5 text-muted-foreground">{m.reverting_restores_changed_fields_and_6c61cd()}</p>}
-      {!!record?.conflicts.length&&<p role="alert" className="text-sm leading-6 text-destructive">{m.these_items_changed_after_application_8d2bad()}{record.conflicts.join('、')}{m.review_the_settings_first_current_cd24f0()}</p>}
+      {!!record?.conflicts.length&&<p role="alert" className="text-sm leading-6 text-destructive">{m.ce_config_changed_after_apply({ items: record.conflicts.join(m.list_separator()) })}</p>}
       {action.error&&<p role="alert" className="text-sm leading-6 text-destructive">{action.error.message}</p>}
       {confirmRollback?<div className="space-y-3 border-t border-border pt-3"><p className="text-sm">{m.revert_these_2d77fe()} {record!.changes.length} {m.configuration_changes_74912b()}</p><div className="flex flex-wrap justify-end gap-2"><Button variant="ghost" disabled={action.isPending} onClick={()=>setConfirmRollback(false)}>{m.cancel_2cd0f3()}</Button><Button variant="destructive" aria-busy={action.isPending} disabled={action.isPending} onClick={()=>action.mutate('rollback')}>{action.isPending?m.reverting_d32f69():m.confirm_revert_71114c()}</Button></div></div>:<div className="flex flex-wrap items-center justify-end gap-2"><Button variant="ghost" disabled={action.isPending} onClick={onClose}>{m.close_3fd47e()}</Button><Button variant="ghost" disabled={action.isPending||query.isFetching} onClick={()=>{setKeys([]);action.reset();void query.refetch();}}>{p?m.refresh_preview_6edfd8():m.refresh_status_802a40()}</Button>{p&&<Button disabled={!selectedCount||action.isPending||query.isFetching} aria-busy={action.isPending} onClick={()=>action.mutate('apply')}>{action.isPending?m.applying_7c6fb6():m.apply_value_selected_items_1b3215({p0: selectedCount})}</Button>}{record?.state==='applied'&&<Button variant="outline" disabled={!record.canRollback||action.isPending||query.isFetching} onClick={()=>setConfirmRollback(true)}>{m.revert_configuration_changes_34f2a5()}</Button>}</div>}
     </>}

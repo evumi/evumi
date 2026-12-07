@@ -1,8 +1,8 @@
 import { authorizePublicReport, publicReportData } from "./public-reports";
-import { grantSite, propertyKeys, segmentFilters, siteGoals, type ControlDatabase } from "@evumi/db";
+import { grantSite, propertyKeys, segmentFilters, siteGoals, sitePreferences, type ControlDatabase } from "@evumi/db";
 import {
-  HttpError, expandSegmentFilters, object, string, validateReport, validDimension, validBreakdownOrder,
-  type ReportDimension, type Site,
+  BOT_CATEGORIES, HttpError, expandSegmentFilters, object, string, validateReport, validDimension, validBreakdownOrder,
+  type BotCategory, type ReportDimension, type Site,
 } from "@evumi/shared";
 import type { AnalyticsClient } from "./analytics";
 import type { ReportPrincipal } from "./report-principal";
@@ -58,8 +58,15 @@ export class ReportService {
       return segmentFilters(this.db, principal.userId, site.id, id);
     });
     if (filters !== input.filters) input = { ...input, filters };
+    const prefs = this.db.sqlite ? sitePreferences(this.db, site.id) : undefined;
     const scope = validateReport({
-      ...input, goalDefinitions: undefined, teamId: site.teamId, siteId: site.id, timezone: site.timezone,
+      ...input,
+      goalDefinitions: undefined,
+      reportingCurrency: prefs?.reportingCurrency,
+      exchangeRates: prefs?.exchangeRates,
+      teamId: site.teamId,
+      siteId: site.id,
+      timezone: site.timezone,
     });
     authorizePublicReport(site, input, scope.filters);
     if (scope.filters?.some(f => f.dimension === "goal")) {
@@ -159,10 +166,24 @@ export class ReportService {
   }
 
   bots(principal: ReportPrincipal, siteId: string, body: unknown, allowPublic = false) {
-    const input = { ...object(body), report: "bots" };
+    const input: Record<string, unknown> = { ...object(body), report: "bots" };
     const { scope, read } = this.prepare(principal, siteId, input, allowPublic);
     if (scope.filters?.length) throw new HttpError(400, "Bot reports use their own search filter");
-    return read("/bots", { ...scope, ...pageOptions(input, 25, 100, 200) });
+    let category: BotCategory | undefined;
+    if (input.category !== undefined) {
+      if (
+        typeof input.category !== "string" ||
+        !(BOT_CATEGORIES as readonly string[]).includes(input.category)
+      ) {
+        throw new HttpError(400, "Invalid bot category");
+      }
+      category = input.category as BotCategory;
+    }
+    return read("/bots", {
+      ...scope,
+      ...pageOptions(input, 25, 100, 200),
+      ...(category !== undefined ? { category } : {}),
+    });
   }
 
   /** Compatibility adapter. Dashboard and MCP callers use the named methods above. */

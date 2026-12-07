@@ -83,3 +83,21 @@ test('invalid correction ranges and empty sites are rejected', async () => {
     await expect(repairClock(connection,'main',q,{...input,...patch})).rejects.toThrow('Invalid');
   await expect(repairClock(connection,'main',{...q,siteId:'empty'},input)).rejects.toThrow('native events');
 });
+
+test('shifting an interior event past its straddling session bounds rejects with 409 and rolls back', async () => {
+  await setup();
+  // Session starts before q.start and ends after q.end, so neither started_at nor last_at shifts,
+  // while interior events ('one' at q.end-600s, 'two' at q.end-599s) shift by +635s PAST session.last_at (q.end+10s)!
+  await connection.run(
+    'UPDATE sessions SET started_at=?,last_at=?,last_behavior_at=? WHERE id=?',
+    [q.start - 60_000, q.end + 10_000, q.end + 10_000, 's'],
+  );
+  const before = await rows('SELECT * FROM events ORDER BY id');
+  const preview = await repairClock(connection, 'main', q, input);
+  await expect(
+    repairClock(connection, 'main', q, { ...input, apply: true, expectedDigest: preview.digest }),
+  ).rejects.toThrow('outside session bounds');
+  expect(await rows('SELECT * FROM events ORDER BY id')).toEqual(before);
+  expect(await rows('SELECT * FROM clock_repairs')).toHaveLength(0);
+  expect(await rows('SELECT * FROM clock_repair_rows')).toHaveLength(0);
+});

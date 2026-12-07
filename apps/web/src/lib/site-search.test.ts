@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, defaultStringifySearch } from "@tanstack/react-router";
 import { compactSiteSearch, selectedReportProperty, validateSiteSearch } from "./site-search";
 import { defaultPublicSettings, type Site } from "@evumi/shared";
-import { reportRange } from "./report-range";
+import { reportRange, safeDateSelection, safeReportRange, stepPeriod } from "./report-range";
 
 const validate = (s: Record<string, unknown>) => validateSiteSearch(s, ["general", "imports", "hostnames", "integrations"]);
 const root = createRootRoute();
@@ -67,4 +67,54 @@ test("an explicit property loads before its menu keys without bypassing public v
   const settings = defaultPublicSettings();
   const hidden = { ...member, publicAccess: true, publicSettings: { ...settings, sections: { ...settings.sections, properties: false } } };
   expect(selectedReportProperty(hidden, "plan", ["plan"])).toBeUndefined();
+});
+
+test("embed and theme survive compactSiteSearch and malformed custom dates fall back cleanly", () => {
+  const embedded = validate({ period: "7d", embed: "true", theme: "dark" });
+  expect(embedded.embed).toBe("true");
+  expect(embedded.theme).toBe("dark");
+  expect(compactSiteSearch(embedded)).toEqual({ period: "7d", embed: "true", theme: "dark" });
+
+  // Malformed, missing, or reversed custom ranges fall back to today instead of throwing.
+  for (const bad of [
+    { period: "custom" },
+    { period: "custom", from: "2026-10-15", to: "2026-10-01" },
+    { period: "custom", from: "2026-02-31", to: "2026-03-03" },
+  ]) {
+    const validated = validate(bad);
+    expect(validated.period).toBe("today");
+    expect(validated.from).toBeUndefined();
+    expect(validated.to).toBeUndefined();
+  }
+
+  // Future custom ranges fail reportRange() but safeReportRange/safeDateSelection fall back to today.
+  const now = Date.parse("2026-10-15T12:00:00Z");
+  const future = { period: "custom" as const, from: "2099-01-01", to: "2099-01-02" };
+  expect(safeDateSelection(future, now, "UTC").period).toBe("today");
+  expect(safeReportRange(future, now, "UTC")).toEqual(reportRange({ period: "today" }, now, "UTC"));
+});
+
+test("stepping 12mo backward and forward in December preserves 12mo instead of flipping into year", () => {
+  const dec = Date.parse("2026-12-15T12:00:00Z");
+  const prev12 = stepPeriod({ period: "12mo" }, -1, "UTC", dec)!;
+  expect(prev12).toEqual({ period: "custom", from: "2025-01-01", to: "2025-12-31" });
+  expect(stepPeriod(prev12, 1, "UTC", dec)).toEqual({
+    period: "12mo",
+    from: undefined,
+    to: undefined,
+  });
+  // Even after URL round-trip strips symbols, passing preferredPreset keeps 12mo.
+  const serialized = JSON.parse(JSON.stringify(prev12));
+  expect(stepPeriod(serialized, 1, "UTC", dec, "12mo")).toEqual({
+    period: "12mo",
+    from: undefined,
+    to: undefined,
+  });
+  // Year still round-trips to year in December.
+  const prevYear = stepPeriod({ period: "year" }, -1, "UTC", dec)!;
+  expect(stepPeriod(prevYear, 1, "UTC", dec)).toEqual({
+    period: "year",
+    from: undefined,
+    to: undefined,
+  });
 });

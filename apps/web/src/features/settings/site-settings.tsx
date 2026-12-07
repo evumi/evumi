@@ -9,6 +9,7 @@ import { SiteDetails } from './site-details';
 import { McpSettings } from './mcp-settings';
 import { AiIntegration } from './ai-integration';
 import { AnnotationSettings } from '../reports/annotations';
+import { SiteRetentionSection, SiteExportSection, SiteDeleteSection } from './danger-zone';
 import { useEffect, useState, useRef, type ReactNode } from "react";
 import { Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -56,14 +57,35 @@ import {
   Flag,
 } from "lucide-react";
 import {
+  COMMON_CURRENCIES,
+  isIsoCurrency,
   trackerFeatures,
   type Site,
   type SitePreferences,
   type SiteMember,
   type GoalDefinition,
-  goalRuleLabel,
 } from "@evumi/shared";
 import { api } from "../../lib/api";
+import { formatGoalRule } from "../../lib/goal-rule";
+import { TimezoneSelect } from "../../components/timezone-select";
+export { TimezoneSelect };
+
+function trackerFeatureCopy(feature: (typeof trackerFeatures)[number]) {
+  switch (feature.id) {
+    case "outbound-links":
+      return { label: m.tracker_feature_outbound_links_label(), description: m.tracker_feature_outbound_links_desc() };
+    case "file-downloads":
+      return { label: m.tracker_feature_file_downloads_label(), description: m.tracker_feature_file_downloads_desc() };
+    case "tagged-events":
+      return { label: m.tracker_feature_tagged_events_label(), description: m.tracker_feature_tagged_events_desc() };
+    case "pageview-props":
+      return { label: m.tracker_feature_pageview_props_label(), description: m.tracker_feature_pageview_props_desc() };
+    case "hash":
+      return { label: m.tracker_feature_hash_label(), description: m.tracker_feature_hash_desc() };
+    case "revenue":
+      return { label: m.tracker_feature_revenue_label(), description: m.tracker_feature_revenue_desc() };
+  }
+}
 type Settings = {
   site: Site;
   preferences: SitePreferences;
@@ -271,7 +293,10 @@ function SettingsContent({
   onSiteChanged: (s: Site) => void;
 }) {
   if (section === "visibility") return <PublicSettingsPanel site={settings.site} canManage={settings.canManage} />;
-  if (section === "imports") return <ImportSettings site={site} canManage={settings.canManage} source={importSource} onSource={onImport}/>;
+  if (section === "imports") return <div className="space-y-6">
+    <ImportSettings site={site} canManage={settings.canManage} source={importSource} onSource={onImport}/>
+    <SiteExportSection site={site} />
+  </div>;
   if (section === "mcp") return <McpSettings siteId={site.id}/>;
   if (section === "ai") return <AiIntegration siteId={site.id} onSection={onSection}/>;
   if (section === "integrations") return <div className="space-y-6">
@@ -293,6 +318,7 @@ function SettingsContent({
     return (
       <div className="space-y-6">
         <SiteDetails site={settings.site} preferences={settings.preferences} canManage={settings.canManage} aliases={settings.aliases} onSiteChanged={onSiteChanged}/>
+        <RevenueSettings site={site} settings={settings} />
         <GeneralForm
           site={site}
           settings={settings}
@@ -323,7 +349,13 @@ function SettingsContent({
   if (section === "installation")
     return <InstallationSettings site={site} settings={settings} />;
   if (section === "danger")
-    return <PauseSettings site={site} settings={settings} />;
+    return (
+      <div className="space-y-6">
+        <PauseSettings site={site} settings={settings} />
+        <SiteRetentionSection site={site} canManage={settings.canManage} />
+        <SiteDeleteSection site={site} canManage={settings.canManage} />
+      </div>
+    );
   if (section === "hostnames") return <div className="space-y-6">
     <HostnameAllowSettings site={site} settings={settings}/>
     <ShieldSettings site={site} settings={settings} section={section}/>
@@ -349,6 +381,254 @@ function usePreferenceSave(siteId: string) {
       await client.invalidateQueries({ queryKey: ["filter-properties"] });
     },
   });
+}
+function RevenueSettings({
+  site,
+  settings,
+}: {
+  site: Site;
+  settings: Settings;
+}) {
+  const client = useQueryClient();
+  const initialCurrency = settings.preferences.reportingCurrency || "";
+  const initialIsCustom =
+    !!initialCurrency && !(COMMON_CURRENCIES as readonly string[]).includes(initialCurrency);
+  const [mode, setMode] = useState<string>(
+    !initialCurrency ? "__none__" : initialIsCustom ? "__custom__" : initialCurrency,
+  );
+  const [customCurrency, setCustomCurrency] = useState(
+    initialIsCustom ? initialCurrency : "",
+  );
+  const [rates, setRates] = useState<[string, string][]>(
+    Object.entries(settings.preferences.exchangeRates || {}).map(([code, rate]) => [
+      code,
+      String(rate),
+    ]),
+  );
+  const [validationError, setValidationError] = useState<Error | null>(null);
+  const save = usePreferenceSave(site.id);
+  const reportingCurrency =
+    mode === "__none__"
+      ? ""
+      : mode === "__custom__"
+        ? customCurrency.trim().toUpperCase()
+        : mode;
+
+  return (
+    <Section
+      title={m.revenue_settings_title()}
+      description={m.revenue_settings_description()}
+    >
+      <form
+        className="space-y-5"
+        onSubmit={(event) => {
+          event.preventDefault();
+          setValidationError(null);
+          if (reportingCurrency && !isIsoCurrency(reportingCurrency)) {
+            setValidationError(new Error(m.revenue_invalid_rate()));
+            return;
+          }
+          const exchangeRates: Record<string, number> = {};
+          if (reportingCurrency) {
+            const seen = new Set<string>();
+            for (const [rawCode, rawRate] of rates) {
+              const code = rawCode.trim().toUpperCase();
+              const rate = Number(rawRate);
+              if (!code && !rawRate.trim()) continue;
+              if (!isIsoCurrency(code) || !Number.isFinite(rate) || rate <= 0) {
+                setValidationError(new Error(m.revenue_invalid_rate()));
+                return;
+              }
+              if (seen.has(code)) {
+                setValidationError(new Error(m.revenue_duplicate_currency()));
+                return;
+              }
+              seen.add(code);
+              if (code === reportingCurrency) {
+                if (rate !== 1) {
+                  setValidationError(new Error(m.revenue_invalid_rate()));
+                  return;
+                }
+                continue;
+              }
+              exchangeRates[code] = rate;
+            }
+          }
+          save.mutate(
+            {
+              reportingCurrency: (reportingCurrency || null) as unknown as string | undefined,
+              exchangeRates: (reportingCurrency ? exchangeRates : null) as unknown as Record<string, number> | undefined,
+            },
+            {
+              onSuccess: () => {
+                void client.invalidateQueries({
+                  predicate: (q) => q.queryKey.includes(site.id),
+                });
+              },
+            },
+          );
+        }}
+      >
+        <div className="grid max-w-lg gap-3 sm:grid-cols-2">
+          <Field
+            id="reporting-currency"
+            label={m.revenue_reporting_currency_label()}
+            hint={m.revenue_reporting_currency_hint()}
+          >
+            <Select
+              value={mode}
+              disabled={!settings.canManage || save.isPending}
+              onValueChange={(value) => {
+                setMode(value);
+                setValidationError(null);
+                save.reset();
+              }}
+            >
+              <SelectTrigger id="reporting-currency" className="h-11">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="__none__">{m.revenue_reporting_currency_none()}</SelectItem>
+                {COMMON_CURRENCIES.map((code) => (
+                  <SelectItem key={code} value={code}>
+                    {code}
+                  </SelectItem>
+                ))}
+                <SelectItem value="__custom__">{m.revenue_currency_custom()}</SelectItem>
+              </SelectContent>
+            </Select>
+          </Field>
+          {mode === "__custom__" && (
+            <Field
+              id="reporting-currency-custom"
+              label={m.revenue_currency_custom_label()}
+            >
+              <Input
+                id="reporting-currency-custom"
+                className="h-11 font-mono uppercase"
+                maxLength={3}
+                placeholder="SEK"
+                disabled={!settings.canManage || save.isPending}
+                value={customCurrency}
+                onChange={(e) => {
+                  setCustomCurrency(e.target.value.toUpperCase());
+                  setValidationError(null);
+                  save.reset();
+                }}
+              />
+            </Field>
+          )}
+        </div>
+
+        {reportingCurrency && (
+          <div className="space-y-3 border-t border-border pt-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0">
+                <p className="text-sm font-medium">{m.revenue_exchange_rates_label()}</p>
+                <p className="mt-0.5 text-xs leading-5 text-muted-foreground">
+                  {m.revenue_exchange_rates_hint({ currency: reportingCurrency })}
+                </p>
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="min-h-11 sm:min-h-9"
+                disabled={!settings.canManage || save.isPending || rates.length >= 50}
+                onClick={() => {
+                  setRates([...rates, ["", ""]]);
+                  setValidationError(null);
+                  save.reset();
+                }}
+              >
+                <Plus className="size-3.5" />
+                {m.revenue_add_rate()}
+              </Button>
+            </div>
+            {rates.map(([code, rate], index) => (
+              <div
+                key={index}
+                className="grid max-w-lg grid-cols-[minmax(0,1fr)_44px] items-end gap-2"
+              >
+                <div className="grid min-w-0 gap-2 sm:grid-cols-2">
+                  <Field
+                    id={`exchange-rate-code-${index}`}
+                    label={m.revenue_source_currency()}
+                  >
+                    <Input
+                      id={`exchange-rate-code-${index}`}
+                      className="h-11 font-mono uppercase"
+                      maxLength={3}
+                      placeholder="EUR"
+                      disabled={!settings.canManage || save.isPending}
+                      value={code}
+                      onChange={(e) => {
+                        setRates(
+                          rates.map((entry, i) =>
+                            i === index ? [e.target.value.toUpperCase(), entry[1]] : entry,
+                          ),
+                        );
+                        setValidationError(null);
+                        save.reset();
+                      }}
+                    />
+                  </Field>
+                  <Field
+                    id={`exchange-rate-val-${index}`}
+                    label={m.revenue_rate_value({ currency: reportingCurrency })}
+                  >
+                    <Input
+                      id={`exchange-rate-val-${index}`}
+                      type="number"
+                      step="any"
+                      min="0"
+                      className="h-11 tabular-nums"
+                      placeholder="1.10"
+                      disabled={!settings.canManage || save.isPending}
+                      value={rate}
+                      onChange={(e) => {
+                        setRates(
+                          rates.map((entry, i) =>
+                            i === index ? [entry[0], e.target.value] : entry,
+                          ),
+                        );
+                        setValidationError(null);
+                        save.reset();
+                      }}
+                    />
+                  </Field>
+                </div>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className="size-11"
+                  disabled={!settings.canManage || save.isPending}
+                  aria-label={m.revenue_remove_rate({ p0: index + 1 })}
+                  onClick={() => {
+                    setRates(rates.filter((_, i) => i !== index));
+                    setValidationError(null);
+                    save.reset();
+                  }}
+                >
+                  <Trash2 className="size-4" />
+                </Button>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <Feedback error={validationError || save.error} success={save.isSuccess} />
+        <Button
+          type="submit"
+          className="min-h-11 sm:min-h-9"
+          disabled={!settings.canManage || save.isPending}
+        >
+          {save.isPending ? m.saving_ff509c() : m.revenue_save_settings()}
+        </Button>
+      </form>
+    </Section>
+  );
 }
 function GeneralForm({
   site,
@@ -417,7 +697,7 @@ function GeneralForm({
         </div>
         {field === "domain" && settings.aliases.length > 0 && (
           <p className="text-xs text-muted-foreground">
-            {m.still_accepting_events_for_the_25f45e()} {settings.aliases.map((a) => a.domain).join("、")}
+            {m.still_accepting_events_for_list({ domains: settings.aliases.map((a) => a.domain).join(m.list_separator()) })}
           </p>
         )}
         <Feedback error={save.error} success={save.isSuccess} />
@@ -435,44 +715,6 @@ function GeneralForm({
         </Button>
       </form>
     </Section>
-  );
-}
-export function TimezoneSelect({
-  value,
-  onChange,
-  disabled,
-}: {
-  value: string;
-  onChange: (v: string) => void;
-  disabled?: boolean;
-}) {
-  const zones = [
-    ...new Set([
-      "UTC",
-      "Asia/Shanghai",
-      "Asia/Hong_Kong",
-      "Asia/Tokyo",
-      "Asia/Singapore",
-      "America/New_York",
-      "America/Los_Angeles",
-      "Europe/London",
-      value,
-      ...Intl.supportedValuesOf("timeZone"),
-    ]),
-  ];
-  return (
-    <Select value={value} onValueChange={onChange} disabled={disabled}>
-      <SelectTrigger id="site-timezone" aria-label={m.report_timezone_f23415()} className="h-11">
-        <SelectValue />
-      </SelectTrigger>
-      <SelectContent>
-        {zones.map((zone) => (
-          <SelectItem key={zone} value={zone}>
-            {zone}
-          </SelectItem>
-        ))}
-      </SelectContent>
-    </Select>
   );
 }
 function InstallationSettings({
@@ -501,7 +743,9 @@ function InstallationSettings({
         description={m.the_html_script_reflects_selected_f032eb()}
       >
         <div className="space-y-5">
-          {trackerFeatures.map((feature) => (
+          {trackerFeatures.map((feature) => {
+            const copy = trackerFeatureCopy(feature);
+            return (
             <div key={feature.id} className="flex items-start gap-3">
               <Checkbox
                 id={feature.id}
@@ -517,13 +761,14 @@ function InstallationSettings({
                 }
               />
               <div>
-                <Label htmlFor={feature.id}>{feature.label}</Label>
+                <Label htmlFor={feature.id}>{copy.label}</Label>
                 <p className="mt-1 text-xs leading-5 text-muted-foreground">
-                  {feature.description}{feature.id === "revenue" && !settings.preferences.clientRevenue && m.client_side_revenue_is_disabled_1d1225()}
+                  {copy.description}{feature.id === "revenue" && !settings.preferences.clientRevenue && m.client_side_revenue_is_disabled_1d1225()}
                 </p>
               </div>
             </div>
-          ))}
+            );
+          })}
           <Feedback error={save.error} />
           <Button
             disabled={!settings.canManage || save.isPending}
@@ -539,7 +784,7 @@ function GoalsSettings({ site }: { site: Site }) {
   const opener = useRef<HTMLButtonElement|null>(null);
   const restoreFocus=(e:Event)=>{e.preventDefault();if(opener.current?.isConnected)opener.current.focus();else document.querySelector<HTMLButtonElement>('[data-add-goal]')?.focus();};
   const client = useQueryClient(),
-    [draft, setDraft] = useState<(Partial<GoalDefinition> & {propertyEntries?:[string,string][]}) | null>(null),
+    [draft, setDraft] = useState<(Partial<GoalDefinition> & {propertyEntries?:[string,string][];currencyMode?:string}) | null>(null),
     [remove, setRemove] = useState<GoalDefinition | null>(null);
   const query = useQuery({
     queryKey: ["goal-definitions", site.id],
@@ -556,7 +801,15 @@ function GoalsSettings({ site }: { site: Site }) {
       mutationFn: () => {
         const entries=draft?.propertyEntries||[];
         if(new Set(entries.map(([k])=>k)).size!==entries.length) throw new Error(m.property_names_must_be_unique_9232a6());
-        return api(`/api/sites/${site.id}/goals${draft?.id ? "/" + draft.id : ""}`, {...draft,customProps:Object.fromEntries(entries)}, draft?.id ? "PUT" : "POST");
+        const currency = draft?.kind === "event" && draft.currency?.trim() ? draft.currency.trim().toUpperCase() : undefined;
+        return api(`/api/sites/${site.id}/goals${draft?.id ? "/" + draft.id : ""}`, {
+          name: draft?.name,
+          kind: draft?.kind,
+          value: draft?.value,
+          scrollThreshold: draft?.scrollThreshold,
+          customProps: Object.fromEntries(entries),
+          ...(currency ? { currency } : {}),
+        }, draft?.id ? "PUT" : "POST");
       },
       onSuccess: () => {
         setDraft(null);
@@ -601,7 +854,7 @@ function GoalsSettings({ site }: { site: Site }) {
               <div className="min-w-0 flex-1">
                 <p className="truncate text-sm font-medium">{goal.name}</p>
                 <p className="mt-1 truncate text-xs text-muted-foreground">
-                  {goalRuleLabel(goal)}
+                  {formatGoalRule(goal)}{goal.currency ? ` · ${goal.currency}` : ""}
                 </p>
               </div>
               {site.canEdit !== false && (
@@ -613,7 +866,15 @@ function GoalsSettings({ site }: { site: Site }) {
                     onClick={(e) => {
                       opener.current=e.currentTarget;
                       save.reset();
-                      setDraft({...goal,propertyEntries:Object.entries(goal.customProps||{})});
+                      setDraft({
+                        ...goal,
+                        propertyEntries: Object.entries(goal.customProps || {}),
+                        currencyMode: !goal.currency
+                          ? "__none__"
+                          : (COMMON_CURRENCIES as readonly string[]).includes(goal.currency)
+                            ? goal.currency
+                            : "__custom__",
+                      });
                     }}
                   >
                     <Pencil className="size-4" />
@@ -661,7 +922,7 @@ function GoalsSettings({ site }: { site: Site }) {
               <Field id="goal-kind" label={m.type_ba4001()}>
                 <Select
                   value={draft.scrollThreshold!==undefined?'scroll':draft.kind}
-                  onValueChange={(kind) => setDraft({ ...draft, kind:kind==='event'?'event':'page', scrollThreshold:kind==='scroll'?50:undefined,propertyEntries:kind==='event'?draft.propertyEntries:[],customProps:undefined })}
+                  onValueChange={(kind) => setDraft({ ...draft, kind:kind==='event'?'event':'page', scrollThreshold:kind==='scroll'?50:undefined,propertyEntries:kind==='event'?draft.propertyEntries:[],customProps:undefined,currency:kind==='event'?draft.currency:undefined,currencyMode:kind==='event'?draft.currencyMode:'__none__' })}
                 >
                   <SelectTrigger id="goal-kind">
                     <SelectValue />
@@ -690,6 +951,43 @@ function GoalsSettings({ site }: { site: Site }) {
               {draft.kind==='page' && <p className="text-xs leading-5 text-muted-foreground">{m.use_or_to_match_paths_fc4573()}</p>}
               {draft.scrollThreshold!==undefined && <Field id="goal-scroll" label={m.minimum_scroll_depth_e9adef()}><Input id="goal-scroll" type="number" min={0} max={100} step={1} required value={Number.isFinite(draft.scrollThreshold)?draft.scrollThreshold:''} onChange={e=>setDraft({...draft,scrollThreshold:e.target.value===''?NaN:Number(e.target.value)})}/></Field>}
               {draft.kind==='event' && <div className="space-y-3">
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <Field id="goal-currency" label={m.revenue_currency_label()} hint={m.revenue_currency_hint()}>
+                    <Select
+                      value={draft.currencyMode || (!draft.currency ? "__none__" : (COMMON_CURRENCIES as readonly string[]).includes(draft.currency) ? draft.currency : "__custom__")}
+                      onValueChange={(value) =>
+                        setDraft({
+                          ...draft,
+                          currencyMode: value,
+                          currency: value === "__none__" ? undefined : value === "__custom__" ? (draft.currency || "") : value,
+                        })
+                      }
+                    >
+                      <SelectTrigger id="goal-currency" className="h-11">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="__none__">{m.revenue_currency_none()}</SelectItem>
+                        {COMMON_CURRENCIES.map((code) => (
+                          <SelectItem key={code} value={code}>{code}</SelectItem>
+                        ))}
+                        <SelectItem value="__custom__">{m.revenue_currency_custom()}</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </Field>
+                  {draft.currencyMode === "__custom__" && (
+                    <Field id="goal-currency-custom" label={m.revenue_currency_custom_label()}>
+                      <Input
+                        id="goal-currency-custom"
+                        className="h-11 font-mono uppercase"
+                        maxLength={3}
+                        placeholder="SEK"
+                        value={draft.currency || ""}
+                        onChange={(e) => setDraft({ ...draft, currency: e.target.value.toUpperCase() })}
+                      />
+                    </Field>
+                  )}
+                </div>
                 <div className="flex items-center justify-between gap-2"><span className="text-sm font-medium">{m.property_conditions_b838b3()}</span><Button type="button" variant="ghost" size="sm" disabled={(draft.propertyEntries?.length||0)>=3} onClick={()=>setDraft({...draft,propertyEntries:[...(draft.propertyEntries||[]),['','']]})}><Plus className="size-3.5"/>{m.add_condition_236878()}</Button></div>
                 {!!draft.propertyEntries?.length && <p className="text-xs text-muted-foreground">{m.all_conditions_must_match_up_94c9b5()}</p>}
                 {draft.propertyEntries?.map(([key,value],i)=><div key={i} className="grid grid-cols-[minmax(0,1fr)_44px] items-end gap-2"><div className="grid min-w-0 gap-2 sm:grid-cols-2"><Field id={`goal-prop-key-${i}`} label={m.property_name_a6f92a()}><Input id={`goal-prop-key-${i}`} required maxLength={200} value={key} placeholder="plan" onChange={e=>setDraft({...draft,propertyEntries:draft.propertyEntries!.map((p,n)=>n===i?[e.target.value,p[1]]:p)})}/></Field><Field id={`goal-prop-value-${i}`} label={m.equals_4bc69a()}><Input id={`goal-prop-value-${i}`} required maxLength={2000} value={value} placeholder="pro" onChange={e=>setDraft({...draft,propertyEntries:draft.propertyEntries!.map((p,n)=>n===i?[p[0],e.target.value]:p)})}/></Field></div><Button type="button" variant="ghost" size="icon" className="size-11" aria-label={m.remove_property_condition_value_f66666({p0: i+1})} onClick={()=>setDraft({...draft,propertyEntries:draft.propertyEntries!.filter((_,n)=>n!==i)})}><Trash2 className="size-4"/></Button></div>)}
@@ -703,7 +1001,7 @@ function GoalsSettings({ site }: { site: Site }) {
       <Dialog open={!!remove} onOpenChange={(open) => !open && setRemove(null)}>
         <DialogContent onCloseAutoFocus={restoreFocus}>
           <DialogHeader>
-            <DialogTitle>{m.delete_goal_50af58()}{remove?.name}」？</DialogTitle>
+            <DialogTitle>{m.delete_goal_confirm({ name: remove?.name || "" })}</DialogTitle>
             <DialogDescription>
               {m.only_the_goal_configuration_is_8ead94()} </DialogDescription>
           </DialogHeader>
