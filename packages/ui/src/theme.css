@@ -1,5 +1,5 @@
-/* Plausible visual baseline, using the meme component token interface.
-   Cards deliberately have no shadow or border per the user UI correction. */
+/* Plausible visual baseline with Evumi's shared component token interface.
+   Cards deliberately have no shadow or border per the UI design spec. */
 :root body {
   --background: #fafafa;
   --foreground: #18181b;

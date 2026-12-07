@@ -91,7 +91,6 @@ jobs:
             fi
           done
           gh api /orgs/evumi/packages/container/evumi --jq .visibility > .release/container-visibility
-          test "$(cat .release/container-visibility)" = private
           bun run sdk:verify
       - uses: actions/setup-node@v7.1.0
         with:
@@ -99,7 +98,7 @@ jobs:
           registry-url: https://npm.pkg.github.com
           scope: '@evumi'
           package-manager-cache: false
-      - name: Attempt private mirror with explicit billing-only exception
+      - name: Attempt GitHub Packages mirror with explicit billing-only exception
         id: mirror
         env:
           NODE_AUTH_TOKEN: ${{ github.token }}
@@ -110,13 +109,12 @@ jobs:
             echo 'published=true' >> "$GITHUB_OUTPUT"
           elif grep -Fq 'Account has reached its billing limit' .release/mirror.log; then
             echo 'published=false' >> "$GITHUB_OUTPUT"
-            echo '::warning::Private GitHub npm mirror deferred: account billing limit. No billing settings changed.'
+            echo '::warning::GitHub npm mirror deferred: account billing limit. No billing settings changed.'
           else
             cat .release/mirror.log
             exit 1
           fi
           gh api /orgs/evumi/packages/npm/tracker --jq .visibility > .release/tracker-visibility
-          test "$(cat .release/tracker-visibility)" = private
       - uses: actions/setup-node@v7.1.0
         with:
           node-version: '24'
@@ -147,7 +145,7 @@ jobs:
               manifest['tracker']['deferredRegistries'] = [{'registry': 'https://npm.pkg.github.com', 'reason': 'Account billing limit'}]
               path.write_text(json.dumps(manifest, indent=2) + '\n')
               notes = Path('.release/notes.md')
-              notes.write_text(notes.read_text().replace('on public npm and private GitHub Packages.', 'on public npm. The private GitHub Packages npm mirror is NOT published for this version because the account reached its billing limit. The private GHCR application images were published successfully.'))
+              notes.write_text(notes.read_text().replace('on public npm and GitHub Packages.', 'on public npm. The GitHub Packages npm mirror is NOT published for this version because the account reached its billing limit. The GHCR application images were published successfully.'))
           PY
           gh release upload "$RELEASE_TAG" packages/tracker-assets/public/evumi-tracker-*.tgz packages/tracker-assets/public/evumi-tracker-*.tgz.sha256 .release/release-manifest.json .release/compose.release.yml --clobber
           gh release edit "$RELEASE_TAG" --notes-file .release/notes.md --draft=false --prerelease="$RELEASE_PRERELEASE"

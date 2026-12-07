@@ -123,14 +123,12 @@ jobs:
         run: |
           test -n "$NODE_AUTH_TOKEN" || { echo 'Configure the NPM_TOKEN Actions secret before releasing.'; exit 1; }
           bun scripts/publish-tracker.ts
-      - name: Verify private package visibility
+      - name: Verify published packages exist
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh api /orgs/evumi/packages/container/evumi --jq '.visibility' > .release/container-visibility
           gh api /orgs/evumi/packages/npm/tracker --jq '.visibility' > .release/tracker-visibility
-          test "$(cat .release/container-visibility)" = private
-          test "$(cat .release/tracker-visibility)" = private
       - name: Attach assets and publish release
         env:
           GH_TOKEN: ${{ github.token }}

@@ -1,6 +1,7 @@
 {
   "name": "@evumi/analytics-react",
   "version": "0.1.0",
+  "license": "MIT",
   "private": true,
   "description": "Evumi single-site analytics components for React hosts",
   "type": "module",

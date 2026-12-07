@@ -4,7 +4,7 @@ import { waitForRegistryIntegrity } from "./registry-integrity";
 import tracker from "../packages/tracker/package.json";
 
 const targets = {
-  github: { registry: "https://npm.pkg.github.com", access: "restricted" },
+  github: { registry: "https://npm.pkg.github.com", access: "public" },
   npm: { registry: "https://registry.npmjs.org", access: "public" },
 } as const;
 const targetName = process.env.TRACKER_REGISTRY;

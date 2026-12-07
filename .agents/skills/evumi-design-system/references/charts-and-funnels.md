@@ -4,7 +4,7 @@
 
 使用 [TanStack Charts](https://tanstack.com/charts/latest/docs/overview)。2026-10-14 官方页面列出的发布版为 1.1.0，文档同时提示跟随未发布 main；实施时验证并锁定实际可安装版本，查对应版本 API。
 
-包名是 `@tanstack/charts`，React 入口是 `@tanstack/charts/react`。不使用旧的 `react-charts` API，不在新项目中保留 meme 的 Recharts 包装。默认 SVG，按实际需要引入 marks、scales 和 tooltip；Canvas、复杂动画按需评估。
+包名是 `@tanstack/charts`，React 入口是 `@tanstack/charts/react`。不使用旧的 `react-charts` API 或 Recharts 包装。默认 SVG，按实际需要引入 marks、scales 和 tooltip；Canvas、复杂动画按需评估。
 
 - 概览用趋势折线/面积，来源用条形；漏斗使用 TanStack Charts 的连续面积绘制纵向、居中、逐步收窄的漏斗，每步宽度按到达数 / 入口数映射；不能再用分离的大柱子代替。右侧对齐步骤名称、人数、占入口比例和流失。零值不人为增宽，可跳步模式允许中间回升并明确说明。
 - 图表共用主题、日期/数值格式、图例、tooltip、空态与错误态。保持数据系列颜色稳定，趋势线及主操作沿用 Plausible 的 indigo；维度报表用中性灰，其他序列按统一语义区分。

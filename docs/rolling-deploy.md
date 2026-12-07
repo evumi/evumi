@@ -70,7 +70,7 @@ synthetic events and record continuous probe results across the switch.
 
 ## Deploying without a registry login
 
-For an existing server without GHCR credentials, run the private repository's
+For an existing server without direct registry access, run the repository's
 `Export published image` workflow with the released version. It downloads the
 release manifest, pulls the published Linux amd64 image by digest, verifies its
 version and source revision, and exports a one-day Actions artifact. No registry

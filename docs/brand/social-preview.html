@@ -1,0 +1,1006 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=1280, initial-scale=1" />
+<title>Evumi OG Image</title>
+<style>
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+  }
+
+  :root {
+    --sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Inter", "Helvetica Neue", sans-serif;
+    --mono: "JetBrainsMonoNL Nerd Font Mono", "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+    --ink: #0f111a;
+    --ink-soft: #4b5063;
+    --indigo: #4f46e5;
+    --indigo-bright: #6366f1;
+    --indigo-soft: #818cf8;
+  }
+
+  html, body {
+    width: 1280px;
+    height: 640px;
+    overflow: hidden;
+    font-family: var(--sans);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: geometricPrecision;
+    background: #f8f9fc;
+  }
+
+  .canvas {
+    position: relative;
+    width: 1280px;
+    height: 640px;
+    overflow: hidden;
+    background:
+      radial-gradient(ellipse 62% 72% at 6% 10%, rgba(99, 102, 241, 0.145) 0%, rgba(129, 140, 248, 0.055) 45%, transparent 72%),
+      radial-gradient(ellipse 52% 65% at 96% 4%, rgba(56, 189, 248, 0.125) 0%, rgba(99, 102, 241, 0.04) 48%, transparent 75%),
+      radial-gradient(ellipse 46% 52% at 24% 96%, rgba(139, 92, 246, 0.085) 0%, transparent 70%),
+      linear-gradient(135deg, #f8f9ff 0%, #f7f8fc 52%, #f2f6ff 100%);
+  }
+
+  /* Subtle architectural dot grid matching Evumi's landing aesthetic */
+  .dot-grid {
+    position: absolute;
+    inset: 0;
+    background-image: radial-gradient(circle, rgba(79, 70, 229, 0.115) 1px, transparent 1px);
+    background-size: 24px 24px;
+    mask-image: linear-gradient(120deg, rgba(0,0,0,0.68) 0%, rgba(0,0,0,0.28) 54%, rgba(0,0,0,0.08) 100%);
+    pointer-events: none;
+  }
+
+  /* Top Brand & GitHub Bar */
+  .topbar {
+    position: absolute;
+    top: 32px;
+    left: 50px;
+    right: 40px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    z-index: 10;
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .brand-logo-wrap {
+    width: 44px;
+    height: 44px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .brand-logo-wrap img {
+    width: 44px;
+    height: 44px;
+    object-fit: contain;
+    display: block;
+    filter: drop-shadow(0 2px 6px rgba(79, 70, 229, 0.18));
+  }
+
+  .brand-name {
+    font-size: 23px;
+    font-weight: 700;
+    letter-spacing: -0.025em;
+    color: var(--ink);
+  }
+
+  .brand-badge {
+    margin-left: 2px;
+    padding: 5px 12px;
+    border-radius: 7px;
+    border: 1px solid rgba(79, 70, 229, 0.22);
+    background: rgba(255, 255, 255, 0.74);
+    font-family: var(--mono);
+    font-size: 12.5px;
+    font-weight: 500;
+    color: #434861;
+    letter-spacing: -0.01em;
+  }
+
+  .gh-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 18px;
+    border-radius: 11px;
+    background: rgba(255, 255, 255, 0.95);
+    border: 1px solid rgba(15, 23, 42, 0.08);
+    box-shadow: 0 2px 10px rgba(15, 23, 42, 0.05), 0 1px 2px rgba(15, 23, 42, 0.04);
+    font-family: var(--mono);
+    font-size: 14px;
+    font-weight: 500;
+    color: #181a24;
+    letter-spacing: -0.01em;
+  }
+
+  /* Left Hero Column */
+  .hero {
+    position: absolute;
+    left: 50px;
+    top: 150px;
+    width: 516px;
+    z-index: 10;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .headline {
+    font-size: 50px;
+    font-weight: 750;
+    line-height: 1.09;
+    letter-spacing: -0.038em;
+    color: var(--ink);
+  }
+
+  .headline .accent {
+    display: block;
+    background: linear-gradient(96deg, #4338ca 0%, #5b5ef0 62%, #6366f1 100%);
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+  }
+
+  .subtitle {
+    margin-top: 24px;
+    font-size: 18.5px;
+    line-height: 1.58;
+    color: var(--ink-soft);
+    letter-spacing: -0.012em;
+    font-weight: 420;
+  }
+
+  .subtitle strong {
+    color: #12141f;
+    font-weight: 620;
+  }
+
+  /* AI Ready Row */
+  .ai-row {
+    margin-top: 30px;
+    display: flex;
+    align-items: center;
+    gap: 9px;
+  }
+
+  .ai-label {
+    font-family: var(--mono);
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.09em;
+    color: #7c8299;
+    text-transform: uppercase;
+    margin-right: 4px;
+  }
+
+  .ai-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    height: 36px;
+    padding: 0 12.5px;
+    border-radius: 9px;
+    background: rgba(255, 255, 255, 0.95);
+    border: 1px solid rgba(15, 23, 42, 0.08);
+    box-shadow: 0 1px 4px rgba(15, 23, 42, 0.04);
+    font-size: 13.5px;
+    font-weight: 600;
+    color: #1c1f2b;
+    letter-spacing: -0.01em;
+  }
+
+  /* Terminal Install Bar */
+  .terminal-pill {
+    margin-top: 24px;
+    display: inline-flex;
+    align-items: center;
+    align-self: flex-start;
+    height: 48px;
+    padding: 0 19px;
+    border-radius: 12px;
+    background: #14151c;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    box-shadow:
+      0 14px 32px -10px rgba(17, 20, 42, 0.34),
+      0 4px 12px rgba(17, 20, 42, 0.14);
+    font-family: var(--mono);
+    font-size: 13.5px;
+    white-space: nowrap;
+  }
+
+  .terminal-pill .prompt {
+    color: #34d399;
+    font-weight: 600;
+    margin-right: 9px;
+  }
+
+  .terminal-pill .cmd {
+    color: #f4f5f8;
+    font-weight: 500;
+    letter-spacing: -0.015em;
+  }
+
+  .terminal-pill .sep {
+    width: 1px;
+    height: 17px;
+    background: rgba(255, 255, 255, 0.16);
+    margin: 0 14px;
+  }
+
+  .terminal-pill .stack {
+    color: #9398ad;
+    font-size: 12px;
+    letter-spacing: -0.01em;
+  }
+
+  /* Right Product Dashboard Frame (Dark Mode Evumi) */
+  .window-shell {
+    position: absolute;
+    left: 598px;
+    top: 106px;
+    width: 702px;
+    height: 558px;
+    border-radius: 18px 0 0 0;
+    background: #111116;
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    border-right: none;
+    border-bottom: none;
+    box-shadow:
+      -18px 24px 64px -12px rgba(17, 20, 48, 0.34),
+      -4px 8px 24px -6px rgba(17, 20, 48, 0.22),
+      0 0 0 1px rgba(79, 70, 229, 0.08);
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    color: #f4f4f6;
+  }
+
+  /* Subtle top edge highlight */
+  .window-shell::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 20px;
+    right: 0;
+    height: 1px;
+    background: linear-gradient(90deg, rgba(129, 140, 248, 0.50), rgba(255, 255, 255, 0.12) 48%, transparent);
+    pointer-events: none;
+  }
+
+  /* Inner viewport-safe container (682px visible on screen -> 648px inner content + 20px left pad + 14px right breathing room) */
+  .dash-nav {
+    height: 50px;
+    padding: 0 38px 0 20px;
+    border-bottom: 1px solid #22222b;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    background: #131319;
+    flex: none;
+  }
+
+  .dash-nav-left {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+  }
+
+  .dash-nav-left img {
+    width: 22px;
+    height: 22px;
+    object-fit: contain;
+  }
+
+  .dash-site {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 13.5px;
+    font-weight: 600;
+    color: #f4f4f6;
+    letter-spacing: -0.015em;
+  }
+
+  .dash-slash {
+    color: #464758;
+    font-size: 13.5px;
+  }
+
+  .live-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin-left: 5px;
+    padding: 3.5px 9.5px;
+    border-radius: 999px;
+    background: rgba(52, 211, 153, 0.10);
+    border: 1px solid rgba(52, 211, 153, 0.24);
+    font-size: 11px;
+    font-weight: 500;
+    color: #6ee7b7;
+  }
+
+  .live-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #34d399;
+    box-shadow: 0 0 8px rgba(52, 211, 153, 0.85);
+  }
+
+  .dash-nav-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .dash-ctrl {
+    height: 28px;
+    padding: 0 10px;
+    border-radius: 7px;
+    background: #1b1b23;
+    border: 1px solid #2b2b36;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11.5px;
+    font-weight: 500;
+    color: #d4d5df;
+    white-space: nowrap;
+  }
+
+  .dash-ctrl.accent {
+    background: rgba(99, 102, 241, 0.14);
+    border-color: rgba(129, 140, 248, 0.30);
+    color: #a5b4fc;
+  }
+
+  /* Dashboard Body */
+  .dash-body {
+    flex: 1;
+    padding: 15px 38px 0 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 13px;
+    background: #0d0d12;
+  }
+
+  /* Main Overview Card */
+  .overview-card {
+    background: #15151c;
+    border: 1px solid #23232e;
+    border-radius: 12px;
+    overflow: hidden;
+  }
+
+  .kpi-strip {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    border-bottom: 1px solid #22222c;
+  }
+
+  .kpi {
+    position: relative;
+    padding: 12px 14px 11px;
+    border-right: 1px solid #22222c;
+  }
+
+  .kpi:last-child {
+    border-right: none;
+  }
+
+  .kpi.active {
+    background: linear-gradient(180deg, rgba(99, 102, 241, 0.10) 0%, rgba(99, 102, 241, 0.0) 100%);
+  }
+
+  .kpi.active::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: -1px;
+    height: 2px;
+    background: #6366f1;
+  }
+
+  .kpi-label {
+    font-size: 9.5px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: #8b8d9e;
+  }
+
+  .kpi.active .kpi-label {
+    color: #a5b4fc;
+  }
+
+  .kpi-val-row {
+    margin-top: 4px;
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+  }
+
+  .kpi-val {
+    font-size: 20px;
+    font-weight: 700;
+    letter-spacing: -0.025em;
+    font-variant-numeric: tabular-nums;
+    color: #f7f7fa;
+  }
+
+  .kpi-delta {
+    font-family: var(--mono);
+    font-size: 10px;
+    font-weight: 600;
+    color: #4ade80;
+  }
+
+  /* Chart Area */
+  .chart-wrap {
+    position: relative;
+    padding: 13px 14px 9px 14px;
+    height: 174px;
+  }
+
+  .chart-tooltip {
+    position: absolute;
+    left: 266px;
+    top: 12px;
+    padding: 8px 11px;
+    border-radius: 8px;
+    background: rgba(22, 22, 32, 0.96);
+    border: 1px solid rgba(129, 140, 248, 0.36);
+    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.48);
+    font-size: 11px;
+    line-height: 1.48;
+  }
+
+  .chart-tooltip .tt-date {
+    color: #9b9eb4;
+    font-size: 10px;
+    font-weight: 600;
+    margin-bottom: 3px;
+  }
+
+  .chart-tooltip .tt-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    font-family: var(--mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .chart-tooltip .tt-k {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    color: #c8cada;
+    font-family: var(--sans);
+  }
+
+  .chart-tooltip .tt-v {
+    color: #ffffff;
+    font-weight: 600;
+  }
+
+  .tt-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #818cf8;
+  }
+
+  .tt-dot.rev {
+    background: #34d399;
+  }
+
+  /* Lower Two-Column Breakdown Grid */
+  .split-grid {
+    display: grid;
+    grid-template-columns: 1.03fr 0.97fr;
+    gap: 13px;
+    flex: 1;
+  }
+
+  .panel-card {
+    background: #15151c;
+    border: 1px solid #23232e;
+    border-radius: 12px 12px 0 0;
+    padding: 13px 14px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+  }
+
+  .panel-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .panel-title {
+    font-size: 12px;
+    font-weight: 650;
+    color: #ececf2;
+    letter-spacing: -0.01em;
+  }
+
+  .panel-tabs {
+    display: flex;
+    gap: 9px;
+    font-size: 10.5px;
+    color: #77798c;
+  }
+
+  .panel-tabs .on {
+    color: #a5b4fc;
+    font-weight: 600;
+    position: relative;
+  }
+
+  .panel-tabs .on::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: -4px;
+    height: 1.5px;
+    background: #6366f1;
+    border-radius: 2px;
+  }
+
+  .bar-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-top: 2px;
+  }
+
+  .bar-row {
+    position: relative;
+    height: 28px;
+    border-radius: 5px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 9px;
+    font-size: 11.5px;
+    overflow: hidden;
+  }
+
+  .bar-fill {
+    position: absolute;
+    inset: 0 auto 0 0;
+    border-radius: 5px;
+    background: rgba(99, 102, 241, 0.16);
+  }
+
+  .bar-row.ai .bar-fill {
+    background: linear-gradient(90deg, rgba(99, 102, 241, 0.30) 0%, rgba(139, 92, 246, 0.18) 100%);
+    border-left: 2px solid #818cf8;
+  }
+
+  .bar-name {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 6.5px;
+    color: #e4e5ee;
+    font-weight: 500;
+    z-index: 1;
+    white-space: nowrap;
+  }
+
+  .bar-tag {
+    font-family: var(--mono);
+    font-size: 9px;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: rgba(129, 140, 248, 0.20);
+    color: #c7d2fe;
+    font-weight: 600;
+  }
+
+  .bar-val {
+    position: relative;
+    z-index: 1;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-family: var(--mono);
+    font-size: 11px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    color: #f4f4f8;
+    white-space: nowrap;
+  }
+
+  .bar-rev {
+    color: #6ee7b7;
+    font-size: 10.5px;
+    font-weight: 600;
+  }
+
+  /* Cohort Retention Mini Heatmap */
+  .cohort-box {
+    margin-top: 2px;
+    padding-top: 9px;
+    border-top: 1px solid #22222c;
+    display: flex;
+    flex-direction: column;
+    gap: 5.5px;
+  }
+
+  .cohort-head {
+    display: flex;
+    justify-content: space-between;
+    font-size: 9.5px;
+    color: #7d8094;
+    font-family: var(--mono);
+    letter-spacing: 0.02em;
+  }
+
+  .cohort-row {
+    display: grid;
+    grid-template-columns: 48px repeat(4, 1fr);
+    gap: 4.5px;
+    align-items: center;
+  }
+
+  .cohort-lbl {
+    font-family: var(--mono);
+    font-size: 9.5px;
+    color: #8c8fa3;
+  }
+
+  .c-cell {
+    height: 19px;
+    border-radius: 4px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-family: var(--mono);
+    font-size: 9.5px;
+    font-weight: 600;
+    color: #f4f5ff;
+  }
+</style>
+</head>
+<body>
+  <div class="canvas">
+    <div class="dot-grid"></div>
+
+    <!-- Top Brand & GitHub Bar -->
+    <div class="topbar">
+      <div class="brand">
+        <div class="brand-logo-wrap">
+          <img src="../../apps/web/public/icon-512.png" alt="Evumi" />
+        </div>
+        <span class="brand-name">Evumi</span>
+        <span class="brand-badge">Open Source · DuckDB</span>
+      </div>
+
+      <div class="gh-pill">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <path fill-rule="evenodd" clip-rule="evenodd" d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z"/>
+        </svg>
+        <span>github.com/evumi/evumi</span>
+      </div>
+    </div>
+
+    <!-- Left Value Proposition -->
+    <div class="hero">
+      <h1 class="headline">
+        Self-hosted analytics
+        <span class="accent">built on DuckDB.</span>
+      </h1>
+
+      <p class="subtitle">
+        Track <strong>Visitors</strong>, <strong>Revenue</strong>, <strong>Funnels</strong> &amp; <strong>Retention</strong> —<br />
+        cookieless, Plausible-compatible, with Web, API &amp; MCP.
+      </p>
+
+      <div class="ai-row">
+        <span class="ai-label">AI Ready</span>
+
+        <span class="ai-chip">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#4f46e5" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M7 17L17 7M11 7h6v6M4 11l6-6M14 19l6-6"/>
+          </svg>
+          MCP
+        </span>
+
+        <span class="ai-chip">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none">
+            <path d="M12 2v20M2 12h20M4.93 4.93l14.14 14.14M19.07 4.93L4.93 19.07" stroke="#d97757" stroke-width="2.3" stroke-linecap="round"/>
+          </svg>
+          Claude
+        </span>
+
+        <span class="ai-chip">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none">
+            <path d="M12 2L21 7v10l-9 5-9-5V7l9-5z" fill="#18181b"/>
+            <path d="M12 2v20M21 7l-9 5-9-5" stroke="#ffffff" stroke-width="1.5"/>
+          </svg>
+          Cursor
+        </span>
+
+        <span class="ai-chip">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#18181b" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"/>
+            <path d="M9.5 10.5L8 12l1.5 1.5M14.5 10.5L16 12l-1.5 1.5"/>
+          </svg>
+          Codex
+        </span>
+      </div>
+
+      <div class="terminal-pill">
+        <span class="prompt">$</span>
+        <span class="cmd">npm i @evumi/tracker</span>
+        <span class="sep"></span>
+        <span class="stack">Plausible API · DuckDB · Docker</span>
+      </div>
+    </div>
+
+    <!-- Right Dark-Mode Evumi Analytics Preview -->
+    <div class="window-shell">
+      <div class="dash-nav">
+        <div class="dash-nav-left">
+          <img src="../../apps/web/public/icon-512.png" alt="" />
+          <span class="dash-site">
+            <span style="color:#9ea0b4;font-weight:500;">Evumi</span>
+            <span class="dash-slash">/</span>
+            <span>acme.dev</span>
+          </span>
+          <span class="live-pill">
+            <span class="live-dot"></span>
+            48 live
+          </span>
+        </div>
+
+        <div class="dash-nav-right">
+          <span class="dash-ctrl accent">vs prev 30d</span>
+          <span class="dash-ctrl">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>
+            </svg>
+            Last 30 days
+          </span>
+        </div>
+      </div>
+
+      <div class="dash-body">
+        <!-- Main Overview KPI + Chart Card -->
+        <div class="overview-card">
+          <div class="kpi-strip">
+            <div class="kpi active">
+              <div class="kpi-label">Unique Visitors</div>
+              <div class="kpi-val-row">
+                <span class="kpi-val">142.8k</span>
+                <span class="kpi-delta">+24%</span>
+              </div>
+            </div>
+            <div class="kpi">
+              <div class="kpi-label">Pageviews</div>
+              <div class="kpi-val-row">
+                <span class="kpi-val">486.2k</span>
+                <span class="kpi-delta">+19%</span>
+              </div>
+            </div>
+            <div class="kpi">
+              <div class="kpi-label">Revenue</div>
+              <div class="kpi-val-row">
+                <span class="kpi-val">$52.4k</span>
+                <span class="kpi-delta">+34%</span>
+              </div>
+            </div>
+            <div class="kpi">
+              <div class="kpi-label">Bounce Rate</div>
+              <div class="kpi-val-row">
+                <span class="kpi-val">31.4%</span>
+                <span class="kpi-delta">-4.8%</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="chart-wrap">
+            <svg width="614" height="150" viewBox="0 0 614 150" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <defs>
+                <linearGradient id="areaGrad" x1="0" y1="8" x2="0" y2="128" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stop-color="#6366f1" stop-opacity="0.34"/>
+                  <stop offset="72%" stop-color="#6366f1" stop-opacity="0.06"/>
+                  <stop offset="100%" stop-color="#6366f1" stop-opacity="0"/>
+                </linearGradient>
+                <linearGradient id="lineGrad" x1="28" y1="0" x2="604" y2="0" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stop-color="#6366f1"/>
+                  <stop offset="65%" stop-color="#818cf8"/>
+                  <stop offset="100%" stop-color="#a5b4fc"/>
+                </linearGradient>
+              </defs>
+
+              <!-- Horizontal Gridlines -->
+              <line x1="28" y1="16" x2="606" y2="16" stroke="#22222e" stroke-width="1"/>
+              <line x1="28" y1="53" x2="606" y2="53" stroke="#22222e" stroke-width="1"/>
+              <line x1="28" y1="90" x2="606" y2="90" stroke="#22222e" stroke-width="1"/>
+              <line x1="28" y1="128" x2="606" y2="128" stroke="#262634" stroke-width="1"/>
+
+              <!-- Y-Axis Labels -->
+              <text x="0" y="20" fill="#686b80" font-family="SF Mono, monospace" font-size="9.5">8k</text>
+              <text x="0" y="57" fill="#686b80" font-family="SF Mono, monospace" font-size="9.5">5k</text>
+              <text x="0" y="94" fill="#686b80" font-family="SF Mono, monospace" font-size="9.5">2k</text>
+              <text x="6" y="132" fill="#686b80" font-family="SF Mono, monospace" font-size="9.5">0</text>
+
+              <!-- Previous Period Dashed Comparison Line -->
+              <path d="M 30 108 C 66 104, 86 94, 118 96 C 150 98, 172 82, 204 86 C 236 90, 258 76, 290 79 C 322 82, 348 66, 382 70 C 416 74, 440 60, 476 64 C 512 68, 548 54, 604 50"
+                    stroke="#52546a" stroke-width="1.5" stroke-dasharray="4 4" fill="none"/>
+
+              <!-- Vertical Guide Line at Active Point -->
+              <line x1="452" y1="12" x2="452" y2="128" stroke="rgba(129, 140, 248, 0.38)" stroke-width="1" stroke-dasharray="3 3"/>
+
+              <!-- Area Fill -->
+              <path d="M 30 98 C 62 90, 84 72, 118 76 C 152 80, 172 58, 204 62 C 236 66, 262 48, 296 52 C 330 56, 354 36, 388 40 C 416 43, 430 24, 452 22 C 480 19, 506 32, 536 26 C 566 20, 584 14, 604 12 L 604 128 L 30 128 Z"
+                    fill="url(#areaGrad)"/>
+
+              <!-- Main Indigo Curve -->
+              <path d="M 30 98 C 62 90, 84 72, 118 76 C 152 80, 172 58, 204 62 C 236 66, 262 48, 296 52 C 330 56, 354 36, 388 40 C 416 43, 430 24, 452 22 C 480 19, 506 32, 536 26 C 566 20, 584 14, 604 12"
+                    stroke="url(#lineGrad)" stroke-width="2.5" stroke-linecap="round" fill="none"/>
+
+              <!-- Active Point Halo + Dot -->
+              <circle cx="452" cy="22" r="9.5" fill="rgba(99, 102, 241, 0.28)"/>
+              <circle cx="452" cy="22" r="4.5" fill="#818cf8" stroke="#15151c" stroke-width="2"/>
+
+              <!-- X-Axis Labels -->
+              <text x="30" y="145" fill="#686b80" font-family="SF Mono, monospace" font-size="9.5">Oct 1</text>
+              <text x="166" y="145" fill="#686b80" font-family="SF Mono, monospace" font-size="9.5">Oct 8</text>
+              <text x="304" y="145" fill="#686b80" font-family="SF Mono, monospace" font-size="9.5">Oct 15</text>
+              <text x="434" y="145" fill="#a5b4fc" font-family="SF Mono, monospace" font-size="9.5" font-weight="600">Oct 22</text>
+              <text x="568" y="145" fill="#686b80" font-family="SF Mono, monospace" font-size="9.5">Oct 30</text>
+            </svg>
+
+            <!-- Floating Crisp Tooltip positioned cleanly beside Oct 22 peak -->
+            <div class="chart-tooltip">
+              <div class="tt-date">Oct 22 · +28.4% vs prev</div>
+              <div class="tt-row">
+                <span class="tt-k"><span class="tt-dot"></span>Visitors</span>
+                <span class="tt-v">7,420</span>
+              </div>
+              <div class="tt-row">
+                <span class="tt-k"><span class="tt-dot rev"></span>Revenue</span>
+                <span class="tt-v">$2,840</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Bottom 2-Column Breakdowns -->
+        <div class="split-grid">
+          <!-- Left: Top Sources (including AI Assistants!) -->
+          <div class="panel-card">
+            <div class="panel-head">
+              <span class="panel-title">Top Sources</span>
+              <div class="panel-tabs">
+                <span class="on">Channels</span>
+                <span>Sources</span>
+                <span>UTM</span>
+              </div>
+            </div>
+
+            <div class="bar-list">
+              <div class="bar-row">
+                <div class="bar-fill" style="width: 74%;"></div>
+                <span class="bar-name">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#818cf8" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+                  Organic Search
+                </span>
+                <span class="bar-val">48.6k</span>
+              </div>
+
+              <div class="bar-row">
+                <div class="bar-fill" style="width: 57%;"></div>
+                <span class="bar-name">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#9ca3af" stroke-width="2"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+                  Direct / None
+                </span>
+                <span class="bar-val">37.2k</span>
+              </div>
+
+              <div class="bar-row ai">
+                <div class="bar-fill" style="width: 44%;"></div>
+                <span class="bar-name">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#a5b4fc" stroke-width="2"><path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2L12 3z"/></svg>
+                  AI Assistants
+                  <span class="bar-tag">ChatGPT · Claude</span>
+                </span>
+                <span class="bar-val">28.9k</span>
+              </div>
+
+              <div class="bar-row">
+                <div class="bar-fill" style="width: 28%;"></div>
+                <span class="bar-name">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="#9ca3af"><path d="M12 2C6.48 2 2 6.58 2 12.26c0 4.53 2.87 8.37 6.84 9.73.5.09.68-.22.68-.49 0-.24-.01-.88-.01-1.72-2.78.62-3.37-1.37-3.37-1.37-.45-1.18-1.11-1.5-1.11-1.5-.91-.64.07-.63.07-.63 1 .07 1.53 1.06 1.53 1.06.89 1.56 2.34 1.11 2.91.85.09-.66.35-1.11.64-1.37-2.22-.26-4.56-1.14-4.56-5.07 0-1.12.39-2.03 1.03-2.75-.1-.26-.45-1.3.1-2.71 0 0 .84-.28 2.75 1.05A9.38 9.38 0 0 1 12 6.84c.85 0 1.71.12 2.51.35 1.91-1.33 2.75-1.05 2.75-1.05.55 1.41.2 2.45.1 2.71.64.72 1.03 1.63 1.03 2.75 0 3.94-2.34 4.81-4.57 5.06.36.32.68.94.68 1.9 0 1.37-.01 2.48-.01 2.82 0 .27.18.59.69.49A10.22 10.22 0 0 0 22 12.26C22 6.58 17.52 2 12 2Z"/></svg>
+                  GitHub
+                </span>
+                <span class="bar-val">18.1k</span>
+              </div>
+
+              <div class="bar-row">
+                <div class="bar-fill" style="width: 19%;"></div>
+                <span class="bar-name">
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="#9ca3af"><path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"/></svg>
+                  Organic Social
+                </span>
+                <span class="bar-val">12.5k</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Right: Revenue Attribution + Cohort Retention -->
+          <div class="panel-card">
+            <div class="panel-head">
+              <span class="panel-title">Goals &amp; Retention</span>
+              <div class="panel-tabs">
+                <span class="on">Revenue</span>
+                <span>Funnels</span>
+                <span>Cohorts</span>
+              </div>
+            </div>
+
+            <div class="bar-list">
+              <div class="bar-row">
+                <div class="bar-fill" style="width: 60%;"></div>
+                <span class="bar-name">Pro Subscription</span>
+                <span class="bar-val"><span class="bar-rev">$34.8k</span><span>842</span></span>
+              </div>
+
+              <div class="bar-row">
+                <div class="bar-fill" style="width: 38%;"></div>
+                <span class="bar-name">Team Upgrade</span>
+                <span class="bar-val"><span class="bar-rev">$17.6k</span><span>214</span></span>
+              </div>
+            </div>
+
+            <div class="cohort-box">
+              <div class="cohort-head">
+                <span>COHORT RETENTION</span>
+                <span>W0 · W1 · W2 · W3</span>
+              </div>
+              <div class="cohort-row">
+                <span class="cohort-lbl">Oct 06</span>
+                <span class="c-cell" style="background: rgba(99, 102, 241, 0.90);">100%</span>
+                <span class="c-cell" style="background: rgba(99, 102, 241, 0.64);">64%</span>
+                <span class="c-cell" style="background: rgba(99, 102, 241, 0.48);">48%</span>
+                <span class="c-cell" style="background: rgba(99, 102, 241, 0.36);">39%</span>
+              </div>
+              <div class="cohort-row">
+                <span class="cohort-lbl">Oct 13</span>
+                <span class="c-cell" style="background: rgba(99, 102, 241, 0.90);">100%</span>
+                <span class="c-cell" style="background: rgba(99, 102, 241, 0.70);">69%</span>
+                <span class="c-cell" style="background: rgba(99, 102, 241, 0.52);">53%</span>
+                <span class="c-cell" style="background: rgba(99, 102, 241, 0.40);">43%</span>
+              </div>
+              <div class="cohort-row">
+                <span class="cohort-lbl">Oct 20</span>
+                <span class="c-cell" style="background: rgba(99, 102, 241, 0.90);">100%</span>
+                <span class="c-cell" style="background: rgba(99, 102, 241, 0.74);">73%</span>
+                <span class="c-cell" style="background: rgba(99, 102, 241, 0.56);">58%</span>
+                <span class="c-cell" style="background: rgba(255, 255, 255, 0.045); color:#55586c;">—</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

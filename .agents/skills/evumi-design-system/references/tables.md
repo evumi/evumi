@@ -1,6 +1,6 @@
 # 表格规范
 
-保留 TanStack Table 的行为，在共享 `packages/data-table` 中重做外观。当前 meme 有 10–11px 表头、uppercase 与扩展字距；Evumi 改为易读的正常文字。页面不能靠零散 CSS 覆盖形成不同表格。
+保留 TanStack Table 的行为，在共享 `packages/data-table` 中统一外观。表头使用易读的正常文字（不使用 10–11px uppercase 与扩展字距）。页面不能靠零散 CSS 覆盖形成不同表格。
 
 ## 两种视图，共享基础
 

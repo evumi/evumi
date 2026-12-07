@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { noIndexHead } from "./route-meta";
+import { noIndexHead, ogImageUrl } from "./route-meta";
 import { siteRouteOptions } from "./site-routes";
 
 const routesDir = resolve(import.meta.dir, "../routes");
@@ -52,5 +52,21 @@ describe("robots meta directives", () => {
 		]) {
 			expect(readRoute(file)).toContain("siteRouteOptions");
 		}
+	});
+
+	test("ogImageUrl resolves absolute origin when APP_URL is configured and static og-image exists", () => {
+		expect(ogImageUrl("https://analytics.example.com/app", "")).toBe(
+			"https://analytics.example.com/og-image.png",
+		);
+		expect(ogImageUrl("", "https://app.example.com")).toBe(
+			"https://app.example.com/og-image.png",
+		);
+		expect(ogImageUrl("not-a-url", "null")).toBe("/og-image.png");
+		expect(ogImageUrl("", "")).toBe("/og-image.png");
+		expect(existsSync(resolve(import.meta.dir, "../../public/og-image.png"))).toBe(true);
+		const root = readRoute("__root.tsx");
+		expect(root).toContain("og:image");
+		expect(root).toContain("twitter:card");
+		expect(root).toContain("summary_large_image");
 	});
 });

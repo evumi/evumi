@@ -17,7 +17,7 @@ npm install @evumi/tracker
 # bun add @evumi/tracker
 ```
 
-If migrating from GitHub Packages, remove the old `@evumi:registry=https://npm.pkg.github.com` override from your project's `.npmrc`, or change that scope to `https://registry.npmjs.org`. Keep unrelated registry settings. The private GitHub Packages mirror is still published for existing consumers; see [publishing](https://github.com/evumi/evumi/blob/main/docs/publishing.md).
+If migrating from GitHub Packages, remove the old `@evumi:registry=https://npm.pkg.github.com` override from your project's `.npmrc`, or change that scope to `https://registry.npmjs.org`. Keep unrelated registry settings. The GitHub Packages mirror is still published for existing consumers; see [publishing](https://github.com/evumi/evumi/blob/main/docs/publishing.md).
 
 For a version pinned to a self-hosted release, use `@evumi/tracker@<version>`. The site's installation guide also provides an instance-hosted `.tgz` download as a fallback.
 

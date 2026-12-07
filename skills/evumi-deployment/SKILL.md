@@ -26,7 +26,7 @@ delete data, expose private reports or create paid services from this skill.
 ## Prepare the deployment
 
 1. Pin an immutable release image from its `release-manifest.json`, or build the
-   reviewed commit. Private GHCR/GitHub Packages require existing registry access.
+   reviewed commit.
    Read [server setup](references/server.md) for Compose, HTTPS, email and upgrades.
 2. Generate independent `BETTER_AUTH_SECRET` and `INTERNAL_API_SECRET`; use a
    separate 32-byte base64 `TOKEN_ENCRYPTION_KEY` when Google integrations are

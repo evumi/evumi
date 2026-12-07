@@ -8,7 +8,6 @@ Evumi is a self-hosted, Plausible-compatible web analytics platform. It is a Bun
 
 - Accepted scope: `docs/v1-plan.md`. Release history: `CHANGELOG.md`. Verified-versus-pending evidence: `docs/progress.md` (Chinese). Do not report the full Plausible replacement complete until its acceptance gates pass. Production deployment is separate from code changes.
 - https://plausible.io/plausible.io is the full UI and product acceptance baseline the user chose. Plausible CE is a protocol and source reference, not a feature ceiling. Implement hosted-demo functionality missing from CE, including maps, all breakdown tabs, filters and comparisons, Goals, Properties, Funnels and Explore.
-- Keep the sibling meme and Fluxship reference repositories unchanged.
 
 ## Build, run and test
 
@@ -78,7 +77,7 @@ tracker / SDK ──POST /api/event──► app ──► BullMQ (per-team queu
 ### Deployment modes
 
 - **Single node (default)**: one app and one analytics process share a node-local volume (control SQLite, DuckDB files, import spool).
-- **Ownership handoff** (`EVUMI_HANDOFF=1`): single-writer handoff between an old and new analytics process on one volume for zero-downtime upgrades. See `docs/berth-handoff-validation.md`, `docs/rolling-deploy.md`.
+- **Ownership handoff** (`EVUMI_HANDOFF=1`): single-writer handoff between an old and new analytics process on one volume for zero-downtime upgrades. See `docs/rolling-deploy.md`.
 - **Multi-node** (`EVUMI_OWNERSHIP=redis`, requires `DUCKDB_STORAGE=s3`): any number of app and analytics replicas; one of each holds a Redis writer lease with a monotonically increasing generation and fences itself before expiry, others forward to it. The control SQLite is streamed with Litestream to object storage. `DUCKDB_WRITER` must match the deployed protocol (`handoff-v1` / `lease-v1`) or analytics refuses to start. See `docs/multi-node.md`.
 - Migrations between installations: `docs/native-online-migration.md`, `docs/online-storage-migration.md`, `docs/ce-migration.md`.
 

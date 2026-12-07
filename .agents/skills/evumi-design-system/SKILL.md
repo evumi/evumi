@@ -1,13 +1,13 @@
 ---
 name: evumi-design-system
-description: 实现 Evumi 网站统计界面时使用。以 Plausible 的真实页面和 CE 源码为视觉及交互基准，复用 meme 的共享 UI 组件，禁止自行设计侧栏工作台、悬浮卡片和重阴影。
+description: 实现 Evumi 网站统计界面时使用。以 Plausible 的真实页面和 CE 源码为视觉及交互基准，复用 packages/ui 共享 UI 组件，禁止自行设计侧栏工作台、悬浮卡片和重阴影。
 ---
 
 # Evumi UI 规范
 
 ## 最高优先级：用户的 UI 修正
 
-2026-10-14 用户明确要求按照 Plausible 重新设计，并先修改 skill。**Plausible 是页面组织和视觉样式的首要基准。meme 提供组件实现与工程架构，不再以其管理后台外观覆盖 Plausible。** 本规范替代此前“meme 视觉 + 240px 侧栏”的建议。
+2026-10-14 确定按照 Plausible 重新设计，并先修改 skill。**Plausible 是页面组织和视觉样式的首要基准。`packages/ui` 提供基础控件实现与 token 接口，不再以侧栏管理后台外观覆盖 Plausible。**
 
 使用时先阅读 [视觉与组件](references/visual-and-components.md)、[表格](references/tables.md) 和 [验证](references/verification.md)；图表与漏斗另外阅读 [图表与漏斗](references/charts-and-funnels.md)，地图与地域报表阅读 [地理口径与展示](references/geography.md)。
 
@@ -50,7 +50,7 @@ description: 实现 Evumi 网站统计界面时使用。以 Plausible 的真实�
 
 ## 组件与主题
 
-- 基础控件直接复用已迁入的 meme Button、Input、Select、DropdownMenu、Dialog、Tabs、Table 等实现，保留 Radix 的焦点和键盘行为；不手写裸控件近似替代。
+- 基础控件直接复用 `packages/ui` 中的 Button、Input、Select、DropdownMenu、Dialog、Tabs、Table 等实现，保留 Radix 的焦点和键盘行为；不手写裸控件近似替代。
 - 在 `packages/ui/src/theme.css` 统一调整视觉 token。页面不能另设一组颜色、边框或 shadow。主要动作和趋势线采用 Plausible 的 indigo，普通文字/报表保持中性灰。
 - 表格使用 TanStack Table + 共享 Table；图表使用锁定版本的 TanStack Charts。没有调用方的 UI 组件不迁入。
 - 共享 token 必须覆盖 body 下的 portal，亮暗色都要检查。精简组件时同步 imports、exports、manifest 和 lockfile，参考项目不得改动。
@@ -94,7 +94,7 @@ UI 不改变已经确认的 Docker、BullMQ、可外接 Redis、SQLite 控制面
 
 ## 品牌（2026-10-15）
 
-产品与 GitHub 组织统一为 Evumi；仓库 evumi/evumi，初始为私有。SDK 为 @evumi/tracker，框架组件命名 EvumiProvider、EvumiPageview、EvumiNext 等。页面标题、品牌、下载文件和新接入示例都使用 Evumi。改名不得重置数据卷、队列账本、导入协议或现有凭证；必要的旧标识仅作为有记录的兼容层保留，不显示在产品文案中。
+产品与 GitHub 组织统一为 Evumi；仓库 evumi/evumi。SDK 为 @evumi/tracker，框架组件命名 EvumiProvider、EvumiPageview、EvumiNext 等。页面标题、品牌、下载文件和新接入示例都使用 Evumi。改名不得重置数据卷、队列账本、导入协议或现有凭证；必要的旧标识仅作为有记录的兼容层保留，不显示在产品文案中。
 
 ## 动物品牌标志
 
@@ -123,7 +123,7 @@ MCP 使用浏览器 OAuth；设置显示端点、连接方式、已授权应用�
 
 2026-10-19：公开设置使用独立菜单和设置分区。管理员选择公开的栏目，包含目标、属性、漏斗、探索、自定义事件等；隐藏栏目不得通过直接 API、筛选或导出读取。可隐藏站点名称及域名（默认替代名称 `***`），公开分享地址使用不含域名的随机标识；可隐藏报表中的页面路径。未登录用户和没有当前站点权限的已登录用户使用同一公开策略，授权成员仍可查看完整数据。真实名称、域名和路径不能残留在公开接口、链接、标题、图标地址或客户端缓存中。公开设置保存须反馈成功/失败，窄屏与中英文文案沿用现有组件。
 
-配置 Resend 后，默认采用与 meme 相同的 Better Auth 邮箱验证码登录/注册。两步表单使用共享控件，先邮箱后六位验证码，支持倒计时重发、更换邮箱、失败反馈与 OAuth 登录续接；已有密码保留切换入口。不得在 UI 或日志展示验证码、服务密钥或伪造发送成功。
+配置 Resend 或 SMTP 后，默认采用 Better Auth 邮箱验证码登录/注册。两步表单使用共享控件，先邮箱后六位验证码，支持倒计时重发、更换邮箱、失败反馈与 OAuth 登录续接；已有密码保留切换入口。不得在 UI 或日志展示验证码、服务密钥或伪造发送成功。
 
 ## 站点短链接与默认日期（2026-10-15）
 

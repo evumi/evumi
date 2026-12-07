@@ -1,6 +1,6 @@
 # 按钮与明细页
 
-按钮参考 `packages/ui/src/components/button.tsx` 及其 Button skill：圆形端点、统一透明 1px 边框占位、14/20 medium 标签，32/36/40/48px 高度和独立 icon 尺寸。默认40，紧凑工具栏32或36，认证提交48。使用共享 iconLeft/iconRight 槽；asChild 只保留一个可交互根节点，并传递 ref。hover/pressed/disabled/focus-visible 均有明确状态，loading 保持尺寸、禁止重复提交且 aria-busy。Evumi 使用自己的语义 token 和 indigo 品牌色。普通卡片仍无边框、无阴影。
+按钮规范：圆形端点、统一透明 1px 边框占位、14/20 medium 标签，32/36/40/48px 高度和独立 icon 尺寸。默认40，紧凑工具栏32或36，认证提交48。使用共享 iconLeft/iconRight 槽；asChild 只保留一个可交互根节点，并传递 ref。hover/pressed/disabled/focus-visible 均有明确状态，loading 保持尺寸、禁止重复提交且 aria-busy。Evumi 使用自己的语义 token 和 indigo 品牌色。普通卡片仍无边框、无阴影。
 
 首页不变。更多菜单增加页面、事件、会话、实时、SEO；不照搬 OpenPanel 常驻侧栏。明细页为紧凑标题、搜索/筛选/列选择、可排序表格、底部分页；只有表格内部允许横向滚动。点击会话展示有权限的数据时间线；搜索和翻页不能造成整页跳动。排行固定行高，不垂直平均分配空间；空白不靠拉伸补齐。
 

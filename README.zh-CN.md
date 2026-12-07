@@ -1,18 +1,22 @@
+<p align="center"><img src="apps/web/public/brand/evumi-icon.png" width="72" height="72" alt="Evumi 水獭标志" /></p>
+
 # Evumi Analytics
 
 [English](README.md) · **简体中文**
 
-Evumi 是基于 DuckDB 的轻量、自托管网站分析工具，支持流量统计、实时访客、转化漏斗、路径探索与详细报表。兼容 Plausible 事件上报，按团队隔离数据。
+Evumi 是基于 DuckDB 的轻量、自托管、MIT 开源网站分析工具，支持流量统计、实时访客、收入归因、转化漏斗、群组留存与路径探索。兼容 Plausible 事件上报，按团队隔离数据。
+
+<p align="center"><img src="docs/brand/social-preview.png" alt="Evumi — 基于 DuckDB 的自托管网站分析" width="100%" /></p>
 
 采用 Bun workspace、Elysia 和 TanStack Start，使用 SQLite 管理账户与配置、BullMQ 和 Redis 管理后台任务、DuckDB 存储与查询分析数据。部署无需 PostgreSQL 或 ClickHouse。
 
 **持续开发中。** 已提供自托管版本，完整 V1 的功能与生产验收仍在推进。完整范围见 [实施计划](docs/v1-plan.md)，已实现功能、验证结果与待办见 [进度记录](docs/progress.md)。
 
-产品与 GitHub 组织统一为 **Evumi**，私有仓库 [`evumi/evumi`](https://github.com/evumi/evumi)；SDK 为 `@evumi/tracker`。发布、安装和旧开发版升级见 [GitHub 发布说明](docs/publishing.md)。
+源码以 MIT 协议开源在 [`evumi/evumi`](https://github.com/evumi/evumi)（见 [LICENSE](LICENSE) 与 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)）；SDK 为 `@evumi/tracker`。发布、安装和升级说明见 [GitHub 发布说明](docs/publishing.md)。
 
 ## 版本发布
 
-普通分支和 PR 提交只执行单测。`v*` 标签触发 Docker 镜像（Linux amd64/arm64）、tracker 包、校验文件和 Release 发布；日志引用 [CHANGELOG.md](CHANGELOG.md)，footer 展示当前版本并链接对应 Release。发布操作与私有 registry 访问见 [发布说明](docs/publishing.md)。
+普通分支和 PR 提交只执行单测。`v*` 标签触发 Docker 镜像（Linux amd64/arm64）、tracker 包、校验文件和 Release 发布；日志引用 [CHANGELOG.md](CHANGELOG.md)，footer 展示当前版本并链接对应 Release。发布流程与镜像拉取见 [发布说明](docs/publishing.md)。
 
 ## AI 接入
 
@@ -24,7 +28,7 @@ Evumi 是基于 DuckDB 的轻量、自托管网站分析工具，支持流量统
 
 ## 本地开发
 
-需要 Bun 1.3.14 和 Redis 7。SQLite 是文件数据库，不需要独立数据库服务。可以直接设置 `SQLITE_PATH`、`REDIS_URL` 使用现有存储。
+需要 Bun 1.4.4 和 Redis 7。SQLite 是文件数据库，不需要独立数据库服务。可以直接设置 `SQLITE_PATH`、`REDIS_URL` 使用现有存储。
 
 ```sh
 bun install --frozen-lockfile
@@ -85,7 +89,7 @@ docker compose exec -e BOOTSTRAP_EMAIL=owner@example.com -e BOOTSTRAP_PASSWORD='
 
 队列使用持久 FIFO 账本约束延迟重试与 stalled 恢复，临时存储故障会退避重试；不可恢复错误只暂停对应分区的消费，新事件仍可入队缓冲，避免后续事件越过失败批次。达到容量或顺序账本损坏才拒绝接收。升级旧开发版前须先排空旧队列；状态查询和修复后恢复命令见 [采集顺序与故障恢复](docs/ingest-recovery.md)。
 
-站点设置 → 安装脚本提供 HTML、JavaScript、React、Next.js App/Pages、TanStack Router/Start、Vue、Electron 和 HTTP 接入向导。框架共用 `@evumi/tracker`，支持 `:id` 路径归并；Electron 使用 `/electron` 入口，在隔离的 renderer 中处理 file / Hash / 自定义协议。直接使用 `npm install @evumi/tracker` 从公共 npm 安装。`apiHost` 指定你自部署的 Evumi origin，`domain` 指定被统计站点。实例内 `/sdk/evumi-tracker-<version>.tgz` 下载和私有 GitHub Packages 镜像继续保留。见 [SDK 文档](packages/tracker/README.md)。
+站点设置 → 安装脚本提供 HTML、JavaScript、React、Next.js App/Pages、TanStack Router/Start、Vue、Electron 和 HTTP 接入向导。框架共用 `@evumi/tracker`，支持 `:id` 路径归并；Electron 使用 `/electron` 入口，在隔离的 renderer 中处理 file / Hash / 自定义协议。直接使用 `npm install @evumi/tracker` 从公共 npm 安装。`apiHost` 指定你自部署的 Evumi origin，`domain` 指定被统计站点。实例内 `/sdk/evumi-tracker-<version>.tgz` 下载和 GitHub Packages 镜像继续保留。见 [SDK 文档](packages/tracker/README.md)。
 
 ## Stats / Sites API
 

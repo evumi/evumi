@@ -443,7 +443,7 @@ const API = localize([
   { t: "连接 AI 客户端", d: "MCP 服务器加浏览器 OAuth，客户端只读你勾选的站点。", i: "ai", foot: "MCP · OAuth", code: {
     JSON: `{\n  "mcpServers": {\n    "evumi": {\n      "url": "https://evumi.bunship.site/api/mcp"\n    }\n  }\n}\n\n// 然后问："上周哪些来源带来的注册最多？"` } },
   { t: "部署自己的实例", d: "Docker 一键起，DuckDB 存分析数据，R2 存备份。", i: "ship", foot: "docker compose", code: {
-    Shell: `git clone https://github.com/evumi/evumi && cd evumi\ncp .env.example .env   # 填 R2 与 Resend 的密钥\ndocker compose up -d\n\n# Evumi 已启动：http://localhost:8000` } },
+    Shell: `git clone https://github.com/evumi/evumi && cd evumi\ncp .env.example .env   # 配置密钥、APP_URL 与可选 R2 / 邮件\ndocker compose --profile local-redis up -d\n\n# Evumi 已启动：http://localhost:8787` } },
 ]);
 const apilist = document.getElementById("apilist"), langs = document.getElementById("langs"), pre = document.getElementById("codepre"), foot = document.getElementById("codefoot");
 apilist.innerHTML = API.map((a, i) => `<button class="api-item" role="tab" aria-selected="false" data-i="${i}"><span class="api-ico">${ICON[a.i]}</span><div><b>${a.t}</b><span>${a.d}</span></div><svg class="ring" viewBox="0 0 18 18"><circle class="bg" cx="9" cy="9" r="7"/><circle class="fg" cx="9" cy="9" r="7"/></svg></button>`).join("");

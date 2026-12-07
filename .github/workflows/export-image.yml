@@ -7,7 +7,7 @@ on:
         required: true
         type: string
       destination:
-        description: Store in Actions artifacts or private Release assets
+        description: Store in Actions artifacts or Release assets
         required: true
         default: artifact
         type: choice
@@ -17,6 +17,7 @@ permissions:
   packages: read
 jobs:
   export:
+    if: github.repository == 'evumi/evumi'
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 20
     permissions:
@@ -53,14 +54,13 @@ jobs:
           path: export/
           retention-days: 1
           compression-level: 0
-      - name: Attach verified image to private Release
+      - name: Attach verified image to Release
         if: inputs.destination == 'release'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RELEASE_VERSION: ${{ inputs.version }}
         run: |
-          test "$(gh repo view "$GH_REPO" --json isPrivate --jq .isPrivate)" = true
           test "$(gh release view "v$RELEASE_VERSION" --json isDraft --jq .isDraft)" = false
           mv export/image.tar.gz "export/evumi-linux-amd64-$RELEASE_VERSION.tar.gz"
           (cd export && sha256sum "evumi-linux-amd64-$RELEASE_VERSION.tar.gz" > "evumi-linux-amd64-$RELEASE_VERSION.tar.gz.sha256")

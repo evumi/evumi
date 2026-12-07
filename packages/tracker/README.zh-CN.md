@@ -11,7 +11,7 @@ npm install @evumi/tracker
 # bun add @evumi/tracker
 ```
 
-React / Next.js / TanStack / Vue / Electron 共用此包的不同入口。原有私有 GitHub Packages 镜像继续发布；使用 npm 时删除 `.npmrc` 中旧的 `@evumi:registry=https://npm.pkg.github.com`，或仅将该 scope 改为 `https://registry.npmjs.org`，保留其他配置。可用 `@evumi/tracker@<version>` 固定版本；站点设置仍提供当前实例 `.tgz` 下载作为备用。
+React / Next.js / TanStack / Vue / Electron 共用此包的不同入口。GitHub Packages 镜像继续发布；使用 npm 时删除 `.npmrc` 中旧的 `@evumi:registry=https://npm.pkg.github.com`，或仅将该 scope 改为 `https://registry.npmjs.org`，保留其他配置。可用 `@evumi/tracker@<version>` 固定版本；站点设置仍提供当前实例 `.tgz` 下载作为备用。
 
 `domain` 是在 Evumi 中创建的被统计站点，`apiHost` 是你的 Evumi 实例 origin（如 `https://stats.example.com`，也支持端口）。SDK 自动追加 `/api/event`，不要在 `apiHost` 中填路径、查询参数或凭据。所有框架和 Electron 共用此配置，支持自部署。生产使用 HTTPS，并在 CSP `connect-src` 允许该地址；浏览器代码不需要 npm 或 Evumi 管理密钥。
 

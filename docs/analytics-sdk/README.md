@@ -1,7 +1,6 @@
 # Evumi 分析 SDK 与宿主集成
 
-状态：设计稿（2026-11-04），尚未实现。本目录下的契约以 Evumi 仓库为准，Berth 仓库的
-`docs/evumi-analytics/` 只描述 Berth 一侧的实现，并引用这里的契约。
+状态：已实现核心契约（`@evumi/analytics-react`、`/api/sdk/v1`、`/.well-known/evumi`）。本目录下的契约以 Evumi 仓库为准。
 
 ## 目标
 
@@ -38,7 +37,7 @@
 | SDK 包与组件 | [sdk.md](sdk.md) | Evumi | Evumi Web、Berth Web、任意 React 宿主 |
 | Evumi 侧实施计划 | [plan.md](plan.md) | — | — |
 
-跨项目的总计划（P0–P5、验收与测试）在 Berth 仓库 `docs/evumi-analytics/PLAN.md`。
+跨项目的宿主集成验收由各宿主仓库维护，Evumi 侧契约与测试夹具均以本目录为准。
 
 ## 已定的设计决策
 

@@ -19,3 +19,13 @@ These rules are run only by `apps/server/src/services/ua-classifier-process.ts`,
 `datacenter-ipv4.txt` and `datacenter-ipv6.txt` are the unmodified `output/datacenter` lists of [X4BNet/lists_vpn](https://github.com/X4BNet/lists_vpn) (MIT, © 2024 X4B), commit `e3562ba05b5f5e770aacda0bb8fc1af587c55532` (2026-10-20): 44,595 IPv4 and 8,752 IPv6 CIDRs. `bun scripts/update-datacenter-ips.ts` refreshes them and pins their SHA-256.
 
 Hosted Plausible drops events whose address its edge classifies as a data center (`dc_ip`); CE ships no list. Evumi drops matches only for sites whose administrators enable **Exclude data center and VPN networks**, and records them in bot diagnostics as "Data center network". The list is ASN-based and includes commercial VPN providers, so real visitors browsing through a VPN are dropped too, as on hosted Plausible.
+
+# AI crawlers
+
+`ai-bots.json` is Evumi's curated linear-time rule list for modern AI training crawlers and assistant fetchers (such as GPTBot, ClaudeBot, PerplexityBot, OAI-SearchBot, and Google-Extended), categorized under `ai_crawler` in bot diagnostics.
+
+# iCloud Private Relay egress ranges
+
+`private-relay-egress.txt` is derived from Apple's published egress IP feed (`https://mask-api.icloud.com/egress-ip-ranges.csv`) so sites using datacenter/VPN exclusions avoid misclassifying Apple iCloud Private Relay users as datacenter bots.
+
+See the root [THIRD_PARTY_NOTICES.md](../../../../THIRD_PARTY_NOTICES.md) for complete third-party license notices.

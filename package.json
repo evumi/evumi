@@ -2,6 +2,7 @@
   "name": "evumi",
   "private": true,
   "version": "0.2.36",
+  "license": "MIT",
   "type": "module",
   "packageManager": "bun@1.4.4",
   "workspaces": [

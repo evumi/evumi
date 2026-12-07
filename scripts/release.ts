@@ -107,7 +107,7 @@ if (import.meta.main) {
     );
     await writeFile(
       resolve(directory, "notes.md"),
-      `${meta.notes}\n### Published artifacts\n\nDocker: \`${image}\`\n\nTracker: \`@evumi/tracker@${meta.version}\` on public npm and private GitHub Packages.\n\nArchive SHA-256: \`${sha256}\`\n\nSee the attached manifest and Compose override. The npm tracker is public. GitHub Packages and the Docker image remain private.\n`,
+      `${meta.notes}\n### Published artifacts\n\nDocker: \`${image}\`\n\nTracker: \`@evumi/tracker@${meta.version}\` on public npm and GitHub Packages.\n\nArchive SHA-256: \`${sha256}\`\n\nSee the attached manifest and Compose override.\n`,
     );
     console.log("Wrote release manifest and pinned Compose override");
   } else

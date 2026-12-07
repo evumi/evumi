@@ -1,10 +1,12 @@
-<img src="apps/web/public/brand/evumi-icon.png" width="72" height="72" alt="Evumi otter logo" />
+<p align="center"><img src="apps/web/public/brand/evumi-icon.png" width="72" height="72" alt="Evumi otter logo" /></p>
 
 # Evumi Analytics
 
 **English** · [简体中文](README.zh-CN.md)
 
-Evumi is a lightweight, self-hosted web analytics platform built on DuckDB, with traffic reports, realtime visitors, conversion funnels, and journey exploration. It accepts Plausible events and isolates analytics by team.
+Evumi is a lightweight, self-hosted, open-source (MIT) web analytics platform built on DuckDB, with traffic reports, realtime visitors, revenue attribution, conversion funnels, cohort retention, and journey exploration. It accepts Plausible events and isolates analytics by team.
+
+<p align="center"><img src="docs/brand/social-preview.png" alt="Evumi — Self-hosted web analytics built on DuckDB" width="100%" /></p>
 
 Built with Bun workspaces, Elysia, TanStack Start, SQLite, BullMQ, and DuckDB. The application does not require PostgreSQL or ClickHouse.
 
@@ -18,17 +20,19 @@ Built with Bun workspaces, Elysia, TanStack Start, SQLite, BullMQ, and DuckDB. T
 - Separate low-priority bot diagnostics under **More → Bot traffic**, with search and pagination; excluded from human metrics.
 - Read-only MCP tools with Better Auth browser OAuth and explicit site grants.
 - A downloadable, site-specific AI skill for SDK integration and querying analytics through MCP.
-- Traffic, pages, locations, devices, comparisons, filters, funnels, and journey exploration.
-- Detailed page, event, session, and realtime views; Google Search Console integration for SEO reports.
-- Plausible CSV/ZIP history imports, GA4 OAuth import workflows, and CE snapshot migration tooling.
-- One tracker SDK with React, Next.js, TanStack Router/Start, Vue, and Electron entry points. Dynamic routes such as `/users/:id` share one report path.
+- Traffic, pages, locations, devices, comparisons, filters, revenue attribution, single/cross-session funnels, cohort retention, and journey exploration.
+- Dedicated `AI Assistants` channel and AI crawler diagnostics under **More → Bot traffic**, with search and category filtering.
+- Multi-link sharing (passwords, locked periods/segments, iframe embeds), Explore directory, and team-wide multi-site rollups.
+- Detailed page, event, session, and realtime views; Google Search Console integration for SEO reports; scheduled reports & alerts via Email (Resend/SMTP), Slack, Discord, Telegram, Feishu, Bark, Honk, and webhooks.
+- Site deletion, automated data retention policies, full Plausible-compatible CSV/ZIP & raw event export, Plausible CSV/ZIP imports, GA4 OAuth imports, and CE snapshot migration tooling.
+- One tracker SDK (`@evumi/tracker`) with React, Next.js, TanStack Router/Start, Vue, Electron, Web Vitals, and Server SDK entry points. Dynamic routes such as `/users/:id` share one report path.
 - Docker deployment with an existing Redis instance or an optional Compose-managed Redis. SQLite can use an existing local file or mounted directory.
 
-The repository is private at [evumi/evumi](https://github.com/evumi/evumi). Install the SDK from public npm with `npm install @evumi/tracker`; a private GitHub Packages mirror and instance-hosted archive are also available. See [publishing and installation](docs/publishing.md).
+Source code is licensed under MIT at [evumi/evumi](https://github.com/evumi/evumi) (see [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)). Install the SDK from public npm with `npm install @evumi/tracker`; a GitHub Packages mirror and instance-hosted archive are also available. See [publishing and installation](docs/publishing.md).
 
 ## Releases
 
-Ordinary branch and PR commits run unit tests only. A `v*` tag publishes the versioned Docker image (Linux amd64/arm64), tracker package, checksums, a digest-pinned Compose override and GitHub Release notes from [CHANGELOG.md](CHANGELOG.md). The application footer shows its version and links to that release. See [publishing](docs/publishing.md) for the version/tag procedure and private registry access.
+Ordinary branch and PR commits run unit tests only. A `v*` tag publishes the versioned Docker image (Linux amd64/arm64), tracker package, checksums, a digest-pinned Compose override and GitHub Release notes from [CHANGELOG.md](CHANGELOG.md). The application footer shows its version and links to that release. See [publishing](docs/publishing.md) for the version/tag procedure and registry details.
 
 ## Architecture
 
@@ -93,7 +97,7 @@ records cannot be reclassified because raw user agents are not retained.
 
 ## Local development
 
-Requires **Bun 1.3.14** and **Redis 7**. SQLite is a file database, so there is no separate SQLite service to run.
+Requires **Bun 1.4.4** and **Redis 7**. SQLite is a file database, so there is no separate SQLite service to run.
 
 ```sh
 bun install --frozen-lockfile
@@ -165,7 +169,7 @@ The original Plausible tracker is pinned to v3.2.1 in `packages/tracker-assets/v
 
 A persistent FIFO ledger orders delayed retries and stalled-job recovery. Temporary storage outages retry with backoff while intake keeps buffering. An unrecoverable batch pauses its consumer; later batches remain queued in order. Capacity exhaustion or a damaged ledger rejects intake explicitly. See [ingestion recovery](docs/ingest-recovery.md) before upgrading an older development queue.
 
-The site installation guide includes HTML, JavaScript, React, Next.js App/Pages Router, TanStack Router/Start, Vue, Electron, and HTTP examples. Frameworks share `@evumi/tracker`, including explicit route templates such as `:id`. Install from public npm with `npm install @evumi/tracker`. Set `apiHost` to your own Evumi origin and `domain` to the tracked site; all adapters support self-hosting. The instance-hosted `/sdk/evumi-tracker-<version>.tgz` and private GitHub Packages mirror remain available. See the [SDK guide](packages/tracker/README.md).
+The site installation guide includes HTML, JavaScript, React, Next.js App/Pages Router, TanStack Router/Start, Vue, Electron, and HTTP examples. Frameworks share `@evumi/tracker`, including explicit route templates such as `:id`. Install from public npm with `npm install @evumi/tracker`. Set `apiHost` to your own Evumi origin and `domain` to the tracked site; all adapters support self-hosting. The instance-hosted `/sdk/evumi-tracker-<version>.tgz` and GitHub Packages mirror remain available. See the [SDK guide](packages/tracker/README.md).
 
 ## APIs and imports
 

@@ -4,8 +4,8 @@
 
 1. 用户最新修正：Plausible 页面和视觉；卡片去掉阴影与多余边框。
 2. 已检查的 Plausible 实际统计页 `https://plausible.io/plausible.io`，及 CE v3.2.1 `lib/plausible_web/live/sites.ex` 的首页结构。
-3. meme 的 `packages/ui/src/components`：复用基础控件、Radix 行为和 token 接口，不迁入侧栏工作台。
-4. Fluxship skill：仅沿用组件职责、验证和依赖管理方法。
+3. `packages/ui/src/components`：复用基础控件、Radix 行为和 token 接口，不引入侧栏工作台。
+4. 工程规范：严格划分组件职责、验证路径与依赖边界。
 
 不得再使用“自由发挥”或通用 dashboard 模板补齐布局。真实功能尚未实现时保留范围记录，不画无效操作。
 
@@ -23,7 +23,7 @@
 | 普通控件/卡片圆角 | `6px` | `6px` |
 | 卡片边框/阴影 | `0` / `none` | `0` / `none` |
 
-上述是对 Plausible 视觉的项目 token 映射，不声称所有颜色均来自同一个 CE tag。字体使用系统 sans；中文不使用大写转换或加宽字距。按钮已按用户最新要求改为 platform-web 的圆形端点与统一尺寸，具体见 buttons-and-details.md；卡片圆角仍为 6px。
+上述是对 Plausible 视觉的项目 token 映射，不声称所有颜色均来自同一个 CE tag。字体使用系统 sans；中文不使用大写转换或加宽字距。按钮采用圆形端点与统一尺寸，具体见 buttons-and-details.md；卡片圆角仍为 6px。
 
 卡片、普通按钮、活动标签都不加阴影。只有覆盖内容的菜单/对话框允许轻阴影；暗色不使用大面积黑影。调整共享 token，不在每个页面撒 `shadow-*`。
 

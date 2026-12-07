@@ -522,8 +522,8 @@ export async function sendSmtpMail(
   }
 }
 
-// Same passwordless flow as meme: Better Auth owns OTP generation, verification,
-// expiry and sessions; Resend or SMTP only transports the email. Never log an OTP.
+// Better Auth owns OTP generation, verification, expiry and sessions;
+// Resend or SMTP only transports the email. Never log an OTP.
 export function resendOtpSender(config: AuthEmail): OtpSender {
   return authSender(config, otpEmail, 'Verification email could not be sent. Please try again.');
 }
