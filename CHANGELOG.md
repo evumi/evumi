@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.3.2] - 2026-12-08
+
+### Fixed
+- **Self-tracking SPA navigation & route coverage**: `SelfTracking` now passes the actual pathname for SPA deduplication while keeping `routeTemplate` sanitization, fixing silently skipped pageviews when switching between site dashboards or documentation articles. Added missing route templates (`/:domain/retention`, `/:domain/settings/annotations`, `/share/:publicSiteId`, `/share/:publicSiteId/:view`, `/:teamSlug/sites`, `/:teamSlug/rollup`, `/teams/:teamId/settings/(notifications|agents)`, `/settings/admin/email`, and allowlisted `/docs/<slug>` subpaths).
+- **Public-entry referrer & UTM attribution**: Self-tracking now preserves external `document.referrer` and standard campaign parameters (`utm_*`, `ref`, `source`) for visitors landing on public pages (`/`, `/docs*`, `/sites`, `/login`, `/register`), while keeping private/tenant routes sanitized and preventing retroactive referrer leakage after private entries.
+- **`SELF_TRACKING_DOMAIN` normalization & mismatch warning**: Normalized `SELF_TRACKING_DOMAIN` (whitespace, case, `www.`, and origin-only URLs), rejected malformed values safely, and added a startup warning when `SELF_TRACKING_DOMAIN` is invalid or differs from the `APP_URL` hostname.
+
+### Added
+- **Per-pageview referrer suppression in `@evumi/tracker`**: Added optional `captureReferrer?: boolean` on `PageviewOptions` (preserved across bfcache restores; tracker-level `captureReferrer: false` remains authoritative).
+
+### Upgrade
+- Upgrading from `0.3.0` or `0.3.1` is an app-only change (no database migrations). Upgrading from `0.2.36` or earlier still requires upgrading both `app` and `analytics` images together.
+- Align application and `@evumi/tracker` artifacts at `0.3.2`.
+
 ## [0.3.1] - 2026-12-08
 
 ### Added
