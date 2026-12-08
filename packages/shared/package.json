@@ -13,6 +13,8 @@
     "./object-store": "./src/object-store.ts",
     "./runtime-cleanup": "./src/runtime-cleanup.ts"
   },
-  "dependencies": {},
+  "dependencies": {
+    "@evumi/honk": "1.1.0"
+  },
   "devDependencies": {}
 }

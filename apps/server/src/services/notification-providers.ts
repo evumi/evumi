@@ -2,6 +2,7 @@ import { request } from "node:https";
 import { lookup } from "node:dns/promises";
 import { BlockList, isIP } from "node:net";
 import { createHash, createHmac } from "node:crypto";
+import { Honk } from "@evumi/honk";
 import { renderHonkCard } from "./notification-honk";
 import {
   copy as reportCopy,
@@ -784,6 +785,25 @@ export function webhookHeaders(
         .digest("base64"),
   };
 }
+function classifyTransportError(error: unknown): ProviderOutcome {
+  return {
+    status:
+      error instanceof NotificationTransportError && error.ambiguous
+        ? "ambiguous"
+        : error instanceof NotificationTransportError &&
+            [
+              "destination_blocked",
+              "destination_changed",
+              "payload_too_large",
+            ].includes(error.code)
+          ? "failed"
+          : "retrying",
+    code:
+      error instanceof NotificationTransportError
+        ? error.code
+        : "transport_failed",
+  };
+}
 export async function sendNotification(
   provider: NotificationProvider,
   parameters: ProviderParameters,
@@ -794,97 +814,124 @@ export async function sendNotification(
 ): Promise<ProviderOutcome> {
   const p = validProviderParameters(provider, parameters),
     timestamp = String(Math.floor(now / 1000));
-  let url: string,
+  let url = "",
     payload: unknown,
     headers: Record<string, string> = {};
   const text = [message.title, message.text, message.reportUrl].join("\n");
-  if (provider === "telegram") {
-    url = `${new URL(String(p.serverUrl)).origin}/bot${p.token}/sendMessage`;
-    payload = {
-      chat_id: p.chatId,
-      text: text.slice(0, 4000),
-      ...(p.threadId ? { message_thread_id: p.threadId } : {}),
-      link_preview_options: { is_disabled: true },
-    };
-  } else if (provider === "feishu") {
-    url = String(p.url);
-    payload = {
-      msg_type: "text",
-      content: { text: text.slice(0, 8000) },
-      ...(p.signingSecret
-        ? {
-            timestamp,
-            sign: createHmac("sha256", `${timestamp}\n${p.signingSecret}`)
-              .update("")
-              .digest("base64"),
-          }
-        : {}),
-    };
-  } else if (provider === "honk") {
+  let response: ProviderResponse;
+  if (provider === "honk") {
     // Honk replaces a message with the same id, so a retried delivery never adds a duplicate.
+    // Route @evumi/honk through Evumi's pinned public-only transport so SSRF protections stay intact,
+    // while optionally sealing content end-to-end with AES-256-GCM when encryptionKey is configured.
     const card = renderHonkCard(message),
       data = (message.data ?? {}) as { alert?: { recovered?: boolean } };
-    url = `${new URL(String(p.serverUrl)).origin}/bot${p.token}/sendMessage`;
-    payload = {
-      title: card.title,
-      body: card.body,
-      ...(card.html ? { html: card.html } : {}),
-      ...(data.alert && !data.alert.recovered ? { level: "timeSensitive" } : {}),
-      id: `evumi-${createHash("sha256").update(id).digest("hex").slice(0, 40)}`,
-      ...(message.reportUrl.startsWith("https://") ? { url: message.reportUrl } : {}),
-    };
-  } else if (provider === "bark") {
-    url = new URL("/push", String(p.serverUrl)).href;
-    payload = {
-      device_key: p.deviceKey,
-      title: message.title.slice(0, 200),
-      body: message.text.slice(0, 4000),
-      url: message.reportUrl,
-      ...(p.group ? { group: p.group } : {}),
-    };
-  } else if (provider === "slack") {
-    url = String(p.url);
-    payload = renderSlackPayload(message);
-  } else if (provider === "discord") {
-    url = String(p.url);
-    payload = renderDiscordPayload(message);
+    let capturedResponse: ProviderResponse | undefined;
+    let transportError: unknown;
+    try {
+      const honk = new Honk({
+        url: new URL(String(p.serverUrl)).origin,
+        token: String(p.token),
+        ...(p.encryptionKey ? { key: String(p.encryptionKey) } : {}),
+        retries: 0,
+        fetch: (async (input, init) => {
+          try {
+            capturedResponse = await transport(
+              String(input),
+              typeof init?.body === "string" ? init.body : "",
+              headers,
+            );
+          } catch (error) {
+            transportError = error;
+            throw error;
+          }
+          return new Response(capturedResponse.body, {
+            status: capturedResponse.status,
+            headers: capturedResponse.retryAfter
+              ? { "retry-after": capturedResponse.retryAfter }
+              : undefined,
+          });
+        }) as typeof fetch,
+      });
+      await honk.send({
+        title: card.title,
+        body: card.body,
+        ...(card.html ? { html: card.html } : {}),
+        ...(data.alert && !data.alert.recovered
+          ? { level: "timeSensitive" }
+          : {}),
+        id: `evumi-${createHash("sha256").update(id).digest("hex").slice(0, 40)}`,
+        ...(message.reportUrl.startsWith("https://")
+          ? { url: message.reportUrl }
+          : {}),
+      });
+    } catch (error) {
+      if (!capturedResponse) {
+        if (transportError !== undefined)
+          return classifyTransportError(transportError);
+        return classifyTransportError(error);
+      }
+    }
+    if (!capturedResponse) return { status: "failed", code: "invalid_credentials" };
+    response = capturedResponse;
   } else {
-    url = String(p.url);
-    payload = {
-      id,
-      type: "analytics.report",
-      timestamp: new Date(message.observedAt).toISOString(),
-      ...message,
-    };
-    if (p.bearerToken) headers.authorization = `Bearer ${p.bearerToken}`;
-  }
-  const body = JSON.stringify(payload);
-  if (provider === "webhook")
-    headers = {
-      ...headers,
-      ...webhookHeaders(String(p.signingSecret), id, timestamp, body),
-    };
-  let response: ProviderResponse;
-  try {
-    response = await transport(url, body, headers);
-  } catch (error) {
-    return {
-      status:
-        error instanceof NotificationTransportError && error.ambiguous
-          ? "ambiguous"
-          : error instanceof NotificationTransportError &&
-              [
-                "destination_blocked",
-                "destination_changed",
-                "payload_too_large",
-              ].includes(error.code)
-            ? "failed"
-            : "retrying",
-      code:
-        error instanceof NotificationTransportError
-          ? error.code
-          : "transport_failed",
-    };
+    if (provider === "telegram") {
+      url = `${new URL(String(p.serverUrl)).origin}/bot${p.token}/sendMessage`;
+      payload = {
+        chat_id: p.chatId,
+        text: text.slice(0, 4000),
+        ...(p.threadId ? { message_thread_id: p.threadId } : {}),
+        link_preview_options: { is_disabled: true },
+      };
+    } else if (provider === "feishu") {
+      url = String(p.url);
+      payload = {
+        msg_type: "text",
+        content: { text: text.slice(0, 8000) },
+        ...(p.signingSecret
+          ? {
+              timestamp,
+              sign: createHmac("sha256", `${timestamp}\n${p.signingSecret}`)
+                .update("")
+                .digest("base64"),
+            }
+          : {}),
+      };
+    } else if (provider === "bark") {
+      url = new URL("/push", String(p.serverUrl)).href;
+      payload = {
+        device_key: p.deviceKey,
+        title: message.title.slice(0, 200),
+        body: message.text.slice(0, 4000),
+        url: message.reportUrl,
+        ...(p.group ? { group: p.group } : {}),
+      };
+    } else if (provider === "slack") {
+      url = String(p.url);
+      payload = renderSlackPayload(message);
+    } else if (provider === "discord") {
+      url = String(p.url);
+      payload = renderDiscordPayload(message);
+    } else {
+      url = String(p.url);
+      payload = {
+        id,
+        type: "analytics.report",
+        timestamp: new Date(message.observedAt).toISOString(),
+        ...message,
+      };
+      if (p.bearerToken) headers.authorization = `Bearer ${p.bearerToken}`;
+    }
+    const body = JSON.stringify(payload);
+    if (provider === "webhook")
+      headers = {
+        ...headers,
+        ...webhookHeaders(String(p.signingSecret), id, timestamp, body),
+      };
+    try {
+      response = await transport(url, body, headers);
+    } catch (error) {
+      return classifyTransportError(error);
+    }
   }
   let data: any;
   try {

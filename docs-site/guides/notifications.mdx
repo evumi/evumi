@@ -18,7 +18,7 @@ a schedule. The Agents and MCP section shows team grants and can revoke them.
 | Feishu | Custom bot webhook at `https://open.feishu.cn/open-apis/bot/v2/hook/...` | Signing secret |
 | Bark | Device key | HTTPS server override (defaults to `https://api.day.app`), group |
 | Webhook | Public HTTPS endpoint, Standard Webhooks signing key | Bearer credential |
-| Honk | Bot token from the Honk app | HTTPS gateway override (defaults to `https://honk.evumi.dev`) |
+| Honk | Bot token from the Honk app | HTTPS gateway override (defaults to `https://honk.evumi.dev`), end-to-end encryption key (32-byte base64) |
 | Email | Recipient address | — (uses the deployment's `RESEND_API_KEY` and `EMAIL_FROM`) |
 
 Telegram defaults to `https://api.telegram.org`; its prefilled server URL is editable
@@ -53,8 +53,8 @@ consume more quota. Each delivery uses a stable Resend idempotency key within
 the report's bounded lifetime. Quotas count attempts rather than read receipts.
 
 For Honk, create a bot in the Honk app and paste its token (`<bot id>:<secret>`).
-The token travels in the gateway URL path, so changing the gateway requires
-re-entering it. Reports arrive as cards that follow the email layout: lead metric,
+By default Evumi posts to `https://honk.evumi.dev`; override **Honk gateway URL** under **More options** for a self-hosted gateway. The token travels in the gateway URL path, so changing the gateway requires
+re-entering it. If the bot has end-to-end encryption turned on in the Honk app, paste its 32-byte base64 encryption key under **More options** as well: Evumi delivers through `@evumi/honk` over its pinned public-only transport and seals the title, body, card HTML, and report URL with AES-256-GCM before leaving Evumi, so the gateway only sees routing metadata and ciphertext. Reports arrive as cards that follow the email layout: lead metric,
 an inline SVG visitor trend with a one-line range and peak caption, supporting metrics, and (Trend) source/page rankings;
 alerts show the condition, a triggered/recovered badge and each site's value.
 Colors follow the app's light/dark theme. Cards stay under Honk's 32 KB / 4 KB

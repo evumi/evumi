@@ -1,3 +1,4 @@
+import { parseKey } from "@evumi/honk";
 import {
   HttpError,
   object,
@@ -201,6 +202,15 @@ export const notificationProviderDescriptors: {
         pattern: "^[A-Za-z0-9]{1,32}:[^\\s/?#%\\\\]{8,190}$",
         maxLength: 224,
       },
+      {
+        key: "encryptionKey",
+        label: "End-to-end encryption key",
+        placeholder: "32-byte base64 key from Honk bot settings",
+        type: "string",
+        required: false,
+        secret: true,
+        maxLength: 128,
+      },
     ],
   },
   {
@@ -276,7 +286,13 @@ export function validProviderParameters(
   if (Object.keys(raw).some((k) => !descriptor.fields.some((f) => f.key === k)))
     throw new HttpError(400, "Unknown provider parameter");
   for (const field of descriptor.fields) {
-    const input = raw[field.key] ?? (partial ? undefined : field.default);
+    const rawInput = raw[field.key];
+    const input =
+      rawInput === undefined || rawInput === ""
+        ? partial
+          ? undefined
+          : field.default
+        : rawInput;
     if (input === undefined || input === "") {
       if (field.required && !partial)
         throw new HttpError(400, `${field.key}: required`);
@@ -358,6 +374,18 @@ export function validProviderParameters(
       400,
       "signingSecret: use whsec_ followed by a base64-encoded 32-byte key",
     );
+  if (result.encryptionKey && provider === "honk") {
+    const trimmed = String(result.encryptionKey).trim();
+    try {
+      parseKey(trimmed);
+    } catch {
+      throw new HttpError(
+        400,
+        "encryptionKey: use a base64-encoded 32-byte Honk encryption key",
+      );
+    }
+    result.encryptionKey = trimmed;
+  }
   return result;
 }
 export const notificationDefaults = {

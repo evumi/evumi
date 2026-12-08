@@ -253,6 +253,7 @@ export function ChannelForm({
         : provider === "honk"
           ? m.notification_honk_server()
           : m.notification_server(),
+    encryptionKey: m.notification_honk_encryption_key(),
     deviceKey: m.notification_device_key(),
     group: m.notification_group(),
     bearerToken: m.notification_bearer(),

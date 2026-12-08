@@ -10,6 +10,7 @@
   "dependencies": {
     "@evumi/auth": "workspace:*",
     "@evumi/db": "workspace:*",
+    "@evumi/honk": "1.1.0",
     "@evumi/imports": "workspace:*",
     "@evumi/plausible-compat": "workspace:*",
     "@evumi/queue": "workspace:*",

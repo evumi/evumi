@@ -40,6 +40,7 @@
       "dependencies": {
         "@evumi/auth": "workspace:*",
         "@evumi/db": "workspace:*",
+        "@evumi/honk": "1.1.0",
         "@evumi/imports": "workspace:*",
         "@evumi/plausible-compat": "workspace:*",
         "@evumi/queue": "workspace:*",
@@ -203,6 +204,9 @@
     "packages/shared": {
       "name": "@evumi/shared",
       "version": "0.1.0",
+      "dependencies": {
+        "@evumi/honk": "1.1.0",
+      },
     },
     "packages/tracker": {
       "name": "@evumi/tracker",
@@ -422,6 +426,8 @@
     "@evumi/db": ["@evumi/db@workspace:packages/db"],
 
     "@evumi/example-minimal-host": ["@evumi/example-minimal-host@workspace:examples/minimal-host"],
+
+    "@evumi/honk": ["@evumi/honk@1.1.0", "", {}, "sha512-eLst00/zF6X40KFc5kocZoAUe90cOEZ6IzGVH/AlhbSvREp5QZLYUqlzoEThTu/8ENWdI5U8uCJtPR0n6ktUJg=="],
 
     "@evumi/i18n": ["@evumi/i18n@workspace:packages/i18n"],
 

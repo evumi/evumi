@@ -1,5 +1,6 @@
 import { test, expect } from "bun:test";
 import { deflateSync } from "node:zlib";
+import { open, parseKey } from "@evumi/honk";
 import type { NotificationMessage } from "@evumi/shared";
 import { validProviderParameters } from "@evumi/shared";
 import {
@@ -7,7 +8,7 @@ import {
   HONK_MAX_RAW_BYTES,
   renderHonkCard,
 } from "./notification-honk";
-import { sendNotification } from "./notification-providers";
+import { NotificationTransportError, sendNotification } from "./notification-providers";
 
 const metrics = ["visitors", "pageviews", "visits", "views_per_visit", "visit_duration", "bounce_rate"];
 const site = (domain: string, page = "/") => ({
@@ -169,4 +170,94 @@ test("banner text is cut by code point, never inside an emoji", () => {
 test("the trend SVG carries an accessible title", () => {
   const card = renderHonkCard(message({ kind: "daily", template: "overview", language: "en", metrics, sites: [site("douni.one")] }));
   expect(card.html).toContain("<title>Unique visitors · By hour · 00:00–23:00 · Peak 43 (19:00)</title>");
+});
+
+test("Honk defaults to honk.evumi.dev when serverUrl is omitted or blank and honors custom origins", async () => {
+  expect(validProviderParameters("honk", { token: "abc123:Gw2K7mxSecret" }).serverUrl).toBe("https://honk.evumi.dev");
+  expect(validProviderParameters("honk", { token: "abc123:Gw2K7mxSecret", serverUrl: "" }).serverUrl).toBe("https://honk.evumi.dev");
+  const custom = validProviderParameters("honk", { token: "abc123:Gw2K7mxSecret", serverUrl: "https://push.selfhost.dev/" });
+  const urls: string[] = [];
+  const outcome = await sendNotification(
+    "honk",
+    custom,
+    message({ test: true }, "Evumi test notification"),
+    "delivery-custom",
+    async (url) => {
+      urls.push(url);
+      return { status: 200, body: '{"ok":true,"result":{"message_id":42}}' };
+    },
+    10,
+  );
+  expect(outcome).toEqual({ status: "accepted", receipt: { provider: "honk", acceptedAt: 10, messageId: "42" } });
+  expect(urls).toEqual(["https://push.selfhost.dev/botabc123:Gw2K7mxSecret/sendMessage"]);
+});
+
+test("Honk seals content end-to-end with AES-256-GCM when encryptionKey is configured", async () => {
+  const rawKey = new Uint8Array(32);
+  for (let i = 0; i < 32; i++) rawKey[i] = i + 1;
+  const keyB64 = Buffer.from(rawKey).toString("base64");
+  const keyB64Url = Buffer.from(rawKey).toString("base64url");
+  expect(validProviderParameters("honk", { token: "abc123:Gw2K7mxSecret", encryptionKey: `  ${keyB64Url}  ` }).encryptionKey).toBe(keyB64Url);
+
+  const parameters = validProviderParameters("honk", {
+    token: "abc123:Gw2K7mxSecret",
+    encryptionKey: keyB64,
+  });
+  const sent: { url: string; body: any }[] = [];
+  const transport = async (url: string, body: string) => {
+    sent.push({ url, body: JSON.parse(body) });
+    return { status: 200, body: '{"ok":true,"result":{"message_id":"m_e2ee"}}' };
+  };
+  const alertMessage = message({
+    kind: "threshold",
+    language: "en",
+    sites: [site("douni.one")],
+    alert: { metric: "visitors", operator: "below", threshold: 10, windowMinutes: 60, recovered: false },
+  });
+  const outcome = await sendNotification("honk", parameters, alertMessage, "delivery-e2ee", transport, 7);
+  expect(outcome).toEqual({ status: "accepted", receipt: { provider: "honk", acceptedAt: 7, messageId: "m_e2ee" } });
+
+  const wire = sent[0]!.body;
+  // Gateway only sees routing metadata and ciphertext — no plaintext title, body, HTML, or URL.
+  expect(typeof wire.ciphertext).toBe("string");
+  expect(wire.level).toBe("timeSensitive");
+  expect(wire.id).toMatch(/^evumi-[0-9a-f]{40}$/);
+  expect(wire.title).toBeUndefined();
+  expect(wire.body).toBeUndefined();
+  expect(wire.html).toBeUndefined();
+  expect(wire.url).toBeUndefined();
+  const wireJson = JSON.stringify(wire);
+  expect(wireJson).not.toContain("douni.one");
+  expect(wireJson).not.toContain("Triggered");
+  expect(wireJson).not.toContain("Gw2K7mxSecret");
+  expect(wireJson).not.toContain(keyB64);
+
+  // Decrypting with @evumi/honk open() and the botId AAD restores the exact card payload.
+  const decrypted = JSON.parse(await open(parseKey(keyB64), "abc123", wire.ciphertext));
+  expect(decrypted.title).toBe("Daily");
+  expect(decrypted.url).toBe("https://evumi.example/douni.one");
+  expect(decrypted.html).toContain("Triggered");
+  expect(decrypted.html).toContain("douni.one");
+  await expect(open(parseKey(keyB64), "wrongBot", wire.ciphertext)).rejects.toThrow();
+});
+
+test("Honk rejects invalid encryption keys and preserves SSRF transport errors", async () => {
+  for (const badKey of ["not-base64!!!", Buffer.alloc(16, 1).toString("base64"), Buffer.alloc(48, 1).toString("base64")])
+    expect(() => validProviderParameters("honk", { token: "abc123:Gw2K7mxSecret", encryptionKey: badKey })).toThrow();
+
+  const parameters = validProviderParameters("honk", {
+    token: "abc123:Gw2K7mxSecret",
+    serverUrl: "https://push.selfhost.dev",
+    encryptionKey: Buffer.alloc(32, 7).toString("base64"),
+  });
+  const outcome = await sendNotification(
+    "honk",
+    parameters,
+    message({ test: true }),
+    "delivery-ssrf",
+    async () => {
+      throw new NotificationTransportError("destination_blocked", false);
+    },
+  );
+  expect(outcome).toEqual({ status: "failed", code: "destination_blocked" });
 });
