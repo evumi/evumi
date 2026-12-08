@@ -6,7 +6,7 @@ Please **do not** open a public GitHub issue for security vulnerabilities.
 
 Instead, report vulnerabilities privately through one of these channels:
 - **GitHub Private Vulnerability Reporting** (Security → Advisories → Report a vulnerability)
-- **Email**: `support@bunship.site`
+- **Email**: `support@evumi.dev`
 
 Please include:
 - Affected version or commit SHA
