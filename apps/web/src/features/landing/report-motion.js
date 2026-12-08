@@ -372,9 +372,9 @@ for (let copy = 0; copy < 2; copy++) for (const [name, asset] of SRC) {
 
 /* ---------- terminal ---------- */
 const T = localize([
-  `<span class="c"># 发给你的编程助手</span>\n帮我接入 Evumi：在 <a href="/docs">evumi.bunship.site/docs</a> 创建 API 密钥，把追踪脚本加到 layout，然后查询今天的访客数。`,
-  `<span class="k">{</span>\n  <span class="s">"mcpServers"</span>: {\n    <span class="s">"evumi"</span>: { <span class="s">"url"</span>: <span class="s">"https://evumi.bunship.site/api/mcp"</span> }\n  }\n<span class="k">}</span>\n<span class="c"># 首次使用会打开浏览器 OAuth，选择可读的站点</span>`,
-  `<span class="k">curl</span> https://evumi.bunship.site/api/v1/stats/realtime/visitors \\\n  -H <span class="s">"Authorization: Bearer $EVUMI_KEY"</span> \\\n  -G -d site_id=example.com\n<span class="c"># → 3</span>`,
+  `<span class="c"># 发给你的编程助手</span>\n帮我接入 Evumi：在 <a href="/docs">evumi.dev/docs</a> 创建 API 密钥，把追踪脚本加到 layout，然后查询今天的访客数。`,
+  `<span class="k">{</span>\n  <span class="s">"mcpServers"</span>: {\n    <span class="s">"evumi"</span>: { <span class="s">"url"</span>: <span class="s">"https://evumi.dev/api/mcp"</span> }\n  }\n<span class="k">}</span>\n<span class="c"># 首次使用会打开浏览器 OAuth，选择可读的站点</span>`,
+  `<span class="k">curl</span> https://evumi.dev/api/v1/stats/realtime/visitors \\\n  -H <span class="s">"Authorization: Bearer $EVUMI_KEY"</span> \\\n  -G -d site_id=example.com\n<span class="c"># → 3</span>`,
 ]);
 const tbody = document.getElementById("tbody"), ttabs = [...document.querySelectorAll(".term-tab")];
 const terminalTabs = tabGroup(ttabs[0].parentElement, tbody, 'report-terminal', typeTerm);
@@ -430,18 +430,18 @@ const DOT_GLYPHS = {
 const ICON = Object.fromEntries(Object.entries(DOT_GLYPHS).map(([key, rows]) => [key, '<svg viewBox="0 0 27 27" aria-hidden="true">' + rows.flatMap((row, y) => [...row].map((cell, x) => cell === '1' ? `<circle cx="${x*3+1.5}" cy="${y*3+1.5}" r=".95" fill="currentColor" style="--d:${(x + y) * 90}"/>` : '')).join('') + '</svg>']));
 const API = localize([
   { t: "接入追踪脚本", d: "一行脚本记录页面浏览，自定义事件也用同一个函数。", i: "pulse", foot: "<script> · Tracker SDK", code: {
-    HTML: `<script defer data-domain="example.com"\n  src="https://evumi.bunship.site/js/script.js"><\/script>\n\n<script>\n  window.plausible = window.plausible || function() {\n    (window.plausible.q = window.plausible.q || []).push(arguments);\n  };\n  // 记录一次转化目标\n  window.plausible("注册", { props: { plan: "pro" } });\n<\/script>`,
+    HTML: `<script defer data-domain="example.com"\n  src="https://evumi.dev/js/script.js"><\/script>\n\n<script>\n  window.plausible = window.plausible || function() {\n    (window.plausible.q = window.plausible.q || []).push(arguments);\n  };\n  // 记录一次转化目标\n  window.plausible("注册", { props: { plan: "pro" } });\n<\/script>`,
     React: `import { useEffect } from "react";\n\nexport function SignupDone() {\n  useEffect(() => {\n    window.plausible?.("注册", { props: { plan: "pro" } });\n  }, []);\n  return <p>欢迎加入</p>;\n}` } },
   { t: "查询统计数据", d: "按日期、维度和筛选条件查询，返回结构与 Plausible v2 一致。", i: "chart", foot: "POST /api/v2/query", code: {
-    cURL: `curl https://evumi.bunship.site/api/v2/query \\\n  -H "Authorization: Bearer $EVUMI_KEY" \\\n  -d '{\n    "site_id": "example.com",\n    "metrics": ["visitors", "bounce_rate"],\n    "date_range": "7d",\n    "dimensions": ["visit:source"]\n  }'`,
-    TypeScript: `const res = await fetch("https://evumi.bunship.site/api/v2/query", {\n  method: "POST",\n  headers: { Authorization: \`Bearer \${process.env.EVUMI_KEY}\` },\n  body: JSON.stringify({\n    site_id: "example.com",\n    metrics: ["visitors", "bounce_rate"],\n    date_range: "7d",\n    dimensions: ["visit:source"],\n  }),\n});\nconst { results } = await res.json();`,
-    Python: `import os, requests\n\nres = requests.post(\n    "https://evumi.bunship.site/api/v2/query",\n    headers={"Authorization": f"Bearer {os.environ['EVUMI_KEY']}"},\n    json={\n        "site_id": "example.com",\n        "metrics": ["visitors", "bounce_rate"],\n        "date_range": "7d",\n    },\n)\nprint(res.json()["results"])` } },
+    cURL: `curl https://evumi.dev/api/v2/query \\\n  -H "Authorization: Bearer $EVUMI_KEY" \\\n  -d '{\n    "site_id": "example.com",\n    "metrics": ["visitors", "bounce_rate"],\n    "date_range": "7d",\n    "dimensions": ["visit:source"]\n  }'`,
+    TypeScript: `const res = await fetch("https://evumi.dev/api/v2/query", {\n  method: "POST",\n  headers: { Authorization: \`Bearer \${process.env.EVUMI_KEY}\` },\n  body: JSON.stringify({\n    site_id: "example.com",\n    metrics: ["visitors", "bounce_rate"],\n    date_range: "7d",\n    dimensions: ["visit:source"],\n  }),\n});\nconst { results } = await res.json();`,
+    Python: `import os, requests\n\nres = requests.post(\n    "https://evumi.dev/api/v2/query",\n    headers={"Authorization": f"Bearer {os.environ['EVUMI_KEY']}"},\n    json={\n        "site_id": "example.com",\n        "metrics": ["visitors", "bounce_rate"],\n        "date_range": "7d",\n    },\n)\nprint(res.json()["results"])` } },
   { t: "实时访客", d: "查看当前在站上的人数，适合放进大屏或机器人。", i: "pulse", foot: "GET /api/v1/stats/realtime/visitors", code: {
-    cURL: `curl -G https://evumi.bunship.site/api/v1/stats/realtime/visitors \\\n  -H "Authorization: Bearer $EVUMI_KEY" \\\n  -d site_id=example.com\n\n# 3` } },
+    cURL: `curl -G https://evumi.dev/api/v1/stats/realtime/visitors \\\n  -H "Authorization: Bearer $EVUMI_KEY" \\\n  -d site_id=example.com\n\n# 3` } },
   { t: "管理站点与目标", d: "创建站点、幂等地创建目标，启用或隐藏属性。", i: "goal", foot: "Sites API", code: {
-    cURL: `curl -X PUT https://evumi.bunship.site/api/v1/sites/goals \\\n  -H "Authorization: Bearer $EVUMI_KEY" \\\n  -d site_id=example.com \\\n  -d goal_type=event \\\n  -d event_name=注册\n\n# 已存在同名目标时直接返回，不会重复创建` } },
+    cURL: `curl -X PUT https://evumi.dev/api/v1/sites/goals \\\n  -H "Authorization: Bearer $EVUMI_KEY" \\\n  -d site_id=example.com \\\n  -d goal_type=event \\\n  -d event_name=注册\n\n# 已存在同名目标时直接返回，不会重复创建` } },
   { t: "连接 AI 客户端", d: "MCP 服务器加浏览器 OAuth，客户端只读你勾选的站点。", i: "ai", foot: "MCP · OAuth", code: {
-    JSON: `{\n  "mcpServers": {\n    "evumi": {\n      "url": "https://evumi.bunship.site/api/mcp"\n    }\n  }\n}\n\n// 然后问："上周哪些来源带来的注册最多？"` } },
+    JSON: `{\n  "mcpServers": {\n    "evumi": {\n      "url": "https://evumi.dev/api/mcp"\n    }\n  }\n}\n\n// 然后问："上周哪些来源带来的注册最多？"` } },
   { t: "部署自己的实例", d: "Docker 一键起，DuckDB 存分析数据，R2 存备份。", i: "ship", foot: "docker compose", code: {
     Shell: `git clone https://github.com/evumi/evumi && cd evumi\ncp .env.example .env   # 配置密钥、APP_URL 与可选 R2 / 邮件\ndocker compose --profile local-redis up -d\n\n# Evumi 已启动：http://localhost:8787` } },
 ]);

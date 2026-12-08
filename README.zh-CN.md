@@ -2,7 +2,7 @@
 
 # Evumi Analytics
 
-[English](README.md) · **简体中文**
+[English](README.md) · **简体中文** · [evumi.dev](https://evumi.dev)
 
 Evumi 是基于 DuckDB 的轻量、自托管、MIT 开源网站分析工具，支持流量统计、实时访客、收入归因、转化漏斗、群组留存与路径探索。兼容 Plausible 事件上报，按团队隔离数据。
 

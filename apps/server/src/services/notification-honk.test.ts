@@ -97,7 +97,7 @@ test("Honk posts to the configured gateway with a stable id and reads string mes
   const first = await sendNotification("honk", parameters, alertMessage, "delivery-1", transport, 5);
   await sendNotification("honk", parameters, alertMessage, "delivery-1", transport, 6);
   expect(first).toEqual({ status: "accepted", receipt: { provider: "honk", acceptedAt: 5, messageId: "m_7Kx2" } });
-  expect(sent[0]!.url).toBe("https://honk.bunship.site/botabc123:Gw2K7mxSecret/sendMessage");
+  expect(sent[0]!.url).toBe("https://honk.evumi.dev/botabc123:Gw2K7mxSecret/sendMessage");
   expect(sent[0]!.body.id).toMatch(/^evumi-[0-9a-f]{40}$/);
   expect(sent[1]!.body.id).toBe(sent[0]!.body.id);
   expect(sent[0]!.body).toMatchObject({ level: "timeSensitive", url: "https://evumi.example/douni.one" });

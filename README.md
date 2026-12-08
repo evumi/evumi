@@ -2,7 +2,7 @@
 
 # Evumi Analytics
 
-**English** · [简体中文](README.zh-CN.md)
+**English** · [简体中文](README.zh-CN.md) · [evumi.dev](https://evumi.dev)
 
 Evumi is a lightweight, self-hosted, open-source (MIT) web analytics platform built on DuckDB, with traffic reports, realtime visitors, revenue attribution, conversion funnels, cohort retention, and journey exploration. It accepts Plausible events and isolates analytics by team.
 

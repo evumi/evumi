@@ -20,7 +20,7 @@ const entries: readonly (readonly [string, string, string, string])[] = [
 	["guides/google", "Google integrations per team", "Integrate & operate", "Configure one OAuth client per team; connect each site's Search Console or GA4 account separately."],
 	["guides/deployment", "Deploy your own instance", "Integrate & operate", "Use the repository deployment skill for a concrete, checked server setup."],
 	["guides/privacy", "Privacy policy", "Hosted service", "How the hosted Evumi service handles account, analytics, and Google integration data."],
-	["guides/terms", "Service terms", "Hosted service", "Terms for using the hosted Evumi analytics service at evumi.bunship.site."],
+	["guides/terms", "Service terms", "Hosted service", "Terms for using the hosted Evumi analytics service at evumi.dev."],
 	["api/post_api_v2_query", "Query analytics", "Statistics API", "POST /api/v2/query"],
 	["api/get_api_v1_stats_realtime_visitors", "Realtime visitors", "Statistics API", "GET /api/v1/stats/realtime/visitors"],
 	["api/get_api_v1_stats_aggregate", "Aggregate metrics", "Statistics API", "GET /api/v1/stats/aggregate"],

@@ -29,7 +29,7 @@
 ## [0.2.35] - 2026-11-18
 
 ### Added
-- Honk notification channel. Teams can send reports, alerts and channel tests to the [Honk](https://github.com/evumi/honk) app with a bot token; the gateway defaults to `https://honk.bunship.site` and can be changed under More options for a self-hosted one. Changing the gateway requires re-entering the token, which travels in the gateway URL. Delivery uses the existing pinned, public-only transport.
+- Honk notification channel. Teams can send reports, alerts and channel tests to the [Honk](https://github.com/evumi/honk) app with a bot token; the gateway defaults to `https://honk.evumi.dev` and can be changed under More options for a self-hosted one. Changing the gateway requires re-entering the token, which travels in the gateway URL. Delivery uses the existing pinned, public-only transport.
 - Honk messages are cards laid out like the email report: Overview (lead number, trend, two-column metrics), Trend (chart, metrics, top sources and pages), Multiple sites (per-site metrics and a small trend), and alerts with a triggered/recovered badge, the condition and each site's value. Each card states its comparison once, colors follow the app's light/dark theme, and trends are inline SVG with an accessible title and a one-line range and peak caption that reads on its own in apps that skip SVG (Honk draws it from evumi/honk#25). Cards stay within Honk's 32 KB / 4 KB (zlib) limits by dropping later charts, rankings and scope, then falling back to the plain-text body.
 - A retried Honk delivery reuses its message id, so Honk replaces it instead of adding a duplicate; gateway timeouts therefore retry automatically. Triggered alerts are sent as time-sensitive.
 

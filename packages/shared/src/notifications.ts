@@ -188,7 +188,7 @@ export const notificationProviderDescriptors: {
         inputType: "url",
         required: true,
         secret: true,
-        default: "https://honk.bunship.site",
+        default: "https://honk.evumi.dev",
         maxLength: 2048,
       },
       {
