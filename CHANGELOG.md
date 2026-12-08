@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.3.0] - 2026-12-08
+
+### Added
+- **MIT open-source release & brand assets**: Added `LICENSE` (MIT), `THIRD_PARTY_NOTICES.md`, `SECURITY.md`, `CONTRIBUTING.md`, workspace package license metadata, and a `1280×640` Open Graph / GitHub Social Preview (`apps/web/public/og-image.png`, `docs/brand/social-preview.png`) wired into landing and public routes.
+- **Revenue analytics & attribution**: Currency-aware conversion goals, multi-currency FX conversion, revenue KPIs, page/source/funnel revenue attribution, Stats API revenue fields, and site setting to control client-side revenue collection.
+- **Cohort retention analysis**: Day, week, and month retention cohorts with custom entry/return event pickers, DuckDB cohort SQL, HTTP API, MCP tool, embedded dashboard tab, dedicated **More → Retention** view, and RFC-4180 CSV export.
+- **AI traffic & crawler diagnostics**: Dedicated `AI Assistants` acquisition channel, expanded search/social channel classification, 32 linear-time AI crawler detection rules, and server-side bot category filtering under **More → Bot traffic** (isolated from human metrics).
+- **Multi-link sharing & multi-site rollups**: Multiple named share links per site with optional passwords, locked periods, locked segment snapshots, iframe embeds, team-wide multi-site rollup view, and upgraded `@evumi/analytics-react` components.
+- **Site lifecycle & exports**: Site deletion with analytics cleanup, scheduled data retention policies, and full Plausible-compatible CSV/ZIP and raw event export.
+- **Dashboard depth, tracker SDK & notifications**: Cross-session funnels, referrer/version/hostname breakdown tabs, page time-on-page and scroll-depth metrics, date stepping and keyboard shortcuts, `@evumi/tracker` anti-adblock subpath proxy, Web Vitals, Server SDK entry point, Slack/Discord notification channels, monthly report scheduling, and hardened SMTP delivery.
+
+### Changed
+- **Primary hosted domain & Honk gateway**: Switched hosted docs, OpenAPI server URL, landing examples, and README links to `https://evumi.dev`, and updated the default Honk notification gateway to `https://honk.evumi.dev`.
+- **Runtime & storage hardening**: Eliminated unbounded DuckDB `sessions` ART indexes with background rebuilds, pruned old `ingest_batches`, added primary-node ingest caches, LRU daily salt cache, batched sequence allocation, Redis pipelining, bot backpressure, bounded DuckDB scans/writes, streaming 256 KiB JSON body limits, and route-level `noindex` headers.
+- **Frontend performance**: Code-split heavy dashboard routes, charts, and docs manifest, parallelized chart annotations, and added an anonymous theme switcher.
+
+### Fixed
+- Preserved engagement events when browser identity is enabled.
+- Bound `localTimestampSQL` bounds via a CTE in Plausible export queries to avoid DST placeholder duplication on Linux `tzdata`.
+- Hardened `ogImageUrl` origin handling against non-`http(s)://` and `"null"` origins.
+
+### Upgrade
+- Upgrade **both** `app` and `analytics` images together for this release: control-plane SQLite migrations and DuckDB analytics queries/schemas both advance from `0.2.36`.
+- If you rely on the default Honk notification gateway without an explicit override, ensure outbound access to `https://honk.evumi.dev` (or configure an explicit gateway URL under **More options**).
+- Align application and `@evumi/tracker` artifacts at `0.3.0`.
+
 ## [0.2.36] - 2026-11-24
 
 ### Added
