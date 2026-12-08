@@ -2,19 +2,20 @@ import { expect, test } from 'bun:test';
 import { build } from 'esbuild';
 import { runInNewContext } from 'node:vm';
 
-async function fixture({ hidden = false, scripts = [] as { src: string; api?: string }[], apiHost = 'https://collector.test', endpoint = undefined as string | undefined } = {}) {
+async function fixture({ hidden = false, scripts = [] as { src: string; api?: string }[], apiHost = 'https://collector.test', endpoint = undefined as string | undefined, captureReferrer = undefined as boolean | undefined } = {}) {
   // Replace only the bundled upstream capture; runtime, queue and URL logic stay real.
   const output = await build({ entryPoints:[import.meta.dir+'/core.ts'], bundle:true, write:false, format:'iife', globalName:'sdk',
     plugins:[{ name:'upstream', setup(b) {
       b.onResolve({filter:/^\.\/upstream\.js$/}, () => ({path:'upstream', namespace:'fake'}));
       b.onLoad({filter:/.*/, namespace:'fake'}, () => ({contents:'export const upstream = () => globalThis.upstream()', loader:'js'}));
     } }] });
-  const events: {name:string;url:string}[] = [], errors: Error[] = [];
+  const events: {name:string;url:string;referrer:string|null}[] = [], errors: Error[] = [];
   let evaluations=0, initializations=0, initOptions: any, transform: (payload: any) => any;
   const instance = {
     init(options: any) { initializations++; initOptions=options; transform=options.transformRequest; },
     track(name: string, options: any) {
-      events.push({name,url:transform({u:'https://site.test/'}).u});
+      const payload = transform({u:'https://site.test/',r:'https://referrer.example/page'});
+      events.push({name,url:payload.u,referrer:payload.r});
       options.callback({status:202});
     },
   };
@@ -32,7 +33,7 @@ async function fixture({ hidden = false, scripts = [] as { src: string; api?: st
   context.window=context;
   const emit = (target: Record<string, ((event: any) => void)[]>, type: string, event: any = {}) => { for (const listener of target[type] ?? []) listener(event); };
   runInNewContext(output.outputFiles[0]!.text,context);
-  const tracker=context.sdk.createTracker({domain:'site.test',apiHost,...(endpoint !== undefined ? { endpoint } : {}),onError:(error:Error)=>errors.push(error)});
+  const tracker=context.sdk.createTracker({domain:'site.test',apiHost,...(endpoint !== undefined ? { endpoint } : {}),...(captureReferrer !== undefined ? { captureReferrer } : {}),onError:(error:Error)=>errors.push(error)});
   return {tracker,sdk:context.sdk,events,errors,evaluations:()=>evaluations,initializations:()=>initializations,initOptions:()=>initOptions,
     show(){ document.visibilityState='visible'; emit(documentListeners,'visibilitychange'); },
     restore(){ emit(windowListeners,'pageshow',{persisted:true}); }};
@@ -148,4 +149,24 @@ test('apiHost accepts subpath reverse-proxy prefixes and endpoint overrides /api
   ]){
     expect(()=>subpath.sdk.createTracker({domain:'site.test',apiHost:'https://myapp.test',endpoint:badEndpoint})).toThrow();
   }
+});
+
+test('templated pageviews deduplicate by actual pathname and honor per-pageview captureReferrer', async()=>{
+  const f=await fixture();
+  expect((await f.tracker.pageview({url:'https://site.test/?utm_source=gh&secret=1',routeTemplate:'/',captureReferrer:true})).status).toBe('sent');
+  expect((await f.tracker.pageview({url:'https://site.test/site-a.test',routeTemplate:'/:domain',captureReferrer:false})).status).toBe('sent');
+  expect((await f.tracker.pageview({url:'https://site.test/site-b.test',routeTemplate:'/:domain',captureReferrer:false})).status).toBe('sent');
+  expect((await f.tracker.pageview({url:'https://site.test/site-b.test?period=7d',routeTemplate:'/:domain',captureReferrer:false})).status).toBe('skipped');
+  f.restore();
+  await new Promise(resolve=>setTimeout(resolve,5));
+  expect(f.events).toEqual([
+    {name:'pageview',url:'https://site.test/?utm_source=gh',referrer:'https://referrer.example/page'},
+    {name:'pageview',url:'https://site.test/:domain',referrer:null},
+    {name:'pageview',url:'https://site.test/:domain',referrer:null},
+    {name:'pageview',url:'https://site.test/:domain',referrer:null},
+  ]);
+
+  const optOut=await fixture({captureReferrer:false});
+  expect((await optOut.tracker.pageview({url:'https://site.test/',captureReferrer:true})).status).toBe('sent');
+  expect(optOut.events[0]!.referrer).toBeNull();
 });

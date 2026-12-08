@@ -1,7 +1,8 @@
-import { config } from "@evumi/shared";
+import { config, normalizeDomain } from "@evumi/shared";
 import { advertiseHost, advertisePort } from "@evumi/shared/host-platform";
 import { createApp } from "./server";
 import { createRuntime } from "./runtime";
+import { selfTrackingDomainFromEnv } from "./module/auth";
 import { webModule } from "./module/web";
 import { trustedProxiesFromEnv } from "./services/trusted-proxies";
 
@@ -16,6 +17,18 @@ if (
 ) {
   console.warn(
     "Security warning: APP_URL uses HTTPS without TRUSTED_PROXIES configured. Set TRUSTED_PROXIES behind a reverse proxy so forwarded client IP and geo headers are trusted only from your proxy.",
+  );
+}
+const rawSelfTracking = process.env.SELF_TRACKING_DOMAIN?.trim();
+const selfTrackingDomain = selfTrackingDomainFromEnv(rawSelfTracking);
+const appHostname = normalizeDomain(new URL(cfg.appUrl).hostname);
+if (rawSelfTracking && !selfTrackingDomain) {
+  console.warn(
+    `Self-tracking warning: SELF_TRACKING_DOMAIN is invalid and will be ignored. Set it to a single hostname such as ${appHostname}.`,
+  );
+} else if (selfTrackingDomain && selfTrackingDomain !== appHostname) {
+  console.warn(
+    `Self-tracking warning: SELF_TRACKING_DOMAIN (${selfTrackingDomain}) does not match APP_URL hostname (${appHostname}). Self-tracking will not run on ${cfg.appUrl} until they match.`,
   );
 }
 const { storageCutoverFromEnv } = await import('@evumi/shared/storage-cutover');

@@ -1,23 +1,34 @@
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { useRouterState } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { createTracker } from "@evumi/tracker";
 import { api } from "../lib/api";
-import { selfTrackingPath } from "../lib/self-tracking";
+import { isPublicSelfTrackingPath, normalizeTrackingHostname, selfTrackingPageview, selfTrackingPath } from "../lib/self-tracking";
 
-// Opt-in dogfooding through the same public SDK customers use. No account,
-// tenant, email, OAuth parameters or arbitrary search values enter the payload.
+// Opt-in dogfooding through the same public SDK customers use. Public marketing/docs
+// entries keep standard referrer/campaign attribution; private/tenant routes strip
+// account, tenant, share, email, OAuth, search and referrer details.
 export function SelfTracking() {
   const config = useQuery({ queryKey: ["public-config"], queryFn: () => api<{ selfTrackingDomain: string | null }>("/api/public-config") });
   const location = useRouterState({ select: state => state.location });
+  const initialEntryPublic = useRef<boolean | null>(null);
+  if (initialEntryPublic.current === null) {
+    initialEntryPublic.current = isPublicSelfTrackingPath(selfTrackingPath(location.pathname));
+  }
   const domain = config.data?.selfTrackingDomain;
-  const tracker = useMemo(() => typeof window !== "undefined" && domain && window.location.hostname === domain
-    ? createTracker({ domain, apiHost: window.location.origin, includeSearchParams: [], captureReferrer: false, identity: "cookieless" }) : null, [domain]);
-  const view = new URLSearchParams(location.searchStr).get("view") || "overview";
-  const safeView = ["settings", "pages", "events", "sessions", "realtime", "seo", "bots"].includes(view) ? view : "overview";
-  const path = new URLSearchParams(location.searchStr).has("view") ? null : selfTrackingPath(location.pathname, safeView);
+  const tracker = useMemo(() => {
+    if (typeof window === "undefined" || !domain || normalizeTrackingHostname(window.location.hostname) !== normalizeTrackingHostname(domain)) return null;
+    try {
+      return createTracker({ domain, apiHost: window.location.origin, identity: "cookieless" });
+    } catch {
+      return null;
+    }
+  }, [domain]);
+  const page = typeof window !== "undefined"
+    ? selfTrackingPageview(window.location.origin, location.pathname, location.searchStr, initialEntryPublic.current)
+    : null;
   useEffect(() => {
-    if (tracker && path) void tracker.pageview({ url: window.location.origin + path, routeTemplate: path, navigationId: location.pathname + ":" + safeView });
-  }, [tracker, path, location.pathname, safeView]);
+    if (tracker && page) void tracker.pageview(page);
+  }, [tracker, page?.url, page?.routeTemplate, page?.captureReferrer]);
   return null;
 }

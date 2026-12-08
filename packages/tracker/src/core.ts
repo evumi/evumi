@@ -24,13 +24,13 @@ export interface TrackerOptions {
   onError?: (error: Error) => void;
 }
 export interface EventOptions { props?: Properties; revenue?: { amount: number | string; currency: string }; interactive?: boolean; }
-export interface PageviewOptions { url?: string; routeTemplate?: string; props?: Properties; /** @deprecated Ignored: like Plausible, a pageview is sent when the pathname changes. */ navigationId?: string; }
+export interface PageviewOptions { url?: string; routeTemplate?: string; props?: Properties; /** Suppress document.referrer for this pageview when set to false. */ captureReferrer?: boolean; /** @deprecated Ignored: like Plausible, a pageview is sent when the pathname changes. */ navigationId?: string; }
 export type TrackResult = { status: "sent" | "skipped" | "error"; error?: Error; httpStatus?: number };
 export interface Tracker {
   pageview(options?: PageviewOptions): Promise<TrackResult>;
   track(name: string, options?: EventOptions): Promise<TrackResult>;
 }
-type Runtime = { fingerprint: string; ready: Promise<Upstream>; routes: CompiledRoutes; currentUrl?: string; lastNavigation?: string; lastPage?: PageviewOptions; visible?: boolean; serial: Promise<unknown>; pending: number; };
+type Runtime = { fingerprint: string; ready: Promise<Upstream>; routes: CompiledRoutes; currentUrl?: string; captureReferrer?: boolean; lastNavigation?: string; lastPage?: PageviewOptions; visible?: boolean; serial: Promise<unknown>; pending: number; };
 const registryKey = Symbol.for("mizu.tracker.runtime.v1");
 /** Plausible defers the initial pageview of hidden and prerendered documents until they are shown. */
 function whenVisible(): Promise<void> {
@@ -125,7 +125,7 @@ export function createTrackerRuntime(options: TrackerOptions, environment?: Trac
         transformRequest: (payload: Payload) => ({
           ...payload,
           ...(anonymousId ? {evumi_id: anonymousId} : {}),
-          ...(environment?.omitReferrer || options.captureReferrer === false ? { r: null } : {}),
+          ...(environment?.omitReferrer || options.captureReferrer === false || state.captureReferrer === false ? { r: null } : {}),
           u: state.currentUrl || reportUrl(environment?.resolveUrl(payload.u) || payload.u, routes, undefined, options.includeSearchParams),
         }),
       });
@@ -163,8 +163,9 @@ export function createTrackerRuntime(options: TrackerOptions, environment?: Trac
           if (!state.visible) { await whenVisible(); state.visible = true; }
           if (!restored && state.lastNavigation === navigation) { done({status:"skipped"}); return; }
           state.currentUrl = normalizedUrl;
+          state.captureReferrer = page.captureReferrer;
           state.lastNavigation = navigation;
-          state.lastPage = { url: actualUrl, routeTemplate: page.routeTemplate, props: page.props };
+          state.lastPage = { url: actualUrl, routeTemplate: page.routeTemplate, props: page.props, captureReferrer: page.captureReferrer };
         }
         const timeout = setTimeout(() => { if(page&&state.lastNavigation===navigation)state.lastNavigation=undefined; done(fail(new Error("Tracker request timed out"))); }, 310_000);
         try {
