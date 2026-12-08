@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.3.1] - 2026-12-08
+
+### Added
+- **Honk end-to-end encryption (`@evumi/honk` v1.1.0)**: Honk notification channels now deliver through `@evumi/honk` over Evumi's pinned public-only SSRF transport and accept an optional 32-byte base64 encryption key under **More options**. When configured, report titles, bodies, card HTML, and report URLs are sealed with AES-256-GCM before leaving Evumi so the gateway only sees routing metadata and ciphertext.
+
+### Changed
+- **Honk gateway default fallback**: Omitting `serverUrl` or passing an empty string on channel creation cleanly falls back to `https://honk.evumi.dev`, while custom self-hosted HTTPS origins remain supported under **More options**.
+- **Hosted support email**: Updated `SECURITY.md` and hosted docs (`index.mdx`, `privacy.mdx`, `terms.mdx`) to `support@evumi.dev`.
+
+### Upgrade
+- Upgrading from `0.3.0` is an app-only change (no database migrations). Upgrading from `0.2.36` or earlier still requires upgrading both `app` and `analytics` images together.
+- Align application and `@evumi/tracker` artifacts at `0.3.1`.
+
 ## [0.3.0] - 2026-12-08
 
 ### Added
