@@ -11,7 +11,7 @@ concurrency:
 jobs:
   assets:
     name: Build portable assets once
-    runs-on: ${{ github.event_name == 'push' && github.repository == 'evumi/evumi' && 'blacksmith-2vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7.0.1
@@ -41,12 +41,10 @@ jobs:
       matrix:
         include:
           - arch: amd64
-            runner_push: blacksmith-2vcpu-ubuntu-2404
-            runner_pr: ubuntu-24.04
+            runner: ubuntu-24.04
           - arch: arm64
-            runner_push: blacksmith-2vcpu-ubuntu-2404-arm
-            runner_pr: ubuntu-24.04-arm
-    runs-on: ${{ github.event_name == 'push' && github.repository == 'evumi/evumi' && matrix.runner_push || matrix.runner_pr }}
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7.0.1
