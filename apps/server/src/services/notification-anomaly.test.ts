@@ -128,7 +128,7 @@ function fixture() {
       .query(
         "INSERT INTO team_mcp_grants(id,team_id,user_id,client_id,site_ids,channel_ids,scopes,authorized_at,expires_at) VALUES (?,?,?,?,?,?,?,?,?)",
       )
-      .run("grant", team.id, "owner", "client", JSON.stringify(siteIds), '"*"', JSON.stringify(scopes), now, now + 86400000);
+      .run("grant", team.id, "owner", "client", JSON.stringify(siteIds), '"*"', JSON.stringify(scopes), now, Math.max(now, Date.now()) + 86400000);
     return { userId: "owner", clientId: "client", scopes } satisfies NotificationActor;
   }
   return {

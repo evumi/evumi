@@ -372,8 +372,18 @@ test("webhook: raw bytes are verified before parsing, without a session, and onl
     const status = (await f.settings()).connections[0]!;
     expect(status.lastOutcome).toBe("rejected_payload");
     expect(status.lastReceivedAt).toBeGreaterThan(Date.now() - 60_000);
-    // Nothing of a payload is kept in the control database.
-    const stored = JSON.stringify(["payment_connections", "payment_events", "payment_attributions", "payment_deliveries"].map((table) => f.db.sqlite.query(`SELECT * FROM ${table}`).all()));
+    // Nothing of a payload is kept in the control database (only irreversible SHA-256 hashes of event/payment keys).
+    const events = f.db.sqlite.query<{ event_id: string; payment_key: string | null }, []>("SELECT event_id, payment_key FROM payment_events").all();
+    for (const row of events) {
+      expect(row.event_id).toMatch(/^[0-9a-f]{64}$/);
+      if (row.payment_key !== null) expect(row.payment_key).toMatch(/^[0-9a-f]{64}$/);
+    }
+    const stored = JSON.stringify([
+      f.db.sqlite.query("SELECT * FROM payment_connections").all(),
+      f.db.sqlite.query("SELECT site_id, provider, received_at FROM payment_events").all(),
+      f.db.sqlite.query("SELECT * FROM payment_attributions").all(),
+      f.db.sqlite.query("SELECT * FROM payment_deliveries").all(),
+    ]);
     for (const secret of ["cus_SECRET", "buyer@example.test", "4900", "cs_raw"]) expect(stored).not.toContain(secret);
   } finally { await f.close(); }
 });
