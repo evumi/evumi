@@ -352,9 +352,22 @@ export function deleteSiteControl(
 
       // Notification rules (config.siteIds); pause any active rule left with 0 sites
       if (tableExists(db, "notification_rules")) {
+        const hasRunsTable = tableExists(db, "notification_runs");
         for (const row of db.sqlite
-          .query<{ id: string; config: string; status: string }, [string, string]>(
-            "SELECT id, config, status FROM notification_rules WHERE team_id = ? AND instr(config, ?) > 0",
+          .query<
+            {
+              id: string;
+              config: string;
+              status: string;
+              version: number;
+              alerting: number;
+              consecutive: number;
+              user_id: string;
+              grant_id: string | null;
+            },
+            [string, string]
+          >(
+            "SELECT id, config, status, version, alerting, consecutive, user_id, grant_id FROM notification_rules WHERE team_id = ? AND instr(config, ?) > 0",
           )
           .all(site.teamId, siteId)) {
           const cfg = parseJsonObject(row.config);
@@ -375,17 +388,88 @@ export function deleteSiteControl(
                      occurrence_at = NULL,
                      evaluation_lease_until = NULL,
                      last_state = 'site_deleted',
+                     consecutive = 0,
+                     alerting = 0,
                      version = version + 1,
                      updated_at = ?
                  WHERE id = ?`,
               )
               .run(JSON.stringify(nextConfig), now, row.id);
           } else {
+            const nextVersion = row.version + 1;
+            let nextAlerting = 0;
+            let nextConsecutive = 0;
+            let carriedAnomalyAlerting: Record<string, "spike" | "drop"> | null =
+              null;
+            if (cfg.kind === "anomaly" && row.alerting && hasRunsTable) {
+              const priorRun = db.sqlite
+                .query<{ evidence: string | null }, [string, number]>(
+                  "SELECT evidence FROM notification_runs WHERE rule_id = ? AND rule_version = ? AND status IN ('scheduled','evaluated') ORDER BY created_at DESC, id DESC LIMIT 1",
+                )
+                .get(row.id, row.version);
+              const priorEvidence = parseJsonObject(priorRun?.evidence ?? null);
+              const priorMap =
+                priorEvidence.anomalyAlerting &&
+                typeof priorEvidence.anomalyAlerting === "object" &&
+                !Array.isArray(priorEvidence.anomalyAlerting)
+                  ? (priorEvidence.anomalyAlerting as Record<string, unknown>)
+                  : null;
+              if (priorMap) {
+                const remaining: Record<string, "spike" | "drop"> = {};
+                for (const [sid, dir] of Object.entries(priorMap)) {
+                  if (
+                    sid !== siteId &&
+                    nextSiteIds.includes(sid) &&
+                    (dir === "spike" || dir === "drop")
+                  ) {
+                    remaining[sid] = dir;
+                  }
+                }
+                if (Object.keys(remaining).length > 0) {
+                  nextAlerting = 1;
+                  nextConsecutive = row.consecutive;
+                  carriedAnomalyAlerting = remaining;
+                }
+              }
+            }
             db.sqlite
               .query(
-                "UPDATE notification_rules SET config = ?, version = version + 1, updated_at = ? WHERE id = ?",
+                "UPDATE notification_rules SET config = ?, consecutive = ?, alerting = ?, version = ?, updated_at = ? WHERE id = ?",
               )
-              .run(JSON.stringify(nextConfig), now, row.id);
+              .run(
+                JSON.stringify(nextConfig),
+                nextConsecutive,
+                nextAlerting,
+                nextVersion,
+                now,
+                row.id,
+              );
+            if (carriedAnomalyAlerting) {
+              db.sqlite
+                .query(
+                  "INSERT INTO notification_runs(id,team_id,rule_id,rule_version,occurrence,site_ids,user_id,grant_id,status,evidence,payload,created_at,expires_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                )
+                .run(
+                  crypto.randomUUID(),
+                  site.teamId,
+                  row.id,
+                  nextVersion,
+                  `site-deleted:${row.id}:${nextVersion}:${crypto.randomUUID()}`,
+                  JSON.stringify(nextSiteIds),
+                  row.user_id,
+                  row.grant_id,
+                  "evaluated",
+                  JSON.stringify({
+                    qualifies: true,
+                    consecutive: nextConsecutive,
+                    alertBaselines: {},
+                    anomalyAlerting: carriedAnomalyAlerting,
+                  }),
+                  null,
+                  now,
+                  now + 3600000,
+                );
+            }
           }
         }
       }

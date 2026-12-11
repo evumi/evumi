@@ -1,0 +1,6 @@
+{
+  "main": "../dist/react-native.js",
+  "module": "../dist/react-native.js",
+  "types": "../dist/react-native.d.ts",
+  "sideEffects": false
+}

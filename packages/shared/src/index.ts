@@ -8,6 +8,7 @@ export * from "./funnels";
 export * from "./settings";
 export * from "./goals";
 export * from "./revenue";
+export * from "./payments";
 export * from "./retention";
 export * from "./retention-cohorts";
 export * from "./public-sharing";
@@ -68,6 +69,17 @@ export type Receipt = Omit<EventInput, "domains" | "browserId" | "referralSource
 	previousVisitorId: string;
   /** Matching an already ingested session after a retry crosses UTC midnight. */
   followingVisitorId?: string;
+  /**
+   * Payment webhooks only: marks server-side provider revenue receipts so analytics attaches or
+   * inherits acquisition without misclassifying human traffic whose utm_source happens to match
+   * UNATTRIBUTED_PAYMENT_SOURCE.
+   */
+  paymentWebhook?: boolean;
+  /**
+   * Payment webhooks only: the visit that started checkout (anonymous visitor hashes and the time
+   * they were observed). When that visit is no longer active, the payment inherits its acquisition.
+   */
+  origin?: { at: number; visitorIds: string[] };
 	browser: string;
 	os: string;
 	device: string;
@@ -272,7 +284,11 @@ export * from './stats';
 export * from './stats-v1';
 export * from './api-reference';
 export * from './report-cards';
+export * from './web-vitals';
+export * from './errors';
 
 export * from './avatar';
 export * from './hours';
 export * from "./notifications";
+export * from "./anomaly";
+export * from "./boards";

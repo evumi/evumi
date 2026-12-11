@@ -11,6 +11,8 @@
     "./host-platform": "./src/host-platform.ts",
     "./lease": "./src/lease.ts",
     "./object-store": "./src/object-store.ts",
+    "./ai": "./src/ai.ts",
+    "./oidc": "./src/oidc.ts",
     "./runtime-cleanup": "./src/runtime-cleanup.ts"
   },
   "dependencies": {

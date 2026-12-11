@@ -6,6 +6,7 @@
   "license": "MIT",
   "files": [
     "dist",
+    "react-native",
     "README.md",
     "README.zh-CN.md",
     "LICENSE",
@@ -45,9 +46,17 @@
       "types": "./dist/vitals.d.ts",
       "import": "./dist/vitals.js"
     },
+    "./errors": {
+      "types": "./dist/errors.d.ts",
+      "import": "./dist/errors.js"
+    },
     "./server": {
       "types": "./dist/server.d.ts",
       "import": "./dist/server.js"
+    },
+    "./react-native": {
+      "types": "./dist/react-native.d.ts",
+      "import": "./dist/react-native.js"
     }
   },
   "scripts": {
@@ -56,6 +65,7 @@
   },
   "peerDependencies": {
     "react": ">=18 <20",
+    "react-native": ">=0.70",
     "next": ">=14 <17",
     "@tanstack/react-router": "^1.170.41",
     "vue": "^3.5.0",
@@ -63,6 +73,9 @@
   },
   "peerDependenciesMeta": {
     "react": {
+      "optional": true
+    },
+    "react-native": {
       "optional": true
     },
     "next": {

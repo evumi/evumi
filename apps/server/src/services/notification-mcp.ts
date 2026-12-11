@@ -56,7 +56,7 @@ export function registerNotificationTools(
     },
     () =>
       result(() =>
-        service.db.teams(actor.userId).flatMap((t) => {
+        service.db.accessibleTeams(actor.userId).flatMap((t) => {
           try {
             const grant = service.authorize(actor, t.id, [
               "notifications:read",
@@ -199,7 +199,7 @@ export function registerNotificationTools(
     (a) => result(() => service.rotateCredential(actor, a.teamId, a.id, a)),
   );
   const config = z.object({
-    kind: z.enum(["daily", "weekly", "threshold", "change", "event"]),
+    kind: z.enum(["daily", "weekly", "threshold", "change", "event", "anomaly"]),
     template: z
       .enum(notificationReportTemplates)
       .optional()
@@ -241,6 +241,14 @@ export function registerNotificationTools(
     consecutive: z.number().int().min(1).max(12).optional(),
     cooldownMinutes: z.number().int().min(5).max(10080).optional(),
     recovery: z.boolean().optional(),
+    anomalyGranularity: z
+      .enum(["hour", "day"])
+      .optional()
+      .describe(
+        "Anomaly alerts: compare the latest complete hour or day with the same hour of the week / day of the week over previous weeks. Default hour.",
+      ),
+    anomalyDirection: z.enum(["both", "spike", "drop"]).optional(),
+    anomalySensitivity: z.enum(["low", "medium", "high"]).optional(),
   });
   server.registerTool(
     "get_notification_rule",
@@ -256,7 +264,7 @@ export function registerNotificationTools(
     "create_notification_rule",
     {
       description:
-        "Create a deterministic daily/weekly summary or aggregated metric/change/event alert. Default draft. active requires send and analytics:read. Schedule timezone is separate from site reporting timezones; no messages are sent on save.",
+        "Create a deterministic daily/weekly summary or aggregated metric/change/event/anomaly alert (anomaly: unusually high or low traffic for this hour or day of the week, no threshold to tune; metric visitors, pageviews or events with goals). Default draft. active requires send and analytics:read. Schedule timezone is separate from site reporting timezones; no messages are sent on save.",
       inputSchema: {
         ...team,
         ...idem,

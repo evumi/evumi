@@ -477,3 +477,24 @@ test('event-only scopes omit sessions join unless filtered by entry or exit page
     conn.runAndReadAll = origRead;
   }
 });
+
+test('sessionTimeline rejects empty and whitespace-only sessionId even when sessionless events exist', async () => {
+  const { db } = await store();
+  await db.ingest({
+    id: 'sessionless-timeline-guard',
+    teamId: q.teamId,
+    events: [
+      event({
+        name: 'Payment',
+        pathname: '',
+        source: 'Unattributed payment',
+        interactive: false,
+        paymentWebhook: true,
+        revenue: { amount: '49.00', currency: 'USD' },
+      }),
+    ],
+  });
+  await expect(db.sessionTimeline(q, '')).rejects.toThrow('Invalid session');
+  await expect(db.sessionTimeline(q, '   ')).rejects.toThrow('Invalid session');
+  await expect(db.sessionTimeline(q, null)).rejects.toThrow('Invalid session');
+});

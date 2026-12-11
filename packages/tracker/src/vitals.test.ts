@@ -276,3 +276,27 @@ test("computes bounded top-10 INP p98 using performance.interactionCount and ded
   cleanup2();
   expect(f.tracked).toHaveLength(2);
 });
+
+test("routePatterns report the load and interaction paths as route templates, like the tracker's pageviews", async () => {
+  const f = await browserFixture(
+    { navigation: [{ entryType: "navigation", responseStart: 210 }] },
+    { initialPath: "/products/123" },
+  );
+  f.capture({ routePatterns: ["/products/[id]", "/users/:id?"] });
+  f.emitEntries("largest-contentful-paint", [{ entryType: "largest-contentful-paint", startTime: 1500 }]);
+  f.setPath("/users/42");
+  f.emitEntries("event", [{ entryType: "event", interactionId: 3, duration: 260 }]);
+  f.setPath("/about");
+  f.hide();
+  const byMetric = Object.fromEntries(f.tracked.map((e) => [e.options.props.metric, e.options.props.path]));
+  // No visitor-specific path leaves the browser, and optional parameters use the reported :name spelling.
+  expect(byMetric).toEqual({ LCP: "/products/:id", TTFB: "/products/:id", CLS: "/products/:id", INP: "/users/:id" });
+
+  const explicit = await browserFixture({ navigation: [{ entryType: "navigation", responseStart: 210 }] }, { initialPath: "/products/123" });
+  explicit.capture({ path: "/custom", routePatterns: ["/products/:id"], metrics: ["TTFB"] });
+  explicit.hide();
+  expect(explicit.tracked.map((e) => e.options.props.path)).toEqual(["/custom"]);
+
+  const invalid = await browserFixture();
+  expect(() => invalid.capture({ routePatterns: ["products/:id"] })).toThrow("Route templates must be absolute paths");
+});

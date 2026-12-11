@@ -28,7 +28,7 @@ export function errorHandler() {
         set.headers["retry-after"] = String(error.retryAfter);
       if (isEventPath(new URL(request.url).pathname) && set.status === 503)
         set.headers['retry-after'] = '1';
-      return {
+      const body = {
         error:
           error instanceof HttpError
             ? error.message
@@ -38,6 +38,10 @@ export function errorHandler() {
                 ? "Route not found"
                 : "Request could not be completed",
       };
+      // A refusal the console acts on (for example two_factor_required) also names itself.
+      return error instanceof HttpError && error.code !== "request_error"
+        ? { ...body, code: error.code }
+        : body;
     },
   );
 }

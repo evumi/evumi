@@ -1813,6 +1813,183 @@
         }
       }
     },
+    "/api/v1/crawls": {
+      "post": {
+        "operationId": "post_api_v1_crawls",
+        "tags": [
+          "Crawlers"
+        ],
+        "summary": "Meter AI crawler requests from a server or edge log",
+        "description": "Permission: crawler ingest key (create one under API keys; it can do nothing else). Up to 600 requests per key per hour. Records are classified server side against the curated AI crawler rules; other User-Agents are ignored and never become visits. The path is stored without its query string or fragment. A client address is optional, used only in memory to check the operator's published ranges (verified or claimed), and never stored. Replaying a batch_id is safe: record identities derive from it, so a retry after a 503 cannot double count.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "202": {
+            "description": "Queued. Counts are for this request; ignored covers non-AI User-Agents, unusable records and records older than 30 days.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "batch_id",
+                    "received",
+                    "accepted",
+                    "ignored"
+                  ],
+                  "properties": {
+                    "batch_id": {
+                      "type": "string"
+                    },
+                    "received": {
+                      "type": "integer"
+                    },
+                    "accepted": {
+                      "type": "integer"
+                    },
+                    "ignored": {
+                      "type": "integer"
+                    }
+                  }
+                },
+                "example": {
+                  "batch_id": "2026-12-11T10:00:00Z-web-1",
+                  "received": 2,
+                  "accepted": 1,
+                  "ignored": 1
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid parameters"
+          },
+          "401": {
+            "description": "Invalid API key"
+          },
+          "403": {
+            "description": "Insufficient permission"
+          },
+          "404": {
+            "description": "Site outside authorized scope"
+          },
+          "413": {
+            "description": "Body larger than 512 KiB."
+          },
+          "429": {
+            "description": "Too many requests",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                },
+                "description": "Seconds to wait before retrying"
+              }
+            }
+          },
+          "503": {
+            "description": "The bot buffer is busy or paused. Retry the same batch after Retry-After seconds."
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "batch_id",
+                  "site_id",
+                  "records"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "batch_id": {
+                    "type": "string",
+                    "minLength": 8,
+                    "maxLength": 100,
+                    "pattern": "^[A-Za-z0-9._:-]+$",
+                    "description": "Your unique id for this batch; reuse it when retrying."
+                  },
+                  "site_id": {
+                    "type": "string",
+                    "description": "Site domain"
+                  },
+                  "records": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 250,
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "timestamp",
+                        "path",
+                        "status",
+                        "user_agent"
+                      ],
+                      "properties": {
+                        "timestamp": {
+                          "oneOf": [
+                            {
+                              "type": "integer",
+                              "description": "UTC epoch milliseconds"
+                            },
+                            {
+                              "type": "string",
+                              "format": "date-time"
+                            }
+                          ]
+                        },
+                        "path": {
+                          "type": "string",
+                          "maxLength": 2000,
+                          "description": "Request path. A query string or fragment is dropped."
+                        },
+                        "status": {
+                          "type": "integer",
+                          "minimum": 100,
+                          "maximum": 599
+                        },
+                        "bytes": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "description": "Response size, optional"
+                        },
+                        "user_agent": {
+                          "type": "string",
+                          "maxLength": 1024
+                        },
+                        "ip": {
+                          "type": "string",
+                          "description": "Optional client address, used in memory to verify the crawler and never stored"
+                        }
+                      }
+                    }
+                  }
+                },
+                "example": {
+                  "batch_id": "2026-12-11T10:00:00Z-web-1",
+                  "site_id": "example.com",
+                  "records": [
+                    {
+                      "timestamp": "2026-12-11T10:00:00Z",
+                      "path": "/pricing?ref=x",
+                      "status": 200,
+                      "bytes": 5120,
+                      "user_agent": "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; GPTBot/1.2; +https://openai.com/gptbot)",
+                      "ip": "20.125.66.80"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/sites/{id}/reports/overview": {
       "post": {
         "operationId": "post_api_sites_id_reports_overview",
@@ -3613,6 +3790,426 @@
         }
       }
     },
+    "/api/sites/{id}/reports/web-vitals": {
+      "post": {
+        "operationId": "post_api_sites_id_reports_web_vitals",
+        "tags": [
+          "Dashboard reports"
+        ],
+        "summary": "Web Vitals p75, ratings and trend",
+        "description": "Returns only this card's data. The URL fixes the resource; report, dimension and kind selectors cannot change it. Site access and public-section restrictions are checked before querying. Team, site and timezone come from the authorized site, never the request body. Field data from the tracker's \"Web Vitals\" events: collected native events only, imported history has none. Values are milliseconds, CLS is unitless. p75 is the 75th percentile at three significant digits, rounded up. It and rating are null when fewer than minSamples (20) valid samples exist; samples and the good, needsImprovement and poor counts are always returned. Public sites must enable the vitals section.",
+        "security": [
+          {
+            "dashboardSession": []
+          },
+          {}
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Internal site ID, not its domain. Read it from the authorized dashboard site response."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DashboardReportsWebVitalsRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "This card's result only. Empty results, unavailable metrics and history coverage remain explicit."
+          },
+          "400": {
+            "description": "Invalid range, filters, pagination, sorting or JSON"
+          },
+          "401": {
+            "description": "A dashboard session is required for this private site"
+          },
+          "403": {
+            "description": "Section, filter or search is not public or not permitted"
+          },
+          "404": {
+            "description": "Site or resource is outside authorized scope"
+          },
+          "422": {
+            "description": "Too many time buckets or an unsupported query"
+          },
+          "503": {
+            "description": "Analytics service temporarily unavailable"
+          }
+        }
+      }
+    },
+    "/api/sites/{id}/reports/web-vitals/pages": {
+      "post": {
+        "operationId": "post_api_sites_id_reports_web_vitals_pages",
+        "tags": [
+          "Dashboard reports"
+        ],
+        "summary": "Web Vitals page ranking",
+        "description": "Returns only this card's data. The URL fixes the resource; report, dimension and kind selectors cannot change it. Site access and public-section restrictions are checked before querying. Team, site and timezone come from the authorized site, never the request body. Field data from the tracker's \"Web Vitals\" events: collected native events only, imported history has none. Values are milliseconds, CLS is unitless. p75 is the 75th percentile at three significant digits, rounded up. It and rating are null when fewer than minSamples (20) valid samples exist; samples and the good, needsImprovement and poor counts are always returned. Public sites must enable the vitals section, and the ranked dimension must be public.",
+        "security": [
+          {
+            "dashboardSession": []
+          },
+          {}
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Internal site ID, not its domain. Read it from the authorized dashboard site response."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DashboardWebVitalsRankingRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "This card's result only. Empty results, unavailable metrics and history coverage remain explicit."
+          },
+          "400": {
+            "description": "Invalid range, filters, pagination, sorting or JSON"
+          },
+          "401": {
+            "description": "A dashboard session is required for this private site"
+          },
+          "403": {
+            "description": "Section, filter or search is not public or not permitted"
+          },
+          "404": {
+            "description": "Site or resource is outside authorized scope"
+          },
+          "422": {
+            "description": "Too many time buckets or an unsupported query"
+          },
+          "503": {
+            "description": "Analytics service temporarily unavailable"
+          }
+        }
+      }
+    },
+    "/api/sites/{id}/reports/web-vitals/devices": {
+      "post": {
+        "operationId": "post_api_sites_id_reports_web_vitals_devices",
+        "tags": [
+          "Dashboard reports"
+        ],
+        "summary": "Web Vitals device ranking",
+        "description": "Returns only this card's data. The URL fixes the resource; report, dimension and kind selectors cannot change it. Site access and public-section restrictions are checked before querying. Team, site and timezone come from the authorized site, never the request body. Field data from the tracker's \"Web Vitals\" events: collected native events only, imported history has none. Values are milliseconds, CLS is unitless. p75 is the 75th percentile at three significant digits, rounded up. It and rating are null when fewer than minSamples (20) valid samples exist; samples and the good, needsImprovement and poor counts are always returned. Public sites must enable the vitals section, and the ranked dimension must be public.",
+        "security": [
+          {
+            "dashboardSession": []
+          },
+          {}
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Internal site ID, not its domain. Read it from the authorized dashboard site response."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DashboardWebVitalsRankingRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "This card's result only. Empty results, unavailable metrics and history coverage remain explicit."
+          },
+          "400": {
+            "description": "Invalid range, filters, pagination, sorting or JSON"
+          },
+          "401": {
+            "description": "A dashboard session is required for this private site"
+          },
+          "403": {
+            "description": "Section, filter or search is not public or not permitted"
+          },
+          "404": {
+            "description": "Site or resource is outside authorized scope"
+          },
+          "422": {
+            "description": "Too many time buckets or an unsupported query"
+          },
+          "503": {
+            "description": "Analytics service temporarily unavailable"
+          }
+        }
+      }
+    },
+    "/api/sites/{id}/reports/web-vitals/browsers": {
+      "post": {
+        "operationId": "post_api_sites_id_reports_web_vitals_browsers",
+        "tags": [
+          "Dashboard reports"
+        ],
+        "summary": "Web Vitals browser ranking",
+        "description": "Returns only this card's data. The URL fixes the resource; report, dimension and kind selectors cannot change it. Site access and public-section restrictions are checked before querying. Team, site and timezone come from the authorized site, never the request body. Field data from the tracker's \"Web Vitals\" events: collected native events only, imported history has none. Values are milliseconds, CLS is unitless. p75 is the 75th percentile at three significant digits, rounded up. It and rating are null when fewer than minSamples (20) valid samples exist; samples and the good, needsImprovement and poor counts are always returned. Public sites must enable the vitals section, and the ranked dimension must be public.",
+        "security": [
+          {
+            "dashboardSession": []
+          },
+          {}
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Internal site ID, not its domain. Read it from the authorized dashboard site response."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DashboardWebVitalsRankingRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "This card's result only. Empty results, unavailable metrics and history coverage remain explicit."
+          },
+          "400": {
+            "description": "Invalid range, filters, pagination, sorting or JSON"
+          },
+          "401": {
+            "description": "A dashboard session is required for this private site"
+          },
+          "403": {
+            "description": "Section, filter or search is not public or not permitted"
+          },
+          "404": {
+            "description": "Site or resource is outside authorized scope"
+          },
+          "422": {
+            "description": "Too many time buckets or an unsupported query"
+          },
+          "503": {
+            "description": "Analytics service temporarily unavailable"
+          }
+        }
+      }
+    },
+    "/api/sites/{id}/reports/web-vitals/countries": {
+      "post": {
+        "operationId": "post_api_sites_id_reports_web_vitals_countries",
+        "tags": [
+          "Dashboard reports"
+        ],
+        "summary": "Web Vitals country ranking",
+        "description": "Returns only this card's data. The URL fixes the resource; report, dimension and kind selectors cannot change it. Site access and public-section restrictions are checked before querying. Team, site and timezone come from the authorized site, never the request body. Field data from the tracker's \"Web Vitals\" events: collected native events only, imported history has none. Values are milliseconds, CLS is unitless. p75 is the 75th percentile at three significant digits, rounded up. It and rating are null when fewer than minSamples (20) valid samples exist; samples and the good, needsImprovement and poor counts are always returned. Public sites must enable the vitals section, and the ranked dimension must be public.",
+        "security": [
+          {
+            "dashboardSession": []
+          },
+          {}
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Internal site ID, not its domain. Read it from the authorized dashboard site response."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DashboardWebVitalsRankingRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "This card's result only. Empty results, unavailable metrics and history coverage remain explicit."
+          },
+          "400": {
+            "description": "Invalid range, filters, pagination, sorting or JSON"
+          },
+          "401": {
+            "description": "A dashboard session is required for this private site"
+          },
+          "403": {
+            "description": "Section, filter or search is not public or not permitted"
+          },
+          "404": {
+            "description": "Site or resource is outside authorized scope"
+          },
+          "422": {
+            "description": "Too many time buckets or an unsupported query"
+          },
+          "503": {
+            "description": "Analytics service temporarily unavailable"
+          }
+        }
+      }
+    },
+    "/api/sites/{id}/reports/errors": {
+      "post": {
+        "operationId": "post_api_sites_id_reports_errors",
+        "tags": [
+          "Dashboard reports"
+        ],
+        "summary": "JavaScript error issues",
+        "description": "Returns only this card's data. The URL fixes the resource; report, dimension and kind selectors cannot change it. Site access and public-section restrictions are checked before querying. Team, site and timezone come from the authorized site, never the request body. JavaScript errors from the tracker's \"JavaScript Error\" events: collected native events only, imported history has none. Issues are grouped by the tracker's fingerprint. First and last seen are within the selected range. Browser-extension and cross-origin \"Script error.\" noise is counted in summary.noise and never listed. Trends are 24 equal slices of the range. Not available on public share pages, whatever sections are public.",
+        "security": [
+          {
+            "dashboardSession": []
+          },
+          {}
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Internal site ID, not its domain. Read it from the authorized dashboard site response."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DashboardReportsErrorsRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "This card's result only. Empty results, unavailable metrics and history coverage remain explicit."
+          },
+          "400": {
+            "description": "Invalid range, filters, pagination, sorting or JSON"
+          },
+          "401": {
+            "description": "A dashboard session is required for this private site"
+          },
+          "403": {
+            "description": "Section, filter or search is not public or not permitted"
+          },
+          "404": {
+            "description": "Site or resource is outside authorized scope"
+          },
+          "422": {
+            "description": "Too many time buckets or an unsupported query"
+          },
+          "503": {
+            "description": "Analytics service temporarily unavailable"
+          }
+        }
+      }
+    },
+    "/api/sites/{id}/reports/errors/issue": {
+      "post": {
+        "operationId": "post_api_sites_id_reports_errors_issue",
+        "tags": [
+          "Dashboard reports"
+        ],
+        "summary": "One JavaScript error issue",
+        "description": "Returns only this card's data. The URL fixes the resource; report, dimension and kind selectors cannot change it. Site access and public-section restrictions are checked before querying. Team, site and timezone come from the authorized site, never the request body. JavaScript errors from the tracker's \"JavaScript Error\" events: collected native events only, imported history has none. Returns the top stack frames of the latest occurrence, breakdowns by page, browser, OS, device and release, the latest occurrences with their session IDs and the trend. Not available on public share pages, whatever sections are public.",
+        "security": [
+          {
+            "dashboardSession": []
+          },
+          {}
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Internal site ID, not its domain. Read it from the authorized dashboard site response."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DashboardReportsErrorsIssueRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "This card's result only. Empty results, unavailable metrics and history coverage remain explicit."
+          },
+          "400": {
+            "description": "Invalid range, filters, pagination, sorting or JSON"
+          },
+          "401": {
+            "description": "A dashboard session is required for this private site"
+          },
+          "403": {
+            "description": "Section, filter or search is not public or not permitted"
+          },
+          "404": {
+            "description": "Site or resource is outside authorized scope"
+          },
+          "422": {
+            "description": "Too many time buckets or an unsupported query"
+          },
+          "503": {
+            "description": "Analytics service temporarily unavailable"
+          }
+        }
+      }
+    },
     "/api/sites/{id}/reports/bots": {
       "post": {
         "operationId": "post_api_sites_id_reports_bots",
@@ -3644,6 +4241,66 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/DashboardReportsBotsRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "This card's result only. Empty results, unavailable metrics and history coverage remain explicit."
+          },
+          "400": {
+            "description": "Invalid range, filters, pagination, sorting or JSON"
+          },
+          "401": {
+            "description": "A dashboard session is required for this private site"
+          },
+          "403": {
+            "description": "Section, filter or search is not public or not permitted"
+          },
+          "404": {
+            "description": "Site or resource is outside authorized scope"
+          },
+          "422": {
+            "description": "Too many time buckets or an unsupported query"
+          },
+          "503": {
+            "description": "Analytics service temporarily unavailable"
+          }
+        }
+      }
+    },
+    "/api/sites/{id}/reports/bots/crawls": {
+      "post": {
+        "operationId": "post_api_sites_id_reports_bots_crawls",
+        "tags": [
+          "Dashboard reports"
+        ],
+        "summary": "AI crawler requests from the server-side log",
+        "description": "Returns only this card's data. The URL fixes the resource; report, dimension and kind selectors cannot change it. Site access and public-section restrictions are checked before querying. Team, site and timezone come from the authorized site, never the request body.",
+        "security": [
+          {
+            "dashboardSession": []
+          },
+          {}
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Internal site ID, not its domain. Read it from the authorized dashboard site response."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DashboardReportsBotsCrawlsRequest"
               }
             }
           }
@@ -6235,6 +6892,474 @@
         },
         "additionalProperties": false
       },
+      "DashboardReportsWebVitalsRequest": {
+        "type": "object",
+        "required": [
+          "start",
+          "end"
+        ],
+        "properties": {
+          "start": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Inclusive UTC epoch milliseconds. Derive calendar boundaries using the site's timezone."
+          },
+          "end": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Exclusive UTC epoch milliseconds, later than start. Dashboard ranges support at most 100 years."
+          },
+          "filters": {
+            "type": "array",
+            "maxItems": 12,
+            "description": "AND filters; values within one filter are alternatives. Goals use saved IDs with operator is. Country codes use ISO alpha-2. A segment filter (operator is, exactly one saved segment ID) is replaced by that segment's stored filters after site authorization; the expanded list must still have at most 12 filters. Unknown, deleted or invisible segments return 404; public readers cannot apply segments.",
+            "items": {
+              "type": "object",
+              "required": [
+                "dimension",
+                "operator",
+                "values"
+              ],
+              "properties": {
+                "dimension": {
+                  "anyOf": [
+                    {
+                      "enum": [
+                        "source",
+                        "channel",
+                        "referrer",
+                        "utm_source",
+                        "utm_medium",
+                        "utm_campaign",
+                        "utm_content",
+                        "utm_term",
+                        "page",
+                        "entry_page",
+                        "exit_page",
+                        "hostname",
+                        "browser",
+                        "browser_version",
+                        "os",
+                        "os_version",
+                        "device",
+                        "country",
+                        "region",
+                        "city",
+                        "event",
+                        "goal",
+                        "segment"
+                      ]
+                    },
+                    {
+                      "type": "string",
+                      "pattern": "^prop:.+",
+                      "maxLength": 205
+                    }
+                  ]
+                },
+                "operator": {
+                  "enum": [
+                    "is",
+                    "is_not",
+                    "contains",
+                    "does_not_contain",
+                    "is_set",
+                    "is_not_set"
+                  ]
+                },
+                "values": {
+                  "type": "array",
+                  "maxItems": 20,
+                  "items": {
+                    "type": "string",
+                    "maxLength": 2000
+                  }
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "interval": {
+            "enum": [
+              "minute",
+              "hour",
+              "day",
+              "month"
+            ],
+            "description": "Optional. Adds a p75 series with the overview's bucket keys; omit it when only totals are needed."
+          }
+        },
+        "additionalProperties": false
+      },
+      "DashboardWebVitalsRankingRequest": {
+        "type": "object",
+        "required": [
+          "start",
+          "end"
+        ],
+        "properties": {
+          "start": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Inclusive UTC epoch milliseconds. Derive calendar boundaries using the site's timezone."
+          },
+          "end": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Exclusive UTC epoch milliseconds, later than start. Dashboard ranges support at most 100 years."
+          },
+          "filters": {
+            "type": "array",
+            "maxItems": 12,
+            "description": "AND filters; values within one filter are alternatives. Goals use saved IDs with operator is. Country codes use ISO alpha-2. A segment filter (operator is, exactly one saved segment ID) is replaced by that segment's stored filters after site authorization; the expanded list must still have at most 12 filters. Unknown, deleted or invisible segments return 404; public readers cannot apply segments.",
+            "items": {
+              "type": "object",
+              "required": [
+                "dimension",
+                "operator",
+                "values"
+              ],
+              "properties": {
+                "dimension": {
+                  "anyOf": [
+                    {
+                      "enum": [
+                        "source",
+                        "channel",
+                        "referrer",
+                        "utm_source",
+                        "utm_medium",
+                        "utm_campaign",
+                        "utm_content",
+                        "utm_term",
+                        "page",
+                        "entry_page",
+                        "exit_page",
+                        "hostname",
+                        "browser",
+                        "browser_version",
+                        "os",
+                        "os_version",
+                        "device",
+                        "country",
+                        "region",
+                        "city",
+                        "event",
+                        "goal",
+                        "segment"
+                      ]
+                    },
+                    {
+                      "type": "string",
+                      "pattern": "^prop:.+",
+                      "maxLength": 205
+                    }
+                  ]
+                },
+                "operator": {
+                  "enum": [
+                    "is",
+                    "is_not",
+                    "contains",
+                    "does_not_contain",
+                    "is_set",
+                    "is_not_set"
+                  ]
+                },
+                "values": {
+                  "type": "array",
+                  "maxItems": 20,
+                  "items": {
+                    "type": "string",
+                    "maxLength": 2000
+                  }
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "metric": {
+            "enum": [
+              "LCP",
+              "INP",
+              "CLS",
+              "FCP",
+              "TTFB"
+            ],
+            "default": "LCP"
+          },
+          "sort": {
+            "enum": [
+              "p75",
+              "samples"
+            ],
+            "default": "p75",
+            "description": "Rows below minSamples have no p75 and are listed last in both directions."
+          },
+          "direction": {
+            "enum": [
+              "asc",
+              "desc"
+            ],
+            "default": "desc"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 25
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100000,
+            "default": 0
+          },
+          "search": {
+            "type": "string",
+            "maxLength": 2000,
+            "default": ""
+          }
+        },
+        "additionalProperties": false
+      },
+      "DashboardReportsErrorsRequest": {
+        "type": "object",
+        "required": [
+          "start",
+          "end"
+        ],
+        "properties": {
+          "start": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Inclusive UTC epoch milliseconds. Derive calendar boundaries using the site's timezone."
+          },
+          "end": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Exclusive UTC epoch milliseconds, later than start. Dashboard ranges support at most 100 years."
+          },
+          "filters": {
+            "type": "array",
+            "maxItems": 12,
+            "description": "AND filters; values within one filter are alternatives. Goals use saved IDs with operator is. Country codes use ISO alpha-2. A segment filter (operator is, exactly one saved segment ID) is replaced by that segment's stored filters after site authorization; the expanded list must still have at most 12 filters. Unknown, deleted or invisible segments return 404; public readers cannot apply segments.",
+            "items": {
+              "type": "object",
+              "required": [
+                "dimension",
+                "operator",
+                "values"
+              ],
+              "properties": {
+                "dimension": {
+                  "anyOf": [
+                    {
+                      "enum": [
+                        "source",
+                        "channel",
+                        "referrer",
+                        "utm_source",
+                        "utm_medium",
+                        "utm_campaign",
+                        "utm_content",
+                        "utm_term",
+                        "page",
+                        "entry_page",
+                        "exit_page",
+                        "hostname",
+                        "browser",
+                        "browser_version",
+                        "os",
+                        "os_version",
+                        "device",
+                        "country",
+                        "region",
+                        "city",
+                        "event",
+                        "goal",
+                        "segment"
+                      ]
+                    },
+                    {
+                      "type": "string",
+                      "pattern": "^prop:.+",
+                      "maxLength": 205
+                    }
+                  ]
+                },
+                "operator": {
+                  "enum": [
+                    "is",
+                    "is_not",
+                    "contains",
+                    "does_not_contain",
+                    "is_set",
+                    "is_not_set"
+                  ]
+                },
+                "values": {
+                  "type": "array",
+                  "maxItems": 20,
+                  "items": {
+                    "type": "string",
+                    "maxLength": 2000
+                  }
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "sort": {
+            "enum": [
+              "occurrences",
+              "visitors",
+              "lastSeen",
+              "firstSeen"
+            ],
+            "default": "occurrences"
+          },
+          "direction": {
+            "enum": [
+              "asc",
+              "desc"
+            ],
+            "default": "desc"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 25
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100000,
+            "default": 0
+          },
+          "search": {
+            "type": "string",
+            "maxLength": 200,
+            "default": "",
+            "description": "Case-insensitive text in the latest message or type."
+          },
+          "release": {
+            "type": "string",
+            "maxLength": 400,
+            "default": "",
+            "description": "Only errors of this release; empty for all."
+          },
+          "origin": {
+            "enum": [
+              "",
+              "own",
+              "third-party",
+              "inline",
+              "unknown"
+            ],
+            "default": "",
+            "description": "Only errors from this script origin class; empty for all."
+          }
+        },
+        "additionalProperties": false
+      },
+      "DashboardReportsErrorsIssueRequest": {
+        "type": "object",
+        "required": [
+          "start",
+          "end",
+          "fingerprint"
+        ],
+        "properties": {
+          "start": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Inclusive UTC epoch milliseconds. Derive calendar boundaries using the site's timezone."
+          },
+          "end": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Exclusive UTC epoch milliseconds, later than start. Dashboard ranges support at most 100 years."
+          },
+          "filters": {
+            "type": "array",
+            "maxItems": 12,
+            "description": "AND filters; values within one filter are alternatives. Goals use saved IDs with operator is. Country codes use ISO alpha-2. A segment filter (operator is, exactly one saved segment ID) is replaced by that segment's stored filters after site authorization; the expanded list must still have at most 12 filters. Unknown, deleted or invisible segments return 404; public readers cannot apply segments.",
+            "items": {
+              "type": "object",
+              "required": [
+                "dimension",
+                "operator",
+                "values"
+              ],
+              "properties": {
+                "dimension": {
+                  "anyOf": [
+                    {
+                      "enum": [
+                        "source",
+                        "channel",
+                        "referrer",
+                        "utm_source",
+                        "utm_medium",
+                        "utm_campaign",
+                        "utm_content",
+                        "utm_term",
+                        "page",
+                        "entry_page",
+                        "exit_page",
+                        "hostname",
+                        "browser",
+                        "browser_version",
+                        "os",
+                        "os_version",
+                        "device",
+                        "country",
+                        "region",
+                        "city",
+                        "event",
+                        "goal",
+                        "segment"
+                      ]
+                    },
+                    {
+                      "type": "string",
+                      "pattern": "^prop:.+",
+                      "maxLength": 205
+                    }
+                  ]
+                },
+                "operator": {
+                  "enum": [
+                    "is",
+                    "is_not",
+                    "contains",
+                    "does_not_contain",
+                    "is_set",
+                    "is_not_set"
+                  ]
+                },
+                "values": {
+                  "type": "array",
+                  "maxItems": 20,
+                  "items": {
+                    "type": "string",
+                    "maxLength": 2000
+                  }
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "fingerprint": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{16}$",
+            "description": "An issue fingerprint from /reports/errors."
+          }
+        },
+        "additionalProperties": false
+      },
       "DashboardReportsBotsRequest": {
         "type": "object",
         "required": [
@@ -6268,6 +7393,26 @@
             "type": "string",
             "maxLength": 200,
             "default": ""
+          }
+        },
+        "additionalProperties": false
+      },
+      "DashboardReportsBotsCrawlsRequest": {
+        "type": "object",
+        "required": [
+          "start",
+          "end"
+        ],
+        "properties": {
+          "start": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Inclusive UTC epoch milliseconds. Derive calendar boundaries using the site's timezone."
+          },
+          "end": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Exclusive UTC epoch milliseconds, later than start. Dashboard ranges support at most 100 years."
           }
         },
         "additionalProperties": false

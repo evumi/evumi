@@ -212,6 +212,8 @@ type AlertPayloadData = {
   windowMinutes: number;
   recovered: boolean;
   values?: Record<string, number>;
+  /** Anomaly rules: the sentence(s) stating observed value, expected range, baseline and sensitivity. */
+  summary?: string;
 };
 type StructuredReportData = ReportData & { alert?: AlertPayloadData };
 
@@ -225,6 +227,7 @@ const extraCopy = {
     monthly: "Monthly report",
     previousMonth: "vs previous month",
     previousWindow: "vs previous window",
+    vsExpected: "vs expected",
     status: "Status",
     triggered: "Triggered",
     recovered: "Recovered",
@@ -240,6 +243,7 @@ const extraCopy = {
     monthly: "月报",
     previousMonth: "较上月",
     previousWindow: "较上一窗口",
+    vsExpected: "较预期",
     status: "状态",
     triggered: "已触发",
     recovered: "已恢复",
@@ -338,6 +342,7 @@ function alertConditionText(
   t: ReportCopy,
   e: (typeof extraCopy)["en"],
 ) {
+  if (alert.summary) return alert.summary;
   const metricName = t[alert.metric as keyof ReportCopy] ?? alert.metric;
   const isChange = kind === "change";
   const thresholdText = isChange
@@ -511,6 +516,7 @@ export function renderSlackPayload(message: NotificationMessage): {
     const alert = data.alert;
     const kind = data.kind ?? "threshold";
     const isChange = kind === "change";
+    const vsLabel = kind === "anomaly" ? e.vsExpected : e.previousWindow;
     const cleanTitle = alert.recovered
       ? message.title.replace(/^(Recovered: |已恢复：)/, "")
       : message.title;
@@ -547,8 +553,8 @@ export function renderSlackPayload(message: NotificationMessage): {
             })
           : formatDelta(siteDelta(site, alert.metric));
       const detail = isChange
-        ? `*${escapeSlack(change)}* (${escapeSlack(e.previousWindow)} · ${escapeSlack(current)})`
-        : `*${escapeSlack(current)}* (${escapeSlack(change)} ${escapeSlack(e.previousWindow)})`;
+        ? `*${escapeSlack(change)}* (${escapeSlack(vsLabel)} · ${escapeSlack(current)})`
+        : `*${escapeSlack(current)}* (${escapeSlack(change)} ${escapeSlack(vsLabel)})`;
       return {
         type: "mrkdwn",
         text: `*${escapeSlack(site.domain)}*\n${detail}`,
@@ -694,6 +700,7 @@ export function renderDiscordPayload(message: NotificationMessage): {
     const alert = data.alert;
     const kind = data.kind ?? "threshold";
     const isChange = kind === "change";
+    const vsLabel = kind === "anomaly" ? e.vsExpected : e.previousWindow;
     const cleanTitle = alert.recovered
       ? message.title.replace(/^(Recovered: |已恢复：)/, "")
       : message.title;
@@ -723,8 +730,8 @@ export function renderDiscordPayload(message: NotificationMessage): {
         name: cutText(site.domain, 256),
         value: cutText(
           isChange
-            ? `**${change}** (${e.previousWindow} · ${current})`
-            : `**${current}** (${change} ${e.previousWindow})`,
+            ? `**${change}** (${vsLabel} · ${current})`
+            : `**${current}** (${change} ${vsLabel})`,
           1024,
         ),
         inline: true,

@@ -28,6 +28,8 @@ import { TeamGoogle } from './team-google';
 import { TeamIntegrations } from './team-integrations';
 import { TeamInvitations } from './team-invitations';
 import { TeamNotifications, TeamAgents } from './team-notifications';
+import { TeamSecuritySection, TeamTwoFactorNotice, useTeamSecurity } from './team-two-factor';
+import { TeamAiSection } from '../ask/team-ai-section';
 
 export type TeamSettingsSection = 'general' | 'members' | 'integrations' | 'notifications' | 'agents';
 export function TeamSettingsPage({me,teamId,section='general'}:{me:Me;teamId:string;section?:TeamSettingsSection}) {
@@ -37,11 +39,11 @@ export function TeamSettingsPage({me,teamId,section='general'}:{me:Me;teamId:str
   return <AppFrame me={me} teamId={teamId} onTeamChange={id=>void navigate(section==='general'?{to:'/teams/$teamId/settings',params:{teamId:id}}:{to:'/teams/$teamId/settings/$section',params:{teamId:id,section}})}>
     <Link {...teamSitesLocation(team)} className="inline-flex items-center gap-2 text-sm text-primary hover:underline"><ArrowLeft className="size-4"/>{m.back_to_sites_7f3b2c()}</Link>
     <div className="my-6 flex items-center gap-3 border-b border-border pb-6">{team&&<TeamAvatar name={team.name} logo={team.logo} large/>}<div className="min-w-0"><h1 className="break-words text-2xl font-semibold tracking-tight">{m.team_settings_d44e0d()}</h1>{team&&<p className="mt-1 break-all text-sm text-muted-foreground">{team.name}</p>}</div></div>
-    {!team||!['owner','admin'].includes(team.role)?<EmptyState title={m.team_administrator_access_required_c4598d()}>{m.only_this_team_s_owners_7f8208()}</EmptyState>:<div key={team.id} className="team-settings-layout">
+    {team?.locked?<TeamTwoFactorNotice teamName={team.name}/>:!team||!['owner','admin'].includes(team.role)?<EmptyState title={m.team_administrator_access_required_c4598d()}>{m.only_this_team_s_owners_7f8208()}</EmptyState>:<div key={team.id} className="team-settings-layout">
       <nav ref={nav} aria-label={m.team_settings_d44e0d()} className="team-settings-nav">
         {[{id:'general',label:m.general_f3f905(),icon:Settings2},{id:'members',label:m.members_and_invitations(),icon:Users},{id:'integrations',label:m.integrations_4115d6(),icon:Plug},{id:'notifications',label:m.notifications_title(),icon:Bell},{id:'agents',label:m.notification_agents(),icon:Bot}].map(({id,label,icon:Icon})=><Button key={id} asChild variant="ghost" className="team-settings-link"><Link to={id==='general'?'/teams/$teamId/settings':'/teams/$teamId/settings/$section'} params={{teamId,...(id==='general'?{}:{section:id})}} search={{}} activeOptions={{exact:true}} aria-current={section===id?'page':undefined}><Icon className="size-4"/><span className={id==='members'?'hidden md:inline':undefined}>{label}</span>{id==='members'&&<span className="md:hidden">{m.members_nav()}</span>}</Link></Button>)}
       </nav>
-      <div className="min-w-0 space-y-6">{section==='general'?<TeamDetails team={team}/>:section==='members'?<><TeamMembers me={me} team={team}/><TeamInvitations team={team}/></>:section==='notifications'?<TeamNotifications teamId={team.id} sites={me.sites.filter(s=>s.teamId===team.id)}/>:section==='agents'?<TeamAgents teamId={team.id}/>:<><TeamIntegrations teamId={team.id} sites={me.sites.filter(s=>s.teamId===team.id)}/><TeamGoogle teamId={team.id}/></>}</div>
+      <div className="min-w-0 space-y-6">{section==='general'?<><TeamDetails team={team}/><TeamSecuritySection team={team}/><TeamAiSection team={team}/></>:section==='members'?<><TeamMembers me={me} team={team}/><TeamInvitations team={team}/></>:section==='notifications'?<TeamNotifications teamId={team.id} sites={me.sites.filter(s=>s.teamId===team.id)}/>:section==='agents'?<TeamAgents teamId={team.id}/>:<><TeamIntegrations teamId={team.id} sites={me.sites.filter(s=>s.teamId===team.id)}/><TeamGoogle teamId={team.id}/></>}</div>
     </div>}
   </AppFrame>;
 }
@@ -98,12 +100,20 @@ function TeamMembers({me,team}:{me:Me;team:Me['teams'][number]}) {
   const {page,pageSize,offset,setPage}=useTableQuery(),client=useQueryClient();
   const key=['team-members',team.id,offset];
   const query=useQuery({queryKey:key,queryFn:async()=>unwrap(await authClient.organization.listMembers({query:{organizationId:team.id,limit:25,offset,sortBy:'createdAt',sortDirection:'asc'}}))});
-  const refresh=async()=>{await client.invalidateQueries({queryKey:['team-members',team.id]});await client.invalidateQueries({queryKey:['workspace']});};
+  const security=useTeamSecurity(team.id);
+  // The list of members without two-factor authentication is capped; beyond it a member's state is unknown.
+  const unenrolled=security.data?new Set(security.data.membersWithoutTwoFactor):null,complete=!!security.data&&security.data.membersWithoutTwoFactor.length===security.data.membersWithoutTwoFactorCount;
+  const refresh=async()=>{await client.invalidateQueries({queryKey:['team-members',team.id]});await client.invalidateQueries({queryKey:['team-security',team.id]});await client.invalidateQueries({queryKey:['workspace']});};
   return <SettingsSection id="members" title={m.team_members_2e6bfe()} description={m.administrators_manage_members_and_the_f0b0a7()}>
     {query.isPending?<Skeleton className="h-32"/>:query.error?<ErrorState error={query.error} retry={()=>void query.refetch()}/>:<>
-      <DataTable data={query.data.members} label={m.team_members_2e6bfe()} enableSorting={false} minWidth={520} columns={[
+      <DataTable data={query.data.members} label={m.team_members_2e6bfe()} enableSorting={false} minWidth={640} columns={[
         {id:'member',header:m.member_label(),cell:({row})=><div className="flex min-w-0 items-center gap-3"><UserAvatar user={row.original.user}/><div className="min-w-0"><p className="truncate font-medium" title={row.original.user.name}>{row.original.user.name}{row.original.userId===me.user.id&&<span className="ml-2 text-xs font-normal text-muted-foreground">{m.you_a0c771()}</span>}</p><p className="mt-1 truncate text-xs text-muted-foreground" title={row.original.user.email}>{row.original.user.email}</p></div></div>},
         {id:'role',header:m.role_c47b54(),size:200,meta:{align:'left'},cell:({row})=><MemberControl key={row.original.id+row.original.role} kind="role" member={row.original} team={team} self={row.original.userId===me.user.id} refresh={refresh}/>},
+        {id:'twoFactor',header:m.team_two_factor_column(),size:120,meta:{align:'left'},cell:({row})=>{
+          const off=unenrolled?.has(row.original.userId);
+          if(!unenrolled||(!off&&!complete))return <span className="text-muted-foreground">—</span>;
+          return <span className="inline-flex items-center gap-2 whitespace-nowrap text-sm"><span aria-hidden className={`size-2 shrink-0 rounded-full ${off?'bg-muted-foreground/50':'bg-success'}`}/>{off?m.team_two_factor_member_off():m.team_two_factor_member_on()}</span>;
+        }},
         {id:'actions',header:m.actions_label(),size:80,cell:({row})=><MemberControl kind="remove" member={row.original} team={team} self={row.original.userId===me.user.id} refresh={refresh}/>},
       ]}/>
       <div className="mt-4 flex flex-wrap items-center justify-between gap-3 text-xs text-muted-foreground"><span>{m.total_76e547()} {query.data.total}</span><DataTablePagination page={page} pageSize={pageSize} total={query.data.total} onPageChange={value=>void setPage(value)} pending={query.isFetching}/></div>

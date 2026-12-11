@@ -1,5 +1,13 @@
 import { parseKey } from "@evumi/honk";
 import {
+  anomalyDirections,
+  anomalyGranularities,
+  anomalySensitivities,
+  type AnomalyDirection,
+  type AnomalyGranularity,
+  type AnomalySensitivity,
+} from "./anomaly";
+import {
   HttpError,
   object,
   string,
@@ -407,7 +415,14 @@ export const notificationReportTemplates = [
 export type NotificationReportTemplate =
   (typeof notificationReportTemplates)[number];
 export type NotificationRuleConfig = {
-  kind: "daily" | "weekly" | "monthly" | "threshold" | "change" | "event";
+  kind:
+    | "daily"
+    | "weekly"
+    | "monthly"
+    | "threshold"
+    | "change"
+    | "event"
+    | "anomaly";
   /** Summary layout. Stored rules from before templates read as overview. */
   template: NotificationReportTemplate;
   siteIds: string[];
@@ -431,6 +446,10 @@ export type NotificationRuleConfig = {
   consecutive: number;
   cooldownMinutes: number;
   recovery: boolean;
+  /** Anomaly rules: window size compared with the same hour/day of previous weeks. */
+  anomalyGranularity: AnomalyGranularity;
+  anomalyDirection: AnomalyDirection;
+  anomalySensitivity: AnomalySensitivity;
 };
 export function notificationIds(
   value: unknown,
@@ -473,14 +492,30 @@ export function validNotificationRule(value: unknown): NotificationRuleConfig {
     return raw[key] === true;
   };
   if (
-    !["daily", "weekly", "monthly", "threshold", "change", "event"].includes(
-      String(raw.kind),
-    )
+    ![
+      "daily",
+      "weekly",
+      "monthly",
+      "threshold",
+      "change",
+      "event",
+      "anomaly",
+    ].includes(String(raw.kind))
   )
     throw new HttpError(400, "kind: invalid rule type");
   const template = raw.template ?? "overview";
   if (!notificationReportTemplates.includes(template as NotificationReportTemplate))
     throw new HttpError(400, "template: choose overview, trend or sites");
+  const choice = <T extends string>(
+    key: string,
+    options: readonly T[],
+    fallback: T,
+  ): T => {
+    const v = raw[key] ?? fallback;
+    if (!options.includes(v as T))
+      throw new HttpError(400, `${key}: choose ${options.join(", ")}`);
+    return v as T;
+  };
   const timezone = validTimezone(raw.timezone ?? "UTC");
   const language = raw.language ?? "en";
   if (language !== "en" && language !== "zh")
@@ -524,6 +559,14 @@ export function validNotificationRule(value: unknown): NotificationRuleConfig {
   )
     throw new HttpError(400, "metric: unsupported alert metric");
   if (
+    raw.kind === "anomaly" &&
+    !["visitors", "pageviews", "events"].includes(String(metric))
+  )
+    throw new HttpError(
+      400,
+      "metric: anomaly alerts support visitors, pageviews or goal conversions",
+    );
+  if (
     raw.operator !== undefined &&
     !["above", "below"].includes(String(raw.operator))
   )
@@ -531,7 +574,7 @@ export function validNotificationRule(value: unknown): NotificationRuleConfig {
   if (goals.length && (!Array.isArray(raw.siteIds) || raw.siteIds.length !== 1))
     throw new HttpError(400, "Saved goal IDs require a single-site rule");
   if (
-    raw.kind === "event" &&
+    (raw.kind === "event" || (raw.kind === "anomaly" && metric === "events")) &&
     !query.filters.some(
       (f) =>
         statsFilterHasDimension(f, "event:name") ||
@@ -539,7 +582,12 @@ export function validNotificationRule(value: unknown): NotificationRuleConfig {
     ) &&
     !goals.length
   )
-    throw new HttpError(400, "Event alerts require an event filter or a goal");
+    throw new HttpError(
+      400,
+      raw.kind === "anomaly"
+        ? "Anomaly alerts on conversions require an event filter or a goal"
+        : "Event alerts require an event filter or a goal",
+    );
   return {
     kind: raw.kind as NotificationRuleConfig["kind"],
     template: template as NotificationReportTemplate,
@@ -560,9 +608,18 @@ export function validNotificationRule(value: unknown): NotificationRuleConfig {
     threshold: num("threshold", 1, -1e12, 1e12, false),
     windowMinutes: num("windowMinutes", 60, 5, 1440),
     minVisitors: num("minVisitors", 10, 0, 1e9),
-    consecutive: num("consecutive", 2, 1, 12),
+    // An anomaly is judged on one complete window; repeating the same window adds no evidence.
+    consecutive:
+      raw.kind === "anomaly" ? 1 : num("consecutive", 2, 1, 12),
     cooldownMinutes: num("cooldownMinutes", 30, 5, 10080),
     recovery: bool("recovery"),
+    anomalyGranularity: choice("anomalyGranularity", anomalyGranularities, "hour"),
+    anomalyDirection: choice("anomalyDirection", anomalyDirections, "both"),
+    anomalySensitivity: choice(
+      "anomalySensitivity",
+      anomalySensitivities,
+      "medium",
+    ),
   };
 }
 export type NotificationChannel = {

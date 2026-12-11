@@ -9,6 +9,7 @@ import { Skeleton } from '@evumi/ui/components/skeleton';
 import { toast } from '@evumi/ui/components/sonner';
 import type { TeamRole } from '@evumi/shared';
 import { AppFrame } from '../../components/app-frame';
+import { api } from '../../lib/api';
 import type { Me } from '../../lib/session';
 import { Feedback, SettingsSection, message, unwrap } from './settings-shared';
 import { roleLabels } from './team-role';
@@ -22,6 +23,9 @@ export function InvitationPage({ me, id }: { me: Me; id: string }) {
     if (result.error?.status === 400) throw new Error(m.invitation_unavailable());
     return unwrap(result);
   } });
+  // Whether joining means enabling two-factor authentication. A failed lookup only hides the note.
+  const requirement = useQuery({ queryKey: ['invitation-two-factor', id, me.user.id], retry: false, enabled: !!query.data,
+    queryFn: () => api<{ requireTwoFactor: boolean; twoFactorEnabled: boolean }>(`/api/invitations/${encodeURIComponent(id)}/two-factor`) });
   async function accept() {
     if (pending || !query.data) return;
     setPending(true); setError('');
@@ -52,6 +56,7 @@ export function InvitationPage({ me, id }: { me: Me; id: string }) {
           <dt className="text-muted-foreground">{m.invited_by_label()}</dt><dd className="break-all">{invite.inviterEmail}</dd>
           <dt className="text-muted-foreground">{m.invitation_expires_label()}</dt><dd>{new Date(invite.expiresAt).toLocaleString(getLocale())}</dd>
         </dl>
+        {requirement.data?.requireTwoFactor && <p className="text-sm leading-6 text-muted-foreground">{requirement.data.twoFactorEnabled ? m.team_two_factor_invitation_ready() : m.team_two_factor_invitation_note()}</p>}
         <Button className="w-full" disabled={pending} aria-busy={pending} onClick={()=>void accept()}>{m.accept_invitation_a34e26()}</Button>
       </div>}
       <div className="mt-6 space-y-3 border-t border-border pt-5"><p className="break-all text-xs text-muted-foreground">{m.signed_in_as_value_5c8659({ p0: me.user.email })}</p><Feedback error={error} /><Button variant="outline" disabled={pending} onClick={()=>void switchAccount()}>{m.use_different_account()}</Button><Button asChild variant="ghost"><Link to="/sites">{m.back_to_sites_7f3b2c()}</Link></Button></div>

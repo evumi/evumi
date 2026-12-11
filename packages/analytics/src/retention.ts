@@ -21,7 +21,7 @@ import {
 	type RetentionReport,
 } from "../../shared/src/retention-cohorts";
 import { goalSQL } from "./goal-sql";
-import { field, filterSQL, filtersNeedSessions, localTimestampSQL } from "./report-sql";
+import { SESSION_WINDOW_MS, excludeDiagnosticSQL, field, filterSQL, filtersNeedSessions, localTimestampSQL } from "./report-sql";
 
 export type RetentionQueryScope = {
 	siteId: string;
@@ -67,7 +67,7 @@ function eventSpecSQL(
 	switch (spec.kind) {
 		case "any":
 			return {
-				sql: allowEngagementForAny ? "TRUE" : "e.name != 'engagement'",
+				sql: allowEngagementForAny ? "e.session_id != ''" : "e.name != 'engagement' AND e.session_id != ''",
 				values: [],
 			};
 		case "pageview":
@@ -171,6 +171,7 @@ WITH
       AND e.received_at < ?
       ${withSessions ? "AND s.site_id = ? AND s.last_at >= ? AND s.started_at < ?" : ""}
       ${nativeOnly ? "AND e.source_id = 'native'" : ""}
+      AND ${excludeDiagnosticSQL("e")}
       AND (${cohortPred.sql})
       ${filters.sql}
     GROUP BY e.visitor_id
@@ -208,6 +209,7 @@ WITH
       AND e.received_at >= ?
       AND e.received_at < ?
       ${nativeOnly ? "AND e.source_id = 'native'" : ""}
+      AND ${excludeDiagnosticSQL("e")}
       AND (${returnPred.sql})
       AND e.visitor_id IN (SELECT visitor_id FROM selected_visitors)
     GROUP BY 1, 2
@@ -244,7 +246,7 @@ ORDER BY sc.cohort_bucket ASC, r.bucket_offset ASC`;
 		scope.siteId,
 		BigInt(scope.start),
 		BigInt(cohortEnd),
-		...(withSessions ? [scope.siteId, BigInt(scope.start), BigInt(cohortEnd)] : []),
+		...(withSessions ? [scope.siteId, BigInt(scope.start - SESSION_WINDOW_MS), BigInt(cohortEnd + SESSION_WINDOW_MS)] : []),
 		...cohortPred.values,
 		...filters.values,
 		scope.siteId,

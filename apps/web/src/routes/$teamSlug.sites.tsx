@@ -6,6 +6,7 @@ import { ErrorState } from "@evumi/ui";
 import * as m from "@evumi/i18n/messages";
 import { AuthGate, AppFrame } from "../components/app-frame";
 import { SiteDirectory } from "../features/sites/site-directory";
+import { TeamTwoFactorNotice } from "../features/account/team-two-factor";
 import { api } from "../lib/api";
 import type { Me } from "../lib/session";
 import { directoryPreference, rememberDirectory, teamSitesLocation } from "../lib/team-sites";
@@ -31,5 +32,7 @@ function TeamSites({me}:{me:Me}) {
   if (query.error) return <AppFrame me={me}><ErrorState error={query.error} retry={() => void query.refetch()}/></AppFrame>;
   if (query.isPending) return <AppFrame me={me}><Skeleton className="h-48"/></AppFrame>;
   if (!team) return <AppFrame me={me}><ErrorState error={new Error(m.could_not_load_your_account_0af80a())} retry={() => window.location.reload()}/></AppFrame>;
+  // The team requires two-factor authentication and this account has not enabled it.
+  if (team.locked) return <AppFrame me={me} teamId={team.id}><TeamTwoFactorNotice teamName={team.name}/></AppFrame>;
   return <SiteDirectory key={team.id} me={me} teamId={team.id}/>;
 }

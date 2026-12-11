@@ -51,7 +51,7 @@ const namesFor = (locale?: "en" | "zh-CN"): Record<string, string> => ({
   get Mobile() { return m.mobile_2e0733({}, { locale }); },
   get Tablet() { return m.tablet_2e48db({}, { locale }); },
 });
-function displayName(name: string, dimension: string, locale?: "en" | "zh-CN") {
+export function displayName(name: string, dimension: string, locale?: "en" | "zh-CN") {
   if (!name || name === "(direct)")
     return dimension === "source" || dimension === "referrer"
       ? m.direct_none_16a099({}, { locale })
@@ -65,7 +65,7 @@ function displayName(name: string, dimension: string, locale?: "en" | "zh-CN") {
     );
   return namesFor(locale)[name] || name;
 }
-function brandTarget(dimension: ReportDimension, name: string): { kind: "source" | "browser" | "os" | "device"; name: string } | null {
+export function brandTarget(dimension: ReportDimension, name: string): { kind: "source" | "browser" | "os" | "device"; name: string } | null {
   if (dimension === "source" || dimension === "referrer") return { kind: "source", name };
   if (dimension === "browser") return { kind: "browser", name };
   if (dimension === "browser_version") return { kind: "browser", name: name.replace(/\s+\d[\w.-]*$/, "") };

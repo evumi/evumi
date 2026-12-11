@@ -1,5 +1,7 @@
 import { breakdownCardPaths } from "./report-cards";
 import { dimensions } from "./reports";
+import { WEB_VITALS_EVENT_NAME, WEB_VITALS_MIN_SAMPLES, webVitalCardPaths, webVitalNames, webVitalSorts } from "./web-vitals";
+import { ERROR_EVENT_NAME, errorIssueOrigins, errorSorts } from "./errors";
 
 export const dashboardReportEndpoints: readonly (readonly [string, string])[] = [
   ["/reports/overview", "Overview metrics and trend"],
@@ -12,7 +14,12 @@ export const dashboardReportEndpoints: readonly (readonly [string, string])[] = 
   ["/reports/funnel", "One funnel calculation"],
   ["/reports/explore", "One journey expansion"],
   ["/reports/retention", "Cohort retention matrix"],
+  ["/reports/web-vitals", "Web Vitals p75, ratings and trend"],
+  ...Object.entries(webVitalCardPaths).map(([dimension, path]) => [path, `Web Vitals ${dimension} ranking`] as const),
+  ["/reports/errors", "JavaScript error issues"],
+  ["/reports/errors/issue", "One JavaScript error issue"],
   ["/reports/bots", "Retained bot traffic"],
+  ["/reports/bots/crawls", "AI crawler requests from the server-side log"],
   ["/reports/pages/details", "Page details"],
   ["/reports/events/details", "Event details"],
   ["/reports/sessions/details", "Session details"],
@@ -92,10 +99,36 @@ export function addDashboardSpecification<T extends { info: { description: strin
       cohortEvent: { type: "object", description: "Initial cohort event spec ({ kind: 'any' | 'pageview' | 'event' | 'goal', ... })." },
       returnEvent: { type: "object", description: "Return event spec ({ kind: 'any' | 'pageview' | 'event' | 'goal', ... })." },
     });
+    if (suffix.startsWith("/reports/web-vitals")) {
+      const ranking = suffix !== "/reports/web-vitals";
+      schema = objectSchema({ start: scope.start, end: scope.end, filters: reportFilters, ...(ranking ? {
+        metric: { enum: [...webVitalNames], default: "LCP" },
+        sort: { enum: [...webVitalSorts], default: "p75", description: "Rows below minSamples have no p75 and are listed last in both directions." },
+        direction: paging.direction, limit: { ...paging.limit, default: 25 }, offset: paging.offset, search: paging.search,
+      } : { interval: { ...scope.interval, description: "Optional. Adds a p75 series with the overview's bucket keys; omit it when only totals are needed." } }) });
+      if (ranking) {
+        // The four rankings share one request body, named for what it is.
+        spec.components.schemas.DashboardWebVitalsRankingRequest = schema;
+        requestSchemas.set(JSON.stringify(schema), "DashboardWebVitalsRankingRequest");
+      }
+      description += ` Field data from the tracker's "${WEB_VITALS_EVENT_NAME}" events: collected native events only, imported history has none. Values are milliseconds, CLS is unitless. p75 is the 75th percentile at three significant digits, rounded up. It and rating are null when fewer than minSamples (${WEB_VITALS_MIN_SAMPLES}) valid samples exist; samples and the good, needsImprovement and poor counts are always returned. Public sites must enable the vitals section${ranking ? ", and the ranked dimension must be public" : ""}.`;
+    }
+    if (suffix === "/reports/errors" || suffix === "/reports/errors/issue") {
+      const issue = suffix === "/reports/errors/issue";
+      schema = objectSchema(issue ? { start: scope.start, end: scope.end, filters: reportFilters, fingerprint: { type: "string", pattern: "^[0-9a-f]{16}$", description: "An issue fingerprint from /reports/errors." } } : {
+        start: scope.start, end: scope.end, filters: reportFilters,
+        sort: { enum: [...errorSorts], default: "occurrences" }, direction: paging.direction, limit: { ...paging.limit, default: 25 }, offset: paging.offset,
+        search: { ...paging.search, maxLength: 200, description: "Case-insensitive text in the latest message or type." },
+        release: { type: "string", maxLength: 400, default: "", description: "Only errors of this release; empty for all." },
+        origin: { enum: ["", ...errorIssueOrigins], default: "", description: "Only errors from this script origin class; empty for all." },
+      }, issue ? ["start", "end", "fingerprint"] : ["start", "end"]);
+      description += ` JavaScript errors from the tracker's "${ERROR_EVENT_NAME}" events: collected native events only, imported history has none. ${issue ? "Returns the top stack frames of the latest occurrence, breakdowns by page, browser, OS, device and release, the latest occurrences with their session IDs and the trend." : "Issues are grouped by the tracker's fingerprint. First and last seen are within the selected range. Browser-extension and cross-origin \"Script error.\" noise is counted in summary.noise and never listed. Trends are 24 equal slices of the range."} Not available on public share pages, whatever sections are public.`;
+    }
     if (suffix === "/reports/funnel") {
       schema = objectSchema({ ...scope, funnelId: { type: "string", description: "Public viewers must choose a saved funnel ID." }, definition: { type: "object", description: "Members supply a validated 2–8-step funnel definition. Public viewers cannot execute a supplied definition; the saved definition is used." } });
     }
-    if (suffix === "/reports/bots") schema = objectSchema({ start: scope.start, end: scope.end, limit: { ...paging.limit, default: 25 }, offset: paging.offset, search: { ...paging.search, maxLength: 200 } });
+    if (suffix === "/reports/bots/crawls") schema = objectSchema({ start: scope.start, end: scope.end });
+    else if (suffix === "/reports/bots") schema = objectSchema({ start: scope.start, end: scope.end, limit: { ...paging.limit, default: 25 }, offset: paging.offset, search: { ...paging.search, maxLength: 200 } });
     if (suffix.startsWith("/seo/")) {
       schema = objectSchema({ ...seoProperties, ...(suffix === "/seo/overview" ? {} : {
         limit: { ...paging.limit, default: 50 }, offset: { ...paging.offset, maximum: 25000 }, search: { ...paging.search, maxLength: 300 },

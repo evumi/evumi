@@ -1,6 +1,6 @@
 import { test, expect } from "bun:test";
 import { Queue } from "bullmq";
-import { BotQueue, botWorker, redis } from "./index";
+import { BotQueue, BOT_QUEUE_CAPACITY, botWorker, redis } from "./index";
 import type { BotReceipt } from "@evumi/shared";
 const url = process.env.EVUMI_QUEUE_TEST_REDIS;
 if (url && !/^redis:\/\/(127\.0\.0\.1|localhost):\d+\/\d+$/.test(url))
@@ -33,18 +33,18 @@ test.skipIf(!url)(
       prefix,
     );
     try {
-      for (let i = 0; i < 8; i++)
+      for (let i = 0; i < BOT_QUEUE_CAPACITY; i++)
         expect(await queue.enqueue([event("team-a")])).toBe(true);
       expect(await queue.enqueue([event("team-a")])).toBe(false);
       expect(await queue.enqueue([event("team-b")])).toBe(true);
       expect(seen).toHaveLength(0);
-      expect((await queue.status()).pending).toBe(9);
+      expect((await queue.status()).pending).toBe(BOT_QUEUE_CAPACITY + 1);
       expect((await queue.status()).queues).toBe(2);
       busy = false;
       const end = Date.now() + 20000;
       while (Date.now() < end && (await queue.status()).pending)
         await Bun.sleep(100);
-      expect(seen).toHaveLength(9);
+      expect(seen).toHaveLength(BOT_QUEUE_CAPACITY + 1);
       expect((await queue.status()).pending).toBe(0);
     } finally {
       await worker.close();

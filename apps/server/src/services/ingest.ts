@@ -3,13 +3,12 @@ import type { ControlDatabase } from "@evumi/db";
 // The settings entry point avoids loading the ORM schema in intake replicas.
 import { excludes, sitePreferences, allowsCollection } from "@evumi/db/settings";
 import { readEvent } from "@evumi/plausible-compat";
-import { HttpError, type Receipt, type BotReceipt, type SitePreferences } from "@evumi/shared";
+import { ERROR_EVENT_NAME, HttpError, WEB_VITALS_EVENT_NAME, sanitizeErrorProps, type Receipt, type BotReceipt, type SitePreferences } from "@evumi/shared";
 import {
   dimensions,
   resolveClient,
-  rootDomain,
+  identityScope,
   visitorId,
-  browserVisitorId,
   safeReferrer,
 } from "./identity";
 import { createTrafficFilter, isSpamReferrer } from "./traffic-filter";
@@ -128,6 +127,8 @@ export function createIngestService({
     const blockedNetwork = trafficFilter.blocked(ip);
     const geo = mergeGeo(locate(ip), geoFromHeaders(request.headers, locationSources));
     const { domains, browserId, referralSource, deliveryId, queueTime, ...data } = input;
+    if (data.name === ERROR_EVENT_NAME || data.name === WEB_VITALS_EVENT_NAME) data.interactive = false;
+    if (data.name === ERROR_EVENT_NAME) data.props = sanitizeErrorProps(data.props);
     const source = typeof sourceOrLoader === "function" ? await sourceOrLoader({ domains, occurredAt, now }) : sourceOrLoader;
     data.referrer = safeReferrer(data.referrer, input.hostname);
     const seen = new Set<string>();
@@ -177,20 +178,8 @@ export function createIngestService({
       }
       // Plausible counts this event; record that isbot alone would have dropped it.
       if (agent!.detector === "isbot") diagnostic({ ...agent!.label!, detector: "isbot" });
-      // Plausible hashes the registrable root domain, so subdomains share a visitor. Hosts under the
-      // site's own root keep its historical identity; other roots stay partitioned unless cross-domain.
-      const root = rootDomain(input.hostname);
-      const sameRoot = preferences.crossDomain || root === rootDomain(site.domain);
-      const identityDomain = sameRoot ? site.domain : JSON.stringify([site.domain, root]);
-      const stableId =
-        preferences.visitorIdentity === "browser" && browserId
-          ? browserVisitorId(
-              cfg.authSecret,
-              site.id,
-              sameRoot ? "" : root,
-              browserId,
-            )
-          : undefined;
+      // Shared with payment attribution tokens; see identityScope.
+      const { identityDomain, stableId } = identityScope(site, preferences, input.hostname, browserId, cfg.authSecret);
       if (!stableId) salts ??= source.salts(occurredAt);
       receipts.push({
         ...data,

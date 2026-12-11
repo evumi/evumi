@@ -1,0 +1,74 @@
+---
+title: "Boards"
+description: "Arrange reports from a team's sites on one page, for yourself or for the whole team."
+---
+
+A board is a page of widgets. Each widget shows one existing report for one of the team's sites: a number, a trend, a breakdown, a funnel, a retention table, the current visitors, or a note. All widgets follow the board's date range. Open boards from a team's site list with **Boards**, or at `/<team>/boards`.
+
+A board stores which reports to show, not their data. Every widget reads its numbers from the site's own [report endpoints](/guides/dashboard-api) when you open the board, with your access to that site.
+
+## Personal and team boards
+
+| | Personal | Team |
+| --- | --- | --- |
+| Who can open it | Only you | Every member of the team, including viewers and guests |
+| Who can change, share or delete it | Only you | Owners, administrators and editors |
+| Who can create one | Every member | Owners, administrators and editors |
+
+- **Share with team** and **Make personal** switch a board between the two. A team board that is made personal becomes the personal board of whoever made the change; other members no longer see it.
+- Personal boards are removed when their owner leaves the team or their account is deleted. Team boards stay.
+- A team keeps up to 100 team boards; each member keeps up to 20 personal boards per team. A board holds up to 30 widgets.
+- When a team [requires two-factor authentication](/guides/two-factor#requiring-two-factor-for-a-team), a member who has not enabled it cannot open the team's boards, including their own personal ones, until they do.
+
+## What each reader sees
+
+A team board can combine several sites, and not every member can open every site. A widget shows data only to readers who can open its site:
+
+- A guest with access to one site sees that site's widgets. Widgets for other sites show **No access**, without the site's name or domain.
+- If a widget's site was deleted, or its funnel was archived, or a segment in its filters was deleted, the widget shows **Source removed**. The rest of the board keeps working, and an editor can point the widget at something else or remove it.
+
+Boards are for signed-in team members. They are not part of public share links, the Explore directory, the Stats and Sites APIs, or embedded analytics. An AI client connected through [MCP](/guides/mcp) can list boards and read their widgets with `list_boards` and `get_board`, limited to the sites you authorized for it.
+
+## Widgets
+
+| Widget | Shows | Options |
+| --- | --- | --- |
+| Number | One metric for the selected dates, its change from the comparison period, and a small trend | Metric |
+| Trend | A line chart of one metric; with a second metric, a switch between the two | One or two metrics |
+| Breakdown | The top rows of one dimension, such as sources, pages, countries, or a custom property | Dimension, 3–25 rows |
+| Funnel | One of the site's saved funnels | Funnel |
+| Retention | The site's cohort retention table, with its own interval and event controls | None |
+| Current visitors | Visitors in the last five minutes; refreshes on its own and ignores the board's dates | None |
+| Note | Plain text. Line breaks are kept; HTML and Markdown are shown as typed, not interpreted | Text, up to 2,000 characters |
+
+Every widget except a note belongs to one site and can carry its own filters, including a goal or a [saved segment](/guides/queries#saved-segments). A team board can use site segments only: a personal segment is visible to its owner alone, so the board would not work for anyone else. Metrics are the six overview metrics: unique visitors, total visits, total pageviews, views per visit, bounce rate, and visit duration.
+
+Number and Trend widgets on the same site with the same filters share their requests, so a row of six Number widgets for one site does not send six times the queries.
+
+## Dates and comparison
+
+The date menu is the same as on a site dashboard, including **Last 24 hours**, custom ranges, and comparisons. Each site resolves the dates in its own reporting timezone, as its dashboard does, so "today" on a board that mixes timezones is each site's own today.
+
+- A board opens with its saved default range. Changing the dates changes the page address, so a link you share opens with the same dates; it does not change the board for others.
+- **Use these dates by default** in the board's menu saves the current preset range and comparison with the board. Custom dates cannot be saved as the default.
+
+## Editing
+
+**Edit** switches a board into edit mode. Nothing changes for other readers until you choose **Save board**; **Cancel** discards your changes.
+
+- **Add widget** opens the widget form. New widgets are added at the end.
+- Reorder by dragging a widget's handle, or with the **Move earlier** and **Move later** buttons, which work with a keyboard and on touch screens.
+- **Resize** sets a width (quarter, third, half, two thirds, or full) and a height (short, medium, or tall). On phones every widget takes the full width.
+- If someone else saved the board while you were editing, your save is refused instead of overwriting theirs. Choose **Reload board** and make your change again.
+
+**Duplicate** copies a board, as a personal board unless you choose otherwise. Widgets for sites you cannot open are left out of your copy.
+
+## Loading
+
+Widgets load when they come into view, and a board sends at most four report requests at a time; the rest wait their turn. Leaving the page or changing the dates cancels requests that are no longer needed. The refresh button reloads every widget that has been shown.
+
+## Not included
+
+- Public or password-protected share links for a board
+- Scheduled emails of a board
+- Free-form SQL or query widgets: a widget always shows one of the reports above

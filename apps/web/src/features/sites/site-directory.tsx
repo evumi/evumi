@@ -17,17 +17,7 @@ import {
 } from "@evumi/ui/components/dropdown-menu";
 import { Skeleton } from "@evumi/ui/components/skeleton";
 import { EmptyState, ErrorState, Sparkline, formatNumber } from "@evumi/ui";
-import {
-	ArrowUpRight,
-	BarChart3,
-	ChevronLeft,
-	ChevronRight,
-	Globe,
-	MoreHorizontal,
-	Plus,
-	Search,
-	Settings2,
-} from "lucide-react";
+import { ArrowUpRight, BarChart3, ChevronLeft, ChevronRight, Globe, MoreHorizontal, Plus, Search, Settings2, LayoutDashboard } from "lucide-react";
 import type { Site, SiteSummary } from "@evumi/shared";
 import { api } from "../../lib/api";
 import { AppFrame } from "../../components/app-frame";
@@ -95,6 +85,14 @@ export function SiteDirectory({ me, teamId }: { me: Me | null; teamId?: string }
             <Link to="/$teamSlug/rollup" params={{ teamSlug: team.slug }} search={{}}>
               <BarChart3 className="size-4" />
               {m.team_rollup_button()}
+            </Link>
+          </Button>
+        )}
+        {scoped && team && (
+          <Button asChild variant="outline" className="min-h-11 sm:min-h-9">
+            <Link to="/$teamSlug/boards" params={{ teamSlug: team.slug }} search={{}}>
+              <LayoutDashboard className="size-4" />
+              {m.board_list_title()}
             </Link>
           </Button>
         )}

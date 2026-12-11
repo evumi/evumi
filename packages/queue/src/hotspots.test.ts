@@ -2,8 +2,9 @@ import { expect, test } from "bun:test";
 import { EventEmitter } from "node:events";
 import type IORedis from "ioredis";
 import type { Queue } from "bullmq";
-import type { QueueBatch, Receipt } from "@evumi/shared";
+import type { BotReceipt, QueueBatch, Receipt } from "@evumi/shared";
 import { appendAcrossQueues } from "./order";
+import { OrderedIngestQueue } from "./index";
 import { IngestQueue, selectWorkerEvictions } from "./teams";
 import { BotQueue } from "./bots";
 
@@ -66,24 +67,26 @@ function mockRedisAndQueue(
     },
   } as unknown as IORedis;
 
-  const makeQueue = (name: string) =>
-    ({
+  const makeQueue = (name: string) => {
+    const backend = {
+      client,
+      async addJobToTransaction(tx: { _ops: { cmd: string; id: string }[] }, _jobData: unknown, jobId: string) {
+        tx._ops.push({ cmd: "addJob", id: jobId });
+      },
+    };
+    return ({
       name,
       defaultJobOptions: {},
       toKey: (suffix: string) => `bull:${name}:${suffix}`,
       async waitUntilReady() {},
-      getBackend: () => ({ client }),
+      backend,
+      getBackend: () => backend,
       async pause() {
         paused++;
       },
-      // Used internally by new Job(queue, ...).addJob(tx)
       opts: { prefix: "bull" },
-      scripts: {
-        async addJob(tx: { _ops: { cmd: string; id: string }[] }, _job: unknown, _opts: unknown, jobId: string) {
-          tx._ops.push({ cmd: "addJob", id: jobId });
-        },
-      },
     }) as unknown as Queue<QueueBatch<Receipt>>;
+  };
 
   return {
     connection,
@@ -371,4 +374,104 @@ test("BotQueue checks estimatedPending + batchCount > 128, releases failed appen
   internal.completeAppend(8, true);
 
   await origClose();
+});
+
+test("BotQueue.enqueue passes full batches in one call and OrderedIngestQueue flushes 100/250-event bursts immediately and atomically", async () => {
+  const makeBot = (i: number): BotReceipt => ({
+    id: `bot-${i}`,
+    teamId: "team-a",
+    siteId: "site-a",
+    receivedAt: Date.now(),
+    name: "crawl",
+    hostname: "example.test",
+    pathname: `/p/${i}`,
+    bot: "GPTBot",
+    category: "ai_crawler",
+    detector: "plausible",
+  });
+
+  // 1) BotQueue delegates the full 100-event / 250-event batch in a single queue.enqueue() call (no client-side 64-event chunk loop).
+  const bots = new BotQueue("redis://127.0.0.1:63999", "evumi-bot-atomic", 5_000);
+  const botInternal = bots as unknown as {
+    connection: { disconnect: () => void };
+    queue: { enqueue: (events: BotReceipt[]) => Promise<void>; close: () => Promise<void> };
+  };
+  botInternal.connection.disconnect();
+  const origBotClose = botInternal.queue.close.bind(botInternal.queue);
+  const forwardedSizes: number[] = [];
+  botInternal.queue.enqueue = async (events: BotReceipt[]) => {
+    forwardedSizes.push(events.length);
+  };
+  expect(await bots.enqueue(Array.from({ length: 100 }, (_, i) => makeBot(i)))).toBe(true);
+  expect(await bots.enqueue(Array.from({ length: 250 }, (_, i) => makeBot(i)))).toBe(true);
+  expect(forwardedSizes).toEqual([100, 250]);
+  await origBotClose();
+
+  // 2) OrderedIngestQueue with BotQueue options (flushMs=1000, maxPending=1024, maxBatchBytes=65536)
+  //    flushes a 100-event batch IMMEDIATELY (<100ms, never stalling 1000ms), splits into [64, 36],
+  //    calls beforeAppend(2) once, and commits atomically (zero partial commit when capacity rejects).
+  let currentLength = 0;
+  const committedJobs: string[] = [];
+  const beforeCounts: number[] = [];
+  const afterResults: [number, boolean][] = [];
+  const q = new OrderedIngestQueue<BotReceipt>("redis://127.0.0.1:63999", {
+    name: "evumi-bot-burst",
+    flushMs: 1000,
+    maxBatchBytes: 65536,
+    maxPending: 1024,
+    capacity: 32,
+    beforeAppend: async (batchCount = 1) => {
+      beforeCounts.push(batchCount);
+    },
+    afterAppend: (batchCount, committed) => {
+      afterResults.push([batchCount, committed]);
+    },
+  });
+  const qInternal = q as unknown as {
+    connection: IORedis;
+    queue: Queue<QueueBatch<BotReceipt>>;
+    close: () => Promise<void>;
+  };
+  qInternal.connection.disconnect();
+  const m = mockRedisAndQueue(() => [[0, 0, currentLength]]);
+  const mockQ = m.makeQueue("evumi-bot-burst") as unknown as {
+    close: () => Promise<void>;
+    backend: { addJobToTransaction: (tx: { _ops: { cmd: string; id: string }[] }, jobData: unknown, jobId: string) => Promise<void> };
+  };
+  const origAddJob = mockQ.backend.addJobToTransaction;
+  mockQ.backend.addJobToTransaction = async (tx, jobData, jobId) => {
+    committedJobs.push(jobId);
+    return origAddJob(tx, jobData, jobId);
+  };
+  mockQ.close = async () => {};
+  qInternal.connection = m.connection;
+  (qInternal.connection as unknown as { status?: string; disconnect?: () => void }).status = "close";
+  (qInternal.connection as unknown as { disconnect?: () => void }).disconnect = () => {};
+  qInternal.queue = mockQ as unknown as Queue<QueueBatch<BotReceipt>>;
+
+  const t0 = performance.now();
+  await q.enqueue(Array.from({ length: 100 }, (_, i) => makeBot(i)));
+  const elapsed100 = performance.now() - t0;
+  expect(elapsed100).toBeLessThan(200);
+  expect(beforeCounts).toEqual([2]);
+  expect(afterResults).toEqual([[2, true]]);
+  expect(committedJobs).toHaveLength(2);
+
+  // Two concurrent 250-event crawl batches (500 <= maxPending=1024) succeed immediately without 503 busy.
+  const t1 = performance.now();
+  await Promise.all([
+    q.enqueue(Array.from({ length: 250 }, (_, i) => makeBot(i))),
+    q.enqueue(Array.from({ length: 250 }, (_, i) => makeBot(i + 250))),
+  ]);
+  expect(performance.now() - t1).toBeLessThan(200);
+
+  // Atomic capacity check: queue has 31/32 pending, incoming 100-event batch needs 2 jobs ->
+  // entire batch rejects cleanly with ZERO partial commit!
+  currentLength = 31;
+  const jobsBeforeReject = committedJobs.length;
+  await expect(q.enqueue(Array.from({ length: 100 }, (_, i) => makeBot(i)))).rejects.toMatchObject({ status: 503 });
+  expect(committedJobs).toHaveLength(jobsBeforeReject);
+  expect(afterResults.at(-1)).toEqual([2, false]);
+
+  await q.close();
 });

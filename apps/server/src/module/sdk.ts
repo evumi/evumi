@@ -168,7 +168,7 @@ export function sdkModule({ auth, db, analytics, config }: ServerServices) {
             .all(host)
             .map((row) => row.site_id),
     );
-    const visible = db.teams(userId).flatMap((team) => db.sites(userId, team.id));
+    const visible = db.accessibleTeams(userId).flatMap((team) => db.sites(userId, team.id));
     const matched = visible.flatMap<{ site: Site; match?: SiteMatch }>((site) => {
       if (host === undefined) return [{ site, match: undefined }];
       const match = siteMatch(site, host, aliased);
@@ -317,7 +317,7 @@ export function sdkModule({ auth, db, analytics, config }: ServerServices) {
               set.status = 409;
               return { error: "conflict" };
             }
-            const site = db.createSite(grant.approvedBy!, grant.teamId, domain, timezone);
+            const site = db.asMachine(() => db.createSite(grant.approvedBy!, grant.teamId, domain, timezone));
             db.sqlite.query("INSERT INTO site_external_refs (client_id, external_ref, site_id, created_at) VALUES (?, ?, ?, ?)")
               .run(grant.clientId, externalRef, site.id, Date.now());
             setIntegrationGrantSites(db, grant.id, [...grant.siteIds, site.id]);

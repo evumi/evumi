@@ -200,8 +200,10 @@ export function sitesApiModule(
     if (value !== undefined && value !== key.teamId)
       throw new HttpError(404, "Team not found");
   }
+  // A key acts for the member who issued it but does not sign in: the issuer's role is checked,
+  // and the team's two-factor requirement (a sign-in policy) is not applied; see asMachine.
   function owner(key: ApiAccess) {
-    if (db.teamRole(key.userId, key.teamId) !== "owner")
+    if (db.membershipRole(key.userId, key.teamId) !== "owner")
       throw new HttpError(403, "Team owner access required");
   }
   function siteScope(key: ApiAccess) {
@@ -275,14 +277,14 @@ export function sitesApiModule(
           403,
           "Creating a site requires a key for the whole team",
         );
-      const site = db.createSite(
+      const site = db.asMachine(() => db.createSite(
         key.userId,
         key.teamId,
         string(input.domain, "domain", 253),
         input.timezone === undefined
           ? "Etc/UTC"
           : validTimezone(input.timezone),
-      );
+      ));
       return { domain: site.domain, timezone: site.timezone };
     })
     .get("/goals", ({ request, set }) => {
@@ -345,7 +347,7 @@ export function sitesApiModule(
         );
         return {
           domain: site.domain,
-          ...publicGoal(existing || saveGoal(db, key.userId, site.id, goal)),
+          ...publicGoal(existing || db.asMachine(() => saveGoal(db, key.userId, site.id, goal))),
         };
       })();
     })
@@ -355,7 +357,7 @@ export function sitesApiModule(
       fields(input, ["site_id"]);
       const site = apiKeySite(db, key, input.site_id);
       owner(key);
-      return deleteGoal(db, key.userId, site.id, params.goal_id);
+      return db.asMachine(() => deleteGoal(db, key.userId, site.id, params.goal_id));
     })
     .get("/custom-props", async ({ request, set }) => {
       const key = access(request, set),
@@ -370,7 +372,7 @@ export function sitesApiModule(
         input = object(body);
       fields(input, ["site_id", "property"]);
       const site = apiKeySite(db, key, input.site_id);
-      return configureProperty(db, key.userId, site.id, input.property, true);
+      return db.asMachine(() => configureProperty(db, key.userId, site.id, input.property, true));
     })
     .delete("/custom-props/*", ({ request, body, params, set }) => {
       const key = access(request, set, true),
@@ -378,13 +380,13 @@ export function sitesApiModule(
       fields(input, ["site_id"]);
       const site = apiKeySite(db, key, input.site_id);
       owner(key);
-      return configureProperty(
+      return db.asMachine(() => configureProperty(
         db,
         key.userId,
         site.id,
         propertyPath(params["*"]),
         false,
-      );
+      ));
     })
     .get("/guests", ({ request, set }) => {
       const key = access(request, set),
@@ -425,7 +427,7 @@ export function sitesApiModule(
       const site = apiKeySite(db, key, input.site_id),
         { site_id: _, ...annotation } = input;
       return publicAnnotation(
-        createAnnotation(db, { kind: "apiKey", userId: key.userId, keyId: key.keyId }, site.id, annotation),
+        db.asMachine(() => createAnnotation(db, { kind: "apiKey", userId: key.userId, keyId: key.keyId }, site.id, annotation)),
       );
     })
     .put("/annotations/:annotation_id", ({ request, body, params, set }) => {
@@ -435,7 +437,7 @@ export function sitesApiModule(
       const site = apiKeySite(db, key, input.site_id),
         { site_id: _, ...changes } = input;
       return publicAnnotation(
-        updateAnnotation(db, { kind: "apiKey", userId: key.userId, keyId: key.keyId }, site.id, params.annotation_id, changes),
+        db.asMachine(() => updateAnnotation(db, { kind: "apiKey", userId: key.userId, keyId: key.keyId }, site.id, params.annotation_id, changes)),
       );
     })
     .delete("/annotations/:annotation_id", ({ request, body, params, set }) => {
@@ -443,7 +445,7 @@ export function sitesApiModule(
         input = body === undefined ? {} : object(body);
       fields(input, ["site_id"]);
       const site = apiKeySite(db, key, input.site_id ?? query(request).site_id);
-      return deleteAnnotation(db, { kind: "apiKey", userId: key.userId, keyId: key.keyId }, site.id, params.annotation_id);
+      return db.asMachine(() => deleteAnnotation(db, { kind: "apiKey", userId: key.userId, keyId: key.keyId }, site.id, params.annotation_id));
     })
     .put("/shared-links", ({ request, body, set }) => {
       const key = access(request, set, true),
@@ -472,7 +474,7 @@ export function sitesApiModule(
       if (!Object.keys(input).length)
         throw new HttpError(400, "Provide domain or timezone");
       const site = apiKeySite(db, key, params.site_id),
-        updated = updateGeneral(db, key.userId, site.id, input);
+        updated = db.asMachine(() => updateGeneral(db, key.userId, site.id, input));
       return { domain: updated.domain, timezone: updated.timezone };
     })
     .delete("/:site_id", async ({ request, params, set }) => {

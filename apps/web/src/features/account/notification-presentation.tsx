@@ -46,6 +46,7 @@ export const ruleKindLabel = (kind: string) =>
     threshold: m.notification_threshold(),
     change: m.notification_change(),
     event: m.notification_event(),
+    anomaly: m.anomaly_kind(),
   })[kind] ?? kind;
 
 export function NotificationStatus({ status }: { status: string }) {

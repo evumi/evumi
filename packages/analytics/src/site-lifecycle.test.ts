@@ -486,6 +486,42 @@ describe("packages/analytics site-lifecycle", () => {
     expect(await countTable(connection, `SELECT count(*)::VARCHAR n FROM ${db}.events WHERE id='exp-1'`)).toBe(0);
   });
 
+  test("pruneSiteRetention preserves sessions and their events when an attached payment or diagnostic event survives past cutoff", async () => {
+    const { connection, db } = await createTeamDuckDB();
+    const now = Date.UTC(2026, 6, 1, 0, 0, 0);
+    const dayMs = 86_400_000;
+    const cutoff = now - 90 * dayMs;
+
+    await insertReceipts(connection, db, [
+      // Pageview 5 min before cutoff -> sessions.last_at = cutoff - 5m (< cutoff).
+      receipt({ id: "pre-pv", siteId: "site-a", receivedAt: cutoff - 300_000, visitorId: "v-att", sequence: "1", pathname: "/pricing" }),
+      // Attached payment webhook 5 min AFTER cutoff -> attaches to the session without extending sessions.last_at.
+      receipt({
+        id: "post-pay", siteId: "site-a", receivedAt: cutoff + 300_000, visitorId: "v-att", sequence: "2",
+        name: "Payment", pathname: "", interactive: false, paymentWebhook: true,
+        origin: { at: cutoff - 240_000, visitorIds: ["v-att"] },
+        revenue: { amount: "49.00", currency: "USD" },
+      }),
+      // Attached diagnostic error 6 min AFTER cutoff.
+      receipt({
+        id: "post-err", siteId: "site-a", receivedAt: cutoff + 360_000, visitorId: "v-att", sequence: "3",
+        name: "JavaScript Error", pathname: "/pricing", interactive: false,
+        props: { fingerprint: "0123456789abcdef", origin: "own" },
+      }),
+    ]);
+
+    const first = await pruneSiteRetention(connection, db, "site-a", 90, now);
+    expect(first).toMatchObject({ deletedEvents: 0, deletedSessions: 0 });
+    expect(await countTable(connection, `SELECT count(*)::VARCHAR n FROM ${db}.events WHERE site_id='site-a'`)).toBe(3);
+    expect(await countTable(connection, `SELECT count(*)::VARCHAR n FROM ${db}.sessions WHERE site_id='site-a'`)).toBe(1);
+
+    // Once cutoff moves past the attached events, the session and all of its events are cleanly pruned together.
+    const later = await pruneSiteRetention(connection, db, "site-a", 90, now + dayMs);
+    expect(later).toMatchObject({ deletedEvents: 3, deletedSessions: 1 });
+    expect(await countTable(connection, `SELECT count(*)::VARCHAR n FROM ${db}.events WHERE site_id='site-a'`)).toBe(0);
+    expect(await countTable(connection, `SELECT count(*)::VARCHAR n FROM ${db}.sessions WHERE site_id='site-a'`)).toBe(0);
+  });
+
   test("exportPlausibleCsvTables preserves formula-prefixed values, excludes Day-2 engagement ghosts, respects precedence, and handles midnight DST fallback", async () => {
     const { connection, db } = await createTeamDuckDB();
     const start = Date.UTC(2026, 3, 1, 0, 0, 0);

@@ -33,7 +33,8 @@ function NewSite({ me }: { me: Me }) {
 	const search = Route.useSearch(),
 		navigate = Route.useNavigate(),
 		client = useQueryClient();
-	const teams = me.teams.filter((t) => ["owner", "admin"].includes(t.role));
+	// A team that still waits for this account to enable two-factor authentication accepts no new site.
+	const teams = me.teams.filter((t) => !t.locked && ["owner", "admin"].includes(t.role));
 	const [teamId, setTeamId] = useState(
 			teams.find((t) => t.id === search.team)?.id || teams[0]?.id || "",
 		),

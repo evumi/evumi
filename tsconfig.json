@@ -22,6 +22,9 @@
     "paths": {
       "@evumi/tracker": [
         "./packages/tracker/src/index.ts"
+      ],
+      "@evumi/tracker/server": [
+        "./packages/tracker/src/server.ts"
       ]
     }
   },

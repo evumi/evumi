@@ -737,3 +737,34 @@ test("paused notification rules emptied by site deletion can be archived cleanly
     f.db.close();
   }
 });
+
+test("schedules and queued deliveries keep running when the team requires two-factor authentication and the rule's author has not enrolled", async () => {
+  const f = fixture();
+  try {
+    const c = f.channel(),
+      r = f.rule(c.id),
+      at = Date.parse("2026-10-19T23:59:00Z");
+    f.advance(at - f.now());
+    f.db.sqlite
+      .query(
+        "UPDATE notification_rules SET status='active',last_state='scheduled',next_run_at=? WHERE id=?",
+      )
+      .run(at, r.id);
+    // A sign-in policy: the author is refused in the console from now on.
+    f.db.sqlite.query("UPDATE teams SET require_two_factor=1 WHERE id=?").run(f.team.id);
+    expect(() => f.service.authorize(f.actor, f.team.id, ["notifications:read"])).toThrow("requires two-factor authentication");
+    await expect(f.engine.preview(f.actor, f.team.id, r.id)).rejects.toThrow("requires two-factor authentication");
+    // Nobody signs in for a schedule or a queued delivery; both still run for the rule.
+    await f.engine.schedule();
+    const runs = f.db.sqlite.query<{ status: string }, []>("SELECT status FROM notification_runs").all();
+    expect(runs).toHaveLength(1);
+    const delivery = f.db.sqlite.query<{ id: string }, []>("SELECT id FROM notification_deliveries").get()!;
+    await f.engine.deliver(delivery.id);
+    expect(f.calls).toBe(1);
+    expect(f.db.sqlite.query<{ status: string }, [string]>("SELECT status FROM notification_deliveries WHERE id=?").get(delivery.id)!.status).toBe("accepted");
+    // The exemption ends with the work: the console still refuses the author.
+    expect(() => f.service.authorize(f.actor, f.team.id, ["notifications:read"])).toThrow("requires two-factor authentication");
+  } finally {
+    f.db.close();
+  }
+});

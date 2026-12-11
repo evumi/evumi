@@ -15,10 +15,12 @@ import type { Me } from '../../lib/session';
 import { api } from '../../lib/api';
 import { AccountSettingsLayout } from './account-settings-layout';
 import { TwoFactorSettings } from './two-factor-settings';
+import { SignInMethods, usePublicConfig } from './sign-in-methods';
 import { Feedback, SettingsSection, SaveButton, message, unwrap } from './settings-shared';
 
 export function ProfileSettingsPage({me,teamId,section='profile'}:{me:Me;teamId?:string;section?:'profile'|'security'}) {
-  return <AccountSettingsLayout me={me} teamId={teamId} section={section}>{section==='profile'?<Profile me={me}/>:<><Password me={me}/><TwoFactorSettings me={me}/></>}</AccountSettingsLayout>;
+  const config=usePublicConfig();
+  return <AccountSettingsLayout me={me} teamId={teamId} section={section}>{section==='profile'?<Profile me={me}/>:<><SignInMethods me={me}/>{!config.data?.sso?.only&&<Password me={me}/>}<TwoFactorSettings me={me}/></>}</AccountSettingsLayout>;
 }
 function Profile({me}:{me:Me}) {
   const [name,setName]=useState(me.user.name),[pending,setPending]=useState(false),[error,setError]=useState(''),[success,setSuccess]=useState('');

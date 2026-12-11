@@ -3,7 +3,7 @@ import type { NativeMutation } from './native-mutations';
 import { repairDimensions } from "./dimension-repair";
 import { RuntimeCleanupError } from '@evumi/shared/runtime-cleanup';
 import { repairClock } from "./clock-repair";
-import { createBotTable, insertBots, botReport } from "./bots";
+import { createBotTable, insertBots, botReport, crawlReport } from "./bots";
 import type { BotCategory, BotReceipt, QueueBatch } from "@evumi/shared";
 import { dropEventsPrimaryKey, dropSessionsIndexes, eventsHavePrimaryKey, hasExpiredIngestBatches, INGEST_BATCH_RETENTION_MS, insertReceipts, pruneIngestBatches, sessionsHaveIndexes } from './ingest-batch';
 import { initializeStorage, type StorageOptions } from './storage';
@@ -16,6 +16,9 @@ import { CeStorage, createCeTables, validCeTarget, type CeTargetSpec } from './c
 import { readCePackageHeader, inspectCeRows, fileBytes, canonical } from '@evumi/imports/ce';
 import { funnelResult, exploreResult, type JourneyEvent } from "./funnels";
 import { queryRetention } from "./retention";
+import { queryWebVitals, queryWebVitalsBreakdown } from "./web-vitals";
+import { queryErrorIssue, queryErrors } from "./errors";
+import { validErrorFingerprint, validErrorsOptions, validWebVitalsBreakdown } from "@evumi/shared";
 import {
 	deleteSiteAnalytics,
 	pruneSiteRetention,
@@ -39,9 +42,9 @@ import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { field, reportScope, bounceEligibility } from "./report-sql";
+import { SESSION_WINDOW_MS, field, reportScope, bounceEligibility, excludeDiagnosticSQL, excludeNonTrafficSQL } from "./report-sql";
 import { createImportTables, ImportStorage } from "./import-storage";
-import { readBundle, validSpec, type ImportSpec, type SourceFile } from "@evumi/imports";
+import { readBundle, readUmamiBundle, validSpec, type ImportSpec, type SourceFile, type UmamiRange } from "@evumi/imports";
 import {
 	type GoalDefinition,
   validGoalDefinitions,
@@ -442,19 +445,31 @@ export class AnalyticsStore {
 		}, mutates ? "write" : "read", mutates ? teamId : undefined);
 	}
 	/** Internal owner-process API. Paths must come from the trusted import spool, never HTTP input. */
-	async stageImport(input: ImportSpec, sources: SourceFile[]) {
+	async stageImport(input: ImportSpec, sources: SourceFile[], options: { umami?: UmamiRange } = {}) {
 		const spec = validSpec(input);
 		if (this.importRunning) throw new HttpError(503, 'Another import is running');
 		this.importRunning = true;
 		let begun = false;
 		try {
-			await this.withImports(spec.teamId, s => s.begin(spec)); begun = true;
+			const manifest = await this.withImports(spec.teamId, s => s.begin(spec)); begun = true;
+			const append = async (chunk: Parameters<ImportStorage['append']>[2]) => { await this.withImports(spec.teamId, s => s.append(spec.siteId, spec.id, chunk)); };
+			let bundle: { files: Parameters<ImportStorage['finish']>[2][]; details?: Record<string, unknown> };
+			if (spec.source === 'umami') {
+				// A redelivered job for an import that already passed validation changes nothing.
+				if (manifest.state !== 'staging') return { ...manifest, id: spec.id, state: String(manifest.state), summary: JSON.parse(manifest.summary) };
+				// Umami events become daily rows only once the whole upload is read, so staging
+				// restarts from the beginning; work files stay on this process's own volume.
+				await this.withImports(spec.teamId, s => s.resetStaging(spec.siteId, spec.id));
+				bundle = await readUmamiBundle(sources, {
+					...options.umami, timezone: spec.timezone,
+					workDir: resolve(this.dir, 'import-work', createHash('sha256').update(spec.id).digest('hex').slice(0, 32)),
+					firstEventAt: (from, to) => this.withImports(spec.teamId, s => s.firstEventAt(spec.siteId, from, to), false),
+				}, append);
+			}
 			// Parsing runs outside the serial gate; ingestion and reports can run between bounded chunks.
-			const bundle = await readBundle(sources, async chunk => {
-				await this.withImports(spec.teamId, s => s.append(spec.siteId, spec.id, chunk));
-			});
+			else bundle = await readBundle(sources, append);
 			for (const file of bundle.files) await this.withImports(spec.teamId, s => s.finish(spec.siteId, spec.id, file));
-			return await this.withImports(spec.teamId, s => s.seal(spec.siteId, spec.id, bundle.files.map(f => f.filename)));
+			return await this.withImports(spec.teamId, s => s.seal(spec.siteId, spec.id, bundle.files.map(f => f.filename), bundle.details));
 		} catch (error) {
 			if (begun) await this.withImports(spec.teamId, s => s.fail(spec.siteId, spec.id, error instanceof HttpError ? error.message : 'Import processing failed')).catch(() => {});
 			throw error;
@@ -549,6 +564,13 @@ export class AnalyticsStore {
       finally { clearTimeout(timer); }
     }, "read");
   }
+  async crawls(q: ReportRequest) {
+    return this.serial(async () => {
+      const db = await this.catalog(q.teamId), timer = setTimeout(() => this.connection.interrupt(), 15000);
+      try { return await crawlReport(this.connection, db, q); }
+      finally { clearTimeout(timer); }
+    }, "read");
+  }
   async statsQuery(scope: {teamId:string;siteId:string;timezone:string;reportingCurrency?:string;exchangeRates?:Record<string,number>},input:unknown,definitions:GoalDefinition[]=[],now=Date.now()) {
     const query=validStatsQuery(input),range=statsRange(query.date_range,scope.timezone,now),goals=validGoalDefinitions(definitions);
     return this.serial(async()=>{
@@ -597,7 +619,7 @@ export class AnalyticsStore {
       const { from, values } = reportScope({ ...q, start: q.end - 300000, includeImported: false }, db, false, false, false);
       const timer = setTimeout(() => this.connection.interrupt(), 15000);
       try {
-        const counts = await this.rows(`SELECT count(DISTINCT e.visitor_id) AS visitors ${from}`, values);
+        const counts = await this.rows(`SELECT count(DISTINCT e.visitor_id) AS visitors ${from} AND e.session_id!=''`, values);
         return { currentVisitors: Number(counts[0]!.visitors) };
       } finally { clearTimeout(timer); }
     }, "light");
@@ -651,7 +673,7 @@ export class AnalyticsStore {
       try {
         let rows: Row[];
         if (kind === 'sessions') {
-          rows = await this.rows(`WITH eligible AS (SELECT DISTINCT e.session_id ${from}), selected AS (
+          rows = await this.rows(`WITH eligible AS (SELECT DISTINCT e.session_id ${from} AND e.session_id!=''), selected AS (
             SELECT s.id,s.started_at,s.last_at,s.last_behavior_at,s.entry_page,s.exit_page,s.source,s.pageviews,s.events,s.is_bounce
             FROM ${db}.sessions s JOIN eligible x ON x.session_id=s.id
             WHERE s.site_id=? AND s.last_at>=? AND s.started_at<? AND (contains(lower(s.id),lower(?)) OR contains(lower(s.entry_page),lower(?)))
@@ -660,8 +682,8 @@ export class AnalyticsStore {
             s.pageviews,s.events,1 visitors,1 visits,CASE WHEN s.is_bounce THEN 100 ELSE 0 END "bounceRate",(s.last_behavior_at-s.started_at)/1000.0 duration,
             arg_min(e.country,e.sequence) country,arg_min(e.city,e.sequence) city,arg_min(e.browser,e.sequence) browser,arg_min(e.os,e.sequence) os,arg_min(e.device,e.sequence) device
             FROM selected s JOIN ${db}.events e ON e.session_id=s.id AND e.site_id=? AND e.received_at>=s.started_at AND e.received_at<=s.last_at
-            WHERE e.received_at>=(SELECT min(started_at) FROM selected) AND e.received_at<=(SELECT max(last_at) FROM selected) GROUP BY ALL)
-            SELECT *,count(*) OVER() total FROM details ORDER BY "${sort}" ${direction},id LIMIT ? OFFSET ?`, [...values,q.siteId,BigInt(q.start),BigInt(q.end),search,search,q.siteId,limit+1,offset]);
+            WHERE e.received_at>=(SELECT min(started_at) FROM selected) AND e.received_at<=(SELECT max(last_at) FROM selected) AND ${excludeNonTrafficSQL('e')} GROUP BY ALL)
+            SELECT *,count(*) OVER() total FROM details ORDER BY "${sort}" ${direction},id LIMIT ? OFFSET ?`, [...values,q.siteId,BigInt(q.start - SESSION_WINDOW_MS),BigInt(q.end + SESSION_WINDOW_MS),search,search,q.siteId,limit+1,offset]);
         } else if (kind === 'realtime') {
           rows = await this.rows(`SELECT e.id,CASE WHEN e.name='pageview' THEN e.pathname ELSE e.name END AS name,e.received_at "startedAt",e.pathname "entryPage",e.source,e.country,e.city,e.latitude,e.longitude,e.browser,e.os,e.device,1 visitors,1 visits,CASE WHEN e.name='pageview' THEN 1 ELSE 0 END pageviews,1 events,NULL "bounceRate",NULL duration,count(*) OVER() total ${from} AND (contains(lower(e.name),lower(?)) OR contains(lower(e.pathname),lower(?))) ORDER BY e.received_at DESC,e.sequence DESC LIMIT ? OFFSET ?`, [...values,search,search,limit+1,offset]);
         } else {
@@ -669,9 +691,9 @@ export class AnalyticsStore {
           const condition = kind === 'pages' ? "e.name='pageview'" : "e.name!='pageview'";
           const bounce=bounceEligibility(q,kind==='pages'?'page':undefined);
           rows = await this.rows(`WITH filtered AS (SELECT ${column} AS name,e.visitor_id,e.session_id,e.name event_name,s.is_bounce,${bounce.sql} bounce_eligible,(s.last_behavior_at-s.started_at)/1000.0 duration ${from} AND ${condition} AND contains(lower(${column}),lower(?))),
-          counts AS (SELECT name,count(DISTINCT visitor_id) visitors,count(DISTINCT session_id) visits,count(*) events,count(*) FILTER(WHERE event_name='pageview') pageviews FROM filtered GROUP BY name),
-          sessions AS (SELECT name,coalesce(avg(CASE WHEN is_bounce THEN 100 ELSE 0 END) FILTER(WHERE bounce_eligible),0) "bounceRate",avg(duration) duration FROM (SELECT DISTINCT name,session_id,is_bounce,duration,bounce_eligible FROM filtered) GROUP BY name)
-          SELECT c.name AS id,c.*,s."bounceRate",s.duration,count(*) OVER() total FROM counts c JOIN sessions s USING(name) ORDER BY "${sort}" ${direction},c.name LIMIT ? OFFSET ?`, [...bounce.values,...values,search,limit+1,offset]);
+          counts AS (SELECT name,${kind==='pages'?"count(DISTINCT visitor_id) FILTER(WHERE session_id!='')":'count(DISTINCT visitor_id)'} visitors,count(DISTINCT session_id) FILTER(WHERE session_id!='') visits,count(*) events,count(*) FILTER(WHERE event_name='pageview') pageviews FROM filtered GROUP BY name),
+          sessions AS (SELECT name,avg(CASE WHEN is_bounce THEN 100 ELSE 0 END) FILTER(WHERE session_id!='' AND bounce_eligible) "bounceRate",avg(duration) FILTER(WHERE session_id!='') duration FROM (SELECT DISTINCT name,session_id,is_bounce,duration,bounce_eligible FROM filtered) GROUP BY name)
+          SELECT c.name AS id,c.*,coalesce(s."bounceRate",0) "bounceRate",s.duration,count(*) OVER() total FROM counts c JOIN sessions s USING(name) ORDER BY "${sort}" ${direction},c.name LIMIT ? OFFSET ?`, [...bounce.values,...values,search,limit+1,offset]);
           // One bounded aggregate for the displayed rows, not one query per sparkline.
           if (rows.length) {
             const trendScope = reportScope(q, db, false, false, false);
@@ -684,15 +706,17 @@ export class AnalyticsStore {
     }, "read");
   }
   async sessionTimeline(q: ReportRequest, sessionId: unknown): Promise<import('@evumi/shared').TimelineEvent[]> {
-    if (typeof sessionId !== 'string' || sessionId.length > 200) throw new HttpError(400,'Invalid session');
+    if (typeof sessionId !== 'string' || !sessionId.trim() || sessionId.length > 200) throw new HttpError(400,'Invalid session');
+    const id = sessionId.trim();
     return this.serial(async()=>{
-      const db=await this.catalog(q.teamId), {from,values}=reportScope(q,db,false,false,false);
+      const db=await this.catalog(q.teamId), {from,values}=reportScope(q,db,false,false,true,true,true);
       const timer=setTimeout(()=>this.connection.interrupt(),15000);
       try {
-        // Authorize the selected session against the same site, range and filters before revealing its history.
-        const eligible=await this.rows(`SELECT e.id ${from} AND e.session_id=? LIMIT 1`,[...values,sessionId]);
+        // Authorize the selected session against the same site, range and filters (including
+        // attached diagnostic events across range boundaries) before revealing its history.
+        const eligible=await this.rows(`SELECT e.id ${from} AND e.session_id=? LIMIT 1`,[...values,id]);
         if(!eligible.length)throw new HttpError(404,'Session not found in this report');
-        const rows=await this.rows(`SELECT id,name,pathname,received_at AS time,props FROM ${db}.events WHERE site_id=? AND session_id=? AND name!='engagement' ORDER BY received_at,sequence LIMIT 501`,[q.siteId,sessionId]);
+        const rows=await this.rows(`SELECT id,name,pathname,received_at AS time,props FROM ${db}.events WHERE site_id=? AND session_id=? AND ${excludeNonTrafficSQL()} ORDER BY received_at,sequence LIMIT 501`,[q.siteId,id]);
         if(JSON.stringify(rows).length>2_000_000)throw new HttpError(422,'Session data exceeds the response limit');
         if(rows.length>500)throw new HttpError(422,'Session contains more than 500 events; narrow the report');
         return rows.map(r=>({...r,time:Number(r.time),props:typeof r.props==='string'?JSON.parse(r.props):r.props})) as import('@evumi/shared').TimelineEvent[];
@@ -734,9 +758,9 @@ export class AnalyticsStore {
 	private async fetchJourneys(
 		q: ReportRequest,
 		direction: "forward" | "backward" = "forward",
-    includeEngagement=false,
-    crossSession=false,
-    windowMinutes=0,
+		includeEngagement = false,
+		crossSession = false,
+		windowMinutes = 0,
 	): Promise<Row[]> {
 		const db = await this.catalog(q.teamId),
 			{ from, values } = reportScope(q, db, includeEngagement, false, false);
@@ -745,19 +769,27 @@ export class AnalyticsStore {
 		const followUpEnd = crossSession
 			? (windowMinutes > 0 ? Math.min(upper, q.end + windowMinutes * 60_000) : upper)
 			: q.end;
-		const eventEnd = crossSession ? followUpEnd : upper;
+		const eventEnd = crossSession ? followUpEnd : Math.max(q.end + SESSION_WINDOW_MS, now);
 		const sessionFilter = crossSession
 			? "(s.visitor_id IN (SELECT DISTINCT visitor_id FROM eligible) OR s.latest_visitor_id IN (SELECT DISTINCT visitor_id FROM eligible) OR s.id IN (SELECT DISTINCT session_id FROM eligible))"
 			: "s.id IN (SELECT DISTINCT session_id FROM eligible)";
-		const cte = `WITH eligible AS (SELECT e.id,e.session_id,e.visitor_id ${from}), selected_sessions AS (SELECT s.id,s.started_at,s.last_at FROM ${db}.sessions s WHERE s.site_id=? AND s.last_at>=? AND s.started_at<? AND ${sessionFilter}), selected AS (SELECT e.id,e.session_id,e.visitor_id,e.received_at,e.sequence,e.name,e.pathname,e.props,s.last_at,e.order_quality,e.scroll_depth,e.revenue_amount,e.revenue_currency,e.revenue_reporting_amount,e.revenue_reporting_currency,EXISTS(SELECT 1 FROM eligible c WHERE c.id=e.id) eligible FROM ${db}.events e JOIN selected_sessions s ON s.id=e.session_id WHERE e.site_id=? ${includeEngagement?'':"AND e.name!='engagement'"} AND e.received_at>=(SELECT min(started_at) FROM selected_sessions) AND e.received_at<=(SELECT max(last_at) FROM selected_sessions) AND e.received_at<? ${direction === "forward" ? "AND e.received_at>=?" : ""})`;
+		const eventKindFilter = includeEngagement ? excludeDiagnosticSQL("e") : excludeNonTrafficSQL("e");
+		const selectedVisitorsCTE = crossSession
+			? ", selected_visitors AS (SELECT DISTINCT visitor_id FROM eligible UNION SELECT DISTINCT visitor_id FROM selected_sessions UNION SELECT DISTINCT latest_visitor_id FROM selected_sessions)"
+			: "";
+		const sessionlessUnion = crossSession
+			? ` UNION ALL SELECT e.id,e.session_id,e.visitor_id,e.received_at,e.sequence,e.name,e.pathname,e.props,e.received_at AS last_at,e.order_quality,e.scroll_depth,e.revenue_amount,e.revenue_currency,e.revenue_reporting_amount,e.revenue_reporting_currency,EXISTS(SELECT 1 FROM eligible c WHERE c.id=e.id) eligible FROM ${db}.events e WHERE e.site_id=? AND e.session_id='' AND ${eventKindFilter} AND e.received_at<? ${direction === "forward" ? "AND e.received_at>=?" : ""} AND e.visitor_id IN (SELECT visitor_id FROM selected_visitors)`
+			: "";
+		const cte = `WITH eligible AS (SELECT e.id,e.session_id,e.visitor_id ${from}), selected_sessions AS (SELECT s.id,s.visitor_id,s.latest_visitor_id,s.started_at,s.last_at FROM ${db}.sessions s WHERE s.site_id=? AND s.last_at>=? AND s.started_at<? AND ${sessionFilter})${selectedVisitorsCTE}, selected AS (SELECT e.id,e.session_id,e.visitor_id,e.received_at,e.sequence,e.name,e.pathname,e.props,s.last_at,e.order_quality,e.scroll_depth,e.revenue_amount,e.revenue_currency,e.revenue_reporting_amount,e.revenue_reporting_currency,EXISTS(SELECT 1 FROM eligible c WHERE c.id=e.id) eligible FROM ${db}.events e JOIN selected_sessions s ON s.id=e.session_id WHERE e.site_id=? AND ${eventKindFilter} AND e.received_at>=(SELECT min(started_at) FROM selected_sessions)-${SESSION_WINDOW_MS} AND e.received_at<=(SELECT max(last_at) FROM selected_sessions)+${SESSION_WINDOW_MS} AND e.received_at<? ${direction === "forward" ? "AND e.received_at>=?" : ""}${sessionlessUnion})`;
 		const params = [
 			...values,
 			q.siteId,
-			BigInt(q.start),
-			BigInt(followUpEnd),
+			BigInt(q.start - SESSION_WINDOW_MS),
+			BigInt(followUpEnd + SESSION_WINDOW_MS),
 			q.siteId,
 			BigInt(eventEnd),
 			...(direction === "forward" ? [BigInt(q.start)] : []),
+			...(crossSession ? [q.siteId, BigInt(eventEnd), ...(direction === "forward" ? [BigInt(q.start)] : [])] : []),
 		];
 		const budget = (
 			await this.rows(
@@ -866,6 +898,45 @@ export class AnalyticsStore {
 			}
 		}, "read");
 	}
+	/** Web Vitals p75, distribution and samples; a trend when the request names an interval. */
+	async webVitals(q: ReportRequest) {
+		return this.serial(async () => {
+			const db = await this.catalog(q.teamId);
+			const timer = setTimeout(() => this.connection.interrupt(), 15000);
+			try { return await queryWebVitals(this.connection, db, q); }
+			finally { clearTimeout(timer); }
+		}, "read");
+	}
+	/** One Web Vitals metric ranked by a fixed dimension; options are validated before queueing. */
+	async webVitalsBreakdown(q: ReportRequest, input: Record<string, unknown>) {
+		const options = validWebVitalsBreakdown(input);
+		return this.serial(async () => {
+			const db = await this.catalog(q.teamId);
+			const timer = setTimeout(() => this.connection.interrupt(), 15000);
+			try { return await queryWebVitalsBreakdown(this.connection, db, q, options); }
+			finally { clearTimeout(timer); }
+		}, "read");
+	}
+	/** JavaScript error issues grouped by fingerprint; options are validated before queueing. */
+	async errors(q: ReportRequest, input: Record<string, unknown>) {
+		const options = validErrorsOptions(input);
+		return this.serial(async () => {
+			const db = await this.catalog(q.teamId);
+			const timer = setTimeout(() => this.connection.interrupt(), 15000);
+			try { return await queryErrors(this.connection, db, q, options); }
+			finally { clearTimeout(timer); }
+		}, "read");
+	}
+	/** One error issue: frames, breakdowns and recent occurrences. */
+	async errorIssue(q: ReportRequest, fingerprint: unknown) {
+		const print = validErrorFingerprint(fingerprint);
+		return this.serial(async () => {
+			const db = await this.catalog(q.teamId);
+			const timer = setTimeout(() => this.connection.interrupt(), 15000);
+			try { return await queryErrorIssue(this.connection, db, q, print); }
+			finally { clearTimeout(timer); }
+		}, "read");
+	}
 	async deleteSiteData(teamId: string, siteId: string) {
 		return this.serial(async () => {
 			const db = await this.catalog(teamId);
@@ -947,7 +1018,7 @@ export class AnalyticsStore {
 			try {
 				const counts = (
 					await this.rows(
-						`SELECT count(DISTINCT visitor_id) FILTER(WHERE received_at>=?) AS visitors,count(DISTINCT visitor_id) FILTER(WHERE received_at<?) AS previous_visitors,count(DISTINCT visitor_id) FILTER(WHERE received_at>=?) AS current_visitors FROM ${db}.events WHERE site_id=? AND received_at>=? AND received_at<? AND name!='engagement'`,
+						`SELECT count(DISTINCT visitor_id) FILTER(WHERE received_at>=?) AS visitors,count(DISTINCT visitor_id) FILTER(WHERE received_at<?) AS previous_visitors,count(DISTINCT visitor_id) FILTER(WHERE received_at>=?) AS current_visitors FROM ${db}.events WHERE site_id=? AND received_at>=? AND received_at<? AND session_id!='' AND ${excludeNonTrafficSQL()}`,
 						[
 							BigInt(start),
 							BigInt(start),
@@ -959,7 +1030,7 @@ export class AnalyticsStore {
 					)
 				)[0]!;
 				const hours = await this.rows(
-					`SELECT floor(received_at/3600000) AS hour,count(DISTINCT visitor_id) AS visitors FROM ${db}.events WHERE site_id=? AND received_at>=? AND received_at<? AND name!='engagement' GROUP BY 1`,
+					`SELECT floor(received_at/3600000) AS hour,count(DISTINCT visitor_id) AS visitors FROM ${db}.events WHERE site_id=? AND received_at>=? AND received_at<? AND session_id!='' AND ${excludeNonTrafficSQL()} GROUP BY 1`,
 					[q.siteId, BigInt(start), BigInt(end)],
 				);
 				const countsByHour = new Map(

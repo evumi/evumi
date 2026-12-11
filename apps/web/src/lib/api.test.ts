@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { api, ApiError, apiErrorMessage, readJson } from "./api";
+import { api, ApiError, apiErrorMessage, isTwoFactorRequired, readJson } from "./api";
 
 const realFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = realFetch; });
@@ -26,6 +26,22 @@ describe("api", () => {
     expect(error.message).toBe("Site not found");
     respond(JSON.stringify({ message: "Validation failed" }), { status: 422 });
     expect((await failure(() => api("/api/sites", {}))).message).toBe("Validation failed");
+  });
+
+  test("carries the server's reason code, so a team's two-factor refusal is told from other 403s", async () => {
+    respond(JSON.stringify({ error: "This team requires two-factor authentication. Enable it under Settings → Security to continue.", code: "two_factor_required" }), { status: 403 });
+    const refused = await failure(() => api("/api/site-access/example.com"));
+    expect(refused.status).toBe(403);
+    expect(refused.code).toBe("two_factor_required");
+    expect(isTwoFactorRequired(refused)).toBe(true);
+    respond(JSON.stringify({ error: "Team administrator access required" }), { status: 403 });
+    const forbidden = await failure(() => api("/api/teams/t/security"));
+    expect(forbidden.code).toBeUndefined();
+    expect(isTwoFactorRequired(forbidden)).toBe(false);
+    // The code alone is not enough: a different status is a different failure.
+    respond(JSON.stringify({ error: "x", code: "two_factor_required" }), { status: 500 });
+    expect(isTwoFactorRequired(await failure(() => api("/api/x")))).toBe(false);
+    expect(isTwoFactorRequired(new Error("two_factor_required"))).toBe(false);
   });
 
   // What the edge answers when every replica is out: an HTML page, on pages and API alike.

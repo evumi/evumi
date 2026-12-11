@@ -1,3 +1,4 @@
+import { sql } from 'drizzle-orm';
 import { sqliteTable, text, integer, uniqueIndex } from 'drizzle-orm/sqlite-core';
 
 export const user = sqliteTable('user', {
@@ -20,7 +21,9 @@ export const account = sqliteTable('account', {
   accessTokenExpiresAt: integer('access_token_expires_at', { mode: 'timestamp_ms' }),
   refreshTokenExpiresAt: integer('refresh_token_expires_at', { mode: 'timestamp_ms' }), scope: text('scope'), password: text('password'),
   createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(), updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).notNull(),
-});
+}, (table) => [
+  uniqueIndex('idx_account_oidc_user').on(table.userId, table.providerId).where(sql`${table.providerId} = 'oidc'`),
+]);
 export const verification = sqliteTable('verification', {
   id: text('id').primaryKey(), identifier: text('identifier').notNull(), value: text('value').notNull(),
   expiresAt: integer('expires_at', { mode: 'timestamp_ms' }).notNull(),

@@ -46,6 +46,7 @@ export function PublicSettingsPanel({
     seo: "SEO",
     bots: m.bot_traffic_a5e738(),
     retention: m.retention_title(),
+    vitals: m.vitals_title(),
   };
   const save = useMutation({
     meta: { successMessage: m.saved_1bd91a() },

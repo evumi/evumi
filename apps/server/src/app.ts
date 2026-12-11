@@ -4,11 +4,17 @@ import { createApp } from "./server";
 import { createRuntime } from "./runtime";
 import { selfTrackingDomainFromEnv } from "./module/auth";
 import { webModule } from "./module/web";
+import { oidcConfigFromEnv } from "@evumi/shared/oidc";
+import { aiConfigFromEnv } from "@evumi/shared/ai";
 import { trustedProxiesFromEnv } from "./services/trusted-proxies";
 
 const cfg = config();
 // An invalid TRUSTED_PROXIES entry fails here, before any listener, in every deployment mode.
 const trustedProxies = trustedProxiesFromEnv();
+// Partial or invalid OIDC_* settings fail here too, before any listener.
+oidcConfigFromEnv({ ALLOW_SIGNUP: cfg.allowSignup ? "true" : "false", ...process.env });
+// Partial or invalid AI_* settings fail here too.
+aiConfigFromEnv();
 if (
   cfg.appUrl.startsWith("https://") &&
   !trustedProxies &&

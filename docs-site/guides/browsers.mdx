@@ -21,4 +21,6 @@ Examples include WeChat on Android or iOS; WeCom, QQ, Alipay, Weibo, Douyin, Tao
 
 Electron has precedence over embedded app and Chromium markers and is recorded as **Electron + its Electron version**, alongside its desktop OS. App versions are recorded only when the client exposes them reliably.
 
+Your own iOS or Android app, reporting through the [mobile SDK or Events API](/guides/mobile), is recorded as **Mobile App + your app's version**, with its OS, OS version, and phone or tablet. It shares the “Mobile App” name with unnamed WebViews, which carry no version.
+
 These classifications apply to newly received events. Existing records are not guessed or rewritten from incomplete historical data.

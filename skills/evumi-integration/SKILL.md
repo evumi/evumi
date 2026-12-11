@@ -1,6 +1,6 @@
 ---
 name: evumi-integration
-description: Integrate Evumi analytics into a project, verify collection and geographic reporting, or query authorized analytics, realtime activity and Search Console SEO through Evumi MCP with browser OAuth. Also configure authorized Telegram, Feishu, Bark and Webhook notifications through MCP, including credentials, rules and delivery history.
+description: Integrate Evumi analytics into a web, Electron, React Native/Expo or native mobile project, verify collection and geographic reporting, or query authorized analytics, realtime activity and Search Console SEO through Evumi MCP with browser OAuth. Also configure authorized Telegram, Feishu, Bark and Webhook notifications through MCP, including credentials, rules and delivery history.
 ---
 
 # Evumi integration and analytics
@@ -91,6 +91,27 @@ Use the router's navigation identity. The same render/navigation must not create
 
 **Electron** — initialize with `createElectronTracker` from `@evumi/tracker/electron` in the renderer, using the same site options. For hash routing call `installElectronHashRouter(analytics)` and dispose its returned cleanup on teardown. Choose this OR a React/Vue router adapter. The Electron entry maps local URLs to the configured analytics domain without sending local filesystem paths. Keep `contextIsolation`, `sandbox` and `webSecurity` enabled, and `nodeIntegration` disabled; add the Evumi origin to the existing CSP `connect-src`.
 
+**React Native / Expo (iOS and Android apps)** — use `createMobileTracker` from `@evumi/tracker/react-native`. Do not use `createTracker` or a web adapter in an app: they need a DOM. From Site context take only `domain` and `apiHost`; map `identity: "browser"` to `identity: "install"`, and omit `outboundLinks` and `fileDownloads`. Pass the project's AsyncStorage (or an MMKV wrapper with `getItem`/`setItem`/`removeItem`) as `storage`: it holds the retry buffer and, in install mode, the anonymous ID. Pass `appVersion` from the app's own version constant or `expo-application`; it is reported as the version of the **Mobile App** client. The SDK is JavaScript only: add no native module, pod or config plugin.
+
+```ts
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { createMobileTracker } from '@evumi/tracker/react-native';
+
+export const analytics = createMobileTracker({
+  domain: trackerOptions.domain,
+  apiHost: trackerOptions.apiHost,
+  appVersion: '2.3.1',
+  storage: AsyncStorage,
+  // identity: 'install', // only when Site context says identity: "browser"
+});
+```
+
+Mount exactly one screen integration. Expo Router: call `useExpoRouterScreens(analytics, usePathname(), useSegments())` once in the root layout; segments supply the template, so `/orders/981` reports as `/orders/:id`. React Navigation: `const screens = trackReactNavigation(analytics, navigationRef)` and pass `onReady={screens.onReady} onStateChange={screens.onStateChange}` to `NavigationContainer`; routes report by name (`Profile` as `/Profile`) and route params are not sent unless mapped through its `props` option. Otherwise call `analytics.trackScreen(nameOrPath, { routeTemplate })` after each completed navigation. Events use the same `analytics.track(name, { props, revenue })`.
+
+A screen is sent as `app://<site domain>/<screen path>` with the User-Agent `EvumiApp/<appVersion> (iPhone; iOS 17.4; Mobile)`; do not override `userAgent` with the app's name. If the app shares a site with a website, set `hostname` (and allow it when the site restricts hosts). When the project has a consent flow, create the tracker with `enabled: false` and call `analytics.setEnabled(granted)` from it; disabling drops buffered events and the stored ID. Engagement, the 30-minute visit boundary and retries are automatic through `AppState`; the retry buffer is the same 64 events / 256 KB / five minutes, so longer offline periods lose events.
+
+**Native Swift, Kotlin or Flutter** — there is no native SDK package. Send the Events API request specified in the mobile guide (`/docs/guides/mobile`, section "Native apps: Events API"): `POST eventEndpoint` with JSON `n`, `u` (`app://<site domain>/<screen>`), `d`, optional `p`, `$`, `evumi_id`, and the `evumi_event_id` + `evumi_qt` pair for retries, and the exact `EvumiApp/<version> (...)` User-Agent. Keep the client small and reuse the project's HTTP stack.
+
 **Existing Plausible script / plain HTML** — retain the existing legacy Plausible event calls and set its `data-api` to `eventEndpoint`. Alternatively use `legacyScriptUrl` with `defer` and the site's `data-domain`. Keep the required script variants. The original script does not support Evumi's browser-ID option; use the SDK when that mode is required. Do not also mount a framework SDK pageview adapter.
 
 ### Events, routes and identity
@@ -107,9 +128,14 @@ Use stable event names. To report conversions, create a matching goal or funnel 
 
 - `identity: "cookieless"` is the default: daily site/IP/browser-derived identifiers, no persistent browser ID. Multiple tabs in the same browser normally share a visitor; different people on the same network with identical browser information can merge. Daily visitors are not stable person IDs.
 - `identity: "browser"` requires both the site's saved browser-ID mode and the SDK option. First-party IndexedDB shares an anonymous ID across tabs/reloads on the same origin. Clearing storage creates a new ID; unavailable storage falls back to cookieless. A browser profile is not a real person. IDs do not automatically cross different origins/devices.
+- In a mobile app, cookieless identification changes whenever the phone changes network (Wi-Fi to mobile data), which inflates visitors. `identity: "install"` with a `storage` is the app counterpart of the browser ID and needs the same saved site mode; the ID is per installation, is not an advertising or hardware identifier, and is removed on reinstall or `setEnabled(false)`.
 - Cross-domain collection settings do not implement a cross-origin ID linker. Use saved settings; do not enable identity persistence or expand allowed domains merely to make a test pass.
 - The collection endpoint is public and does not need an API key or MCP token. With an allowlist, both the event page hostname and browser Origin must be permitted. Preserve existing security settings and add the Evumi origin to CSP `connect-src` (and `script-src` only for a hosted script).
 - Revenue is accepted only when `clientRevenue` is enabled. Client-reported revenue is not authoritative payment data. Enable only requested automatic outbound-link, file-download or form tracking.
+
+### JavaScript error tracking (optional)
+
+Only when the user asks to see JavaScript errors. Browser SDK: add `errors: { auto: true, release: '<app version>' }` to `createTracker`, call `analytics.captureException(error)` for caught errors, and wrap React trees in `EvumiErrorBoundary` from `@evumi/tracker/react`. Hosted script: the `js-errors` script flag (Site settings, Installation), with optional `data-release`. React Native: `captureErrors(analytics)` from `@evumi/tracker/react-native` (the release defaults to `appVersion`). Errors are one non-interactive `JavaScript Error` event with a client-side fingerprint, a scrubbed message and the top frames; never put personal data in `props`. Read them in More, Errors, or with `query_errors` and `query_error_issue`. Alert with an event notification rule on the event name `JavaScript Error`.
 
 ### Verify collection end to end
 
@@ -122,6 +148,8 @@ Count pageviews by payload `n`, not by the number of requests named `event`. The
 HTTP 202 means the collector accepted the request, not that DuckDB has committed it. `X-Plausible-Dropped: 1` means it was filtered, even with 202. Verify the matching event and count in Evumi or MCP after the queue drains. Browser-ID checks should preserve one visitor across reloads/tabs while counting legitimate pageviews separately. Another browser profile has another storage ID.
 
 For transient delivery failures, follow [delivery retries](../../docs/delivery-retries.md). Upgrade the collector and analytics service before the SDK. Verify that failed attempts retain the same `evumi_event_id`, that `evumi_qt` advances, and that the report counts the receipt once after replay. The sessionStorage buffer is bounded to 64 events / 256 KB / five minutes; it is not a persistent visitor identifier or an unlimited offline archive. Network/timeout/408/429/5xx errors retry; other 4xx responses do not. Do not implement application-level retries by calling `track()` again with a new ID. Original Plausible scripts and older SDK versions do not acquire this retry behavior from a server-only update.
+
+For a mobile app, verify on a simulator or device with a network inspector (React Native DevTools, Flipper, a proxy): one `pageview` per screen with the expected `app://…/<template>` URL, the `EvumiApp/…` User-Agent, an `engagement` event when the app is backgrounded, and `Mobile App` under Browsers in the report. An Android emulator reaches the development machine at `10.0.2.2`; a plain `http://` collector needs cleartext traffic allowed in the app. The unit tests of a host project cannot import `@evumi/tracker/react-native` without React Native; mock that module there.
 
 If requests are missing, inspect disabled collection, local opt-out, localhost configuration, CSP and duplicate loaders. For dropped events inspect allowed domains/Origin, shields and known bots/referrer spam. An unavailable queue must be treated as failure, not successful installation. `curl` is recognized as a bot; use a real browser to verify client tracking. Retain project checks and report browser delivery and persisted counts separately.
 
@@ -158,9 +186,12 @@ Discover the connected server's tool names and schemas; clients may prefix names
 | `list_report_properties`, `query_property_values` | Available keys, or one literal `property` key without `prop:` prefix |
 | `query_pages_details`, `query_events_details`, `query_sessions_details` | Detail table with top-level search/pagination/sort fields |
 | `query_session_timeline`, `query_explore`, `query_bots` | One session (`sessionId`), journey (`journey`), or bot table |
+| `query_errors`, `query_error_issue` | JavaScript error issues grouped by fingerprint, and one issue (`fingerprint`) with frames, breakdowns and recent occurrences; empty unless error tracking is on |
+| `query_ai_crawlers` | AI crawler requests from the server-side log (operator trend, bots, pages, status mix); empty unless the site ships records to `POST /api/v1/crawls` |
 | `list_goals`, `list_funnels`, `query_funnel` | Goal definitions, funnel definitions, or one funnel result |
 | `list_segments` | Saved segments (named filter sets) you can apply as a `segment` filter |
 | `list_annotations` | Chart annotations (releases, campaigns, outages) that may explain a change in a trend |
+| `list_boards`, `get_board` | Boards (saved pages of report widgets) and one board's widgets, limited to authorized sites; query each widget's report with the tools above |
 | `query_current_visitors` | `siteId`, optional `filters` — last five-minute native count only |
 | `query_realtime_overview` | `siteId`, optional `windowMinutes` (5 or 30), `filters` — metrics and trend only |
 | `query_realtime_activity` | Explicit `siteId`, `start`, `end`, optional filters and top-level pagination — native activity only |
@@ -304,7 +335,7 @@ Public dashboard access never grants management permission.
    supported; `create_notification_credential` plus credentialId is optional.
    Creating destinations requires an all-channel grant, not just an existing ID.
 4. Call `create_notification_rule` with name/config/status `draft` and its own
-   idempotencyKey. Config requires kind (daily/weekly/threshold/change/event),
+   idempotencyKey. Config requires kind (daily/weekly/threshold/change/event/anomaly; anomaly needs no threshold, only optional anomalyGranularity hour|day, anomalyDirection both|spike|drop, anomalySensitivity low|medium|high),
    siteIds/channelIds and timezone. Language is en or zh. Daily/weekly use hour/
    minute and weekly weekday (0 Sunday). Alerts support metric/operator/threshold,
    windowMinutes/minVisitors/consecutive/cooldownMinutes/recovery. Filters use

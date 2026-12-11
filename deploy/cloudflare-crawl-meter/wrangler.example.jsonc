@@ -1,0 +1,10 @@
+{
+  "name": "evumi-crawl-meter",
+  "main": "worker.ts",
+  "compatibility_date": "2026-10-15",
+  "workers_dev": false,
+  "preview_urls": false,
+  // Run in front of your site: the route must be on the zone that serves it.
+  "routes": [{ "pattern": "example.com/*", "zone_name": "example.com" }],
+  "vars": { "EVUMI_API_HOST": "https://analytics.example.com", "EVUMI_SITE": "example.com" }
+}

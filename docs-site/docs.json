@@ -24,7 +24,8 @@
               "index",
               "guides/quickstart",
               "guides/authentication",
-              "guides/two-factor"
+              "guides/two-factor",
+              "guides/sso"
             ]
           },
           {
@@ -32,6 +33,10 @@
             "pages": [
               "guides/queries",
               "guides/dashboard-api",
+              "guides/boards",
+              "guides/web-vitals",
+              "guides/error-tracking",
+              "guides/ai-crawlers",
               "guides/geography",
               "guides/browsers"
             ]
@@ -40,9 +45,12 @@
             "group": "Integrate & operate",
             "pages": [
               "guides/tracker",
+              "guides/mobile",
               "guides/mcp",
+              "guides/ask",
               "guides/notifications",
               "guides/google",
+              "guides/payments",
               "guides/deployment"
             ]
           },

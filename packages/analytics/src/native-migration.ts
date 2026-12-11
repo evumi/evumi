@@ -58,7 +58,7 @@ function fail(message: string, status = 409): never { throw new HttpError(status
 const ident = (v: unknown): v is string => typeof v === 'string' && /^[a-zA-Z0-9_-]{1,200}$/.test(v);
 const validFingerprint = (v: unknown): v is string => typeof v === 'string' && /^\d{1,20}$/.test(v) && BigInt(v) <= 18446744073709551615n;
 const natural = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) >= 0;
-const tables = new Set(['schema_migrations','events','sessions','ingest_batches','bot_events','bot_event_detectors',
+const tables = new Set(['schema_migrations','events','sessions','ingest_batches','bot_events','bot_event_detectors','bot_event_crawls',
   'import_manifests','import_files','import_chunks','source_coverage','import_native_precedence',...Object.keys(schemas),
   'ce_manifests','ce_files','ce_chunks','ce_records','dimension_repairs','dimension_repair_rows','clock_repairs','clock_repair_rows']);
 const optionalTables: Record<string,string> = {

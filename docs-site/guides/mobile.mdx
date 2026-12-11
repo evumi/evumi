@@ -1,0 +1,303 @@
+---
+title: "Mobile apps"
+description: "Track React Native and Expo apps with the SDK, or any native app with the Events API."
+---
+
+Evumi counts a screen view as a pageview and an app as a site. Create a site for the app under any host-like name you own, such as `app.example.com`, or reuse your website's site and give the app its own report host (see [How screens appear](#how-screens-appear)).
+
+React Native and Expo use `@evumi/tracker/react-native`. Swift, Kotlin and Flutter apps send the same events directly; the [Events API section](#native-apps-events-api) specifies the request.
+
+## Install
+
+```sh
+npm install @evumi/tracker
+# Optional, recommended: keeps the anonymous install ID and the retry buffer across launches.
+npx expo install @react-native-async-storage/async-storage
+```
+
+The SDK is JavaScript only: no native module, pod install or config plugin. It supports React Native 0.70 or later, including Expo Go and development builds. In a bare project install AsyncStorage with your package manager instead of `expo install`.
+
+## Create the tracker
+
+```ts
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { createMobileTracker } from '@evumi/tracker/react-native';
+
+export const analytics = createMobileTracker({
+  domain: 'app.example.com',
+  apiHost: 'https://analytics.example.com',
+  appVersion: '2.3.1',
+  storage: AsyncStorage,
+  identity: 'install',
+});
+```
+
+| Option | Meaning |
+| --- | --- |
+| `domain` | The site you created in Evumi. |
+| `apiHost` | Origin of your Evumi deployment, or a prefix on your own API such as `https://api.myapp.com/_stats`. Events go to its `/api/event`; `endpoint` overrides the full URL. |
+| `appVersion` | A version number. It is reported as the version of the **Mobile App** client. React Native has no API for it: pass `expo-application`'s `nativeApplicationVersion` or your own constant. |
+| `storage` | Any `getItem` / `setItem` / `removeItem` store: AsyncStorage, or a three-line wrapper around MMKV. Without it the retry buffer lives in memory and the install identity is unavailable. |
+| `identity` | `'cookieless'` (default) or `'install'`. See [Identity](#identity). |
+| `routePatterns` | Templates for concrete paths, such as `/orders/:id`. |
+| `enabled` | Pass `false` to start without consent. See [Consent](#consent). |
+| `hostname`, `includeSearchParams`, `deviceType`, `userAgent`, `randomUUID`, `fetch`, `onError` | Overrides described below. |
+
+Creating the tracker again with the same options returns the same instance, so Fast Refresh does not double count.
+
+## Track screens
+
+Use one of these, not several.
+
+**Expo Router.** Call the hook once in the root layout. The route segments give the template, so `/orders/981` is reported as `/orders/:id`:
+
+```tsx
+import { Slot, usePathname, useSegments } from 'expo-router';
+import { useExpoRouterScreens } from '@evumi/tracker/react-native';
+import { analytics } from '../src/analytics';
+
+export default function RootLayout() {
+  useExpoRouterScreens(analytics, usePathname(), useSegments());
+  return <Slot />;
+}
+```
+
+To attribute campaigns from deep links, pass the router's parameters as the fourth argument: `useExpoRouterScreens(analytics, usePathname(), useSegments(), { searchParams: useGlobalSearchParams() })`. Only `utm_*`, `ref` and `source` are read from them; route parameters such as `id` are ignored.
+
+**React Navigation.** Pass the two handlers to the container. Each route is reported by its name (`Profile` as `/Profile`), once per screen instance. Route parameters are never sent unless you map them in `props`:
+
+```tsx
+import { NavigationContainer, useNavigationContainerRef } from '@react-navigation/native';
+import { trackReactNavigation } from '@evumi/tracker/react-native';
+import { analytics } from './analytics';
+
+export function App() {
+  const navigation = useNavigationContainerRef();
+  const screens = trackReactNavigation(analytics, navigation);
+  return (
+    <NavigationContainer ref={navigation} onReady={screens.onReady} onStateChange={screens.onStateChange}>
+      {/* navigators */}
+    </NavigationContainer>
+  );
+}
+```
+
+`trackReactNavigation(analytics, navigation, { screen, props })` accepts a `screen` mapper that renames a route or returns `null` to skip it.
+
+**Any other router.** Call `trackScreen` after a completed navigation:
+
+```ts
+void analytics.trackScreen('Checkout');
+void analytics.trackScreen('/orders/981', { routeTemplate: '/orders/:id' });
+// A deep link: only utm_*, ref and source are kept from the query.
+void analytics.trackScreen('/promo?utm_source=push&utm_campaign=spring', { referrer: 'https://news.example/' });
+```
+
+A screen identical to the current one is skipped. Pass `key` when two instances of one path are distinct screens.
+
+## Track events
+
+```ts
+void analytics.track('Signup', { props: { plan: 'pro' } });
+void analytics.track('Purchase', { revenue: { amount: '49.90', currency: 'USD' } });
+```
+
+Events belong to the current screen. Revenue is stored only when the site allows client-side revenue. Calls return a promise with `sent`, `skipped` or `error`; they never throw into your UI, and `onError` receives delivery failures.
+
+## How screens appear
+
+| Report | Value |
+| --- | --- |
+| Pages, entry and exit pages | The screen path: `/Profile`, `/orders/:id` |
+| Hostname | The site domain, or `hostname` if you set it |
+| Browser and version | **Mobile App** and `appVersion` |
+| Operating system and version | iOS or Android, from the device |
+| Device | Mobile or Tablet (iPad; Android screens at least 600dp wide; override with `deviceType`) |
+| Source, UTM | From `referrer` and campaign parameters of the screen that started the visit |
+
+On the wire a screen is the URL `app://<hostname>/<screen path>`. To send an app and a website to one site, set `hostname: 'ios.example.com'` so the Hostname report and filter separate them; if the site restricts allowed hosts, add that host in site settings.
+
+Country, region and city come from the network address at the collector. The SDK never asks for location permission.
+
+## Identity
+
+By default Evumi identifies a visitor without storing anything, from the day's salt, the network address and the User-Agent. A phone that moves between Wi-Fi and mobile data therefore becomes a new visitor.
+
+For one visitor per installation, choose **Browser anonymous ID** under Site settings → General → Visitor identity, and pass `identity: 'install'` with a `storage`. The SDK then keeps one random UUID in that storage and sends it with each event; the collector hashes it with a server secret and never queues the raw value. Both switches are required. Without storage, or when storage fails, events stay cookieless; the SDK does not invent an identity per launch.
+
+The ID is not an advertising or hardware identifier. It is deleted when the app's data is cleared or the app is reinstalled, and when consent is withdrawn.
+
+Hermes has no `crypto.randomUUID`. The SDK falls back to `crypto.getRandomValues` and then to `Math.random`; pass `randomUUID` from `expo-crypto` for a cryptographic source.
+
+## Consent
+
+```ts
+const analytics = createMobileTracker({ /* … */ enabled: false });
+
+await analytics.setEnabled(true);   // after the visitor agrees
+await analytics.setEnabled(false);  // withdraws: nothing more is sent
+```
+
+While disabled, every call resolves `skipped` and nothing is stored. Enabling reports the screen the visitor is on, so the screen with your consent prompt is not lost. Disabling drops buffered events and deletes the stored install ID and retry buffer; enabling again creates a new ID. Your app owns the consent record and passes `enabled` on the next launch.
+
+## Engagement and visits
+
+The SDK listens to `AppState`. Time on a screen counts only while the app is in the foreground and is reported as the same engagement event the web tracker sends, when the app is left or the screen changes. After the first report for a screen, at least three more seconds must accumulate.
+
+A visit ends after 30 minutes without events. When the app returns to the foreground after 30 minutes or longer, the current screen is reported again so the new visit has an entry page. The SDK waits a moment first: if a deep link or notification opens another screen, that screen, with its campaign and referrer, becomes the entry instead.
+
+## Offline and retries
+
+Each event carries a random receipt ID and is retried with it, so the collector stores it once even when a response was lost. Network errors, timeouts, 408, 429 and 5xx responses are retried with backoff, and `Retry-After` is respected.
+
+The buffer holds at most 64 events or 256 KB for at most five minutes, which is the oldest event the collector accepts. With `storage`, a buffer left by a closed app is sent with the first event of the next launch if that happens within the five minutes. Older events are dropped rather than recorded at the wrong time, and a longer offline period loses them. Call `analytics.flush()` when your app learns that connectivity is back; returning to the foreground does it automatically.
+
+## What is collected
+
+Collected: screen path, event names, the properties and revenue you pass, campaign parameters and referrer of a deep link, app version, OS name and version, phone or tablet, and the network address the request arrives from (used for the daily visitor hash and location, never stored).
+
+Not collected: device model, device name, advertising or vendor identifiers, precise location, contacts, other deep-link parameters, route parameters, or anything while disabled.
+
+## Native apps: Events API
+
+Swift, Kotlin, Flutter and any other client send one JSON request per event. This is the request the React Native SDK makes.
+
+```http
+POST https://analytics.example.com/api/event
+Content-Type: application/json
+User-Agent: EvumiApp/2.3.1 (iPhone; iOS 17.4; Mobile)
+
+{
+  "n": "pageview",
+  "u": "app://app.example.com/Profile",
+  "d": "app.example.com",
+  "evumi_event_id": "0b1f0c2e-6a4b-4c8e-9d2f-3a5b7c9d1e2f",
+  "evumi_qt": 0
+}
+```
+
+| Field | Required | Meaning |
+| --- | --- | --- |
+| `n` | yes | `pageview` for a screen, `engagement` for time on screen, or your event name (at most 120 characters). |
+| `u` | yes | `app://<hostname>/<screen path>`, at most 2,000 bytes. Use the site domain as hostname. Report a template (`/orders/:id`), not an ID. Only `utm_*`, `ref` and `source` are read from the query. |
+| `d` | yes | The site domain. |
+| `p` | no | Up to 30 string, number or boolean properties. |
+| `$` | no | `{ "amount": "49.90", "currency": "USD" }`. |
+| `r` | no | Referrer of a deep link, `https://…` or `android-app://…`. |
+| `i` | no | `false` for an event that should not affect bounce rate. |
+| `e` | engagement | Milliseconds in the foreground on the screen in `u` since the last engagement event. |
+| `evumi_id` | no | A UUID v4 your app generates once per installation. Used only when the site enables Browser anonymous ID. |
+| `evumi_event_id`, `evumi_qt` | no, as a pair | A UUID v4 per event, and the milliseconds since it happened (0–300000). Send both or neither. |
+
+**User-Agent.** Always set it; a stock HTTP client's header (`okhttp/…`, `CFNetwork/… Darwin/…`) carries no OS or device and is reported as an unknown desktop client. The format is exactly:
+
+```text
+EvumiApp/<app version> (iPhone; iOS <version>; Mobile)
+EvumiApp/<app version> (iPad; iOS <version>; Tablet)
+EvumiApp/<app version> (Android <version>; Mobile)
+EvumiApp/<app version> (Android <version>; Tablet)
+```
+
+`EvumiApp` must be the first token. The app version starts with a digit, uses only `0-9 A-Z a-z . _ + -`, and is at most 32 characters; `/<app version>` may be omitted. Do not add the app's name: the header must be printable ASCII, and a name containing a word such as "bot" would be filtered as one.
+
+**Responses.** `202` means the event was accepted into the queue. `202` with `X-Plausible-Dropped: 1` means it was filtered (unknown site, excluded host, bot rule). `400` and other `4xx` are final. Retry a network error, `408`, `429` or `5xx` with the same `evumi_event_id` and an updated `evumi_qt`, with increasing delay, for at most five minutes; then discard the event. Do not send a retry without the receipt pair: it would count twice.
+
+**Address.** The collector uses the connection's address. If events pass through your own backend, forward the device address in `X-Forwarded-For`.
+
+Swift:
+
+```swift
+import Foundation
+import UIKit
+
+enum Evumi {
+  static let endpoint = URL(string: "https://analytics.example.com/api/event")!
+  static let domain = "app.example.com"
+
+  /// Build once on the main thread, for example in application(_:didFinishLaunchingWithOptions:).
+  @MainActor static func userAgent() -> String {
+    let app = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+    let os = ProcessInfo.processInfo.operatingSystemVersion
+    let tablet = UIDevice.current.userInterfaceIdiom == .pad
+    return "EvumiApp/\(app) (\(tablet ? "iPad" : "iPhone"); iOS \(os.majorVersion).\(os.minorVersion); \(tablet ? "Tablet" : "Mobile"))"
+  }
+
+  static func screen(_ name: String, userAgent: String) {
+    let path = name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? ""
+    send(["n": "pageview", "u": "app://\(domain)/\(path)", "d": domain], userAgent: userAgent)
+  }
+
+  static func send(_ event: [String: Any], userAgent: String) {
+    var body = event
+    body["evumi_event_id"] = UUID().uuidString.lowercased()  // keep it for every retry of this event
+    body["evumi_qt"] = 0                                      // milliseconds since the event happened
+    var request = URLRequest(url: endpoint)
+    request.httpMethod = "POST"
+    request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+    request.httpBody = try? JSONSerialization.data(withJSONObject: body)
+    URLSession.shared.dataTask(with: request).resume()
+  }
+}
+```
+
+Kotlin:
+
+```kotlin
+import android.content.Context
+import android.net.Uri
+import android.os.Build
+import org.json.JSONObject
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.UUID
+import java.util.concurrent.Executors
+
+object Evumi {
+    private const val ENDPOINT = "https://analytics.example.com/api/event"
+    private const val DOMAIN = "app.example.com"
+    private val executor = Executors.newSingleThreadExecutor()
+    private lateinit var userAgent: String
+
+    /** Call once from Application.onCreate. */
+    fun init(context: Context) {
+        val version = context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: ""
+        val tablet = context.resources.configuration.smallestScreenWidthDp >= 600
+        userAgent = "EvumiApp/$version (Android ${Build.VERSION.RELEASE}; ${if (tablet) "Tablet" else "Mobile"})"
+    }
+
+    fun screen(name: String) =
+        send(JSONObject().put("n", "pageview").put("u", "app://$DOMAIN/${Uri.encode(name, "/")}").put("d", DOMAIN))
+
+    fun send(event: JSONObject) {
+        event.put("evumi_event_id", UUID.randomUUID().toString()) // keep it for every retry of this event
+        event.put("evumi_qt", 0)                                  // milliseconds since the event happened
+        executor.execute {
+            try {
+                val connection = URL(ENDPOINT).openConnection() as HttpURLConnection
+                connection.requestMethod = "POST"
+                connection.doOutput = true
+                connection.setRequestProperty("Content-Type", "application/json")
+                connection.setRequestProperty("User-Agent", userAgent)
+                connection.outputStream.use { it.write(event.toString().toByteArray()) }
+                connection.responseCode
+                connection.disconnect()
+            } catch (_: IOException) {
+                // Retry as described above, or drop the event.
+            }
+        }
+    }
+}
+```
+
+Both samples send once. Add the retry rule above, engagement on `UIApplication.didEnterBackgroundNotification` or `ProcessLifecycleOwner`, and your consent check before using them in production.
+
+## Verify
+
+Open the app and move between two screens. With the period set to **Today**, the Pages report should list both paths within a few seconds and the Browsers report should list **Mobile App**. If nothing arrives:
+
+- The request must reach `<apiHost>/api/event` and answer `202` without `X-Plausible-Dropped`.
+- `domain` must be a site in Evumi, and the screen hostname must be allowed if the site restricts hosts.
+- **More → Bot traffic** lists events a bot rule filtered. A custom `userAgent` is the usual cause.
+- An Android emulator reaches your computer at `10.0.2.2`, not `localhost`. A plain `http://` collector needs cleartext traffic allowed in the app (Android network security configuration, iOS App Transport Security).

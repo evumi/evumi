@@ -29,4 +29,9 @@ const upstream = await build({ plugins: [evumiTransport], stdin: { contents: sou
 await writeFile(join(root, 'dist/upstream.js'), '/*! Plausible Analytics tracker v3.2.1 — MIT — see THIRD_PARTY_NOTICES.md */\n'
   + `let instance;export function upstream(){return instance||=(()=>{${upstream.outputFiles[0]!.text}return evumiUpstream})()}\n`);
 await copyFile(join(root, 'src/upstream.d.ts'), join(root, 'dist/upstream.d.ts'));
-console.log('Built @evumi/tracker: core, React, Next.js App/Pages, TanStack Router, Vue, Electron, Web Vitals and Server SDK');
+// The mobile entry sends through the same delivery overlay as the browser bundle above, as a
+// plain module: no DOM, and none of the upstream capture code.
+await build({ entryPoints: [join(root, '../tracker-assets/src/reliable-transport.ts')], outfile: join(root, 'dist/delivery.js'),
+  bundle: true, minify: true, format: 'esm', target: 'es2020', banner: { js: '/*! Evumi delivery overlay — MIT */' } });
+await copyFile(join(root, 'src/delivery.d.ts'), join(root, 'dist/delivery.d.ts'));
+console.log('Built @evumi/tracker: core, React, Next.js App/Pages, TanStack Router, Vue, Electron, Web Vitals, JavaScript errors, Server SDK and React Native');

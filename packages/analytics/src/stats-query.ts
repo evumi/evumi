@@ -3,7 +3,24 @@ import { HttpError, statsFilterHasDimension, statsDate, statsDayStart, shiftStat
 import { HistoryReports } from './history-reports';
 import type { ReportDimension, ReportFilter, HistoryCoverage } from '@evumi/shared';
 import { goalSQL, goalJSON } from './goal-sql';
-import { channelFallbackSQL, localTimestampSQL, nativePrecedenceSQL } from './report-sql';
+import { SESSION_WINDOW_MS, channelFallbackSQL, excludeDiagnosticSQL, excludeNonTrafficSQL, localTimestampSQL, nativePrecedenceSQL } from './report-sql';
+
+const nonEmptySessionlessCol: Partial<Record<StatsDimension, string>> = {
+  'event:page': "e.pathname!=''",
+  'event:hostname': "e.hostname!=''",
+  'visit:referrer': "e.referrer!=''",
+  'visit:country': "e.country!=''",
+  'visit:country_name': "e.country!=''",
+  'visit:region': "(coalesce(e.region_code,'')!='' OR coalesce(e.region,'')!='')",
+  'visit:region_name': "coalesce(e.region,'')!=''",
+  'visit:city': "coalesce(e.city_geoname_id,0)!=0",
+  'visit:city_name': "coalesce(e.city,'')!=''",
+  'visit:device': "e.device!=''",
+  'visit:browser': "e.browser!=''",
+  'visit:browser_version': "e.browser!=''",
+  'visit:os': "e.os!=''",
+  'visit:os_version': "e.os!=''",
+};
 
 type SQL={sql:string;values:DuckDBValue[]};
 type Row=Record<string,any>;
@@ -31,15 +48,15 @@ export class StatsQueryEngine {
     if(column==='entry_page'||column==='exit_page')return {sql:`${column==='entry_page'?entry:exit}pathname`,values:[]};
     if(column==='entry_page_hostname')return {sql:`${entry}hostname`,values:[]};
     if(column==='exit_page_hostname')return {sql:`${exit}hostname`,values:[]};
-    if(column==='source')return {sql:`CASE WHEN coalesce(${entry}source,'')='' THEN 'Direct / None' ELSE ${entry}source END`,values:[]};
-    if(column==='referrer')return {sql:`regexp_replace(regexp_replace(${entry}referrer,'^https?://',''),'^(www\\.)','')`,values:[]};
-    if(column==='channel')return {sql:`coalesce(nullif(${entry}acquisition_channel,''),${channelFallbackSQL.replaceAll(/\be\./g,entry)})`,values:[]};
-    if(column==='city')return {sql:`coalesce(${entry}city_geoname_id,0)`,values:[]};
-    if(column==='city_name')return {sql:`coalesce(${entry}city,'')`,values:[]};
-    if(column==='region')return {sql:`coalesce(nullif(${entry}region_code,''),nullif(regexp_extract(${entry}region,'^[A-Z]{2}-[A-Z0-9]+$'),''),'')`,values:[]};
-    if(column==='region_name')return {sql:`CASE WHEN regexp_full_match(${entry}region,'[A-Z]{2}-[A-Z0-9]+') THEN '' ELSE coalesce(${entry}region,'') END`,values:[]};
-    if(column==='country_name')return {sql:`coalesce(json_extract_string(?, '/'||${entry}country),'')`,values:[JSON.stringify(countryNames)]};
-    return {sql:`coalesce(${entry}${column},'')`,values:[]};
+    if(column==='source')return {sql:`CASE WHEN coalesce(${entry}source,${e}.source,'')='' THEN 'Direct / None' ELSE coalesce(${entry}source,${e}.source) END`,values:[]};
+    if(column==='referrer')return {sql:`regexp_replace(regexp_replace(coalesce(${entry}referrer,${e}.referrer,''),'^https?://',''),'^(www\\.)','')`,values:[]};
+    if(column==='channel')return {sql:`coalesce(nullif(coalesce(${entry}acquisition_channel,${e}.acquisition_channel),''),${channelFallbackSQL.replaceAll(/\be\.(\w+)/g,`coalesce(${entry}$1,${e}.$1,'')`)})`,values:[]};
+    if(column==='city')return {sql:`coalesce(${entry}city_geoname_id,${e}.city_geoname_id,0)`,values:[]};
+    if(column==='city_name')return {sql:`coalesce(${entry}city,${e}.city,'')`,values:[]};
+    if(column==='region')return {sql:`coalesce(nullif(coalesce(${entry}region_code,${e}.region_code),''),nullif(regexp_extract(coalesce(${entry}region,${e}.region,''),'^[A-Z]{2}-[A-Z0-9]+$'),''),'')`,values:[]};
+    if(column==='region_name')return {sql:`CASE WHEN regexp_full_match(coalesce(${entry}region,${e}.region,''),'[A-Z]{2}-[A-Z0-9]+') THEN '' ELSE coalesce(${entry}region,${e}.region,'') END`,values:[]};
+    if(column==='country_name')return {sql:`coalesce(json_extract_string(?, '/'||coalesce(${entry}country,${e}.country,'')),'')`,values:[JSON.stringify(countryNames)]};
+    return {sql:`coalesce(${entry}${column},${e}.${column},'')`,values:[]};
   }
   private withoutGoals(f:StatsFilter):StatsFilter|null {
     if(f[0]==='and'||f[0]==='or'){const children=(f[1] as StatsFilter[]).map(child=>this.withoutGoals(child)).filter((child):child is StatsFilter=>child!==null);return children.length?[f[0],children]:null;}
@@ -50,7 +67,7 @@ export class StatsQueryEngine {
     const op=f[0];
     if(op==='and'||op==='or'){const items=(f[1] as StatsFilter[]).map(x=>this.filter(x,alias,pageAsEntry));return {sql:'('+items.map(x=>x.sql).join(op==='and'?' AND ':' OR ')+')',values:items.flatMap(x=>x.values)};}
     if(op==='not'){const item=this.filter(f[1] as StatsFilter,alias,pageAsEntry);return {sql:`NOT (${item.sql})`,values:item.values};}
-    if(op==='has_done'||op==='has_not_done'){const item=this.filter(f[1] as StatsFilter,'b');return {sql:`${op==='has_not_done'?'NOT ':''}EXISTS(SELECT 1 FROM eligible b WHERE b.session_id=${alias}.session_id AND (b.name!='engagement' OR ${statsFilterHasDimension(f,'event:goal')?'true':'false'}) AND (${item.sql}))`,values:item.values};}
+    if(op==='has_done'||op==='has_not_done'){const item=this.filter(f[1] as StatsFilter,'b');return {sql:`${op==='has_not_done'?'NOT ':''}EXISTS(SELECT 1 FROM eligible b WHERE ${alias}.session_id!='' AND b.session_id=${alias}.session_id AND (b.name!='engagement' OR ${statsFilterHasDimension(f,'event:goal')?'true':'false'}) AND (${item.sql}))`,values:item.values};}
     const [,d,clauses,modifier]=f as Extract<StatsFilter,[string,StatsDimension,string[],unknown?]>;
     if(d==='event:goal'){
       const normalize=(s:string)=>modifier?.case_sensitive===false?s.toLowerCase():s;
@@ -116,11 +133,11 @@ export class StatsQueryEngine {
   }
   private base(meta:{entry:Set<string>;exit:Set<string>;needed:boolean},needSessions:boolean):SQL{
     const s=this.scope;
-    const parts=[`eligible AS (SELECT * FROM ${this.db}.events e WHERE e.site_id=? AND e.received_at>=? AND e.received_at<?${this.q.include.imports ? nativePrecedenceSQL(this.db) : ''})`];
+    const parts=[`eligible AS (SELECT * FROM ${this.db}.events e WHERE e.site_id=? AND e.received_at>=? AND e.received_at<? AND ${excludeDiagnosticSQL('e')}${this.q.include.imports ? nativePrecedenceSQL(this.db) : ''})`];
     const values:DuckDBValue[]=[s.siteId,BigInt(s.start),BigInt(s.end)];
     if(needSessions||meta.needed){
       parts.push(`site_sessions AS (SELECT id,site_id,started_at,last_at,last_behavior_at,is_bounce FROM ${this.db}.sessions WHERE site_id=? AND last_at>=? AND started_at<?)`);
-      values.push(s.siteId,BigInt(s.start),BigInt(s.end));
+      values.push(s.siteId,BigInt(s.start - SESSION_WINDOW_MS),BigInt(s.end + SESSION_WINDOW_MS));
     }
     if(meta.needed){
       const entryKey="row(CASE WHEN a.name='pageview' THEN 0 ELSE 1 END,a.received_at,a.sequence,a.id)";
@@ -130,12 +147,15 @@ export class StatsQueryEngine {
         ...[...meta.exit].map(col=>`arg_max(a.${col},${exitKey}) exit_${col}`),
       ].join(',');
       parts.push(`selected_sessions AS (SELECT s.id AS session_id,s.started_at,s.last_at FROM site_sessions s WHERE s.id IN (SELECT DISTINCT session_id FROM eligible))`);
-      parts.push(`session_meta AS (SELECT a.session_id,${cols} FROM ${this.db}.events a JOIN selected_sessions ss ON ss.session_id=a.session_id WHERE a.site_id=? AND a.received_at>=(SELECT min(started_at) FROM selected_sessions) AND a.received_at<=(SELECT max(last_at) FROM selected_sessions) AND a.received_at>=ss.started_at AND a.received_at<=ss.last_at GROUP BY a.session_id)`);
+      parts.push(`session_meta AS (SELECT a.session_id,${cols} FROM ${this.db}.events a JOIN selected_sessions ss ON ss.session_id=a.session_id WHERE a.site_id=? AND ${excludeNonTrafficSQL('a')} AND a.received_at>=(SELECT min(started_at) FROM selected_sessions) AND a.received_at<=(SELECT max(last_at) FROM selected_sessions) AND a.received_at>=ss.started_at AND a.received_at<=ss.last_at GROUP BY a.session_id)`);
       values.push(s.siteId);
     }
     return {sql:`WITH ${parts.join(',')}`,values};
   }
-  private from(needSessions:boolean,needMeta:boolean){return `FROM eligible e${needSessions?' JOIN site_sessions s ON s.id=e.session_id':''}${needMeta?' JOIN session_meta sm ON sm.session_id=e.session_id':''}`;}
+  private from(needSessions:boolean,needMeta:boolean){
+    const requireEntryExit=this.q.dimensions.some(d=>d==='visit:entry_page'||d==='visit:exit_page'||d==='visit:entry_page_hostname'||d==='visit:exit_page_hostname');
+    return `FROM eligible e${needSessions?" LEFT JOIN site_sessions s ON s.id=e.session_id AND e.session_id!=''":''}${needMeta?(requireEntryExit?" JOIN session_meta sm ON sm.session_id=e.session_id":" LEFT JOIN session_meta sm ON sm.session_id=e.session_id AND e.session_id!=''"):''}`;
+  }
   private groups():SQL{const exprs=this.q.dimensions.map(d=>this.expr(d));return {sql:exprs.map((x,i)=>`${x.sql} d${i}`).join(','),values:exprs.flatMap(x=>x.values)};}
   private goalJoin():SQL{
     if(!this.q.dimensions.includes('event:goal'))return {sql:'',values:[]};
@@ -163,6 +183,15 @@ export class StatsQueryEngine {
     };
     for(const f of this.q.filters)walk(f);
     return required.size===1?[...required][0]!:null;
+  }
+  private hasPositiveEventFilter(f:StatsFilter):boolean {
+    const op=f[0];
+    if(op==='and'||op==='or')return (f[1] as StatsFilter[]).some(child=>this.hasPositiveEventFilter(child));
+    if(op==='not'||op==='has_done'||op==='has_not_done')return false;
+    const [,d]=f as Extract<StatsFilter,[string,StatsDimension,string[],unknown?]>;
+    if(d==='event:goal')return op==='is'||op==='contains';
+    if(d==='event:name')return op==='is'||op==='contains'||op==='matches';
+    return false;
   }
   private hasMatchingRevenueGoal():boolean {
     let sawGoalFilter=false;
@@ -206,7 +235,7 @@ export class StatsQueryEngine {
   async run():Promise<StatsResult>{
     const q=this.q;
     if(q.date_range==='all'){
-      const raw=(await this.rows(`SELECT min(received_at) first_at FROM ${this.db}.events WHERE site_id=? AND name!='engagement'`,[this.scope.siteId]))[0]?.first_at;
+      const raw=(await this.rows(`SELECT min(received_at) first_at FROM ${this.db}.events WHERE site_id=? AND ${excludeNonTrafficSQL()}`,[this.scope.siteId]))[0]?.first_at;
       const imported=q.include.imports?(await this.rows(`SELECT min(epoch_ms(timezone(m.timezone,CAST(f.start_date AS TIMESTAMP)))) first_at FROM ${this.db}.import_manifests m JOIN ${this.db}.import_files f ON f.import_id=m.id WHERE m.site_id=? AND m.state='published'`,[this.scope.siteId]))[0]?.first_at:null;
       const candidates=[raw,imported].filter(x=>x!==null&&x!==undefined).map(Number);
       this.scope={...this.scope,start:statsDayStart(statsDate(candidates.length?Math.min(...candidates,this.scope.end-1):this.scope.end-1,this.scope.timezone),this.scope.timezone)};
@@ -215,6 +244,9 @@ export class StatsQueryEngine {
     const mainMeta=this.neededMeta(true,true);
     const base=this.base(mainMeta,needSessions),groups=this.groups(),filters=this.filters(),goal=this.goalJoin(),bounce=this.bounceEligibility();
     const hasGoal=q.dimensions.includes('event:goal')||q.filters.some(f=>statsFilterHasDimension(f,'event:goal'));
+    const hasEventOrGoalDim=q.dimensions.includes('event:name')||q.dimensions.includes('event:goal');
+    const hasEventOrGoalFilter=q.filters.some(f=>this.hasPositiveEventFilter(f));
+    const includeSessionlessVisitors=hasEventOrGoalDim||hasEventOrGoalFilter;
     const groupColumns=q.dimensions.map((_,i)=>'d'+i),keys=groupColumns.length?groupColumns.join(','):'group_key';
     const groupSelect=groups.sql||"'all' group_key";
     const join=groupColumns.length?groupColumns.map(d=>`c.${d} IS NOT DISTINCT FROM t.${d}`).join(' AND '):'true';
@@ -309,10 +341,17 @@ export class StatsQueryEngine {
         FROM revenue_sums
       )`:'';
     const revCfgValues:DuckDBValue[]=needsRevenue?[this.reportingCurrency??null,JSON.stringify(this.exchangeRates||{})]:[];
-    let native=`WITH filtered AS (SELECT ${groupSelect},e.id,e.visitor_id,e.session_id,e.name,e.scroll_depth,e.engagement_time,${sessionCols}${revSelect} ${this.from(needSessions,mainMeta.needed)}${goal.sql} WHERE ${filters.sql}),
-      counts AS (SELECT ${keys},count(DISTINCT visitor_id) FILTER(WHERE name!='engagement' OR ${hasGoal?'true':'false'}) visitors,count(DISTINCT session_id) FILTER(WHERE name!='engagement' OR ${hasGoal?'true':'false'}) visits,count(DISTINCT id) FILTER(WHERE name='pageview') pageviews,CASE WHEN bool_and(name='engagement') AND ${hasGoal?'true':'false'} THEN NULL ELSE count(DISTINCT id) FILTER(WHERE name!='engagement') END events FROM filtered GROUP BY ${keys}),
+    const nonRevenueGuards=q.dimensions.map(d=>nonEmptySessionlessCol[d]).filter((x):x is string=>Boolean(x));
+    const allowSessionless=includeSessionlessVisitors||needsRevenue||q.metrics.includes('events');
+    const sessionlessWhere=!allowSessionless
+      ?"e.session_id!='' AND "
+      :(!includeSessionlessVisitors&&nonRevenueGuards.length
+        ?`(e.session_id!='' OR (${nonRevenueGuards.join(' AND ')})) AND `
+        :'');
+    let native=`WITH filtered AS (SELECT ${groupSelect},e.id,e.visitor_id,e.session_id,e.name,e.scroll_depth,e.engagement_time,${sessionCols}${revSelect} ${this.from(needSessions,mainMeta.needed)}${goal.sql} WHERE ${needSessions?"(e.session_id='' OR s.id IS NOT NULL) AND ":''}${sessionlessWhere}${filters.sql}),
+      counts AS (SELECT ${keys},count(DISTINCT visitor_id) FILTER(WHERE (name!='engagement' OR ${hasGoal?'true':'false'}) AND (session_id!='' OR ${includeSessionlessVisitors?'true':'false'})) visitors,count(DISTINCT session_id) FILTER(WHERE (name!='engagement' OR ${hasGoal?'true':'false'}) AND session_id!='') visits,count(DISTINCT id) FILTER(WHERE name='pageview') pageviews,CASE WHEN bool_and(name='engagement') AND ${hasGoal?'true':'false'} THEN NULL ELSE count(DISTINCT id) FILTER(WHERE name!='engagement') END events FROM filtered GROUP BY ${keys}),
       session_values AS (SELECT ${keys},session_id,bool_or(is_bounce) is_bounce,bool_or(bounce_eligible) bounce_eligible,max(duration) duration,max(scroll_depth) FILTER(WHERE name='engagement' AND scroll_depth BETWEEN 0 AND 100) scroll_depth,bool_or(name='engagement') has_engagement,sum(engagement_time)/1000.0 engagement FROM filtered GROUP BY ${keys},session_id),
-      totals AS (SELECT ${keys},count(*) FILTER(WHERE is_bounce AND bounce_eligible) bounces,sum(duration) duration,count(*) FILTER(WHERE bounce_eligible) bounce_visits,avg(scroll_depth) scroll_depth,CASE WHEN count(*) FILTER(WHERE has_engagement)>0 THEN sum(engagement)/(count(*) FILTER(WHERE has_engagement)) ELSE NULL END time_on_page FROM session_values GROUP BY ${keys})${revCTEs}
+      totals AS (SELECT ${keys},count(*) FILTER(WHERE session_id!='' AND is_bounce AND bounce_eligible) bounces,coalesce(sum(duration) FILTER(WHERE session_id!=''),0.0) duration,count(*) FILTER(WHERE session_id!='' AND bounce_eligible) bounce_visits,avg(scroll_depth) scroll_depth,CASE WHEN count(*) FILTER(WHERE has_engagement)>0 THEN sum(engagement)/(count(*) FILTER(WHERE has_engagement)) ELSE NULL END time_on_page FROM session_values GROUP BY ${keys})${revCTEs}
       SELECT c.*,t.bounces,t.duration,t.bounce_visits,t.scroll_depth,t.time_on_page${needsRevenue?',rev.rev_total,rev.rev_avg,rev.rev_currency,coalesce(rev.rev_mixed,false) rev_mixed,false rev_imported':''} FROM counts c JOIN totals t ON ${join}${needsRevenue?` LEFT JOIN revenue_agg rev ON ${revJoin}`:''}`;
     const queryValues:DuckDBValue[]=[...base.values,...groups.values,...bounce.values,...revSelectValues,...goal.values,...filters.values,...revCfgValues];
     // Grouping and ordering stay in DuckDB. The unbounded group set never enters JS.
@@ -320,7 +359,7 @@ export class StatsQueryEngine {
     let denominatorValue=0;
     if(needsConversionRate){
       const denomMeta=this.neededMeta(false,false,true),denomBase=this.base(denomMeta,false);
-      const denominator=(await this.rows(`${denomBase.sql} SELECT count(DISTINCT e.visitor_id) n ${this.from(false,denomMeta.needed)} WHERE e.name!='engagement' AND ${denominatorFilter!.sql}`,[...denomBase.values,...denominatorFilter!.values]))[0]?.n??0;
+      const denominator=(await this.rows(`${denomBase.sql} SELECT count(DISTINCT e.visitor_id) n ${this.from(false,denomMeta.needed)} WHERE e.name!='engagement' AND e.session_id!='' AND ${denominatorFilter!.sql}`,[...denomBase.values,...denominatorFilter!.values]))[0]?.n??0;
       const importedDenominator=denominatorHistory?.query?(await this.rows(`SELECT sum(visitors) n FROM (${denominatorHistory.query.sql}) h`,denominatorHistory.query.values))[0]?.n:0;
       denominatorValue=(numeric(denominator)||0)+(numeric(importedDenominator)||0);
     }
@@ -328,7 +367,7 @@ export class StatsQueryEngine {
     const percentageHistory=needsPercentage?await this.history(false,true):null;
     if(needsPercentage){
       const pctMeta=this.neededMeta(false,false,false),pctBase=this.base(pctMeta,false);
-      const percentageNative=(await this.rows(`${pctBase.sql} SELECT count(DISTINCT e.visitor_id) n ${this.from(false,pctMeta.needed)}${goal.sql} WHERE (e.name!='engagement' OR ${hasGoal?'true':'false'}) AND ${filters.sql}`,[...pctBase.values,...goal.values,...filters.values]))[0]?.n??0;
+      const percentageNative=(await this.rows(`${pctBase.sql} SELECT count(DISTINCT e.visitor_id) n ${this.from(false,pctMeta.needed)}${goal.sql} WHERE (e.name!='engagement' OR ${hasGoal?'true':'false'}) AND (e.session_id!='' OR ${includeSessionlessVisitors?'true':'false'}) AND ${filters.sql}`,[...pctBase.values,...goal.values,...filters.values]))[0]?.n??0;
       const percentageImported=percentageHistory?.query?(await this.rows(`SELECT sum(visitors) n FROM (${percentageHistory.query.sql}) h`,percentageHistory.query.values))[0]?.n:0;
       percentageValue=(numeric(percentageNative)||0)+(numeric(percentageImported)||0);
     }
@@ -342,7 +381,7 @@ export class StatsQueryEngine {
       const ds=q.dimensions.filter(d=>d!=='event:goal');const xs=ds.map(d=>this.expr(d));
       const checks=ds.map((d,i)=>{groupValues.push(...xs[i]!.values);return `${xs[i]!.sql} IS NOT DISTINCT FROM result.d${q.dimensions.indexOf(d)}`;});
       groupValues.push(...denominatorFilter!.values);
-      groupDenominator=`(SELECT count(DISTINCT e.visitor_id) ${this.from(false,mainMeta.needed)} WHERE e.name!='engagement' AND ${checks.length?checks.join(' AND ')+' AND ':''}${denominatorFilter!.sql})`;
+      groupDenominator=`(SELECT count(DISTINCT e.visitor_id) ${this.from(false,mainMeta.needed)} WHERE e.name!='engagement' AND e.session_id!='' AND ${checks.length?checks.join(' AND ')+' AND ':''}${denominatorFilter!.sql})`;
       expressions.group_conversion_rate=`CASE WHEN gd=0 THEN 0 ELSE round(100.0*visitors/gd,1) END`;
     }
     if(history.query){

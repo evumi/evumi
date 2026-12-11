@@ -5,6 +5,7 @@ import { API_PREFIX } from "../constants";
 import type { ServerServices } from "../services";
 import { authModule } from "./auth";
 import { ingestModule } from "./ingest";
+import { paymentsModule } from "./payments";
 import { localIngestSource } from "../services/ingest";
 import { adminModule } from "./admin";
 import { accountModule } from "./account";
@@ -23,16 +24,20 @@ import { importsModule } from "./imports";
 import { ceImportsModule } from "./ce-imports";
 import { statsModule } from "./stats";
 import { sitesApiModule } from "./sites-api";
+import { crawlsModule } from "./crawls";
 import { notificationsModule } from "./notifications";
 import { lifecycleModule } from "./lifecycle";
 import { retentionModule } from "./retention";
 import { shareLinksModule } from "./share-links";
 import { rollupModule } from "./rollup";
+import { boardsModule } from "./boards";
+import { askModule } from "./ask";
 export function apiModule(services: ServerServices) {
   return new Elysia({ name: "evumi-api", prefix: API_PREFIX, aot: false })
     .get("/openapi.json", () => apiSpecification(packageInfo.version))
     .use(authModule(services))
     .use(ingestModule({ ...services, source: localIngestSource(services.db) }))
+    .use(paymentsModule(services))
     .use(accountModule(services))
     .use(notificationsModule(services))
     .use(adminModule(services))
@@ -43,6 +48,8 @@ export function apiModule(services: ServerServices) {
     .use(lifecycleModule(services))
     .use(shareLinksModule(services))
     .use(rollupModule(services))
+    .use(boardsModule(services))
+    .use(askModule(services))
     .use(sdkModule(services))
     .use(sdkGrantsModule(services))
     .use(funnelsModule(services))
@@ -54,6 +61,7 @@ export function apiModule(services: ServerServices) {
     .use(importsModule(services))
     .use(ceImportsModule(services))
     .use(statsModule(services))
+    .use(crawlsModule(services))
     .use(
       sitesApiModule(
         services.db,

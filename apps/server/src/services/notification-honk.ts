@@ -35,6 +35,8 @@ type AlertData = {
   threshold: number;
   windowMinutes: number;
   recovered: boolean;
+  /** Anomaly rules: the sentence(s) with observed value, expected range, baseline and sensitivity. */
+  summary?: string;
   /** Per site, the value the rule was judged on (a change in % or pp for change rules). */
   values?: Record<string, number>;
 };
@@ -45,6 +47,7 @@ const honkCopy = {
     threshold: "Threshold alert",
     change: "Change alert",
     event: "Event alert",
+    anomaly: "Anomaly alert",
     triggered: "Triggered",
     recovered: "Recovered",
     above: "above",
@@ -54,6 +57,7 @@ const honkCopy = {
     window: (minutes: number) =>
       minutes % 60 ? `last ${minutes} min` : `last ${minutes / 60} h`,
     previousWindow: "vs previous window",
+    vsExpected: "vs expected",
     test: "Test",
     moreSites: (n: number) => `+${n} more sites`,
   },
@@ -61,6 +65,7 @@ const honkCopy = {
     threshold: "阈值告警",
     change: "变化告警",
     event: "事件告警",
+    anomaly: "异常告警",
     triggered: "已触发",
     recovered: "已恢复",
     above: "高于",
@@ -70,6 +75,7 @@ const honkCopy = {
     window: (minutes: number) =>
       minutes % 60 ? `最近 ${minutes} 分钟` : `最近 ${minutes / 60} 小时`,
     previousWindow: "较上一窗口",
+    vsExpected: "较预期",
     test: "测试",
     moreSites: (n: number) => `另有 ${n} 个站点`,
   },
@@ -426,7 +432,7 @@ function alertCard(message: NotificationMessage, data: HonkData, alert: AlertDat
   const language = data.language === "zh" ? "zh" : "en",
     t = copy[language],
     h = honkCopy[language],
-    kind = data.kind as "threshold" | "change" | "event";
+    kind = data.kind as "threshold" | "change" | "event" | "anomaly";
   const metricName = t[alert.metric as keyof Copy] ?? alert.metric;
   const isChange = kind === "change";
   const thresholdText = isChange
@@ -435,7 +441,8 @@ function alertCard(message: NotificationMessage, data: HonkData, alert: AlertDat
         unit: alert.metric === "bounce_rate" ? "percentage_points" : undefined,
       }).replace(/^\+/, "")
     : formatValue(alert.metric, alert.threshold, t);
-  const condition = `${metricName} ${
+  const vsLabel = kind === "anomaly" ? h.vsExpected : h.previousWindow;
+  const condition = alert.summary ?? `${metricName} ${
     isChange
       ? alert.operator === "above" ? h.changeAbove : h.changeBelow
       : alert.operator === "above" ? h.above : h.below
@@ -482,8 +489,8 @@ function alertCard(message: NotificationMessage, data: HonkData, alert: AlertDat
           ) +
           `<div style="font-size:12px">` +
           (isChange
-            ? span(HINT, `${escapeCard(h.previousWindow)} · ${escapeCard(metricName)} ${escapeCard(current)}`)
-            : span(TEXT, escapeCard(change)) + span(HINT, ` ${escapeCard(h.previousWindow)}`)) +
+            ? span(HINT, `${escapeCard(vsLabel)} · ${escapeCard(metricName)} ${escapeCard(current)}`)
+            : span(TEXT, escapeCard(change)) + span(HINT, ` ${escapeCard(vsLabel)}`)) +
           "</div>",
       ),
     );

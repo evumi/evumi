@@ -1,6 +1,6 @@
 import type { DuckDBValue } from "@duckdb/node-api";
 import {
-	validDimension, HttpError, zoneOffsetSegments, type GoalDefinition,
+	ERROR_EVENT_NAME, WEB_VITALS_EVENT_NAME, validDimension, HttpError, zoneOffsetSegments, type GoalDefinition,
 	type ReportDimension,
 	type ReportFilter,
 	type ReportRequest,
@@ -8,6 +8,13 @@ import {
 import { goalSQL } from './goal-sql';
 const sqlList = (values: readonly string[]) =>
 	values.map((v) => `'${v.replaceAll("'", "''")}'`).join(",");
+export const SESSION_WINDOW_MS = 1_800_000;
+export const DIAGNOSTIC_EVENT_NAMES = [ERROR_EVENT_NAME, WEB_VITALS_EVENT_NAME] as const;
+export const NON_TRAFFIC_EVENT_NAMES = ["engagement", ERROR_EVENT_NAME, WEB_VITALS_EVENT_NAME] as const;
+export const excludeDiagnosticSQL = (alias?: string) =>
+	`${alias ? `${alias}.` : ""}name NOT IN (${sqlList(DIAGNOSTIC_EVENT_NAMES)})`;
+export const excludeNonTrafficSQL = (alias?: string) =>
+	`${alias ? `${alias}.` : ""}name NOT IN (${sqlList(NON_TRAFFIC_EVENT_NAMES)})`;
 const normalizedSourceSQL =
 	"CASE WHEN starts_with(lower(e.source),'www.') THEN substr(lower(e.source),5) ELSE lower(e.source) END";
 const organicSearchSources = [
@@ -163,7 +170,7 @@ export function filterSQL(filters: ReportFilter[] = [], resolve = field, goals:G
 export function bounceEligibility(q: ReportRequest, group?: ReportDimension) {
   const pages = filterSQL((q.filters || []).filter(f => f.dimension === 'page'), () => ({sql:'s.entry_page',values:[]}));
   return {
-    sql: `(e.name!='engagement'${group === 'page' ? ' AND s.entry_page=e.pathname' : ''}${pages.sql})`,
+    sql: `(${excludeNonTrafficSQL('e')}${group === 'page' ? ' AND s.entry_page=e.pathname' : ''}${pages.sql})`,
     values: pages.values,
   };
 }
@@ -177,17 +184,54 @@ export function dimensionNeedsSessions(dimension: ReportDimension): boolean {
 export function filtersNeedSessions(filters: ReportFilter[] = []): boolean {
 	return filters.some((f) => dimensionNeedsSessions(f.dimension));
 }
-export function reportScope(q: ReportRequest, db: string, includeEngagement=false, aggregate=false, joinSessions=true) {
-	const filters = filterSQL(q.filters,field,q.goalDefinitions);
-  const scrollFilter=q.filters?.some(f=>f.dimension==='goal'&&f.values.some(id=>q.goalDefinitions?.some(g=>g.id===id&&g.scrollThreshold!==undefined)));
-	const withSessions = joinSessions || filtersNeedSessions(q.filters);
+export function reportScope(
+	q: ReportRequest,
+	db: string,
+	includeEngagement = false,
+	aggregate = false,
+	joinSessions = true,
+	strictSessions = false,
+	includeDiagnostic = false,
+) {
+	const filters = filterSQL(q.filters, field, q.goalDefinitions);
+	const scrollFilter = q.filters?.some(
+		(f) =>
+			f.dimension === "goal" &&
+			f.values.some((id) =>
+				q.goalDefinitions?.some((g) => g.id === id && g.scrollThreshold !== undefined),
+			),
+	);
+	const requireSession = strictSessions || filtersNeedSessions(q.filters);
+	const withSessions = joinSessions || requireSession;
+	// Attached payment webhooks and diagnostic events can sit up to ±SESSION_WINDOW_MS outside
+	// their session's [started_at, last_at], so widen session lookup bounds across range edges.
+	const sessionStart = BigInt(q.start - SESSION_WINDOW_MS);
+	const sessionEnd = BigInt(q.end + SESSION_WINDOW_MS);
+	const sessionJoin = !withSessions
+		? ""
+		: requireSession
+			? ` JOIN ${db}.sessions s ON e.session_id=s.id`
+			: ` LEFT JOIN ${db}.sessions s ON e.session_id=s.id AND e.session_id!='' AND s.site_id=? AND s.last_at>=? AND s.started_at<?`;
+	const sessionWhere = !withSessions
+		? ""
+		: requireSession
+			? " AND s.site_id=? AND s.last_at>=? AND s.started_at<?"
+			: " AND (e.session_id='' OR s.id IS NOT NULL)";
+	const eventFilter = includeDiagnostic
+		? includeEngagement || scrollFilter
+			? "true"
+			: "e.name!='engagement'"
+		: includeEngagement || scrollFilter
+			? excludeDiagnosticSQL("e")
+			: excludeNonTrafficSQL("e");
 	return {
-		from: `FROM ${db}.events e${withSessions ? ` JOIN ${db}.sessions s ON e.session_id=s.id` : ""} WHERE e.site_id=? AND e.received_at>=? AND e.received_at<?${withSessions ? " AND s.site_id=? AND s.last_at>=? AND s.started_at<?" : ""} ${includeEngagement||scrollFilter?'':"AND e.name!='engagement'"}${q.includeImported === false ? " AND e.source_id='native'" : aggregate ? nativePrecedenceSQL(db) : ''}${filters.sql}`,
+		from: `FROM ${db}.events e${sessionJoin} WHERE e.site_id=? AND e.received_at>=? AND e.received_at<?${sessionWhere} AND ${eventFilter}${q.includeImported === false ? " AND e.source_id='native'" : aggregate ? nativePrecedenceSQL(db) : ""}${filters.sql}`,
 		values: [
+			...(withSessions && !requireSession ? [q.siteId, sessionStart, sessionEnd] : []),
 			q.siteId,
 			BigInt(q.start),
 			BigInt(q.end),
-			...(withSessions ? [q.siteId, BigInt(q.start), BigInt(q.end)] : []),
+			...(withSessions && requireSession ? [q.siteId, sessionStart, sessionEnd] : []),
 			...filters.values,
 		] as DuckDBValue[],
 	};

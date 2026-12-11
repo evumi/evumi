@@ -16,6 +16,9 @@ import { identityKey } from "./services/instance-identity";
 import { objectStoreFromEnv } from "@evumi/shared/object-store";
 import { remoteSpool } from "@evumi/imports/remote-spool";
 import type { ImportSpoolHooks } from "@evumi/queue";
+import { aiConfigFromEnv } from "@evumi/shared/ai";
+import { RedisAskLimiter } from "./services/ai/limits";
+import { createAiProvider } from "./services/ai/provider";
 /** Owns process resources. Route factories remain side-effect free and testable. */
 export async function createRuntime(config: ServerConfig) {
   const allocated: { close(): void | Promise<void> }[] = [];
@@ -70,6 +73,9 @@ export async function createRuntime(config: ServerConfig) {
     if (!notificationDispatch) notificationDispatch = notificationEngine.dispatch(notificationQueue).catch(() => {}).finally(() => { notificationDispatch = undefined; });
   };
   const classifier = own(createAgentClassifier());
+  const aiConfig = aiConfigFromEnv();
+  const askLimiter = aiConfig ? own(new RedisAskLimiter(config.redisUrl)) : undefined;
+  const ai = aiConfig ? { config: aiConfig, provider: createAiProvider(aiConfig), limiter: askLimiter } : null;
   let timer: ReturnType<typeof setInterval> | undefined;
   let pending: Promise<unknown> | undefined;
   function dispatch() {
@@ -84,7 +90,7 @@ export async function createRuntime(config: ServerConfig) {
     });
   }
   return {
-    services: { config, db, queue, bots, ga4, imports, ceImports, classifier, notificationEngine },
+    services: { config, db, queue, bots, ga4, imports, ceImports, classifier, notificationEngine, ai },
     start() {
       if (timer) return;
       enrollment?.start();
@@ -110,6 +116,7 @@ export async function createRuntime(config: ServerConfig) {
       await ceImports.close();
       await bots.close();
       await queue.close();
+      await askLimiter?.close();
       classifier.close();
       db.close();
     },

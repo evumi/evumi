@@ -6,6 +6,7 @@ import { ErrorState } from "@evumi/ui";
 import * as m from "@evumi/i18n/messages";
 import { AuthGate, AppFrame } from "../components/app-frame";
 import { TeamRollupPage } from "../features/sites/rollup-page";
+import { TeamTwoFactorNotice } from "../features/account/team-two-factor";
 import { api } from "../lib/api";
 import type { Me } from "../lib/session";
 import { noIndexHead } from "../lib/route-meta";
@@ -62,6 +63,14 @@ function TeamRollupRoute({ me }: { me: Me }) {
           error={new Error(m.could_not_load_your_account_0af80a())}
           retry={() => window.location.reload()}
         />
+      </AppFrame>
+    );
+  }
+  // The team requires two-factor authentication and this account has not enabled it.
+  if (team.locked) {
+    return (
+      <AppFrame me={me} teamId={team.id}>
+        <TeamTwoFactorNotice teamName={team.name} />
       </AppFrame>
     );
   }

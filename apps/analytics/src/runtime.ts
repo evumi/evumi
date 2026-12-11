@@ -2,6 +2,8 @@ import { migrationRequest } from './migration-http';
 import { Elysia } from 'elysia';
 import { validRetentionRequest, validRetentionDays, validOptionalCurrency, validExchangeRates, type BotCategory, type BreakdownOrder } from '@evumi/shared';
 import { timingSafeEqual } from 'node:crypto';
+import { rm } from 'node:fs/promises';
+import { join } from 'node:path';
 import { AnalyticsStore, storageFromEnv, migrationLimitsFromEnv } from '@evumi/analytics';
 import { ingestWorker, importWorker, botWorker, IngestQueue } from '@evumi/queue';
 import { loadImportSource } from '@evumi/imports';
@@ -58,6 +60,10 @@ store = await AnalyticsStore.open(cfg.dataDir, {
 });
 // Consumers write; a lease lost while the store opened must not start them.
 if (!holds()) throw new Error('Lease lost while opening');
+// Sweep orphaned per-import temp directories left behind by an earlier crash before imports run.
+if (migrationMode !== 'receiver') {
+  await rm(join(cfg.dataDir, 'import-work'), { recursive: true, force: true }).catch(() => {});
+}
 if (migrationMode !== 'receiver' && options.startConsumers !== false) {
 consumer = ingestWorker<Receipt>(cfg.redisUrl, batch => store.ingest(batch));
 humanQueue = new IngestQueue(cfg.redisUrl);
@@ -65,7 +71,7 @@ bots = botWorker(cfg.redisUrl, batch => store.ingestBots(batch), async () => (aw
 // Only multi-node mode: a single node keeps its spools on its volume as before.
 const objectStore=process.env.EVUMI_OWNERSHIP==='redis'?objectStoreFromEnv():null;
 const spool=objectStore?remoteSpool(objectStore):undefined;
-const stage=async(job:Parameters<Parameters<typeof importWorker>[1]>[0])=>{if(job.kind==='ce'){const source=await loadCeImportSource(cfg.importsDir,job);return store.stageCeImport(source.spec,source.directory);}const source=await loadImportSource(cfg.importsDir,job);return store.stageImport(source.spec,source.sources);};
+const stage=async(job:Parameters<Parameters<typeof importWorker>[1]>[0])=>{if(job.kind==='ce'){const source=await loadCeImportSource(cfg.importsDir,job);return store.stageCeImport(source.spec,source.directory);}const source=await loadImportSource(cfg.importsDir,job);return store.stageImport(source.spec,source.sources,{umami:source.umami});};
 importer=importWorker(cfg.redisUrl,async job=>{
   if(!spool)return stage(job);
   // The app uploaded the spool before enqueueing; the local copy is temporary on this node.
@@ -132,6 +138,7 @@ app = new Elysia({ aot: false })
     return store.exportFullBreakdownCsv(validateReport(body),{dimension:validDimension(v.dimension),search:typeof v.search==='string'?v.search:'',limit:v.limit===undefined?undefined:Number(v.limit),sort:v.sort as BreakdownOrder['sort']|undefined,direction:v.direction as BreakdownOrder['direction']|undefined});
   })
   .post('/stats/v1',({body})=>{const v=object(body);return store.statsV1({teamId:string(v.teamId,'teamId'),siteId:string(v.siteId,'siteId'),timezone:string(v.timezone,'timezone')},v.endpoint as StatsV1Endpoint,v.params,v.goals as GoalDefinition[]);})
+  .post('/bots/crawls', ({body}) => store.crawls(validateReport(body)))
   .post('/bots', ({body}) => {const v=object(body);return store.bots(validateReport(body),v.search as string || '',Number(v.offset||0),v.limit === undefined ? 25 : v.limit as number,v.category === undefined ? undefined : v.category as BotCategory);})
   .post('/overview', ({ body }) => store.overview(validateReport(body)))
   .post('/overview-card', ({ body }) => store.overviewCard(validateReport(body)))
@@ -140,10 +147,14 @@ app = new Elysia({ aot: false })
   .post('/breakdown', ({ body }) => { const input=object(body); return store.breakdown(validateReport(body),validDimension(input.dimension), Number(input.limit || 9),input.search as string||'', Number(input.offset||0), {sort:input.sort,direction:input.direction}); })
   .post('/goals', ({body})=>store.goals(validateReport(body),object(body).goals as GoalDefinition[]))
   .post('/properties', ({body}) => store.properties(validateReport(body)))
+  .post('/web-vitals', ({body}) => store.webVitals(validateReport(body)))
+  .post('/web-vitals/breakdown', ({body}) => store.webVitalsBreakdown(validateReport(body),object(object(body).options)))
+  .post('/errors', ({body}) => store.errors(validateReport(body),object(object(body).options)))
+  .post('/errors/issue', ({body}) => store.errorIssue(validateReport(body),object(body).fingerprint))
   .post('/funnel', ({body}) => store.funnel(validateReport(body),object(body).definition))
   .post('/explore', ({body}) => store.explore(validateReport(body),object(body).journey))
   .post('/details', ({body})=>store.details(validateReport(body),object(body).options as Parameters<AnalyticsStore['details']>[1]))
-  .post('/session-timeline', ({body})=>store.sessionTimeline(validateReport(body),object(body).sessionId))
+  .post('/session-timeline', ({body})=>store.sessionTimeline(validateReport(body),string(object(body).sessionId,'sessionId',200)))
   .post('/summary', ({ body }) => store.summary(validateReport(body)))
   .post('/ce-imports/configuration',({body})=>{const s=importScope(body);return store.ceConfiguration(s.teamId,s.siteId,s.id);})
   .post('/ce-imports/list',({body})=>{const s=importScope(body);return store.listCeImports(s.teamId,s.siteId);})

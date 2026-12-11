@@ -103,7 +103,8 @@ export function expandSegmentFilters(input: unknown, resolve: (id: string) => Re
 
 const statsDimensionOf: Record<string, StatsDimension> = {
 	page: "event:page", entry_page: "visit:entry_page", exit_page: "visit:exit_page", hostname: "event:hostname",
-	event: "event:name", source: "visit:source", channel: "visit:channel", browser: "visit:browser", os: "visit:os",
+	event: "event:name", source: "visit:source", channel: "visit:channel", referrer: "visit:referrer",
+	browser: "visit:browser", browser_version: "visit:browser_version", os: "visit:os", os_version: "visit:os_version",
 	device: "visit:device", country: "visit:country", city: "visit:city_name",
 	utm_source: "visit:utm_source", utm_medium: "visit:utm_medium", utm_campaign: "visit:utm_campaign",
 	utm_content: "visit:utm_content", utm_term: "visit:utm_term",

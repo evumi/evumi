@@ -2,7 +2,7 @@ import * as m from "@evumi/i18n/messages";
 import { copyText } from "../../lib/feedback";
 import {useEffect,useRef,useState} from 'react';
 import {useQuery} from '@tanstack/react-query';
-import {Atom,Braces,Check,ChevronRight,Code2,Copy,Download,Globe,Layers,LoaderCircle,Monitor,Network,RefreshCw} from 'lucide-react';
+import {Atom,Braces,Check,ChevronRight,Code2,Copy,Download,Globe,Layers,LoaderCircle,Monitor,Network,RefreshCw,Smartphone} from 'lucide-react';
 import {Button} from '@evumi/ui/components/button';
 import {Dialog,DialogContent,DialogDescription,DialogHeader,DialogTitle} from '@evumi/ui/components/dialog';
 import {Select,SelectContent,SelectItem,SelectTrigger,SelectValue} from '@evumi/ui/components/select';
@@ -20,6 +20,7 @@ const frameworks=[
  {id:'tanstack',name:'TanStack',icon:Network,description:'Router / Start'},
  {id:'vue',name:'Vue',icon:Layers,description:'Vue 3 / Vue Router'},
  {id:'electron',name:'Electron',icon:Monitor,get description() { return m.desktop_apps_hash_routes_d8ee25(); }},
+ {id:'react-native',name:'React Native',icon:Smartphone,get description() { return m.mobile_sdk_framework_desc(); }},
  {id:'rest',name:'HTTP API',icon:Globe,get description() { return m.plausible_event_protocol_07228b(); }},
  {id:'plausible',get name() { return m.existing_plausible_setup_7d300a(); },icon:Code2,get description() { return m.keep_existing_event_calls_3e10c2(); }},
 ] as const;
@@ -63,7 +64,7 @@ export function TrackingInstallation({site,features,origin,visitorIdentity="cook
     {usesPackage&&<div className="space-y-3"><div className="flex flex-wrap items-center justify-between gap-3"><Label htmlFor="sdk-package-manager">{m.package_manager_3d721e()}</Label><Select value={manager} onValueChange={setManager}><SelectTrigger id="sdk-package-manager" className="w-28"><SelectValue/></SelectTrigger><SelectContent>{['npm','pnpm','yarn','bun'].map(m=><SelectItem key={m} value={m}>{m}</SelectItem>)}</SelectContent></Select></div><p className="text-xs leading-5 text-muted-foreground">{m.the_sdk_is_distributed_by_77c3fd()}</p><Button asChild variant="outline" size="32" iconLeft={<Download/>}><a href={`/sdk/${sdkFilename}`} download={sdkFilename}>{m.download_sdk_package_d14308()}</a></Button></div>}
     {framework==='nextjs'&&<Tabs value={nextRouter} onValueChange={v=>setNextRouter(v as 'app'|'pages')}><TabsList className="h-auto w-full"><TabsTrigger className="min-h-11" value="app">App Router</TabsTrigger><TabsTrigger className="min-h-11" value="pages">Pages Router</TabsTrigger></TabsList></Tabs>}
     {steps.map((step,i)=><section key={`${framework}-${nextRouter}-${i}`} className="min-w-0 space-y-3"><h3 className="text-sm font-medium">{i+1}. {step.title}</h3>{step.description&&<p className="text-xs leading-6 text-muted-foreground">{step.description}</p>}<CodeBlock code={step.code} label={step.filename||step.title}/></section>)}
-    {usesPackage&&<div className="space-y-2 border-t border-border pt-5"><h3 className="text-sm font-medium">{m.group_dynamic_routes_71ff01()}</h3><p className="text-xs leading-6 text-muted-foreground">{framework==='electron'?m.projects_123_and_projects_456_fb38f8():m.products_123_and_products_456_30a3fb()}{m.while_individual_visits_still_count_f746a3()}</p><p className="text-xs leading-6 text-muted-foreground">{m.the_sdk_stores_no_visitor_e69a5c()}</p></div>}
+    {usesPackage&&<div className="space-y-2 border-t border-border pt-5"><h3 className="text-sm font-medium">{m.group_dynamic_routes_71ff01()}</h3><p className="text-xs leading-6 text-muted-foreground">{framework==='react-native'?m.mobile_sdk_guide_routes_note():<>{framework==='electron'?m.projects_123_and_projects_456_fb38f8():m.products_123_and_products_456_30a3fb()}{m.while_individual_visits_still_count_f746a3()}</>}</p><p className="text-xs leading-6 text-muted-foreground">{framework==='react-native'?m.mobile_sdk_guide_identity_note():m.the_sdk_stores_no_visitor_e69a5c()}</p></div>}
    </div>
   </DialogContent></Dialog>
  </div>;

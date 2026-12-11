@@ -22,6 +22,11 @@ import { segmentsMigration } from "./segments";
 import { annotationsMigration } from "./annotations";
 import { twoFactorHardeningMigration, twoFactorMigration } from "./two-factor";
 import { shareLinksLockedFiltersMigration, shareLinksMigration } from "./share-links";
+import { asMachine, isMachine, teamTwoFactorMigration, twoFactorRequiredError } from "./team-security";
+import { aiAssistantMigration } from "./ai";
+import { boardsMigration } from "./boards";
+import { paymentsMigration } from "./payments";
+import { crawlIngestKeyMigration } from "./api-keys";
 export { uniqueSlug, validateTeamSlug } from "./slugs";
 export { schema };
 export * from "./settings";
@@ -34,6 +39,10 @@ export * from "./annotations";
 export * from "./two-factor";
 export * from "./site-lifecycle";
 export * from "./share-links";
+export * from "./boards";
+export * from "./payments";
+export * from "./team-security";
+export * from "./ai";
 
 // One grant per host domain: a client that serves several domains of a team (Berth services) gets
 // a grant for each, so consenting for one domain no longer replaces the sites of another. Rows and
@@ -65,6 +74,29 @@ function forgetSdkConsent(db: Database) {
   // Partial schemas in upgrade tests may lack the OAuth tables; there is nothing to forget there.
   if (!db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='oauthConsent'").get()) return;
   db.exec('DELETE FROM "oauthConsent" WHERE "clientId" IN (SELECT client_id FROM integration_grants)');
+}
+
+// Enforce at most one OIDC identity per user at the database layer so concurrent callbacks
+// cannot race past application-level checks and attach a second OIDC subject.
+function oidcSingleLinkMigration(db: Database) {
+  // Partial schemas in upgrade tests may lack the account table; skip safely there.
+  if (!db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='account'").get()) return;
+  // Clean up any historical duplicate OIDC rows (keeping the earliest link per user) so
+  // upgrading existing databases never fails startup with SQLITE_CONSTRAINT_UNIQUE.
+  db.exec(`
+    DELETE FROM account
+    WHERE provider_id = 'oidc'
+      AND EXISTS (
+        SELECT 1 FROM account a2
+        WHERE a2.provider_id = 'oidc'
+          AND a2.user_id = account.user_id
+          AND (
+            a2.created_at < account.created_at
+            OR (a2.created_at = account.created_at AND a2.rowid < account.rowid)
+          )
+      );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_account_oidc_user ON account(user_id, provider_id) WHERE provider_id = 'oidc';
+  `);
 }
 
 const migrations = [
@@ -239,6 +271,12 @@ CREATE UNIQUE INDEX host_enrollments_token_hash ON host_enrollments(token_hash) 
   notificationSlackDiscordMigration,
   shareLinksMigration,
   shareLinksLockedFiltersMigration,
+  teamTwoFactorMigration,
+  boardsMigration,
+  paymentsMigration,
+  crawlIngestKeyMigration,
+  aiAssistantMigration,
+  oidcSingleLinkMigration,
 ];
 
 /** Versions the integration grant upgrade tests replay. */
@@ -248,6 +286,14 @@ export const forgetSdkConsentVersion = migrations.indexOf(forgetSdkConsent) + 1;
 export const twoFactorVersion = migrations.indexOf(twoFactorMigration) + 1;
 /** Version of the single-use TOTP step and lockout escalation migration that follows it. */
 export const twoFactorHardeningVersion = migrations.indexOf(twoFactorHardeningMigration) + 1;
+/** Version of the team two-factor requirement migration; its upgrade test replays it. */
+export const teamTwoFactorVersion = migrations.indexOf(teamTwoFactorMigration) + 1;
+/** Version of the boards migration; its upgrade test replays it. */
+export const boardsVersion = migrations.indexOf(boardsMigration) + 1;
+/** Version of the payment-provider migration. */
+export const paymentsVersion = migrations.indexOf(paymentsMigration) + 1;
+/** Version of the OIDC single-link partial unique index migration. */
+export const oidcSingleLinkVersion = migrations.indexOf(oidcSingleLinkMigration) + 1;
 
 /** Version of the notification ownership migration; the email migration follows it. Upgrade tests replay these two. */
 export const notificationOwnershipVersion = migrations.indexOf(notificationOwnershipMigration) + 1;
@@ -332,28 +378,65 @@ export class ControlDatabase {
 		})();
 		return { id, name, role: "owner" as TeamRole };
 	}
+	/**
+	 * Every team the user belongs to. `twoFactorRequired` is the team's policy; `locked` means the
+	 * policy refuses this user until they enable two-factor authentication. A locked team is
+	 * listed so the console can say why it is unavailable; its data stays behind teamRole().
+	 */
 	teams(userId: string) {
 		return this.sqlite
-			.query<{ id: string; name: string; slug: string; role: TeamRole }, [string]>(
-				"SELECT t.id,t.name,t.slug,m.role FROM teams t JOIN memberships m ON m.team_id=t.id WHERE m.user_id=? ORDER BY t.created_at",
+			.query<{ id: string; name: string; slug: string; role: TeamRole; twoFactorRequired: number; locked: number }, [string]>(
+				"SELECT t.id,t.name,t.slug,m.role,t.require_two_factor twoFactorRequired,(t.require_two_factor=1 AND u.two_factor_enabled=0) locked FROM teams t JOIN memberships m ON m.team_id=t.id JOIN user u ON u.id=m.user_id WHERE m.user_id=? ORDER BY t.created_at",
 			)
-			.all(userId);
+			.all(userId)
+			.map((team) => ({ ...team, twoFactorRequired: !!team.twoFactorRequired, locked: !!team.locked }));
 	}
+	/** The teams whose data the user may reach now: teams() without the locked ones. Use it to fan out into sites. */
+	accessibleTeams(userId: string) {
+		const teams = this.teams(userId);
+		return isMachine() ? teams : teams.filter((team) => !team.locked);
+	}
+	/** Runs work for an API key or a schedule; see asMachine. */
+	asMachine<T>(work: () => T): T {
+		return asMachine(work);
+	}
+  /** Resolves a team URL for one of its members. Membership only: a locked member still learns which team the URL names. */
   teamBySlug(userId: string, slug: string) {
     const team = this.sqlite.query<{id:string;slug:string},[string]>(
       "SELECT t.id,t.slug FROM teams t JOIN team_slug_aliases a ON a.team_id=t.id WHERE a.slug=?",
     ).get(slug);
     if (!team) throw new HttpError(404, "Team not found");
-    this.teamRole(userId, team.id);
+    this.membershipRole(userId, team.id);
     return team;
   }
-	teamRole(userId: string, teamId: string): TeamRole {
+	/**
+	 * The role a membership holds, whatever the team's sign-in policy. For the target of a
+	 * member-management action and for checks that only establish membership; the acting,
+	 * signed-in member goes through teamRole().
+	 */
+	membershipRole(userId: string, teamId: string): TeamRole {
 		const row = this.sqlite
 			.query<{ role: TeamRole }, [string, string]>(
 				"SELECT role FROM memberships WHERE user_id=? AND team_id=?",
 			)
 			.get(userId, teamId);
 		if (!row) throw new HttpError(404, "Team not found");
+		return row.role;
+	}
+	/**
+	 * The role of the acting member. A team that requires two-factor authentication refuses a
+	 * member who has not enabled it (403, code two_factor_required) — every console, MCP and SDK
+	 * consent path reaches team data through here. API keys and schedules do not sign in and run
+	 * inside asMachine(), where only membership and role are checked.
+	 */
+	teamRole(userId: string, teamId: string): TeamRole {
+		const row = this.sqlite
+			.query<{ role: TeamRole; locked: number }, [string, string]>(
+				"SELECT m.role,(t.require_two_factor=1 AND u.two_factor_enabled=0) locked FROM memberships m JOIN teams t ON t.id=m.team_id JOIN user u ON u.id=m.user_id WHERE m.user_id=? AND m.team_id=?",
+			)
+			.get(userId, teamId);
+		if (!row) throw new HttpError(404, "Team not found");
+		if (row.locked && !isMachine()) throw twoFactorRequiredError();
 		return row.role;
 	}
 	requireTeamAdmin(userId: string, teamId: string) {
@@ -365,7 +448,8 @@ export class ControlDatabase {
 			throw new HttpError(400, "Invalid role");
 		this.sqlite.transaction(() => {
 			this.requireTeamAdmin(actor, teamId);
-			const before = this.teamRole(userId, teamId),
+			// The member being changed may not have enrolled; only the actor is held to the policy.
+			const before = this.membershipRole(userId, teamId),
 				actorRole = this.teamRole(actor, teamId);
 			if ((before === "owner" || role === "owner") && actorRole !== "owner")
 				throw new HttpError(403, "Only an owner can change ownership");
@@ -468,9 +552,18 @@ export class ControlDatabase {
         ).get(siteId);
         if (!row) throw new HttpError(404, "Site not found");
         let effectiveRole: string | undefined;
-        if (userId) effectiveRole = this.sqlite.query<{role:string|null},[string,string,string]>(
-            "SELECT CASE WHEN m.role='guest' THEN g.role ELSE m.role END role FROM memberships m LEFT JOIN site_grants g ON g.user_id=m.user_id AND g.site_id=? WHERE m.team_id=? AND m.user_id=?",
-        ).get(siteId, row.teamId, userId)?.role ?? undefined;
+        if (userId) {
+            const member = this.sqlite.query<{role:string|null;locked:number},[string,string,string]>(
+                "SELECT CASE WHEN m.role='guest' THEN g.role ELSE m.role END role,(t.require_two_factor=1 AND u.two_factor_enabled=0) locked FROM memberships m JOIN teams t ON t.id=m.team_id JOIN user u ON u.id=m.user_id LEFT JOIN site_grants g ON g.user_id=m.user_id AND g.site_id=? WHERE m.team_id=? AND m.user_id=?",
+            ).get(siteId, row.teamId, userId);
+            effectiveRole = member?.role ?? undefined;
+            // A member the team's two-factor requirement refuses reads a public site as any
+            // visitor does; a private one says what is missing instead of "not found".
+            if (effectiveRole && member!.locked && !isMachine()) {
+                if (!row.isPublic) throw twoFactorRequiredError();
+                effectiveRole = undefined;
+            }
+        }
         if (!effectiveRole && !row.isPublic) throw new HttpError(userId ? 404 : 401, userId ? "Site not found" : "Please sign in");
         const stored = this.sqlite.query<{settings:string|null;slug:string;listed:number},[string]>("SELECT public_settings settings,public_slug slug,is_listed listed FROM sites WHERE id=?").get(siteId)!;
         const publicSettings = stored.settings ? validPublicSettings(JSON.parse(stored.settings)) : defaultPublicSettings();

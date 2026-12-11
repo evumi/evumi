@@ -7,6 +7,7 @@ description: "API keys, browser sessions, MCP OAuth, and rate limits serve diffe
 | --- | --- |
 | Stats API key | Read statistics and allowed site metadata |
 | Sites API key | Also create/update sites, goals, and custom property configuration where the member's role permits |
+| Crawler ingest key | Only writes AI crawler request records (`POST /api/v1/crawls`); every other endpoint rejects it. See [AI crawler traffic](/guides/ai-crawlers) |
 | Better Auth session | Dashboard, team membership, personal settings, Google authorization |
 | MCP OAuth | AI client's read-only access to explicitly selected sites |
 

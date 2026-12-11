@@ -31,6 +31,9 @@ All endpoints below use `POST` with JSON. A failure or retry affects the request
 | Page, event and session details | `/reports/pages/details`, `/reports/events/details`, `/reports/sessions/details` |
 | Realtime activity and one session timeline | `/reports/realtime/activity`, `/reports/sessions/timeline` |
 | Retained bot traffic | `/reports/bots` |
+| [Web Vitals](/guides/web-vitals) totals and trend | `/reports/web-vitals` |
+| [JavaScript error](/guides/error-tracking) issues, and one issue by `fingerprint` (members only, never public) | `/reports/errors`, `/reports/errors/issue` |
+| One Web Vitals metric ranked by page, device, browser or country | `/reports/web-vitals/pages`, `/reports/web-vitals/devices`, `/reports/web-vitals/browsers`, `/reports/web-vitals/countries` |
 
 The overview returns metrics, trend buckets and coverage/timing metadata. It does not compute or return page, source or event rankings. Those cards request their own endpoints. Current visitors uses a separate native-event count and does not load the daily site summary or overview chart.
 

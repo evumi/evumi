@@ -111,6 +111,39 @@ its notification service extension may not have run.
 - Event alerts require an event-name filter or saved goal IDs. They aggregate
   committed data, not individual incoming requests. Saved goal IDs belong to one
   site, so a goal-ID rule must select exactly that site.
+- To alert on [JavaScript errors](/guides/error-tracking), use an event alert
+  whose event-name filter is `JavaScript Error`, for example "above 20 per hour".
+  Add a property filter such as `["is","event:props:release",["2.3.1"]]` to watch
+  one release. No separate error alerting exists.
+- Anomaly alerts (`kind: "anomaly"`) tell you when traffic is unusually high or
+  low for this time, with no threshold to tune. **Method:** the most recent
+  complete window (an hour or a day, per rule) is compared with the same slot of
+  the previous weeks: the same hour of the week (previous 5 weeks) or the same
+  weekday (previous 8 weeks), taken in the site's timezone by local calendar
+  arithmetic. The expected value is the median of those slots and the spread is
+  `max(1.4826 x MAD, sqrt(expected), 10% of expected, 1)`. A window is anomalous
+  only when it is outside `expected +/- max(z x spread, relative x expected,
+  absolute)`. Sensitivity presets (hourly traffic; daily floors in parentheses):
+  low `z=5`, 50%, 20 (60); medium `z=4`, 35%, 10 (30); high `z=3`, 25%, 5 (15).
+  Goal conversions use lower count floors (hourly 5/3/2, daily 10/5/3). Direction
+  is spike, drop or both. Metrics are visitors, pageviews, or conversions
+  (`metric: "events"` with a saved goal or event filter).
+  **Guards:** a window is judged only when it ended at least five minutes ago
+  and at least three same-slot weeks exist after the site's first recorded
+  traffic; otherwise the rule is `learning` (shown in the rule list and form) and
+  sends nothing. If the expected value is below the minimum expected volume
+  (`minVisitors`, default 10) the slot is `low_volume` and skipped. Hours that do
+  not happen exactly once locally (a DST gap or the repeated fall-back hour) are
+  never judged and are dropped from the baseline. Like the other alert rules it
+  reads native events only (imported history is not included). **Cost:** one
+  bounded hourly or daily series query per selected site, 5 weeks of hours (about
+  850 buckets) or 8 weeks of days, through the same authorized query service.
+  **Delivery:** an ongoing anomaly alerts once, regardless of cooldown or how many
+  evaluations still see it. The episode ends when the window is back within the
+  expected range, which sends a single recovered message when recovery is on;
+  while a site is learning, quiet or unavailable the alert state is held, never
+  recovered. Every message states the observed value, expected range, baseline
+  period and sensitivity in one sentence, in the rule's language.
 - Rules use validated Stats v2 filter tuples. For example,
   `["is","visit:country",["CN"]]` or `["is","event:name",["Signup"]]`.
 - Schedule timezone controls when to deliver; site timezone controls reporting

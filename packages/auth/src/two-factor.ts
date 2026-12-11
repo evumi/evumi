@@ -56,6 +56,10 @@ export function assertTwoFactorPluginOrder(plugins: readonly { id: string }[]) {
   if (twoFactorIndex === -1) throw new Error("The two-factor plugin is not registered.");
   if (providerIndex !== -1 && providerIndex < twoFactorIndex)
     throw new Error("The two-factor plugin must be registered before the OAuth provider (mcp), or OAuth authorization could resume before the second factor.");
+  // The OIDC callback's redirect to the second-factor page runs after the challenge has withdrawn the session.
+  const oidcIndex = plugins.findIndex(plugin => plugin.id === "generic-oauth");
+  if (oidcIndex !== -1 && oidcIndex < twoFactorIndex)
+    throw new Error("The two-factor plugin must be registered before the OpenID Connect plugin, or its callback could skip the second factor.");
 }
 
 function hasPassword(db: ControlDatabase, userId: string) {

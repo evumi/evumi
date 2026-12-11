@@ -43,8 +43,9 @@ Use HTTPS in production and allow the collector origin in your website's CSP `co
 | TanStack Router / Start | `@evumi/tracker/tanstack` | Mount `EvumiTanStack` inside the root route |
 | Vue 3 | `@evumi/tracker/vue` | Install `createEvumiPlugin` after Vue Router |
 | Electron | `@evumi/tracker/electron` | Use `createElectronTracker` in the isolated renderer |
+| React Native / Expo | `@evumi/tracker/react-native` | Use `createMobileTracker`; see [mobile apps](/guides/mobile) |
 
-All adapters use the same `apiHost`. Do not mount two automatic pageview integrations or retain an automatic Plausible script alongside the SDK for the same collector. Use Site settings → Installation for complete examples for your framework.
+All adapters use the same `apiHost`. Swift, Kotlin and Flutter apps send events with the [Events API](/guides/mobile#native-apps-events-api). Do not mount two automatic pageview integrations or retain an automatic Plausible script alongside the SDK for the same collector. Use Site settings → Installation for complete examples for your framework.
 
 ## Track business events
 
@@ -56,6 +57,25 @@ export function onSignupSuccess() {
 ```
 
 Keep event names consistent with goals and funnel steps. Explicit route templates replace private identifiers in report paths. Avoid personal information in URLs and properties.
+
+## Web Vitals
+
+```ts
+import { captureWebVitals } from '@evumi/tracker/vitals';
+
+captureWebVitals(analytics, { routePatterns: ['/products/:id'] });
+```
+
+Optional. Sends LCP, INP, CLS, FCP and TTFB for the [Web Vitals report](/guides/web-vitals). Sites that use the hosted script turn it on in Site settings instead.
+
+## JavaScript errors
+
+```ts
+const analytics = createTracker({ domain, apiHost, errors: { auto: true, release: '2.3.1' } });
+void analytics.captureException(error);
+```
+
+Optional. `errors.auto` reports uncaught errors and unhandled rejections; `captureException` reports a caught one, and `EvumiErrorBoundary` from `@evumi/tracker/react` reports render errors. Sites that use the hosted script turn it on in Site settings instead. See [error tracking](/guides/error-tracking).
 
 ## Verify
 

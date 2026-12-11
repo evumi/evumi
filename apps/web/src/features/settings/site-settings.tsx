@@ -7,6 +7,7 @@ import { ImportSettings } from './import-settings';
 import { TrackingInstallation } from './tracking-installation';
 import { SiteDetails } from './site-details';
 import { McpSettings } from './mcp-settings';
+import { PaymentSettingsPanel } from './payments-settings';
 import { AiIntegration } from './ai-integration';
 import { AnnotationSettings } from '../reports/annotations';
 import { SiteRetentionSection, SiteExportSection, SiteDeleteSection } from './danger-zone';
@@ -84,6 +85,10 @@ function trackerFeatureCopy(feature: (typeof trackerFeatures)[number]) {
       return { label: m.tracker_feature_hash_label(), description: m.tracker_feature_hash_desc() };
     case "revenue":
       return { label: m.tracker_feature_revenue_label(), description: m.tracker_feature_revenue_desc() };
+    case "web-vitals":
+      return { label: m.vitals_feature_label(), description: m.vitals_feature_desc() };
+    case "js-errors":
+      return { label: m.errors_feature_label(), description: m.errors_feature_desc() };
   }
 }
 type Settings = {
@@ -191,8 +196,8 @@ export function SiteSettings({
 }: {
   site: Site;
   section?: string;
-  importSource?: "csv" | "ce" | "ga4";
-  onImport: (source: "csv" | "ce" | "ga4") => void;
+  importSource?: "csv" | "umami" | "ce" | "ga4";
+  onImport: (source: "csv" | "umami" | "ce" | "ga4") => void;
   onSection: (value: string) => void;
   onSiteChanged: (site: Site) => void;
 }) {
@@ -287,8 +292,8 @@ function SettingsContent({
   site: Site;
   settings: Settings;
   section: string;
-  importSource: "csv" | "ce" | "ga4";
-  onImport: (source: "csv" | "ce" | "ga4") => void;
+  importSource: "csv" | "umami" | "ce" | "ga4";
+  onImport: (source: "csv" | "umami" | "ce" | "ga4") => void;
   onSection: (v: string) => void;
   onSiteChanged: (s: Site) => void;
 }) {
@@ -300,6 +305,7 @@ function SettingsContent({
   if (section === "mcp") return <McpSettings siteId={site.id}/>;
   if (section === "ai") return <AiIntegration siteId={site.id} onSection={onSection}/>;
   if (section === "integrations") return <div className="space-y-6">
+    <PaymentSettingsPanel siteId={site.id}/>
     <Section title="Google Analytics 4" description={m.authorize_google_select_a_property_0b0429()}>
       <Ga4Import site={site} canManage={settings.canManage} onStarted={()=>onImport('ga4')}/>
       <Button variant="link" className="mt-3 px-0" onClick={()=>onImport('ga4')}>{m.view_ga4_imports_d3494b()}</Button>

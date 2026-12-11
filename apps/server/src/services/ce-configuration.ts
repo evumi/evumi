@@ -304,10 +304,14 @@ export function previewCeConfiguration(
       item.reason =
         "脚本配置缺少明确选项，或启用了尚未映射的 404/表单追踪；整组保留，不部分替换";
     } else {
-      item.after = Object.entries(map)
-        .filter(([k]) => tracker[k])
-        .map(([, v]) => v)
-        .sort();
+      // Options Plausible CE does not have (Web Vitals) are Evumi's own; applying keeps them.
+      const mapped = Object.values(map);
+      item.after = [
+        ...Object.entries(map)
+          .filter(([k]) => tracker[k])
+          .map(([, v]) => v),
+        ...prefs.trackerFeatures.filter((f) => !mapped.includes(f)),
+      ].sort();
       item.state = same([...prefs.trackerFeatures].sort(), item.after)
         ? "unchanged"
         : "update";

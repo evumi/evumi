@@ -1,4 +1,5 @@
 import {
+  anomalyLagMs,
   statsDate,
   statsDayStart,
   shiftStatsDate,
@@ -10,6 +11,43 @@ export function nextNotificationOccurrence(
   config: NotificationRuleConfig,
   after: number,
 ) {
+  if (config.kind === "anomaly") {
+    if (config.anomalyGranularity === "day") {
+      const date = statsDate(after, config.timezone);
+      for (let d = 0; d < 3; d++) {
+        const at =
+          statsDayStart(shiftStatsDate(date, d), config.timezone) +
+          anomalyLagMs;
+        if (at > after) return at;
+      }
+      throw new Error("Unable to resolve anomaly schedule");
+    }
+    const format = new Intl.DateTimeFormat("en-CA", {
+      timeZone: config.timezone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      hourCycle: "h23",
+    });
+    const slot = (t: number) => {
+      const parts = format.formatToParts(t),
+        get = (type: string) => parts.find((p) => p.type === type)!.value;
+      return `${get("year")}-${get("month")}-${get("day")} ${get("hour")}`;
+    };
+    const base = Math.floor((after - anomalyLagMs) / 900000) * 900000;
+    let prev = slot(base - 900000);
+    for (let step = 0; step < 16; step++) {
+      const boundary = base + step * 900000,
+        current = slot(boundary);
+      if (current !== prev) {
+        prev = current;
+        const at = boundary + anomalyLagMs;
+        if (at > after) return at;
+      }
+    }
+    throw new Error("Unable to resolve anomaly schedule");
+  }
   if (!["daily", "weekly"].includes(config.kind))
     return Math.floor(after / 300000) * 300000 + 300000;
   const date = statsDate(after, config.timezone);

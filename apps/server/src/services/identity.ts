@@ -137,6 +137,29 @@ export function visitorId(
 export function browserVisitorId(secret: string, siteId: string, hostPartition: string, id: string) {
   return createHmac('sha256', secret).update(JSON.stringify(['evumi.browser.v1', siteId, hostPartition, id])).digest('hex').slice(0, 32);
 }
+/**
+ * How a site identifies the visitor of one hostname: the domain partition hashed with the daily
+ * salt and, when the site uses browser IDs and one was sent, the stable hash. Collection and
+ * payment attribution tokens both go through here, so they always name the same visitor.
+ * Plausible hashes the registrable root domain, so subdomains share a visitor. Hosts under the
+ * site's own root keep its historical identity; other roots stay partitioned unless cross-domain.
+ */
+export function identityScope(
+  site: { id: string; domain: string },
+  preferences: { crossDomain: boolean; visitorIdentity: "cookieless" | "browser" },
+  hostname: string,
+  browserId: string | undefined,
+  secret: string,
+) {
+  const root = rootDomain(hostname);
+  const sameRoot = preferences.crossDomain || root === rootDomain(site.domain);
+  return {
+    identityDomain: sameRoot ? site.domain : JSON.stringify([site.domain, root]),
+    stableId: preferences.visitorIdentity === "browser" && browserId
+      ? browserVisitorId(secret, site.id, sameRoot ? "" : root, browserId)
+      : undefined,
+  };
+}
 /** Preserve useful referral paths without retaining credentials, query values or fragments. */
 export function safeReferrer(value: string, hostname: string) {
   try {

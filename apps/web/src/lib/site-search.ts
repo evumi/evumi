@@ -1,14 +1,14 @@
 import { canFilterDimension, validDashboardFilters, type Site } from "@evumi/shared";
 import { periods, validDate, type DateSelection, type Period } from "./report-range";
 
-const views = ["overview", "settings", "pages", "events", "sessions", "realtime", "retention", "bots", "seo"] as const;
+const views = ["overview", "settings", "pages", "events", "sessions", "realtime", "retention", "vitals", "errors", "bots", "seo"] as const;
 export const conversionPanels = ["goals", "properties", "funnels", "explore", "retention", "events"] as const;
 export type EmbedTheme = "light" | "dark" | "system";
 export type SiteSearch = DateSelection & {
   view: typeof views[number];
   period: Period;
   settingsTab: string;
-  importSource: "csv" | "ce" | "ga4";
+  importSource: "csv" | "umami" | "ce" | "ga4";
   panel?: string;
   property?: string;
   google?: "denied";
@@ -56,7 +56,7 @@ export function validateSiteSearch(s: Record<string, unknown>, settingSections: 
     view: views.includes(s.view as typeof views[number]) ? s.view as SiteSearch["view"] : "overview",
     period,
     settingsTab: settingSections.includes(String(s.settingsTab)) ? String(s.settingsTab) : "general",
-    importSource: s.importSource === "ce" || s.importSource === "ga4" ? s.importSource : "csv",
+    importSource: s.importSource === "ce" || s.importSource === "ga4" || s.importSource === "umami" ? s.importSource : "csv",
     panel: conversionPanels.includes(s.panel as typeof conversionPanels[number]) ? String(s.panel) : undefined,
     property: text("property")?.slice(0, 200) || undefined,
     google: s.google === "denied" ? "denied" : undefined,

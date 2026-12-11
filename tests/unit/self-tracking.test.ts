@@ -32,6 +32,7 @@ test("path-based reports, shares, teams, admin and docs keep tenant identities o
   expect(selfTrackingPath("/private-customer.test/settings/ai")).toBe("/:domain/settings/ai");
   expect(selfTrackingPath("/private-customer.test/settings/annotations")).toBe("/:domain/settings/annotations");
   expect(selfTrackingPath("/private-customer.test/settings/imports/ga4")).toBe("/:domain/settings/imports/ga4");
+  expect(selfTrackingPath("/private-customer.test/settings/imports/umami")).toBe("/:domain/settings/imports/umami");
   expect(selfTrackingPath("/private-customer.test/settings/private-value")).toBeNull();
   expect(selfTrackingPath("/private-customer.test/private-value")).toBeNull();
   expect(selfTrackingPath("/acme-corp/sites")).toBe("/:teamSlug/sites");

@@ -1,4 +1,7 @@
 import { browserIdentity } from "./browser-identity.js";
+import { createBrowserErrorReporter, installErrorHandlers } from "./errors.js";
+import type { CaptureExceptionOptions, ErrorCaptureOptions } from "./error-report.js";
+import { paymentAttributionEndpoint, requestPaymentAttribution, type PaymentAttribution } from "./payments.js";
 import { compileRoutes, reportUrl, type CompiledRoutes } from "./routes.js";
 import { upstream, type Payload, type Upstream } from "./upstream.js";
 export type Properties = Record<string, string | number | boolean>;
@@ -20,6 +23,12 @@ export interface TrackerOptions {
   outboundLinks?: boolean;
   fileDownloads?: boolean;
   formSubmissions?: boolean;
+  /**
+   * JavaScript error capture. `captureException()` always works; set `auto: true` to also report
+   * uncaught errors and unhandled promise rejections. Limits, sampling, release and consent
+   * switch are described by ErrorCaptureOptions.
+   */
+  errors?: ErrorCaptureOptions & { auto?: boolean };
   /** Errors are also returned; adapters never throw into the application UI. */
   onError?: (error: Error) => void;
 }
@@ -29,6 +38,17 @@ export type TrackResult = { status: "sent" | "skipped" | "error"; error?: Error;
 export interface Tracker {
   pageview(options?: PageviewOptions): Promise<TrackResult>;
   track(name: string, options?: EventOptions): Promise<TrackResult>;
+  /**
+   * What to pass to your payment provider so its webhook can attribute the payment to this visit
+   * (Stripe: `client_reference_id` and `metadata`). Resolves null when unavailable; never throws.
+   */
+  paymentAttribution(): Promise<PaymentAttribution | null>;
+  /**
+   * Report a caught error as one non-interactive "JavaScript Error" event: scrubbed message,
+   * fingerprint, top frames, origin class and release. Never throws. Resolves skipped when the
+   * per-page limit, the dedupe window, sampling, a consent switch or an opt-out drops it.
+   */
+  captureException(error: unknown, options?: CaptureExceptionOptions): Promise<TrackResult>;
 }
 type Runtime = { fingerprint: string; ready: Promise<Upstream>; routes: CompiledRoutes; currentUrl?: string; captureReferrer?: boolean; lastNavigation?: string; lastPage?: PageviewOptions; visible?: boolean; serial: Promise<unknown>; pending: number; };
 const registryKey = Symbol.for("mizu.tracker.runtime.v1");
@@ -181,8 +201,17 @@ export function createTrackerRuntime(options: TrackerOptions, environment?: Trac
       return task;
     } catch (error) { return Promise.resolve(fail(error)); }
   }
+  const errorTracker = { track: (name: string, event: EventOptions) => dispatch(name, event) };
+  const errors = createBrowserErrorReporter(errorTracker, options.errors);
+  if (options.errors?.auto && typeof window !== "undefined") installErrorHandlers(errors);
   return {
+    captureException: (error, capture) => errors.capture(error, capture),
     pageview: (page = {}) => dispatch("pageview", { props: page.props }, page),
     track: (name, event = {}) => name === "pageview" ? Promise.resolve(fail(new Error("Use pageview() for navigation tracking"))) : dispatch(name, event),
+    paymentAttribution: async () => typeof window === "undefined" ? null : requestPaymentAttribution({
+      endpoint: paymentAttributionEndpoint(hostOrigin, basePath), domain: options.domain,
+      url: environment?.resolveUrl(location.href) || location.href,
+      browserId: options.identity === "browser" ? await browserIdentity(options.domain) : null,
+    }),
   };
 }

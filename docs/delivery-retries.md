@@ -13,6 +13,10 @@ Evumi's hosted scripts and npm SDK use the same delivery overlay; the checksumme
 
 The SDK promise resolves after a terminal response or expiry (up to five minutes); `onError` receives terminal delivery failures. A later page's replay cannot invoke callbacks belonging to a destroyed document. This is bounded recovery from transient failures, not guaranteed delivery or an archival event log.
 
+### Mobile apps
+
+`@evumi/tracker/react-native` runs the same overlay (`createDelivery`) with a different environment: the buffer is persisted through the app's storage (AsyncStorage) instead of `sessionStorage`, so it survives the app being closed and is resumed by the first event of the next launch; there is no beacon, since an app has no page unload; returning to the foreground wakes the queue. The limits are unchanged (64 events / 256 KB / five minutes), because the five minutes are the collector's `evumi_qt` bound and half the window in which analytics deduplicates a receipt. An app that stays offline longer loses those events rather than recording them at the wrong time. Withdrawing consent (`setEnabled(false)`) cancels and deletes the buffer.
+
 ### Fault verification
 
 Use a disposable validation site. Interrupt collector access, generate a pageview and engagement, restore it within five minutes, then verify persisted IDs/counts and the original time bucket. Also test a lost HTTP response after enqueue, reload while offline, 429 with Retry-After, rejected 400, midnight, and a delayed pageview arriving behind a newer page. The same ID must count once; two identical events with distinct IDs must count twice. Never infer recovery from a 202 alone.

@@ -4,6 +4,7 @@ import { savePreferences, sitePreferences } from "./settings";
 import { createSegment } from "./segments";
 import { createAnnotation } from "./annotations";
 import { createApiKey } from "./api-keys";
+import { recordPaymentDelivery, recordPaymentEvent, rememberPaymentAttribution, savePaymentConnection } from "./payments";
 import {
   deleteSiteControl,
   getSiteRetentionDays,
@@ -142,6 +143,11 @@ describe("packages/db site-lifecycle", () => {
       db.sqlite
         .query("INSERT INTO site_share_links(id,site_id,name,slug,allow_embed,created_at,created_by) VALUES (?,?,?,?,0,?,?)")
         .run(`share-${site.id}`, site.id, "Investor link", `slug-${site.id}`, now, "owner-1");
+      // payment_connections, payment_events, payment_attributions, payment_deliveries
+      savePaymentConnection(db, { siteId: site.id, provider: "stripe", secrets: "sealed", secretHint: "…abcd", previousUntil: null, acceptTest: false, userId: "owner-1", rotated: false, now });
+      recordPaymentEvent(db, site.id, "stripe", `event-${site.id}`, `payment-${site.id}`, now);
+      rememberPaymentAttribution(db, site.id, "stripe", [`subscription-${site.id}`], { visitorIds: ["a".repeat(32)], at: now }, now);
+      recordPaymentDelivery(db, site.id, "stripe", "accepted_unattributed", now);
     }
 
     // Verify dynamically that EVERY table with a foreign key to `sites` has at least 1 row for siteA!
@@ -352,5 +358,41 @@ describe("packages/db site-lifecycle", () => {
     expect(getSiteRetentionDays(db, siteA.id).retentionDays).toBeNull();
     expect(listSitesWithRetention(db)).toEqual([]);
     expect(getSiteRetentionDays(db, siteB.id).retentionDays).toBeNull();
+  });
+
+  test("deleteSiteControl resets alerting when only the deleted site was alerting and carries forward sibling anomalyAlerting otherwise", () => {
+    const db = openDb();
+    const now = Date.now();
+    seedUser(db, "owner-1", "owner@example.com", "Owner");
+    const team = db.createTeam("owner-1", "Acme");
+    const siteA = db.createSite("owner-1", team.id, "alpha.example.com", "UTC");
+    const siteB = db.createSite("owner-1", team.id, "beta.example.com", "UTC");
+
+    // Rule 1: only siteA was alerting. Rule 2: both siteA and siteB were alerting.
+    db.sqlite
+      .query("INSERT INTO notification_rules(id,team_id,name,config,status,version,user_id,consecutive,alerting,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)")
+      .run("rule-a-only", team.id, "A only", JSON.stringify({ kind: "anomaly", siteIds: [siteA.id, siteB.id], channelIds: [] }), "active", 1, "owner-1", 1, 1, now, now);
+    db.sqlite
+      .query("INSERT INTO notification_runs(id,team_id,rule_id,rule_version,occurrence,site_ids,user_id,status,evidence,created_at,expires_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)")
+      .run("run-a-only", team.id, "rule-a-only", 1, "occ-a", JSON.stringify([siteA.id, siteB.id]), "owner-1", "scheduled", JSON.stringify({ anomalyAlerting: { [siteA.id]: "spike" } }), now, now + 3600000);
+
+    db.sqlite
+      .query("INSERT INTO notification_rules(id,team_id,name,config,status,version,user_id,consecutive,alerting,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)")
+      .run("rule-both", team.id, "Both", JSON.stringify({ kind: "anomaly", siteIds: [siteA.id, siteB.id], channelIds: [] }), "active", 1, "owner-1", 2, 1, now, now);
+    db.sqlite
+      .query("INSERT INTO notification_runs(id,team_id,rule_id,rule_version,occurrence,site_ids,user_id,status,evidence,created_at,expires_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)")
+      .run("run-both", team.id, "rule-both", 1, "occ-both", JSON.stringify([siteA.id, siteB.id]), "owner-1", "scheduled", JSON.stringify({ anomalyAlerting: { [siteA.id]: "spike", [siteB.id]: "drop" } }), now, now + 3600000);
+
+    deleteSiteControl(db, siteA.id, now + 1000);
+
+    const r1 = db.sqlite.query<{ version: number; alerting: number; consecutive: number }, []>("SELECT version, alerting, consecutive FROM notification_rules WHERE id='rule-a-only'").get()!;
+    expect(r1).toEqual({ version: 2, alerting: 0, consecutive: 0 });
+
+    const r2 = db.sqlite.query<{ version: number; alerting: number; consecutive: number }, []>("SELECT version, alerting, consecutive FROM notification_rules WHERE id='rule-both'").get()!;
+    expect(r2).toEqual({ version: 2, alerting: 1, consecutive: 2 });
+    const carried = db.sqlite
+      .query<{ evidence: string }, []>("SELECT evidence FROM notification_runs WHERE rule_id='rule-both' AND rule_version=2 ORDER BY created_at DESC LIMIT 1")
+      .get()!;
+    expect(JSON.parse(carried.evidence).anomalyAlerting).toEqual({ [siteB.id]: "drop" });
   });
 });

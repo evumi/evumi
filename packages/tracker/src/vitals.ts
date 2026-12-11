@@ -1,7 +1,9 @@
 import type { Tracker } from "./core.js";
+import { compileRoutes, reportPath } from "./routes.js";
+import { WEB_VITALS_EVENT_NAME, WEB_VITAL_NAMES, rateWebVital, type WebVitalName, type WebVitalRating } from "./vitals-thresholds.js";
 
-export type WebVitalName = "LCP" | "CLS" | "INP" | "TTFB" | "FCP";
-export type WebVitalRating = "good" | "needs-improvement" | "poor";
+export { rateWebVital, WEB_VITALS_EVENT_NAME, WEB_VITAL_NAMES, WEB_VITAL_THRESHOLDS } from "./vitals-thresholds.js";
+export type { WebVitalName, WebVitalRating } from "./vitals-thresholds.js";
 
 export interface WebVitalMetric {
   name: WebVitalName;
@@ -11,32 +13,19 @@ export interface WebVitalMetric {
 }
 
 export interface WebVitalsOptions {
-  /** Custom event name sent to Evumi. Defaults to "Web Vitals". */
+  /** Custom event name sent to Evumi. Defaults to "Web Vitals", the name the Web Vitals report reads. */
   eventName?: string;
   /** Subset of Core Web Vitals to capture. Defaults to all five metrics. */
   metrics?: readonly WebVitalName[];
-  /** Override reported path. Defaults to window.location.pathname. */
+  /** Override reported path. Defaults to window.location.pathname, grouped by routePatterns. */
   path?: string | (() => string);
+  /**
+   * The same templates as createTracker's routePatterns, so /products/123 is reported as
+   * /products/:id and the report groups by page like the Pages report. Ignored when path is set.
+   */
+  routePatterns?: readonly string[];
   /** Optional callback invoked when each metric is flushed. */
   onMetric?: (metric: WebVitalMetric) => void;
-}
-
-const DEFAULT_METRICS: readonly WebVitalName[] = ["LCP", "CLS", "INP", "TTFB", "FCP"];
-
-const THRESHOLDS: Record<WebVitalName, readonly [number, number]> = {
-  LCP: [2500, 4000],
-  CLS: [0.1, 0.25],
-  INP: [200, 500],
-  TTFB: [800, 1800],
-  FCP: [1800, 3000],
-};
-
-/** Classify a metric value using Google's Core Web Vitals thresholds. */
-export function rateWebVital(name: WebVitalName, value: number): WebVitalRating {
-  const [good, poor] = THRESHOLDS[name];
-  if (value <= good) return "good";
-  if (value <= poor) return "needs-improvement";
-  return "poor";
 }
 
 function roundMetric(name: WebVitalName, value: number): number {
@@ -79,10 +68,12 @@ export function captureWebVitals(
   if (typeof window === "undefined" || typeof document === "undefined") {
     return () => {};
   }
-  const enabled = new Set<WebVitalName>(options.metrics ?? DEFAULT_METRICS);
+  const enabled = new Set<WebVitalName>(options.metrics ?? WEB_VITAL_NAMES);
   if (enabled.size === 0) return () => {};
 
-  const eventName = options.eventName?.trim() || "Web Vitals";
+  const eventName = options.eventName?.trim() || WEB_VITALS_EVENT_NAME;
+  // Invalid templates fail here, at setup, like createTracker.
+  const routes = compileRoutes(options.routePatterns);
   const observers: PerformanceObserver[] = [];
   const latest = new Map<WebVitalName, number>();
   let reported = reportedByDocument.get(document);
@@ -113,7 +104,7 @@ export function captureWebVitals(
     try {
       if (typeof options.path === "function") return options.path();
       if (typeof options.path === "string" && options.path) return options.path;
-      return typeof location !== "undefined" && location.pathname ? location.pathname : "/";
+      return reportPath(typeof location !== "undefined" && location.pathname ? location.pathname : "/", routes);
     } catch {
       return "/";
     }
