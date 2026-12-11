@@ -50,8 +50,8 @@ export function journeyCoverage(
 	const visitorSessions = new Map<string, Set<string>>();
 	const ambiguousVisitors = new Set<string>();
 	for (const e of events) {
-		sessions.add(e.session);
-		if (options.crossSession) {
+		if (e.session) sessions.add(e.session);
+		if (options.crossSession && e.session) {
 			let vs = visitorSessions.get(e.visitor);
 			if (!vs) {
 				vs = new Set<string>();
@@ -60,13 +60,13 @@ export function journeyCoverage(
 			vs.add(e.session);
 		}
 		const uncertain = !isReliableOrderQuality(e.orderQuality);
-		if (e.orderQuality === "timestamp-only") timestampOnly.add(e.session);
+		if (e.orderQuality === "timestamp-only" && e.session) timestampOnly.add(e.session);
 		if (options.crossSession && options.strict && uncertain) {
 			ambiguousVisitors.add(e.visitor);
 		}
 		const key = `${e.time}:${options.crossSession ? e.visitor : e.session}`;
 		if (seen.has(key) && (uncertain || seen.get(key))) {
-			ambiguous.add(e.session);
+			if (e.session) ambiguous.add(e.session);
 			if (options.crossSession) ambiguousVisitors.add(e.visitor);
 		}
 		seen.set(key, uncertain || !!seen.get(key));
@@ -79,7 +79,11 @@ export function journeyCoverage(
 		}
 	}
 	return {
-		events: events.filter((e) => !ambiguous.has(e.session)),
+		events: events.filter((e) =>
+			options.crossSession
+				? !ambiguousVisitors.has(e.visitor) && (!e.session || !ambiguous.has(e.session))
+				: !ambiguous.has(e.session),
+		),
 		coverage: {
 			totalSessions: sessions.size,
 			analyzedSessions: sessions.size - ambiguous.size,

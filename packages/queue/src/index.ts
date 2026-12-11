@@ -5,7 +5,7 @@ import { appendOrdered, commitHead, orderKeys, turn } from './order';
 import { outage } from './outage';
 export { ImportQueue, importWorker, type ImportJob, type ImportSpoolHooks } from './imports';
 export const queueName = 'mizu-ingest-v1';
-export type Options = { flushMs?: number; maxBatchBytes?: number; removeCompleted?: boolean; beforeAppend?: (batchCount?: number) => Promise<void>; afterAppend?: (batchCount: number, committed: boolean) => void; name?: string; attempts?: number; retryDelay?: number; capacity?: number; lockDuration?: number; stalledInterval?: number; maxStalledCount?: number };
+export type Options = { flushMs?: number; maxBatchBytes?: number; maxPending?: number; removeCompleted?: boolean; beforeAppend?: (batchCount?: number) => Promise<void>; afterAppend?: (batchCount: number, committed: boolean) => void; name?: string; attempts?: number; retryDelay?: number; capacity?: number; lockDuration?: number; stalledInterval?: number; maxStalledCount?: number };
 export function redis(url: string, worker = false) {
   return new IORedis(url, { maxRetriesPerRequest: worker ? null : 1, enableOfflineQueue: worker, connectTimeout: 5000 });
 }
@@ -150,13 +150,14 @@ export class OrderedIngestQueue<T extends QueueEvent = Receipt> {
   }
   enqueue(events: T[]): Promise<void> {
     if (!events.length) return Promise.resolve();
-    if (this.closed || this.count + events.length > 256) return Promise.reject(new HttpError(503, 'Event queue is busy'));
+    const maxPending = this.options.maxPending || 256;
+    if (this.closed || this.count + events.length > maxPending) return Promise.reject(new HttpError(503, 'Event queue is busy'));
     this.count += events.length;
     const result = new Promise<void>((resolve, reject) => this.pending.push({ events, resolve, reject }));
     // A short bounded acknowledgement window produces useful columnar batches even
     // when traffic is spread across several team queues. Bursts flush immediately.
-    if (!this.timer && !this.flushing) this.timer = setTimeout(() => { void this.flush(); }, this.options.flushMs || 100);
     if (this.pending.reduce((n, p) => n + p.events.length, 0) >= 64 && !this.flushing) void this.flush();
+    else if (!this.timer && !this.flushing) this.timer = setTimeout(() => { void this.flush(); }, this.options.flushMs || 100);
     return result;
   }
   private flush(): Promise<void> {
@@ -253,5 +254,5 @@ export class OrderedIngestQueue<T extends QueueEvent = Receipt> {
 export { Ga4Queue, ga4Worker, type Ga4Job } from './ga4';
 
 export { IngestQueue, ingestWorker } from './teams';
-export { BotQueue, botWorker } from './bots';
+export { BotQueue, BOT_QUEUE_CAPACITY, botWorker } from './bots';
 export { NotificationQueue } from './notifications';

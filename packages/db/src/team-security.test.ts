@@ -169,5 +169,12 @@ test("an invitation says whether its team requires two-factor authentication", (
     // Only the recipient may ask about an invitation.
     expect(refusal(() => invitationTwoFactor(db, "outsider", "inv")).status).toBe(404);
     expect(refusal(() => invitationTwoFactor(db, "invitee", "missing")).status).toBe(404);
+    // Expired or non-pending invitations are not disclosed.
+    db.sqlite.query("INSERT INTO organization_invitations(id,team_id,email,role,status,inviter_id,expires_at,created_at) VALUES ('inv-exp',?,'new@example.test','viewer','pending','owner',1,0)").run(team.id);
+    db.sqlite.query("INSERT INTO organization_invitations(id,team_id,email,role,status,inviter_id,expires_at,created_at) VALUES ('inv-done',?,'new@example.test','viewer','accepted','owner',9999999999999,0)").run(team.id);
+    db.sqlite.query("INSERT INTO organization_invitations(id,team_id,email,role,status,inviter_id,expires_at,created_at) VALUES ('inv-cancel',?,'new@example.test','viewer','canceled','owner',9999999999999,0)").run(team.id);
+    expect(refusal(() => invitationTwoFactor(db, "invitee", "inv-exp")).status).toBe(404);
+    expect(refusal(() => invitationTwoFactor(db, "invitee", "inv-done")).status).toBe(404);
+    expect(refusal(() => invitationTwoFactor(db, "invitee", "inv-cancel")).status).toBe(404);
   } finally { db.close(); }
 });

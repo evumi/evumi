@@ -169,7 +169,10 @@ export async function botReport(
 export async function crawlReport(c: DuckDBConnection, db: string, q: ReportRequest): Promise<CrawlReport> {
   if (q.filters?.length) throw new HttpError(400, "Crawler reports have no filters");
   const start = Math.max(q.start, Date.now() - 30 * 86400000);
-  if (!(q.end > start)) throw new HttpError(400, "Invalid crawler report range");
+  if (!(q.end > start)) {
+    const interval = q.end - q.start <= 3 * 86400000 ? "hour" : "day";
+    return { requests: 0, verified: 0, interval, series: [], bots: [], pages: [], statuses: [] };
+  }
   const interval = q.end - start <= 3 * 86400000 ? "hour" : "day";
   const bucket = interval === "hour"
     ? "CAST(CAST(floor(b.received_at/3600000)*3600000 AS BIGINT) AS VARCHAR)"

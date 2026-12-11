@@ -13,6 +13,18 @@ export const ssoBreakGlassIdentifier = (email: string) => `sso-break-glass:${ema
 
 type Claims = Record<string, unknown>;
 const text = (value: unknown) => (typeof value === "string" && value.trim() ? value.trim() : undefined);
+const EMAIL_DOMAIN_RE = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/;
+
+function parseOidcEmail(value: unknown): { email: string; domain: string } | null {
+  if (typeof value !== "string") return null;
+  const email = value.toLowerCase();
+  if (!email || email.length > 320 || /[\s\u0000-\u001f\u007f]/.test(email)) return null;
+  const at = email.indexOf("@");
+  if (at <= 0 || at !== email.lastIndexOf("@")) return null;
+  const local = email.slice(0, at), domain = email.slice(at + 1);
+  if (!local || local.length > 64 || !domain || domain.length > 255 || !EMAIL_DOMAIN_RE.test(domain)) return null;
+  return { email, domain };
+}
 
 /** The payload of an ID token Better Auth has already verified (signature, issuer, audience, expiry, nonce). */
 function verifiedClaims(idToken: string): Claims | null {
@@ -59,6 +71,49 @@ const CREDENTIAL_PREFIXES = ["/sign-in/", "/sign-up/", "/email-otp/", "/forget-p
 export const isCredentialPath = (path: string | undefined) =>
   !!path && path !== "/sign-in/social" && CREDENTIAL_PREFIXES.some(prefix => path.startsWith(prefix));
 
+const oidcAlreadyLinkedError = () =>
+  new APIError("FORBIDDEN", { code: "account_not_linked", message: "This account is already linked to a single sign-on identity." });
+
+/** True when SQLite rejected a concurrent second OIDC link via `idx_account_oidc_user`. */
+export function isOidcSingleLinkConstraintError(error: unknown): boolean {
+  let current: unknown = error;
+  for (let depth = 0; depth < 5 && current && typeof current === "object"; depth++) {
+    const rec = current as { code?: unknown; message?: unknown; cause?: unknown };
+    const code = typeof rec.code === "string" ? rec.code : "";
+    const msg = typeof rec.message === "string" ? rec.message : "";
+    if (
+      (code === "SQLITE_CONSTRAINT_UNIQUE" || code === "SQLITE_CONSTRAINT" || /UNIQUE constraint failed/i.test(msg)) &&
+      (/account\.user_id,\s*account\.provider_id/i.test(msg) || /idx_account_oidc_user/i.test(msg))
+    ) {
+      return true;
+    }
+    current = rec.cause;
+  }
+  return false;
+}
+
+type OidcAdapterLike = {
+  create: (...args: any[]) => Promise<any>;
+  transaction?: (cb: (tx: any) => Promise<any>) => Promise<any>;
+};
+
+function wrapOidcAdapter<T extends OidcAdapterLike>(adapter: T): T {
+  const create = adapter.create.bind(adapter);
+  const transaction = adapter.transaction?.bind(adapter);
+  return {
+    ...adapter,
+    create: async (...args: any[]) => {
+      try {
+        return await create(...args);
+      } catch (error) {
+        if (isOidcSingleLinkConstraintError(error)) throw oidcAlreadyLinkedError();
+        throw error;
+      }
+    },
+    ...(transaction ? { transaction: (cb: (tx: any) => Promise<any>) => transaction((tx) => cb(wrapOidcAdapter(tx))) } : {}),
+  };
+}
+
 /**
  * The OpenID Connect sign-in: Better Auth's generic OAuth plugin (authorization code flow with
  * PKCE, state, discovery, nonce-bound ID tokens verified against the provider's JWKS) plus
@@ -84,23 +139,28 @@ export function oidcPlugin(db: ControlDatabase, config: OidcConfig, appUrl: stri
     accountSubject: ({ profile }: { profile: Claims }) => `${profile.iss}|${profile.sub}`,
     async getUserInfo(tokens: { idToken?: string }) {
       const claims = acceptedClaims(config, tokens.idToken);
-      const email = text(claims?.email)?.toLowerCase();
-      if (!claims || !email) return null;
+      const parsed = parseOidcEmail(claims?.email);
+      if (!claims || !parsed) return null;
       // The IdP's picture is never used: avatars are Evumi's own.
-      return { id: String(claims.sub), email, emailVerified: emailVerified(config, claims.email_verified), name: profileName(claims, email), image: undefined, iss: claims.iss, sub: claims.sub };
+      return { id: String(claims.sub), email: parsed.email, emailVerified: emailVerified(config, claims.email_verified), name: profileName(claims, parsed.email), image: undefined, iss: claims.iss, sub: claims.sub };
     },
   } as never] });
   const plugin = {
     ...inner,
     init: async (ctx: Parameters<NonNullable<typeof inner.init>>[0]) => {
+      const wrappedAdapter = ctx.adapter ? wrapOidcAdapter(ctx.adapter as unknown as OidcAdapterLike) : undefined;
+      const withAdapter = (result: Awaited<ReturnType<NonNullable<typeof inner.init>>> | null) => {
+        if (!wrappedAdapter) return result ?? undefined;
+        return { ...(result ?? {}), context: { ...(result?.context ?? {}), adapter: wrappedAdapter } };
+      };
       let last: Awaited<ReturnType<NonNullable<typeof inner.init>>> | null = null;
       for (let attempt = 0; attempt < attempts; attempt++) {
         if (attempt) await sleep(retryDelayMs);
         last = await Promise.race([inner.init!(ctx), sleep(attemptTimeoutMs)]);
-        if (last?.context?.socialProviders?.some((provider: { id: string }) => provider.id === OIDC_PROVIDER_ID)) return last;
+        if (last?.context?.socialProviders?.some((provider: { id: string }) => provider.id === OIDC_PROVIDER_ID)) return withAdapter(last);
       }
       ctx.logger.error(`OpenID Connect discovery failed for ${config.issuer}; single sign-on is unavailable until the provider is reachable and Evumi restarts.`);
-      return last ?? undefined;
+      return withAdapter(last);
     },
     hooks: {
       before: [{
@@ -135,24 +195,39 @@ function pendingInvitation(db: ControlDatabase, email: string) {
 
 /** `user.validateUserInfo`: runs on first sign-up, on linking to an existing account and on every later OIDC sign-in. */
 export function oidcValidateUserInfo(db: ControlDatabase, config: OidcConfig) {
-  return async ({ user, source }: { user: { email?: unknown; emailVerified?: unknown }; source: { action: string; oauth?: { providerId: string } } }) => {
+  return async ({ user, source }: { user: { id?: unknown; email?: unknown; emailVerified?: unknown }; source: { action: string; oauth?: { providerId: string } } }) => {
     if (source.oauth?.providerId !== OIDC_PROVIDER_ID) return;
-    const email = String(user.email ?? "").toLowerCase();
-    if (config.allowedDomains.length && !config.allowedDomains.includes(email.slice(email.lastIndexOf("@") + 1)))
+    const parsed = parseOidcEmail(user.email);
+    if (!parsed)
+      return { error: SSO_ERROR_CODES.domain, errorDescription: "This email address is not valid." };
+    if (config.allowedDomains.length && !config.allowedDomains.includes(parsed.domain))
       return { error: SSO_ERROR_CODES.domain, errorDescription: "This email domain is not allowed to sign in." };
     if (user.emailVerified !== true)
       return { error: SSO_ERROR_CODES.emailNotVerified, errorDescription: "The identity provider did not verify this email address." };
-    if (source.action === "create-user" && !config.allowSignup && !pendingInvitation(db, email))
+    if (source.action === "link-account") {
+      const userId = text(user.id) ?? db.sqlite.query<{ id: string }, [string]>("SELECT id FROM user WHERE lower(email)=?").get(parsed.email)?.id;
+      if (userId && db.sqlite.query("SELECT 1 FROM account WHERE user_id=? AND provider_id=?").get(userId, OIDC_PROVIDER_ID))
+        return { error: "account_not_linked", errorDescription: "This account is already linked to a single sign-on identity." };
+    }
+    if (source.action === "create-user" && !config.allowSignup && !pendingInvitation(db, parsed.email))
       return { error: SSO_ERROR_CODES.signupDisabled, errorDescription: "Registration is disabled." };
   };
 }
 
 /** Evumi never calls the identity provider after sign-in, so none of its tokens are kept. */
-export function oidcAccountHooks() {
+export function oidcAccountHooks(db: ControlDatabase) {
   const TOKENS = ["accessToken", "refreshToken", "idToken", "accessTokenExpiresAt", "refreshTokenExpiresAt"] as const;
   const scrub = (account: Record<string, unknown>) => ({ data: { ...account, ...Object.fromEntries(TOKENS.filter(key => key in account).map(key => [key, null])) } });
   return {
-    create: { before: async (account: Record<string, unknown>) => account.providerId === OIDC_PROVIDER_ID ? scrub(account) : undefined },
+    create: {
+      before: async (account: Record<string, unknown>) => {
+        if (account.providerId !== OIDC_PROVIDER_ID) return undefined;
+        const userId = text(account.userId);
+        if (userId && db.sqlite.query("SELECT 1 FROM account WHERE user_id=? AND provider_id=?").get(userId, OIDC_PROVIDER_ID))
+          throw oidcAlreadyLinkedError();
+        return scrub(account);
+      },
+    },
     // An update may omit the provider; credential accounts never carry provider tokens, so scrubbing any that are present is safe.
     update: { before: async (account: Record<string, unknown>) => account.providerId === undefined || account.providerId === OIDC_PROVIDER_ID ? scrub(account) : undefined },
   };

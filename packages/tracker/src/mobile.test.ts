@@ -264,7 +264,8 @@ test("a deep link that brings the app back after a long absence is the entry of 
   expect(names().at(-1)).toEqual(["pageview", "app://app.example.com/offers/:id?utm_source=email"]);
   expect(phone.requests.filter(request => request.body.n === "pageview")).toHaveLength(3);
 
-  // Backgrounded again before the moment has passed: the return is still pending on the next activation.
+  // Backgrounded again before the moment has passed: the return is still pending on the next activation,
+  // and stale campaign attribution from the earlier deep link is stripped on the organic return.
   await phone.setActive(false);
   phone.sleep(45 * 60_000);
   await phone.setActive(true);
@@ -273,8 +274,27 @@ test("a deep link that brings the app back after a long absence is the entry of 
   phone.sleep(10_000);
   await phone.setActive(true);
   await phone.advance(1500);
-  expect(names().at(-1)).toEqual(["pageview", "app://app.example.com/offers/:id?utm_source=email"]);
+  expect(names().at(-1)).toEqual(["pageview", "app://app.example.com/offers/:id"]);
   expect(phone.requests.filter(request => request.body.n === "pageview")).toHaveLength(4);
+});
+
+test("returning after a session timeout strips campaign params immediately, including during the 1.5s RETURN_DELAY window", async () => {
+  const phone = device();
+  const tracker = createMobileTrackerRuntime(options({ includeSearchParams: ["tab", "utm_source", "utm_campaign", "ref", "source"] }), phone.platform);
+  void tracker.trackScreen("/settings?tab=billing&utm_source=email&utm_campaign=launch&ref=share&source=newsletter");
+  await phone.settle();
+  expect(phone.requests[0]!.body.u).toBe("app://app.example.com/settings?tab=billing&utm_source=email&utm_campaign=launch&ref=share&source=newsletter");
+  await phone.setActive(false);
+  phone.sleep(31 * 60_000);
+  await phone.setActive(true);
+  // Custom event fired inside the 1.5s RETURN_DELAY window must NOT inherit stale campaign params!
+  await phone.advance(200);
+  void tracker.track("Button Click");
+  await phone.settle();
+  expect(phone.requests.at(-1)!.body).toMatchObject({ n: "Button Click", u: "app://app.example.com/settings?tab=billing" });
+  // Organic return pageview after RETURN_DELAY also keeps only non-campaign params.
+  await phone.advance(1300);
+  expect(phone.requests.filter(r => r.body.n === "pageview").at(-1)!.body.u).toBe("app://app.example.com/settings?tab=billing");
 });
 
 test("an app started in the background does not count engagement until it is shown", async () => {
@@ -508,4 +528,115 @@ test("the generated User-Agent names OS, version, device class and app version, 
 test("Expo Router segments become the route template", () => {
   expect(expoRouteTemplate([])).toBe("/");
   expect(expoRouteTemplate(["(tabs)", "users", "[id]"])).toBe("/(tabs)/users/[id]");
+});
+
+test("persisted retry buffer flushes on startup, flush(), and AppState resume without a new event", async () => {
+  const receiptId = "0b1f0c2e-6a4b-4c8e-9d2f-3a5b7c9d1e2f";
+  const persisted = JSON.stringify([
+    {
+      payload: {
+        n: "JavaScript Error",
+        u: "app://app.example.com/Home",
+        d: "app.example.com",
+        p: { fingerprint: "1111111111111111", origin: "own", source: "native", message: "fatal crash" },
+        i: false,
+        evumi_event_id: receiptId,
+      },
+      created: base - 10_000,
+    },
+  ]);
+
+  // 1) Startup alone flushes persisted events even if no new screen or event is tracked.
+  const stored1 = new Map<string, string>([[queueKey(), persisted]]);
+  const phone1 = device({ stored: stored1 });
+  const t1 = createMobileTrackerRuntime(options({ storage: phone1.storage }), phone1.platform);
+  await phone1.settle();
+  expect(phone1.requests).toHaveLength(1);
+  expect(phone1.requests[0]!.body.evumi_event_id).toBe(receiptId);
+  expect(stored1.has(queueKey())).toBe(false);
+  t1.destroy();
+
+  // 2) If startup fails offline, calling flush() or resuming AppState retries once backoff passes.
+  const stored2 = new Map<string, string>([[queueKey(), persisted]]);
+  const phone2 = device({ stored: stored2 });
+  phone2.replies.push(new Error("offline"));
+  const t2 = createMobileTrackerRuntime(options({ storage: phone2.storage }), phone2.platform);
+  await phone2.settle();
+  expect(phone2.requests).toHaveLength(1);
+  expect(stored2.has(queueKey())).toBe(true);
+  phone2.sleep(5000);
+  t2.flush();
+  await phone2.settle();
+  expect(phone2.requests).toHaveLength(2);
+  expect(stored2.has(queueKey())).toBe(false);
+  t2.destroy();
+
+  // 3) Same on AppState resume with no new event.
+  const stored3 = new Map<string, string>([[queueKey(), persisted]]);
+  const phone3 = device({ stored: stored3, active: false });
+  phone3.replies.push(new Error("offline"));
+  const t3 = createMobileTrackerRuntime(options({ storage: phone3.storage }), phone3.platform);
+  await phone3.settle();
+  expect(phone3.requests).toHaveLength(1);
+  phone3.sleep(5000);
+  await phone3.setActive(true);
+  expect(phone3.requests).toHaveLength(2);
+  expect(stored3.has(queueKey())).toBe(false);
+  t3.destroy();
+});
+
+test("destroy() during async startup prevents writing installId or flushing persisted buffer", async () => {
+  let resolveQueue!: (value: string | null) => void;
+  const writes: string[] = [], removals: string[] = [];
+  const persisted = JSON.stringify([
+    {
+      payload: {
+        n: "Signup",
+        u: "app://app.example.com/",
+        d: "app.example.com",
+        evumi_event_id: "0b1f0c2e-6a4b-4c8e-9d2f-3a5b7c9d1e2f",
+      },
+      created: base - 1000,
+    },
+  ]);
+  const slowStorage: MobileStorage = {
+    getItem: key => key === queueKey() ? new Promise(r => { resolveQueue = r; }) : null,
+    setItem: key => { writes.push(key); },
+    removeItem: key => { removals.push(key); },
+  };
+  const phone = device();
+  const tracker = createMobileTrackerRuntime(options({ identity: "install", storage: slowStorage }), phone.platform);
+  // Destroy immediately before storage.getItem resolves.
+  tracker.destroy();
+  resolveQueue(persisted);
+  await phone.settle();
+  expect(phone.requests).toHaveLength(0);
+  expect(writes).toEqual([]);
+  expect(removals).toEqual([]);
+});
+
+test("pre-consent errors do not consume maxPerPage, dedupe or noise budgets", async () => {
+  const phone = device();
+  const tracker = createMobileTrackerRuntime(
+    options({ enabled: false, errors: { maxPerPage: 2, dedupeWindowMs: 60_000 } }),
+    phone.platform,
+  );
+  // Fire repeated, distinct and noise errors before consent is granted.
+  for (let i = 0; i < 5; i++) {
+    expect((await tracker.captureException(new Error(`boom ${i}`))).status).toBe("skipped");
+  }
+  expect((await tracker.captureException({ message: "Script error." })).status).toBe("skipped");
+  await phone.settle();
+  expect(phone.requests).toHaveLength(0);
+
+  // Grant consent: all budgets are still intact and the same errors can now be captured.
+  await tracker.setEnabled(true);
+  expect((await tracker.captureException(new Error("boom 0"))).status).toBe("sent");
+  expect((await tracker.captureException(new Error("boom 1"))).status).toBe("sent");
+  expect((await tracker.captureException({ message: "Script error." })).status).toBe("sent");
+  // Now maxPerPage (2) is actually reached.
+  expect((await tracker.captureException(new Error("boom 2"))).status).toBe("skipped");
+  await phone.settle();
+  expect(phone.requests.filter(r => r.body.n === "JavaScript Error")).toHaveLength(3);
+  tracker.destroy();
 });

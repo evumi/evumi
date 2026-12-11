@@ -4,7 +4,7 @@ import { ControlDatabase } from "@evumi/db";
 import { oidcConfigFromEnv, type OidcConfig } from "@evumi/shared/oidc";
 import { createAuth } from "./server";
 import { assertTwoFactorPluginOrder } from "./two-factor";
-import { ssoBreakGlassIdentifier } from "./oidc";
+import { isOidcSingleLinkConstraintError, oidcValidateUserInfo, ssoBreakGlassIdentifier } from "./oidc";
 import { totpCode } from "../../../tests/test-fixtures/totp";
 
 const origin = "http://localhost:8787", CLIENT_ID = "evumi-test", CLIENT_SECRET = "s3cret-s3cret-s3cret";
@@ -456,4 +456,110 @@ test("configuration is validated together and fails startup with every problem n
   expect(message({ ...ok, OIDC_NAME: "x".repeat(41) })).toContain("OIDC_NAME");
   // The secret never appears in an error.
   expect(message({ OIDC_CLIENT_SECRET: "super-secret-value" })).not.toContain("super-secret-value");
+});
+
+test("an account already linked to OIDC refuses implicit linking from a new sub or a new issuer", async () => {
+  const f = fixture();
+  const secondIdp = fakeIdp();
+  try {
+    // Original user signs in via OIDC (sub = orig-sub).
+    const first = await f.signIn({ ...sub("orig-sub"), email: "ceo@corp.test", email_verified: true });
+    expect(first.location).toBe("/sites");
+    const origUserId = (await f.session(first.jar))!.user.id;
+
+    // Case 1: Same issuer recycles the email with a different sub.
+    const recycled = await f.signIn({ ...sub("new-sub"), email: "ceo@corp.test", email_verified: true });
+    expect(new URL(recycled.location, origin).searchParams.get("error")).toBe("account_not_linked");
+    expect(await f.session(recycled.jar)).toBeNull();
+
+    // Case 2: Operator switches OIDC_ISSUER to a different IdP with the same email and sub.
+    const auth2 = createAuth(f.db, {
+      appUrl: origin,
+      authSecret: "b".repeat(64),
+      allowSignup: true,
+      sendOtp: null,
+      sendInvitation: null,
+      sendTwoFactorLockout: null,
+      oidc: baseConfig({ issuer: secondIdp.issuer }),
+      oidcDiscovery: { attempts: 1, attemptTimeoutMs: 3000, retryDelayMs: 0 },
+    });
+    const jar2: Jar = new Map();
+    const post2 = async (path: string, body?: unknown, headers: Record<string, string> = {}) => {
+      const response = await auth2.handler(new Request(origin + "/api/auth" + path, {
+        method: body ? "POST" : "GET",
+        redirect: "manual",
+        headers: { origin, "content-type": "application/json", ...headers, "x-evumi-client-ip": "198.18.0.99", cookie: [...jar2].map(([k, v]) => `${k}=${v}`).join("; ") },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      }));
+      for (const cookie of response.headers.getSetCookie()) {
+        const [pair] = cookie.split(";"), i = pair!.indexOf("=");
+        jar2.set(pair!.slice(0, i), pair!.slice(i + 1));
+      }
+      return response;
+    };
+    const start2 = await (await post2("/sign-in/social", { provider: "oidc", callbackURL: "/sites", errorCallbackURL: "/login" })).json() as { url: string };
+    const code2 = secondIdp.issue(start2.url, { ...sub("orig-sub"), email: "ceo@corp.test", email_verified: true });
+    const cb2 = await post2(`/callback/oidc?code=${code2}&state=${encodeURIComponent(new URL(start2.url).searchParams.get("state")!)}`, undefined, { "sec-fetch-mode": "navigate" });
+    expect(new URL(cb2.headers.get("location")!, origin).searchParams.get("error")).toBe("account_not_linked");
+    expect(await (await post2("/get-session")).json()).toBeNull();
+
+    // Original OIDC binding is untouched and still the only OIDC account for this user.
+    const accounts = f.db.sqlite.query<{ account_id: string }, [string]>("SELECT account_id FROM account WHERE user_id=? AND provider_id='oidc'").all(origUserId);
+    expect(accounts).toEqual([{ account_id: `${idp.issuer}|orig-sub` }]);
+  } finally { f.db.close(); secondIdp.stop(); }
+});
+
+test("malformed email claims cannot bypass OIDC_ALLOWED_DOMAINS", async () => {
+  const f = fixture({ allowedDomains: ["corp.test"] });
+  try {
+    const malformed = ["corp.test", "@corp.test", "a@evil.com@corp.test", "a @corp.test", "a@corp.test\n", "a@b@corp.test"];
+    for (const email of malformed) {
+      const result = await f.signIn({ ...sub("mal-1"), email, email_verified: true });
+      expect(new URL(result.location, origin).searchParams.get("error"), email).toBeTruthy();
+      expect(await f.session(result.jar), email).toBeNull();
+      // Also verify oidcValidateUserInfo directly rejects malformed emails.
+      const validated = await oidcValidateUserInfo(f.db, baseConfig({ allowedDomains: ["corp.test"] }))({
+        user: { email, emailVerified: true },
+        source: { action: "create-user", oauth: { providerId: "oidc" } },
+      });
+      expect(validated?.error, email).toBe("sso_domain_not_allowed");
+    }
+    expect(f.db.sqlite.query("SELECT count(*) AS n FROM user").get()).toEqual({ n: 0 });
+  } finally { f.db.close(); }
+});
+
+test("DB unique index blocks duplicate OIDC links under race conditions and translates to account_not_linked", async () => {
+  const f = fixture();
+  try {
+    const first = await f.signIn({ ...sub("race-1"), email: "race@corp.test", email_verified: true });
+    const userId = (await f.session(first.jar))!.user.id;
+    const ctx = await f.auth.$context;
+
+    // Directly calling adapter.create bypasses oidcValidateUserInfo and oidcAccountHooks (simulating a TOCTOU race):
+    // SQLite's idx_account_oidc_user rejects the duplicate insert and the wrapped adapter converts it to APIError account_not_linked.
+    let caught: unknown;
+    try {
+      await ctx.adapter.create({
+        model: "account",
+        data: {
+          id: crypto.randomUUID(),
+          accountId: `${idp.issuer}|race-2`,
+          providerId: "oidc",
+          userId,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        },
+      });
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toMatchObject({ status: "FORBIDDEN", body: { code: "account_not_linked" } });
+    expect(
+      f.db.sqlite.query<{ n: number }, [string]>("SELECT count(*) AS n FROM account WHERE user_id=? AND provider_id='oidc'").get(userId),
+    ).toEqual({ n: 1 });
+
+    // Helper also recognizes wrapped Drizzle/SQLite unique constraint errors.
+    expect(isOidcSingleLinkConstraintError({ cause: { code: "SQLITE_CONSTRAINT_UNIQUE", message: "UNIQUE constraint failed: account.user_id, account.provider_id" } })).toBe(true);
+    expect(isOidcSingleLinkConstraintError({ code: "SQLITE_CONSTRAINT_UNIQUE", message: "UNIQUE constraint failed: user.email" })).toBe(false);
+  } finally { f.db.close(); }
 });

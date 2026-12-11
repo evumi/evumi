@@ -120,10 +120,23 @@ export function anomalyWindow(
   granularity: AnomalyGranularity,
   lagMs = anomalyLagMs,
 ): AnomalyWindow {
-  const now = wall(at - lagMs, timezone);
+  const effective = at - lagMs;
+  const now = wall(effective, timezone);
   if (granularity === "day") {
     const date = shiftStatsDate(now.date, -1);
     return { granularity, label: date, date, hour: 0 };
+  }
+  // Step backward in real time until the local (date, hour) changes so a spring-forward
+  // gap evaluates the real hour that just finished rather than a nonexistent clock hour.
+  for (let step = 1; step <= 16; step++) {
+    const prev = wall(effective - step * 900000, timezone);
+    if (prev.date !== now.date || prev.hour !== now.hour)
+      return {
+        granularity,
+        label: anomalyLabel("hour", prev.date, prev.hour),
+        date: prev.date,
+        hour: prev.hour,
+      };
   }
   const date = now.hour === 0 ? shiftStatsDate(now.date, -1) : now.date,
     hour = (now.hour + 23) % 24;
@@ -131,20 +144,21 @@ export function anomalyWindow(
 }
 
 /**
- * How many times a local hour happens on that date: 0 in a spring-forward gap, 2 on the repeated
- * fall-back hour, otherwise 1. Hour buckets are local, so only a hour that happens once is comparable.
+ * Duration of a local hour on that date in hours: 0 in a 1h spring-forward gap, 2 on a 1h
+ * repeated fall-back hour, 0.5/1.5 on a 30-minute DST shift, and 1 for a standard 60-minute hour.
+ * Only a local hour that lasts exactly 60 minutes (returns 1) is comparable.
  */
 export function localHourOccurrences(date: string, hour: number, timezone: string) {
   const midnight = statsDayStart(date, timezone);
   let steps = 0;
-  for (let step = 0; step < 100; step++) {
+  for (let step = 0; step < 104; step++) {
     const local = wall(midnight + step * 900000, timezone);
     if (local.date === date && local.hour === hour) steps++;
   }
-  return Math.round(steps / 4);
+  return steps / 4;
 }
 
-/** The window as UTC instants [start, end). A repeated DST hour is reported as its first occurrence. */
+/** The window as UTC instants [start, end). */
 export function anomalyWindowRange(window: AnomalyWindow, timezone: string) {
   if (window.granularity === "day")
     return {
@@ -152,12 +166,17 @@ export function anomalyWindowRange(window: AnomalyWindow, timezone: string) {
       end: statsDayStart(shiftStatsDate(window.date, 1), timezone),
     };
   const midnight = statsDayStart(window.date, timezone);
-  for (let step = 0; step < 100; step++) {
+  let start: number | null = null,
+    end: number | null = null;
+  for (let step = 0; step < 104; step++) {
     const at = midnight + step * 900000,
       local = wall(at, timezone);
-    if (local.date === window.date && local.hour === window.hour)
-      return { start: at, end: at + 3600000 };
+    if (local.date === window.date && local.hour === window.hour) {
+      if (start === null) start = at;
+      end = at + 900000;
+    } else if (start !== null) break;
   }
+  if (start !== null && end !== null) return { start, end };
   // The local hour does not exist (DST gap).
   return { start: midnight + window.hour * 3600000, end: midnight + (window.hour + 1) * 3600000 };
 }
@@ -198,7 +217,7 @@ export type AnomalyResult = {
   state: AnomalyState;
   observed: number | null;
   expected: number | null;
-  /** Expected range (inclusive), rounded outward. */
+  /** Expected integer count range (inclusive): values strictly outside trigger an alert. */
   low: number | null;
   high: number | null;
   /** (observed - expected) / expected, in percent; null with a zero expectation. */
@@ -244,7 +263,7 @@ export function detectAnomaly(input: AnomalyInput): AnomalyResult {
       const label = anomalySlotLabel(window, k);
       if (
         !labels.has(label) ||
-        label.slice(0, 10) < firstSeen.slice(0, 10) ||
+        label < firstSeen ||
         !comparable(label.slice(0, 10), window.hour)
       )
         continue;
@@ -271,8 +290,15 @@ export function detectAnomaly(input: AnomalyInput): AnomalyResult {
     preset.relative * expected,
     preset.absolute,
   );
-  const low = Math.max(0, expected - margin),
-    high = expected + margin;
+  // Inclusive integer bounds matching the continuous [expected - margin, expected + margin]
+  // interval. Only clamp the lower bound to 1 when drop alerts are active so a complete outage
+  // (observed === 0) on an active site (expected >= minBaseline) is classified as a drop while
+  // keeping [low, high] consistent with a normal state when direction === "spike".
+  const low = Math.max(
+      direction === "spike" ? 0 : 1,
+      Math.ceil(Math.max(0, expected - margin)),
+    ),
+    high = Math.floor(expected + margin);
   const state: AnomalyState =
     observed > high && direction !== "drop"
       ? "spike"
@@ -282,8 +308,8 @@ export function detectAnomaly(input: AnomalyInput): AnomalyResult {
   return {
     ...base,
     expected,
-    low: Math.floor(low),
-    high: Math.ceil(high),
+    low,
+    high,
     deviation: ((observed - expected) / expected) * 100,
     state,
   };

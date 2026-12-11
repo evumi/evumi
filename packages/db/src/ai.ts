@@ -47,5 +47,14 @@ export function consumeAiRequest(db: ControlDatabase, userId: string, cap: numbe
     db.sqlite.query("INSERT INTO ai_usage(user_id,day,requests) VALUES (?,?,1) ON CONFLICT(user_id,day) DO UPDATE SET requests=requests+1").run(userId, day);
     db.sqlite.query("DELETE FROM ai_usage WHERE day<?").run(utcDay(now - 3 * 86400000));
     return true;
-  })();
+  }).immediate();
+}
+
+/**
+ * Gives back one reserved daily request when an upstream or server fault prevented answering.
+ * Clamped at 0 so repeated or stale refunds never turn the counter negative.
+ */
+export function refundAiRequest(db: ControlDatabase, userId: string, dayOrNow: number | string = Date.now()) {
+  const day = typeof dayOrNow === "string" ? dayOrNow : utcDay(dayOrNow);
+  db.sqlite.query("UPDATE ai_usage SET requests=MAX(0, requests-1) WHERE user_id=? AND day=?").run(userId, day);
 }

@@ -9,7 +9,20 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger } 
 import { Textarea } from "@evumi/ui/components/textarea";
 import { ApiError, api } from "../../lib/api";
 import { safeDateSelection, safeReportRange, type DateSelection } from "../../lib/report-range";
-import { askErrorKind, applyAskEvent, askRequestMessages, type AskStep, type AskTurn } from "./ask-state";
+import {
+  abortAskTurn,
+  applyAskEvent,
+  askDashboardLabel,
+  askErrorKind,
+  askRequestMessages,
+  createTurnId,
+  finishAskStream,
+  formatSeriesPointLabel,
+  settleRunningSteps,
+  type AskAssistantTurn,
+  type AskStep,
+  type AskTurn,
+} from "./ask-state";
 import { streamAsk, type AskStatus, type TeamAi } from "./ask-api";
 import { AskMarkdown } from "./ask-markdown";
 
@@ -29,6 +42,26 @@ const errorText = (kind: ReturnType<typeof askErrorKind>) => ({
   provider: m.ask_error_provider(),
   generic: m.ask_error_generic(),
 })[kind];
+
+function toolLabel(name: string): string {
+  switch (name) {
+    case "get_site_overview": return m.ask_tool_get_site_overview();
+    case "query_analytics": return m.ask_tool_query_analytics();
+    case "compare_analytics": return m.ask_tool_compare_analytics();
+    case "list_dimension_values": return m.ask_tool_list_dimension_values();
+    case "get_site_metadata": return m.ask_tool_get_site_metadata();
+    case "list_annotations": return m.ask_tool_list_annotations();
+    case "query_goals": return m.ask_tool_query_goals();
+    case "query_funnel": return m.ask_tool_query_funnel();
+    case "query_journey": return m.ask_tool_query_journey();
+    case "query_retention": return m.ask_tool_query_retention();
+    case "query_web_vitals": return m.ask_tool_query_web_vitals();
+    case "query_errors": return m.ask_tool_query_errors();
+    case "query_bots": return m.ask_tool_query_bots();
+    case "query_seo": return m.ask_tool_query_seo();
+    default: return name;
+  }
+}
 
 /** The header button and its side panel. Rendered for signed-in members of a site, never on public share pages. */
 export function AskControl({ site, selection, filters }: { site: Site; selection: DateSelection; filters: DashboardFilter[] }) {
@@ -56,48 +89,90 @@ function AskPanel({ site, status, selection, filters }: { site: Site; status: As
   const [draft, setDraft] = useState("");
   const [refusal, setRefusal] = useState("");
   const controller = useRef<AbortController | null>(null);
+  const inFlightRef = useRef(false);
+  const pinnedToBottomRef = useRef(true);
   const turnsRef = useRef(turns);
   turnsRef.current = turns;
   const log = useRef<HTMLDivElement>(null);
-  const streaming = turns.at(-1)?.role === "assistant" && (turns.at(-1) as Extract<AskTurn, { role: "assistant" }>).status === "streaming";
+  const streaming = turns.at(-1)?.role === "assistant" && (turns.at(-1) as AskAssistantTurn).status === "streaming";
   const enabled = status.teamEnabled;
+
   useEffect(() => () => controller.current?.abort(), []);
-  useEffect(() => { log.current?.scrollTo({ top: log.current.scrollHeight }); }, [turns]);
+  useEffect(() => {
+    const el = log.current;
+    if (el && pinnedToBottomRef.current) el.scrollTo({ top: el.scrollHeight });
+  }, [turns]);
+
+  function onLogScroll() {
+    const el = log.current;
+    if (!el) return;
+    pinnedToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+  }
 
   async function ask(text: string, base: AskTurn[] = turnsRef.current) {
     const question = text.trim();
-    if (!question || streaming) return;
+    if (!question || inFlightRef.current || streaming) return;
+    inFlightRef.current = true;
+    pinnedToBottomRef.current = true;
     setRefusal("");
-    const id = crypto.randomUUID();
+    const id = createTurnId();
     const history: AskTurn[] = [...base, { id, role: "user", text: question }];
-    const answerId = crypto.randomUUID();
+    const answerId = createTurnId();
     setTurns([...history, { id: answerId, role: "assistant", text: "", steps: [], status: "streaming" }]);
     setDraft("");
     const abort = new AbortController();
     controller.current = abort;
     const now = Date.now(), tz = site.timezone, effective = safeDateSelection(selection, now, tz), range = safeReportRange(effective, now, tz);
+    const label = askDashboardLabel(effective.period);
     const context = {
-      start: range.start, end: range.end, label: effective.period === "custom" ? undefined : String(effective.period),
+      start: range.start,
+      end: range.end,
+      ...(label ? { label } : {}),
       ...(filters.length && JSON.stringify(filters).length < 2800 ? { filters } : {}),
     };
-    const update = (change: (turn: Extract<AskTurn, { role: "assistant" }>) => Extract<AskTurn, { role: "assistant" }>) =>
+    const update = (change: (turn: AskAssistantTurn) => AskAssistantTurn) =>
       setTurns(current => current.map(turn => turn.id === answerId && turn.role === "assistant" ? change(turn) : turn));
+    let receivedDone = false;
     try {
-      await streamAsk(site.id, { messages: askRequestMessages(history), context }, abort.signal, event => update(turn => applyAskEvent(turn, event)));
-      update(turn => turn.status === "streaming" ? { ...turn, status: turn.text ? "done" : "error", error: turn.text ? undefined : { code: "generic", message: "" } } : turn);
+      await streamAsk(site.id, { messages: askRequestMessages(history), context }, abort.signal, event => {
+        if (event.type === "done") receivedDone = true;
+        update(turn => applyAskEvent(turn, event));
+      });
+      update(turn => finishAskStream(turn, receivedDone));
     } catch (error) {
-      if (abort.signal.aborted) { update(turn => ({ ...turn, status: turn.text ? "done" : "error", error: turn.text ? undefined : { code: "ai_aborted", message: "" } })); return; }
+      if (abort.signal.aborted) {
+        update(turn => abortAskTurn(turn));
+        return;
+      }
       if (error instanceof ApiError) {
         // A refusal before the answer starts: show it above the input and give the question back.
         setTurns(history.slice(0, -1));
         setDraft(question);
         const kind = askErrorKind(error.code);
         setRefusal(kind === "generic" ? error.message : errorText(kind));
-      } else update(turn => ({ ...turn, status: "error", error: { code: "generic", message: "" } }));
+      } else {
+        update(turn => ({
+          ...turn,
+          steps: settleRunningSteps(turn.steps, "failed"),
+          status: "error",
+          error: { code: "generic", message: "" },
+        }));
+      }
     } finally {
+      inFlightRef.current = false;
       if (controller.current === abort) controller.current = null;
     }
   }
+
+  function retryLatestTurn() {
+    const current = turnsRef.current;
+    const last = current.at(-1);
+    const prev = current.at(-2);
+    if (last?.role === "assistant" && (last.status === "error" || last.status === "stopped") && prev?.role === "user") {
+      void ask(prev.text, current.slice(0, -2));
+    }
+  }
+
   const onSubmit = (event: FormEvent) => { event.preventDefault(); void ask(draft); };
   const onKey = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void ask(draft); }
@@ -114,7 +189,7 @@ function AskPanel({ site, status, selection, filters }: { site: Site; status: As
         <span className="hidden sm:inline">{m.ask_new()}</span><span className="sr-only sm:hidden">{m.ask_new()}</span>
       </Button>}
     </div>
-    <div ref={log} role="log" aria-label={m.ask_conversation()} aria-live="polite" className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4">
+    <div ref={log} onScroll={onLogScroll} role="log" aria-label={m.ask_conversation()} aria-live="polite" className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4">
       {!enabled ? <TeamOff site={site} status={status} />
         : turns.length === 0 ? <div className="space-y-3">
           <p className="text-sm text-muted-foreground">{m.ask_starters()}</p>
@@ -122,9 +197,14 @@ function AskPanel({ site, status, selection, filters }: { site: Site; status: As
             <Button variant="outline" className="h-auto min-h-9 w-full justify-start whitespace-normal py-2 text-left font-normal" onClick={() => void ask(text)}>{text}</Button>
           </li>)}</ul>
         </div>
-        : turns.map(turn => turn.role === "user"
+        : turns.map((turn, index) => turn.role === "user"
           ? <div key={turn.id} className="ml-8 rounded-md bg-muted px-3 py-2 text-sm whitespace-pre-wrap break-words">{turn.text}</div>
-          : <AssistantTurn key={turn.id} turn={turn} timezone={site.timezone} onRetry={turn.status === "error" ? () => { const q = [...turnsRef.current].reverse().find(t => t.role === "user"); if (q && q.role === "user") void ask(q.text, turnsRef.current.slice(0, -2)); } : undefined} />)}
+          : <AssistantTurn
+              key={turn.id}
+              turn={turn}
+              timezone={site.timezone}
+              onRetry={index === turns.length - 1 && (turn.status === "error" || turn.status === "stopped") ? retryLatestTurn : undefined}
+            />)}
     </div>
     <form onSubmit={onSubmit} className="space-y-2 border-t border-border px-4 py-3">
       {refusal && <p role="alert" className="flex items-start gap-2 text-sm text-destructive"><CircleAlert className="mt-0.5 size-4 shrink-0" />{refusal}</p>}
@@ -153,14 +233,21 @@ function TeamOff({ site, status }: { site: Site; status: AskStatus }) {
   </div>;
 }
 
-function AssistantTurn({ turn, timezone, onRetry }: { turn: Extract<AskTurn, { role: "assistant" }>; timezone: string; onRetry?: () => void }) {
+function AssistantTurn({ turn, timezone, onRetry }: { turn: AskAssistantTurn; timezone: string; onRetry?: () => void }) {
   const views = turn.steps.filter(step => step.view);
   const kind = turn.error ? askErrorKind(turn.error.code) : undefined;
   return <div className="space-y-2" aria-busy={turn.status === "streaming"}>
     {turn.steps.length > 0 && <QueriesUsed steps={turn.steps} />}
-    {views.map(step => <StepView key={step.id} step={step} timezone={timezone} />)}
+    {views.map((step, index) => <StepView key={`${step.id}-${index}`} step={step} timezone={timezone} />)}
     {turn.text ? <AskMarkdown text={turn.text} />
       : turn.status === "streaming" ? <p className="flex items-center gap-2 text-sm text-muted-foreground"><LoaderCircle className="size-4 animate-spin" />{m.ask_working()}</p> : null}
+    {turn.budgetReached && turn.status === "done" && (
+      <p className="text-xs leading-5 text-muted-foreground">{m.ask_budget_reached()}</p>
+    )}
+    {turn.status === "stopped" && <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+      <span>{m.ask_step_aborted()}</span>
+      {onRetry && <Button variant="outline" size="32" onClick={onRetry}>{m.ask_retry()}</Button>}
+    </div>}
     {turn.status === "error" && turn.error?.code !== "ai_aborted" && <div role="alert" className="flex flex-wrap items-center gap-2 text-sm text-destructive">
       <span className="flex items-start gap-2"><CircleAlert className="mt-0.5 size-4 shrink-0" />{errorText(kind!)}</span>
       {onRetry && <Button variant="outline" size="32" onClick={onRetry}>{m.ask_retry()}</Button>}
@@ -174,11 +261,25 @@ function QueriesUsed({ steps }: { steps: AskStep[] }) {
       <ChevronRight className="size-3.5 transition-transform group-open:rotate-90" />{m.ask_queries_used({ count: steps.length })}
     </summary>
     <ol className="space-y-2 px-3 pb-3">
-      {steps.map(step => <li key={step.id} className="space-y-1">
+      {steps.map((step, index) => <li key={`${step.id}-${index}`} className="space-y-1">
         <div className="flex items-center gap-1.5 font-medium">
-          {step.status === "running" ? <LoaderCircle className="size-3.5 animate-spin" /> : step.status === "ok" ? <Check className="size-3.5 text-primary" /> : <CircleAlert className="size-3.5 text-destructive" />}
-          <code>{step.name}</code>
-          <span className="font-normal text-muted-foreground">{step.status === "running" ? m.ask_step_running() : step.status === "ok" ? m.ask_step_done({ ms: step.ms ?? 0 }) : m.ask_step_failed()}</span>
+          {step.status === "running"
+            ? <LoaderCircle className="size-3.5 animate-spin" />
+            : step.status === "ok"
+              ? <Check className="size-3.5 text-primary" />
+              : step.status === "aborted"
+                ? <Square className="size-3 text-muted-foreground" />
+                : <CircleAlert className="size-3.5 text-destructive" />}
+          <span>{toolLabel(step.name)}</span>
+          <span className="font-normal text-muted-foreground">
+            {step.status === "running"
+              ? m.ask_step_running()
+              : step.status === "ok"
+                ? m.ask_step_done({ ms: step.ms ?? 0 })
+                : step.status === "aborted"
+                  ? m.ask_step_aborted()
+                  : m.ask_step_failed()}
+          </span>
         </div>
         <pre className="max-h-32 overflow-auto whitespace-pre-wrap break-all rounded-sm bg-background p-2 text-[11px] leading-4">{JSON.stringify(step.input ?? {}, null, 1).slice(0, 1200)}</pre>
       </li>)}
@@ -193,7 +294,9 @@ function StepView({ step, timezone }: { step: AskStep; timezone: string }) {
   const { table, series } = step.view!;
   return <div className="space-y-2 rounded-md border border-border/60 p-2">
     {series && series.points.length > 1 && <figure className="space-y-1">
-      <figcaption className="text-xs text-muted-foreground">{m.ask_series_label({ metric: series.metric })} · {series.points[0]!.x.slice(0, 10)} – {series.points.at(-1)!.x.slice(0, 10)} ({timezone})</figcaption>
+      <figcaption className="text-xs text-muted-foreground">
+        {m.ask_series_label({ metric: series.metric })} · {formatSeriesPointLabel(series.points[0]!.x, timezone)} – {formatSeriesPointLabel(series.points.at(-1)!.x, timezone)} ({timezone})
+      </figcaption>
       <div aria-hidden="true"><Sparkline data={series.points.map(point => ({ hour: point.x, visitors: point.y }))} /></div>
     </figure>}
     {table && <div className="max-w-full overflow-x-auto">

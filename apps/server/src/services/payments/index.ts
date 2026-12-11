@@ -2,8 +2,8 @@ import { createHash, createHmac } from "node:crypto";
 import {
   allowsCollection, deletePaymentConnection, hasPaymentConnection, paymentAttributionFor, paymentConnection,
   paymentConnectionByPublicId, paymentEventSeen, paymentKeySeen, prunePayments, recentPaymentDeliveries,
-  recordPaymentDelivery, recordPaymentEvent, rememberPaymentAttribution, savePaymentConnection,
-  setPaymentTestEvents, sitePreferences, type ControlDatabase, type PaymentConnectionRow,
+  recordPaymentDelivery, recordPaymentEvent, rememberPaymentAttribution,
+  savePaymentConnection, setPaymentTestEvents, sitePreferences, type ControlDatabase, type PaymentConnectionRow,
 } from "@evumi/db";
 import {
   HttpError, PAYMENT_ATTRIBUTION_TTL_MS, PAYMENT_PROVIDERS, UNATTRIBUTED_PAYMENT_SOURCE, isIsoCurrency, isPaymentProvider,
@@ -106,6 +106,8 @@ export class PaymentService {
   private receiving = 0;
   private issuing = 0;
   private prunedAt = 0;
+  /** Serializes concurrent webhook deliveries that refer to the same site+provider+payment key. */
+  private inflight = new Map<string, Promise<unknown>>();
   constructor(private deps: PaymentDependencies) {
     this.key = deps.key ?? Buffer.from(process.env.TOKEN_ENCRYPTION_KEY || "", "base64");
     this.tokenKey = attributionKey(deps.config.authSecret);
@@ -115,6 +117,18 @@ export class PaymentService {
     this.attributionLimit = new WindowLimit(deps.limits?.attributionPerMinute ?? 60);
   }
 
+  /** Serializes async work per key so concurrent deliveries for one payment never race each other. */
+  private async serialized<T>(key: string, work: () => Promise<T>): Promise<T> {
+    const previous = this.inflight.get(key) ?? Promise.resolve();
+    const next = previous.catch(() => {}).then(work);
+    const tracked = next.then(() => {}, () => {});
+    this.inflight.set(key, tracked);
+    try {
+      return await next;
+    } finally {
+      if (this.inflight.get(key) === tracked) this.inflight.delete(key);
+    }
+  }
   private get canSave() {
     return this.key.length === 32;
   }
@@ -303,13 +317,14 @@ export class PaymentService {
       siteId: connection.siteId, teamId: connection.teamId,
       name: paymentEventName(payment.kind), hostname: connection.domain, pathname: "", referrer: "",
       props: { provider: connection.provider, payment_kind: payment.kind, ...(livemode ? {} : { payment_mode: "test" }) },
-      interactive: true, scrollDepth: null, engagementTime: 0, trackerVersion: 0,
+      interactive: false, scrollDepth: null, engagementTime: 0, trackerVersion: 0,
       utmSource: "", utmMedium: "", utmCampaign: "", utmContent: "", utmTerm: "",
       revenue: { amount, currency },
       visitorId: ids[0]!, previousVisitorId: ids[1] ?? ids[0]!,
       browser: "", os: "", device: "", country: "",
       // Replaced by the acquisition of the visit that started checkout when analytics finds it.
       source: UNATTRIBUTED_PAYMENT_SOURCE,
+      paymentWebhook: true,
       ...(attribution ? { origin: { at: attribution.at, visitorIds: attribution.visitorIds } } : {}),
     };
   }
@@ -375,28 +390,49 @@ export class PaymentService {
       const keyOf = (key: string) => this.ref(connection, `payment:${key}`);
       if (paymentEventSeen(db, connection.siteId, connection.provider, eventId)) return finish(200, "duplicate");
 
-      const attribution = this.attribute(connection, context);
-      // Remember who started this subscription or payment, so its renewals and refunds can inherit it.
-      if (attribution && context.refs.length)
-        rememberPaymentAttribution(db, connection.siteId, connection.provider, context.refs.map((ref) => this.ref(connection, ref)),
-          { visitorIds: attribution.visitorIds, at: attribution.at }, now);
       const payment = event.payment;
-      if (!payment) return finish(200, event.ignored ?? "ignored_not_paid");
-      if (payment.requiresKey && !paymentKeySeen(db, connection.siteId, connection.provider, keyOf(payment.requiresKey))) return finish(200, "ignored_not_paid");
-      if (paymentKeySeen(db, connection.siteId, connection.provider, keyOf(payment.key))) {
-        // Another event type already reported this payment.
-        recordPaymentEvent(db, connection.siteId, connection.provider, eventId, null, now);
-        return finish(200, "duplicate");
+      if (!payment) {
+        const attribution = this.attribute(connection, context);
+        if (attribution && context.refs.length)
+          rememberPaymentAttribution(db, connection.siteId, connection.provider, context.refs.map((ref) => this.ref(connection, ref)),
+            { visitorIds: attribution.visitorIds, at: attribution.at }, now);
+        return finish(200, event.ignored ?? "ignored_not_paid");
       }
-      const receipt = this.receipt(connection, payment, attribution, event.livemode, now);
-      if (!receipt) return finish(400, "rejected_payload", { error: "Unsupported amount or currency" });
-      try { await this.deps.queue.enqueue([receipt]); }
-      catch { return finish(503, "failed_queue", { error: "Event queue unavailable; retry later" }, { "retry-after": "5" }); }
-      // Only now is the delivery durable. A crash before this line makes the provider retry, and the
-      // retry rebuilds the same receipt id and time, which analytics stores once.
-      recordPaymentEvent(db, connection.siteId, connection.provider, eventId, keyOf(payment.key), now);
-      if (now - this.prunedAt > 3_600_000) { this.prunedAt = now; try { prunePayments(db, now); } catch { /* Retention is best effort. */ } }
-      return finish(200, attribution?.via === "token" ? "accepted_attributed" : attribution ? "accepted_inherited" : "accepted_unattributed");
+      const lockKey = `${connection.siteId}:${connection.provider}:${keyOf(payment.requiresKey ?? payment.key)}`;
+      return await this.serialized(lockKey, async () => {
+        if (paymentEventSeen(db, connection.siteId, connection.provider, eventId)) return finish(200, "duplicate");
+        const attribution = this.attribute(connection, context);
+        // Remember who started this subscription or payment, so its renewals and refunds can inherit it.
+        if (attribution && context.refs.length)
+          rememberPaymentAttribution(db, connection.siteId, connection.provider, context.refs.map((ref) => this.ref(connection, ref)),
+            { visitorIds: attribution.visitorIds, at: attribution.at }, now);
+        const paymentKey = keyOf(payment.key);
+        if (paymentKeySeen(db, connection.siteId, connection.provider, paymentKey)) {
+          recordPaymentEvent(db, connection.siteId, connection.provider, eventId, null, now);
+          return finish(200, "duplicate");
+        }
+        if (payment.requiresKey && !paymentKeySeen(db, connection.siteId, connection.provider, keyOf(payment.requiresKey))) {
+          // Record a tombstone for an out-of-order failed/canceled refund so a late refund.created is ignored.
+          recordPaymentEvent(db, connection.siteId, connection.provider, eventId, paymentKey, now);
+          return finish(200, "ignored_not_paid");
+        }
+        if (payment.blockedByKey && paymentKeySeen(db, connection.siteId, connection.provider, keyOf(payment.blockedByKey))) {
+          recordPaymentEvent(db, connection.siteId, connection.provider, eventId, null, now);
+          return finish(200, "ignored_not_paid");
+        }
+        const receipt = this.receipt(connection, payment, attribution, event.livemode, now);
+        if (!receipt) return finish(400, "rejected_payload", { error: "Unsupported amount or currency" });
+        try { await this.deps.queue.enqueue([receipt]); }
+        catch {
+          return finish(503, "failed_queue", { error: "Event queue unavailable; retry later" }, { "retry-after": "5" });
+        }
+        // Record only after durable enqueue succeeds: a crash or queue outage never permanently locks
+        // out retries, and DuckDB deduplicates the deterministic receipt.id if recording fails.
+        try { recordPaymentEvent(db, connection.siteId, connection.provider, eventId, paymentKey, now); }
+        catch { /* Enqueue succeeded; deterministic receipt.id protects against duplicate counting. */ }
+        if (now - this.prunedAt > 3_600_000) { this.prunedAt = now; try { prunePayments(db, now); } catch { /* Retention is best effort. */ } }
+        return finish(200, attribution?.via === "token" ? "accepted_attributed" : attribution ? "accepted_inherited" : "accepted_unattributed");
+      });
     } finally {
       this.receiving--;
     }

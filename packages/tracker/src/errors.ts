@@ -17,23 +17,51 @@ type ErrorEventLike = { message?: string; filename?: string; lineno?: number; co
 type RejectionLike = { reason?: unknown };
 const registryKey = Symbol.for("evumi.errors.handlers.v1");
 
+function safeProp(obj: unknown, key: "name" | "message" | "stack"): string | undefined {
+  try {
+    const value = (obj as Record<string, unknown>)[key];
+    return typeof value === "string" ? value : undefined;
+  } catch { return undefined; }
+}
+function safeString(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (value == null) return "";
+  try {
+    const json = JSON.stringify(value);
+    if (typeof json === "string") return json;
+  } catch { /* Fall back to String(). */ }
+  try { return String(value); } catch { return ""; }
+}
+
 function fromWindowEvent(event: ErrorEventLike): RawError {
-  const error = event.error as { name?: unknown; message?: unknown; stack?: unknown } | null | undefined;
-  const object = error && typeof error === "object";
-  return {
-    name: object && typeof error.name === "string" ? error.name : undefined,
-    message: typeof event.message === "string" && event.message ? event.message : object && typeof error.message === "string" ? error.message : "",
-    stack: object && typeof error.stack === "string" ? error.stack : undefined,
-    source: event.filename || undefined, line: event.lineno, col: event.colno,
-  };
+  try {
+    const error = event.error;
+    const isObj = Boolean(error && typeof error === "object");
+    const eventMessage = typeof event.message === "string" && event.message ? event.message : "";
+    return {
+      name: isObj ? safeProp(error, "name") : undefined,
+      message: eventMessage || (isObj ? safeProp(error, "message") ?? "" : ""),
+      stack: isObj ? safeProp(error, "stack") : undefined,
+      source: typeof event.filename === "string" && event.filename ? event.filename : undefined,
+      line: typeof event.lineno === "number" ? event.lineno : undefined,
+      col: typeof event.colno === "number" ? event.colno : undefined,
+    };
+  } catch {
+    return { message: "" };
+  }
 }
 function fromRejection(event: RejectionLike): RawError {
-  const reason = event.reason as { name?: unknown; message?: unknown; stack?: unknown } | null | undefined;
-  if (reason && typeof reason === "object" && (typeof reason.message === "string" || typeof reason.stack === "string"))
-    return { name: typeof reason.name === "string" ? reason.name : undefined, message: typeof reason.message === "string" ? reason.message : "", stack: typeof reason.stack === "string" ? reason.stack : undefined };
-  let message = "";
-  try { message = typeof reason === "string" ? reason : reason == null ? "" : JSON.stringify(reason) ?? String(reason); } catch { message = String(reason); }
-  return { name: "UnhandledRejection", message };
+  try {
+    const reason = event.reason;
+    if (reason && typeof reason === "object") {
+      const message = safeProp(reason, "message"), stack = safeProp(reason, "stack");
+      if (message !== undefined || stack !== undefined)
+        return { name: safeProp(reason, "name"), message: message ?? "", stack };
+    }
+    return { name: "UnhandledRejection", message: safeString(reason) };
+  } catch {
+    return { name: "UnhandledRejection", message: "" };
+  }
 }
 
 /**
@@ -46,8 +74,17 @@ export function installErrorHandlers(reporter: ErrorReporter): () => void {
   if (typeof window === "undefined" || typeof window.addEventListener !== "function") return () => {};
   const host = window as unknown as { [registryKey]?: () => void };
   host[registryKey]?.();
-  const onError = (event: Event) => { void reporter.captureRaw(fromWindowEvent(event as unknown as ErrorEventLike), { source: "window" }); };
-  const onRejection = (event: Event) => { void reporter.captureRaw(fromRejection(event as unknown as RejectionLike), { source: "promise" }); };
+  let handling = false;
+  const report = (read: () => RawError, source: "window" | "promise") => {
+    if (handling) return;
+    handling = true;
+    try {
+      void Promise.resolve(reporter.captureRaw(read(), { source })).catch(() => {});
+    } catch { /* Error reporting must never throw or recurse. */ }
+    finally { handling = false; }
+  };
+  const onError = (event: Event) => report(() => fromWindowEvent(event as unknown as ErrorEventLike), "window");
+  const onRejection = (event: Event) => report(() => fromRejection(event as unknown as RejectionLike), "promise");
   window.addEventListener("error", onError);
   window.addEventListener("unhandledrejection", onRejection);
   const uninstall = () => {

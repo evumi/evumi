@@ -157,6 +157,9 @@ export function SiteScreen({ view = "overview", section = "general", source = "c
     retry: false, refetchInterval: 15000,
   });
   const error = session.error || access.error;
+  if (isTwoFactorRequired(access.error) && session.data?.user) {
+    return <SignedInTwoFactorScreen key={session.data.user.id} user={session.data.user} />;
+  }
   if (error) return <AppFrame>
     {isTwoFactorRequired(access.error)
       // The site's team requires two-factor authentication and this account has not enabled it.
@@ -182,6 +185,19 @@ export function SiteScreen({ view = "overview", section = "general", source = "c
   return access.data.publicAccess
     ? <PublicReportCache key={JSON.stringify([access.data.id, undefined, access.data.publicSettings])}>{page}</PublicReportCache>
     : page;
+}
+
+function SignedInTwoFactorScreen({ user }: { user: Me["user"] }) {
+  const workspace = useSignedInWorkspace(user);
+  return (
+    <AppFrame
+      me={workspace.me}
+      loadingUser={workspace.me ? null : user}
+      onWorkspaceRetry={workspace.error ? workspace.retry : undefined}
+    >
+      <TeamTwoFactorNotice />
+    </AppFrame>
+  );
 }
 
 function isUnauthorizedError(error: unknown): boolean {

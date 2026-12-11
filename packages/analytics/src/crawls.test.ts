@@ -49,6 +49,10 @@ test("crawl records aggregate by operator, page and status, replay safely, and s
     // Another site in the team has none, and day buckets are used for longer ranges.
     expect((await db.crawls({ ...q, siteId: "other" })).requests).toBe(0);
     expect((await db.crawls({ ...q, start: now - 10 * 86400000 })).interval).toBe("day");
+    // Ranges older than the 30-day retention window return empty counts instead of throwing 400.
+    expect(await db.crawls({ ...q, start: now - 60 * 86400000, end: now - 31 * 86400000 })).toEqual({
+      requests: 0, verified: 0, interval: "day", series: [], bots: [], pages: [], statuses: [],
+    });
     await expect(db.crawls({ ...q, filters: [{ dimension: "country", operator: "is", values: ["US"] }] })).rejects.toThrow("no filters");
   } finally {
     await db.close();

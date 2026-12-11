@@ -1,8 +1,8 @@
 import type { DuckDBConnection, DuckDBValue } from '@duckdb/node-api';
 import { aggregateRevenueBuckets, hourBuckets, hasBreakdownSessionMetrics, parseDecimalToMilliunits, type BreakdownOrder, type ReportingRevenueTotal, type RevenueCurrencyBucket, type RevenueCurrencyTotal } from '@evumi/shared';
-import type { DimensionReport, GoalDefinition, GoalReport, HistoryCoverage, HistoryExclusion, HistoryRange, Overview, OverviewCard, OverviewMetrics, ReportDimension, ReportRequest } from '@evumi/shared';
+import type { DimensionReport, GoalDefinition, GoalReport, HistoryCoverage, HistoryExclusion, HistoryRange, Overview, OverviewCard, OverviewMetrics, ReportDimension, ReportFilter, ReportRequest } from '@evumi/shared';
 import { goalJSON } from './goal-sql';
-import { field, filterSQL, reportScope, channelFallbackSQL, bounceEligibility, localTimestampSQL, dimensionNeedsSessions } from './report-sql';
+import { field, filterSQL, reportScope, channelFallbackSQL, bounceEligibility, localTimestampSQL, dimensionNeedsSessions, excludeNonTrafficSQL } from './report-sql';
 
 type Row = Record<string, any>;
 type File = HistoryRange & { filename: string; columns: string[]; first: string; until: string };
@@ -16,6 +16,8 @@ type Totals = {plan: Plan; total: Record<Metric,number|null>; revenue?: RevenueC
 export type SharedTotals = (key:string, compute:()=>Promise<Totals>) => Promise<Totals>;
 const metricNames = ['visitors','visits','pageviews','events','bounces','duration','bounce_visits'] as const;
 const revenueBreakdownDimensions = new Set<ReportDimension>(['source','channel','entry_page','utm_source','utm_medium','utm_campaign','utm_content','utm_term','event']);
+const hasEventOrGoalFilter = (filters: ReportFilter[] = []) =>
+  filters.some((f) => f.dimension === 'goal' || (f.dimension === 'event' && (f.operator === 'is' || f.operator === 'contains')));
 function revenueResolutionSQL(alias = 'e', goalCurrencyExpr?: string) {
   const srcAmt = `${alias}.revenue_amount`;
   const srcCur = `nullif(upper(trim(${alias}.revenue_currency)),'')`;
@@ -166,32 +168,59 @@ export class HistoryReports {
   private native(group:'all'|'date'|ReportDimension,includePageviewEvents=false):SQL {
     const q=this.q,interval=q.interval||(q.end-q.start>366*86400000?'month':'day');
     const needSessionMetrics=group==='all'||group==='date'||hasBreakdownSessionMetrics(group);
-    const needSessions=needSessionMetrics||dimensionNeedsSessions(group);
+    const strictSessions=group!=='all'&&group!=='date'&&dimensionNeedsSessions(group);
+    const needSessions=needSessionMetrics||strictSessions;
     const includeRevenue=group==='all'||(group!=='date'&&revenueBreakdownDimensions.has(group));
-    const scope=reportScope(q,this.db,false,true,needSessions);
+    const eventOrGoalFiltered=hasEventOrGoalFilter(q.filters);
+    const scope=reportScope(q,this.db,false,true,needSessions,strictSessions);
     let {from,values}=scope;
     // Hour keys are bucket start instants from the shared hourBuckets contract, so
     // repeated and shortened DST hours stay distinct and match the dashboard's keys.
     const hourly=group==='date'&&interval==='hour';
-    if(hourly){from=from.replace(' WHERE ',` ASOF JOIN (SELECT unnest(from_json(?, '["BIGINT"]')) AS at) hb ON e.received_at>=hb.at WHERE `);values=[JSON.stringify(hourBuckets(q.start,q.end,q.timezone)),...values];}
+    if(hourly){
+      const joinMarker=' WHERE ';
+      const whereIdx=from.indexOf(joinMarker);
+      from=from.slice(0,whereIdx)+` ASOF JOIN (SELECT unnest(from_json(?, '["BIGINT"]')) AS at) hb ON e.received_at>=hb.at`+from.slice(whereIdx);
+      const beforeWhereCount=(from.slice(0,whereIdx).match(/\?/g)||[]).length;
+      values=[...values.slice(0,beforeWhereCount),JSON.stringify(hourBuckets(q.start,q.end,q.timezone)),...values.slice(beforeWhereCount)];
+    }
     const bucket=interval==='minute'?{sql:`CAST(CAST(floor(e.received_at/60000)*60000 AS BIGINT) AS VARCHAR)`,values:[]}:interval==='hour'?{sql:`CAST(hb.at AS VARCHAR)`,values:[]}: {sql:`strftime(${localTimestampSQL('e.received_at',q.start,q.end,q.timezone)},'${interval==='month'?'%Y-%m-01':'%Y-%m-%d'}')`,values:[]};
     const expr=group==='all'?{sql:"'all'",values:[]}:group==='date'?bucket:field(group);
-    const extra=group==='page'?" AND e.name IN ('pageview','engagement')":group==='event'&&!includePageviewEvents?" AND e.name NOT IN ('pageview','engagement')":'';
+    const isPropGroup=group!=='all'&&group!=='date'&&group.startsWith('prop:');
+    const nonRevenueTrafficBreakdown=group!=='all'&&group!=='date'&&!includeRevenue&&!isPropGroup;
+    const extraParts:string[]=[];
+    const extraValues:DuckDBValue[]=[];
+    if(group==='page')extraParts.push("e.name IN ('pageview','engagement')");
+    else if(group==='date'&&!eventOrGoalFiltered)extraParts.push("e.session_id!=''");
+    else if(group==='event'&&!includePageviewEvents)extraParts.push("e.name NOT IN ('pageview','engagement')");
+    if(nonRevenueTrafficBreakdown&&!eventOrGoalFiltered)extraParts.push("e.session_id!=''");
+    if(isPropGroup&&!eventOrGoalFiltered){
+      extraParts.push(`(e.session_id!='' OR ${expr.sql} IS NOT NULL)`);
+      extraValues.push(...expr.values);
+    }
+    const extra=extraParts.length?` AND ${extraParts.join(' AND ')}`:'';
     const revExpr=includeRevenue?revenueResolutionSQL('e'):null;
     const revCfgCTE=includeRevenue?'rev_cfg AS (SELECT CAST(? AS VARCHAR) rep_cur,? rates_json), ':'';
     const revCfgValues:DuckDBValue[]=includeRevenue?[q.reportingCurrency??null,JSON.stringify(q.exchangeRates||{})]:[];
     const revFrom=includeRevenue?from.replace(' WHERE ',' CROSS JOIN rev_cfg rcfg WHERE '):from;
     const revCols=includeRevenue?`,${revExpr!.amt} rev_amt,${revExpr!.cur} rev_cur`:'';
     const revCTEs=includeRevenue?`, rev_by_cur AS (SELECT group_key,rev_cur,sum(rev_amt)::VARCHAR rev_sum,count(*)::BIGINT rev_n FROM filtered WHERE rev_amt IS NOT NULL AND rev_cur IS NOT NULL GROUP BY group_key,rev_cur), rev_agg AS (SELECT group_key,to_json(list({'currency':rev_cur,'sum':rev_sum,'conversions':rev_n} ORDER BY rev_cur))::VARCHAR revenue_json FROM rev_by_cur GROUP BY group_key)`:'';
+    const countSessionlessVisitors=group==='event'||eventOrGoalFiltered;
+    const visitorCount=countSessionlessVisitors
+      ?'count(DISTINCT visitor_id)::HUGEINT'
+      :isPropGroup
+        ?"count(DISTINCT visitor_id) FILTER(WHERE session_id!='' OR group_key IS NOT NULL)::HUGEINT"
+        :"count(DISTINCT visitor_id) FILTER(WHERE session_id!='')::HUGEINT";
+    const visitCount=`count(DISTINCT session_id) FILTER(WHERE session_id!='')::HUGEINT`;
     if(!needSessionMetrics) {
-      if(!includeRevenue)return {sql:`SELECT ${expr.sql} group_key,count(DISTINCT e.visitor_id)::HUGEINT visitors,count(DISTINCT e.session_id)::HUGEINT visits,count(*) FILTER(WHERE e.name='pageview')::HUGEINT pageviews,count(*)::HUGEINT events,0::HUGEINT bounces,0.0 duration,0::HUGEINT bounce_visits ${from}${extra} GROUP BY group_key`,values:[...expr.values,...values]};
-      return {sql:`WITH ${revCfgCTE}filtered AS (SELECT ${expr.sql} group_key,e.visitor_id,e.session_id,e.name${revCols} ${revFrom}${extra}), counts AS (SELECT group_key,count(DISTINCT visitor_id)::HUGEINT visitors,count(DISTINCT session_id)::HUGEINT visits,count(*) FILTER(WHERE name='pageview')::HUGEINT pageviews,count(*)::HUGEINT events,0::HUGEINT bounces,0.0 duration,0::HUGEINT bounce_visits FROM filtered GROUP BY group_key)${revCTEs} SELECT c.*,r.revenue_json FROM counts c LEFT JOIN rev_agg r ON c.group_key IS NOT DISTINCT FROM r.group_key`,values:[...revCfgValues,...expr.values,...values]};
+      if(!includeRevenue)return {sql:`SELECT ${expr.sql} group_key,${countSessionlessVisitors||isPropGroup?'count(DISTINCT e.visitor_id)::HUGEINT':"count(DISTINCT e.visitor_id) FILTER(WHERE e.session_id!='')::HUGEINT"} visitors,count(DISTINCT e.session_id) FILTER(WHERE e.session_id!='')::HUGEINT visits,count(*) FILTER(WHERE e.name='pageview')::HUGEINT pageviews,count(*)::HUGEINT events,0::HUGEINT bounces,0.0 duration,0::HUGEINT bounce_visits ${from}${extra} GROUP BY group_key`,values:[...expr.values,...values,...extraValues]};
+      return {sql:`WITH ${revCfgCTE}filtered AS (SELECT ${expr.sql} group_key,e.visitor_id,e.session_id,e.name${revCols} ${revFrom}${extra}), counts AS (SELECT group_key,${visitorCount} visitors,${visitCount} visits,count(*) FILTER(WHERE name='pageview')::HUGEINT pageviews,count(*)::HUGEINT events,0::HUGEINT bounces,0.0 duration,0::HUGEINT bounce_visits FROM filtered GROUP BY group_key)${revCTEs} SELECT c.*,r.revenue_json FROM counts c LEFT JOIN rev_agg r ON c.group_key IS NOT DISTINCT FROM r.group_key`,values:[...revCfgValues,...expr.values,...values,...extraValues]};
     }
     const bounce=bounceEligibility(q,group==='all'||group==='date'?undefined:group);
     const includePageEngagement=group==='page';
     const engScope=includePageEngagement?reportScope(q,this.db,true,true,false):null;
     const engCTEs=includePageEngagement?`, page_eng_sessions AS (SELECT e.pathname group_key,e.session_id,max(e.scroll_depth) FILTER(WHERE e.scroll_depth BETWEEN 0 AND 100) max_scroll,GREATEST(0.0,sum(coalesce(e.engagement_time,0))/1000.0) eng_sec ${engScope!.from} AND e.name='engagement' GROUP BY e.pathname,e.session_id), page_eng AS (SELECT group_key,avg(max_scroll) scroll_depth,avg(eng_sec) time_on_page FROM page_eng_sessions GROUP BY group_key)`:'';
-    return {sql:`WITH ${revCfgCTE}filtered AS (SELECT ${expr.sql} group_key,e.visitor_id,e.session_id,e.name,s.is_bounce,${bounce.sql} bounce_eligible,(s.last_behavior_at-s.started_at)/1000.0 duration${revCols} ${revFrom}${extra}), counts AS (SELECT group_key,count(DISTINCT visitor_id)::HUGEINT visitors,count(DISTINCT session_id)::HUGEINT visits,count(*) FILTER(WHERE name='pageview')::HUGEINT pageviews,count(*)::HUGEINT events FROM filtered GROUP BY group_key), sessions AS (SELECT group_key,count(*) FILTER(WHERE is_bounce AND bounce_eligible)::HUGEINT bounces,sum(duration) duration,count(*) FILTER(WHERE bounce_eligible)::HUGEINT bounce_visits FROM (SELECT DISTINCT group_key,session_id,is_bounce,duration,bounce_eligible FROM filtered) GROUP BY group_key)${engCTEs}${revCTEs} SELECT c.*,s.bounces,s.duration,s.bounce_visits${includePageEngagement?',pe.scroll_depth,pe.time_on_page':''}${includeRevenue?',r.revenue_json':''} FROM counts c JOIN sessions s ON c.group_key IS NOT DISTINCT FROM s.group_key${includePageEngagement?' LEFT JOIN page_eng pe ON c.group_key IS NOT DISTINCT FROM pe.group_key':''}${includeRevenue?' LEFT JOIN rev_agg r ON c.group_key IS NOT DISTINCT FROM r.group_key':''}`,values:[...revCfgValues,...expr.values,...bounce.values,...values,...(engScope?.values||[])]};
+    return {sql:`WITH ${revCfgCTE}filtered AS (SELECT ${expr.sql} group_key,e.visitor_id,e.session_id,e.name,s.is_bounce,${bounce.sql} bounce_eligible,(s.last_behavior_at-s.started_at)/1000.0 duration${revCols} ${revFrom}${extra}), counts AS (SELECT group_key,${visitorCount} visitors,${visitCount} visits,count(*) FILTER(WHERE name='pageview')::HUGEINT pageviews,count(*)::HUGEINT events FROM filtered GROUP BY group_key), sessions AS (SELECT group_key,count(*) FILTER(WHERE session_id!='' AND is_bounce AND bounce_eligible)::HUGEINT bounces,coalesce(sum(duration) FILTER(WHERE session_id!=''),0.0) duration,count(*) FILTER(WHERE session_id!='' AND bounce_eligible)::HUGEINT bounce_visits FROM (SELECT DISTINCT group_key,session_id,is_bounce,duration,bounce_eligible FROM filtered) GROUP BY group_key)${engCTEs}${revCTEs} SELECT c.*,s.bounces,s.duration,s.bounce_visits${includePageEngagement?',pe.scroll_depth,pe.time_on_page':''}${includeRevenue?',r.revenue_json':''} FROM counts c JOIN sessions s ON c.group_key IS NOT DISTINCT FROM s.group_key${includePageEngagement?' LEFT JOIN page_eng pe ON c.group_key IS NOT DISTINCT FROM pe.group_key':''}${includeRevenue?' LEFT JOIN rev_agg r ON c.group_key IS NOT DISTINCT FROM r.group_key':''}`,values:[...revCfgValues,...expr.values,...bounce.values,...values,...extraValues,...(engScope?.values||[])]};
   }
   private async combined(plan:Plan,group:'all'|'date'|ReportDimension,includePageviewEvents=false):Promise<SQL> {
     const includeRevenue=group==='all'||(group!=='date'&&revenueBreakdownDimensions.has(group));
@@ -252,7 +281,7 @@ export class HistoryReports {
       const n=this.result(r,plan.history);
       return {date:r.group_key,visitors:n.visitors,visits:n.visits,pageviews:n.pageviews,viewsPerVisit:n.visits&&n.pageviews!==null?n.pageviews/n.visits:null,bounceRate:n.bounce_visits===null||n.bounces===null?null:n.bounce_visits?100*n.bounces/n.bounce_visits:0,visitDuration:n.visits&&n.duration!==null?n.duration/n.visits:null};
     });
-    const timing=(await this.rows(`SELECT min(received_at) FILTER(WHERE name!='engagement') first_at,max(received_at) last_at FROM ${this.db}.events WHERE site_id=?${q.includeImported===false?" AND source_id='native'":''}`,[q.siteId]))[0]!;
+    const timing=(await this.rows(`SELECT min(received_at) FILTER(WHERE ${excludeNonTrafficSQL()}) first_at,max(received_at) FILTER(WHERE ${excludeNonTrafficSQL()}) last_at FROM ${this.db}.events WHERE site_id=?${q.includeImported===false?" AND source_id='native'":''}`,[q.siteId]))[0]!;
     const firsts=[safe(timing.first_at),...(q.includeImported===false?[]:(await this.files()).filter(f=>f.timezone===q.timezone).map(f=>Number(f.start_at)))].filter((n):n is number=>n!==null);
     return {...this.metricTotals(totals),series,firstEvent:firsts.length?Math.min(...firsts):null,watermark:safe(timing.last_at)};
   }
@@ -286,7 +315,7 @@ export class HistoryReports {
   /** Approximate (0.1°) location per city name: its most frequent country/coordinates among native events in range. */
   private async cityLocations(cities:string[]) {
     if(!cities.length)return new Map<string,{country:string;latitude:number;longitude:number}>();
-    const rows=await this.rows(`SELECT city,arg_max(country,n) country,arg_max(latitude,n) latitude,arg_max(longitude,n) longitude FROM (SELECT city,country,latitude,longitude,count(*) n FROM ${this.db}.events WHERE site_id=? AND received_at>=? AND received_at<? AND latitude IS NOT NULL AND longitude IS NOT NULL AND city IN (SELECT unnest(from_json(?, '["VARCHAR"]'))) GROUP BY ALL) GROUP BY city`,[this.q.siteId,BigInt(this.q.start),BigInt(this.q.end),JSON.stringify(cities)]);
+    const rows=await this.rows(`SELECT city,arg_max(country,n) country,arg_max(latitude,n) latitude,arg_max(longitude,n) longitude FROM (SELECT city,country,latitude,longitude,count(*) n FROM ${this.db}.events WHERE site_id=? AND received_at>=? AND received_at<? AND ${excludeNonTrafficSQL()} AND latitude IS NOT NULL AND longitude IS NOT NULL AND city IN (SELECT unnest(from_json(?, '["VARCHAR"]'))) GROUP BY ALL) GROUP BY city`,[this.q.siteId,BigInt(this.q.start),BigInt(this.q.end),JSON.stringify(cities)]);
     return new Map(rows.map(r=>[String(r.city),{country:String(r.country??''),latitude:Number(r.latitude),longitude:Number(r.longitude)}]));
   }
 

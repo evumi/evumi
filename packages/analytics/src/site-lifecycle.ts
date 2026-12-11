@@ -21,7 +21,9 @@ import {
 import { checkpointCatalog } from "./checkpoint";
 import { HistoryReports } from "./history-reports";
 import {
+  SESSION_WINDOW_MS,
   channelFallbackSQL,
+  excludeNonTrafficSQL,
   localTimestampSQL,
   nativePrecedenceSQL,
 } from "./report-sql";
@@ -415,10 +417,13 @@ export async function pruneSiteRetention(
       const activeSessionGuard = tables.has("sessions")
         ? ` AND NOT EXISTS (SELECT 1 FROM ${db}.sessions s WHERE s.site_id = e.site_id AND s.id = e.session_id AND s.last_at >= ?)`
         : "";
-      const eventWhere = `e.site_id = ? AND e.source_id = 'native' AND e.received_at < ?${activeSessionGuard}`;
+      // Preserve a session's events when an attached payment or diagnostic event (within
+      // SESSION_WINDOW_MS after sessions.last_at) still survives >= cutoff.
+      const survivingAttachedGuard = ` AND NOT EXISTS (SELECT 1 FROM ${db}.events e2 WHERE e2.site_id = e.site_id AND e.session_id != '' AND e2.session_id = e.session_id AND e2.received_at >= ? AND e2.received_at <= ?)`;
+      const eventWhere = `e.site_id = ? AND e.source_id = 'native' AND e.received_at < ?${activeSessionGuard}${survivingAttachedGuard}`;
       const eventArgs: DuckDBValue[] = tables.has("sessions")
-        ? [siteId, BigInt(cutoff), BigInt(cutoff)]
-        : [siteId, BigInt(cutoff)];
+        ? [siteId, BigInt(cutoff), BigInt(cutoff), BigInt(cutoff), BigInt(cutoff + SESSION_WINDOW_MS)]
+        : [siteId, BigInt(cutoff), BigInt(cutoff), BigInt(cutoff + SESSION_WINDOW_MS)];
       deletedEvents = await countWhere(
         connection,
         `${db}.events e`,
@@ -592,7 +597,7 @@ export async function exportPlausibleCsvTables(
         JOIN ${db}.sessions s ON e.session_id = s.id AND s.site_id = e.site_id
         WHERE e.site_id = ? AND e.received_at >= ? AND e.received_at < ?
           AND s.last_at >= ? AND s.started_at < ?
-          AND e.name != 'engagement'${precedenceSQL}
+          AND ${excludeNonTrafficSQL("e")}${precedenceSQL}
           ${extraWhere}
       ),
       counts AS (
@@ -750,7 +755,7 @@ export async function exportPlausibleCsvTables(
       count(*)::VARCHAR AS events
     FROM ${db}.events e
     WHERE e.site_id = ? AND e.received_at >= ? AND e.received_at < ?
-      AND e.name NOT IN ('pageview', 'engagement')${precedenceSQL}
+      AND e.name != 'pageview' AND ${excludeNonTrafficSQL("e")}${precedenceSQL}
     GROUP BY date, name, link_url, path
     ORDER BY date ASC, name ASC, link_url ASC, path ASC
     LIMIT ?`,

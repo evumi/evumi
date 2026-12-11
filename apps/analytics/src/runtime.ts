@@ -2,6 +2,8 @@ import { migrationRequest } from './migration-http';
 import { Elysia } from 'elysia';
 import { validRetentionRequest, validRetentionDays, validOptionalCurrency, validExchangeRates, type BotCategory, type BreakdownOrder } from '@evumi/shared';
 import { timingSafeEqual } from 'node:crypto';
+import { rm } from 'node:fs/promises';
+import { join } from 'node:path';
 import { AnalyticsStore, storageFromEnv, migrationLimitsFromEnv } from '@evumi/analytics';
 import { ingestWorker, importWorker, botWorker, IngestQueue } from '@evumi/queue';
 import { loadImportSource } from '@evumi/imports';
@@ -58,6 +60,10 @@ store = await AnalyticsStore.open(cfg.dataDir, {
 });
 // Consumers write; a lease lost while the store opened must not start them.
 if (!holds()) throw new Error('Lease lost while opening');
+// Sweep orphaned per-import temp directories left behind by an earlier crash before imports run.
+if (migrationMode !== 'receiver') {
+  await rm(join(cfg.dataDir, 'import-work'), { recursive: true, force: true }).catch(() => {});
+}
 if (migrationMode !== 'receiver' && options.startConsumers !== false) {
 consumer = ingestWorker<Receipt>(cfg.redisUrl, batch => store.ingest(batch));
 humanQueue = new IngestQueue(cfg.redisUrl);
@@ -148,7 +154,7 @@ app = new Elysia({ aot: false })
   .post('/funnel', ({body}) => store.funnel(validateReport(body),object(body).definition))
   .post('/explore', ({body}) => store.explore(validateReport(body),object(body).journey))
   .post('/details', ({body})=>store.details(validateReport(body),object(body).options as Parameters<AnalyticsStore['details']>[1]))
-  .post('/session-timeline', ({body})=>store.sessionTimeline(validateReport(body),object(body).sessionId))
+  .post('/session-timeline', ({body})=>store.sessionTimeline(validateReport(body),string(object(body).sessionId,'sessionId',200)))
   .post('/summary', ({ body }) => store.summary(validateReport(body)))
   .post('/ce-imports/configuration',({body})=>{const s=importScope(body);return store.ceConfiguration(s.teamId,s.siteId,s.id);})
   .post('/ce-imports/list',({body})=>{const s=importScope(body);return store.listCeImports(s.teamId,s.siteId);})

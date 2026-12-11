@@ -41,8 +41,31 @@ const platform = (userAgent: string | undefined): MobilePlatform => ({
   },
 });
 
-type Registered = { fingerprint: string; tracker: MobileTracker };
+import type { ErrorCaptureOptions } from "./error-report.js";
+
+type Registered = {
+  fingerprint: string;
+  refs: readonly unknown[];
+  tracker: MobileTracker;
+  isDestroyed: () => boolean;
+};
 const registryKey = Symbol.for("evumi.tracker.mobile.v1");
+
+function errorsFingerprint(errors: ErrorCaptureOptions | undefined) {
+  if (!errors) return null;
+  return [
+    errors.release ?? null,
+    errors.maxPerPage ?? null,
+    errors.dedupeWindowMs ?? null,
+    errors.sampleRate ?? null,
+    errors.ownOrigins ?? null,
+    errors.ignoreErrors?.map(rule => (rule instanceof RegExp ? ["re", rule.source, rule.flags] : ["str", rule])) ?? null,
+    typeof errors.enabled === "function" ? "fn" : (errors.enabled ?? null),
+  ];
+}
+const sameRefs = (a: readonly unknown[], b: readonly unknown[]) =>
+  a.length === b.length && a.every((value, i) => Object.is(value, b[i]));
+
 /**
  * React Native and Expo. One tracker per site and collector: creating it again with the same
  * options (Fast Refresh, a re-rendered root) returns the existing one instead of observing the
@@ -52,12 +75,40 @@ export function createMobileTracker(options: MobileTrackerOptions): MobileTracke
   const host = globalThis as typeof globalThis & { [registryKey]?: Map<string, Registered> };
   const registry = host[registryKey] ??= new Map<string, Registered>();
   const key = JSON.stringify([options.domain, options.apiHost, options.endpoint ?? null]);
-  const fingerprint = JSON.stringify([options.hostname ?? null, options.routePatterns ?? [], options.includeSearchParams ?? null, options.identity ?? "cookieless", options.appVersion ?? null, options.userAgent ?? null, options.deviceType ?? null]);
+  const fingerprint = JSON.stringify([
+    options.hostname ?? null,
+    options.routePatterns ?? [],
+    options.includeSearchParams ?? null,
+    options.identity ?? "cookieless",
+    options.appVersion ?? null,
+    options.userAgent ?? null,
+    options.deviceType ?? null,
+    options.enabled !== false,
+    errorsFingerprint(options.errors),
+  ]);
+  const refs = [
+    options.storage ?? null,
+    options.fetch ?? null,
+    options.onError ?? null,
+    options.randomUUID ?? null,
+    typeof options.errors?.enabled === "function" ? options.errors.enabled : null,
+    options.errors?.random ?? null,
+    options.errors?.now ?? null,
+  ];
   const existing = registry.get(key);
-  if (existing?.fingerprint === fingerprint) return existing.tracker;
-  existing?.tracker.destroy();
+  if (existing && !existing.isDestroyed() && existing.fingerprint === fingerprint && sameRefs(existing.refs, refs))
+    return existing.tracker;
+  if (existing && !existing.isDestroyed()) existing.tracker.destroy();
   const tracker = createMobileTrackerRuntime(options, platform(options.userAgent ?? nativeUserAgent(options)));
-  registry.set(key, { fingerprint, tracker });
+  let destroyed = false;
+  const rawDestroy = tracker.destroy.bind(tracker);
+  tracker.destroy = () => {
+    destroyed = true;
+    const current = registry.get(key);
+    if (current?.tracker === tracker) registry.delete(key);
+    rawDestroy();
+  };
+  registry.set(key, { fingerprint, refs, tracker, isDestroyed: () => destroyed });
   return tracker;
 }
 
@@ -99,11 +150,16 @@ export interface ExpoRouterTrackingOptions extends Pick<ScreenOptions, "props" |
 export function useExpoRouterScreens(tracker: Pick<MobileTracker, "trackScreen">, pathname: string | null | undefined, segments: readonly string[], options: ExpoRouterTrackingOptions = {}) {
   const latest = useRef(options);
   latest.current = options;
-  const template = expoRouteTemplate(segments);
+  // Empty segments must not override a non-root pathname with "/".
+  const template = segments.some(Boolean) ? expoRouteTemplate(segments) : undefined;
   const enabled = options.enabled !== false && !!pathname;
   useEffect(() => {
     if (!enabled) return;
-    void tracker.trackScreen(pathname!, { routeTemplate: template, props: latest.current.props, searchParams: latest.current.searchParams });
+    void tracker.trackScreen(pathname!, {
+      ...(template ? { routeTemplate: template } : {}),
+      props: latest.current.props,
+      searchParams: latest.current.searchParams,
+    });
   }, [tracker, enabled, pathname, template]);
 }
 
@@ -126,12 +182,23 @@ export function captureErrors(tracker: Pick<MobileTracker, "captureException">):
   const host = globalThis as typeof globalThis & { [handlerKey]?: () => void };
   host[handlerKey]?.();
   const previous = utils.getGlobalHandler();
+  let active = true;
+  let target: Pick<MobileTracker, "captureException"> | undefined = tracker;
   const handler = (error: unknown, isFatal?: boolean) => {
-    try { void tracker.captureException(error, { source: "native", props: isFatal ? { fatal: true } : undefined }); } catch { /* Reporting must not hide the error. */ }
+    if (active && target) {
+      try {
+        void Promise.resolve(
+          target.captureException(error, { source: "native", props: isFatal ? { fatal: true } : undefined }),
+        ).catch(() => {});
+      } catch { /* Reporting must not hide the error. */ }
+    }
     previous?.(error, isFatal);
   };
   utils.setGlobalHandler(handler);
   const uninstall = () => {
+    if (!active) return;
+    active = false;
+    target = undefined;
     // Only undo our own handler: another library may have wrapped it since.
     if (utils.getGlobalHandler?.() === handler && previous) utils.setGlobalHandler?.(previous);
     if (host[handlerKey] === uninstall) delete host[handlerKey];

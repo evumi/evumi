@@ -54,6 +54,25 @@ const LIKELY_AI = /GPTBot|ChatGPT-User|OAI-SearchBot|Claude|anthropic-ai|Perplex
 /** True when the User-Agent might be an AI crawler. Evumi, not this function, decides. */
 export const looksLikeAiCrawler = (userAgent: string) => userAgent.length <= 1024 && LIKELY_AI.test(userAgent);
 
+function sanitizePath(raw: string): string | null {
+  let path = raw;
+  if (!path.startsWith("/")) {
+    try { path = new URL(path).pathname; } catch { return null; }
+  }
+  path = path.split(/[?#]/, 1)[0]!;
+  return path.startsWith("/") ? path : null;
+}
+
+function retryAfterMs(header: string | null): number | null {
+  if (!header) return null;
+  const trimmed = header.trim();
+  const seconds = Number(trimmed);
+  if (trimmed && Number.isFinite(seconds) && seconds >= 0) return Math.min(60_000, Math.round(seconds * 1000));
+  const at = Date.parse(trimmed);
+  if (!Number.isNaN(at)) return Math.min(60_000, Math.max(0, at - Date.now()));
+  return null;
+}
+
 /**
  * Batches your server's request records to POST /api/v1/crawls. Works in Node, Bun and edge
  * runtimes with standard fetch. Retries reuse one batch_id, which Evumi treats as idempotent.
@@ -72,12 +91,13 @@ export function createCrawlReporter(options: CrawlReporterOptions): CrawlReporte
   const fetchImpl = options.fetch ?? globalThis.fetch;
   if (typeof fetchImpl !== "function") throw new Error("Fetch API is unavailable; pass a custom fetch implementation");
   const queue: Record<string, unknown>[] = [];
-  let sending: Promise<void> = Promise.resolve();
+  let active: Promise<void> | null = null;
   const report = (message: string) => { try { options.onError?.(new Error(message)); } catch { /* the callback must not break serving */ } };
 
   async function deliver(records: Record<string, unknown>[]) {
     const body = JSON.stringify({ batch_id: `${Date.now().toString(36)}-${crypto.randomUUID()}`, site_id: domain, records });
     for (let attempt = 1; attempt <= attempts; attempt++) {
+      let waitMs: number | null = null;
       try {
         const response = await fetchImpl(url, {
           method: "POST",
@@ -88,16 +108,22 @@ export function createCrawlReporter(options: CrawlReporterOptions): CrawlReporte
         if (response.ok) return;
         // A 4xx other than rate limiting will not improve on retry.
         if (response.status < 500 && response.status !== 429) return report(`Evumi rejected a crawl batch (HTTP ${response.status})`);
+        if (response.status === 429 || response.status === 503) waitMs = retryAfterMs(response.headers.get("retry-after"));
       } catch { /* network failure or timeout: retry */ }
-      if (attempt < attempts) await new Promise((resolve) => setTimeout(resolve, 250 * 2 ** attempt));
+      if (attempt < attempts) await new Promise((resolve) => setTimeout(resolve, waitMs ?? 250 * 2 ** attempt));
     }
     report("A crawl batch was dropped after repeated failures");
   }
-  function flush() {
-    sending = sending.then(async () => {
-      while (queue.length) await deliver(queue.splice(0, batchSize));
-    }).catch(() => {});
-    return sending;
+  function flush(): Promise<void> {
+    if (active) return active;
+    active = (async () => {
+      try {
+        while (queue.length) await deliver(queue.splice(0, batchSize));
+      } finally {
+        active = null;
+      }
+    })();
+    return active;
   }
   const interval = options.flushIntervalMs ?? 5000;
   const timer = interval > 0 ? setInterval(() => { if (queue.length) void flush(); }, interval) : undefined;
@@ -108,8 +134,10 @@ export function createCrawlReporter(options: CrawlReporterOptions): CrawlReporte
       try {
         const userAgent = record.userAgent?.trim();
         if (!userAgent || (prefilter && !looksLikeAiCrawler(userAgent))) return;
+        const path = typeof record.path === "string" ? sanitizePath(record.path) : null;
+        if (!path) return;
         const at = record.timestamp instanceof Date ? record.timestamp.getTime() : record.timestamp ?? Date.now();
-        queue.push({ timestamp: at, path: record.path, status: record.status, user_agent: userAgent, ...(record.bytes !== undefined ? { bytes: record.bytes } : {}), ...(record.ip ? { ip: record.ip } : {}) });
+        queue.push({ timestamp: at, path, status: record.status, user_agent: userAgent, ...(record.bytes !== undefined ? { bytes: record.bytes } : {}), ...(record.ip ? { ip: record.ip } : {}) });
         if (queue.length > maxQueue) queue.splice(0, queue.length - maxQueue);
         if (queue.length >= batchSize) void flush();
       } catch { /* metering must never break the response */ }

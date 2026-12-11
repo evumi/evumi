@@ -41,6 +41,8 @@ export type NormalizedPayment = PaymentContext & {
   occurredAt: number;
   /** Recorded only when this earlier payment key was: a failed refund reverses a counted refund. */
   requiresKey?: string;
+  /** Ignored when this tombstone key is already recorded: e.g. a late refund.created after refund.failed. */
+  blockedByKey?: string;
 };
 
 export type ProviderEvent = {

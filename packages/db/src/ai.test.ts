@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { ControlDatabase, consumeAiRequest, setTeamAiEnabled, teamAiEnabled, teamAiSettings, aiAssistantMigration } from "./index";
+import { ControlDatabase, consumeAiRequest, refundAiRequest, setTeamAiEnabled, teamAiEnabled, teamAiSettings, aiAssistantMigration } from "./index";
 
 function fixture() {
   const db = new ControlDatabase(":memory:");
@@ -38,4 +38,19 @@ test("the daily cap counts per member and UTC day, and 0 means no cap", () => {
   expect(consumeAiRequest(db, "viewer", 2, day1)).toBe(true);
   expect(consumeAiRequest(db, "owner", 2, day2)).toBe(true);
   for (let i = 0; i < 5; i++) expect(consumeAiRequest(db, "admin", 0, day1)).toBe(true);
+});
+
+test("refundAiRequest restores a reserved slot, clamps at zero, and ignores other days", () => {
+  const { db } = fixture();
+  const day1 = Date.parse("2026-12-11T10:00:00Z");
+  expect(consumeAiRequest(db, "owner", 1, day1)).toBe(true);
+  expect(consumeAiRequest(db, "owner", 1, day1)).toBe(false);
+  refundAiRequest(db, "owner", "2026-12-10");
+  expect(consumeAiRequest(db, "owner", 1, day1)).toBe(false);
+  refundAiRequest(db, "owner", day1);
+  expect(consumeAiRequest(db, "owner", 1, day1)).toBe(true);
+  refundAiRequest(db, "owner", "2026-12-11");
+  refundAiRequest(db, "owner", "2026-12-11");
+  const row = db.sqlite.query<{ requests: number }, [string, string]>("SELECT requests FROM ai_usage WHERE user_id=? AND day=?").get("owner", "2026-12-11");
+  expect(row?.requests).toBe(0);
 });

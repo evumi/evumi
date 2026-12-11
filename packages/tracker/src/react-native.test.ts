@@ -15,7 +15,7 @@ const native = {
   Dimensions: { get: () => ({ width: 390, height: 844 }) },
 };
 mock.module("react-native", () => native);
-const { createMobileTracker, trackReactNavigation } = await import("./react-native");
+const { createMobileTracker, trackReactNavigation, captureErrors } = await import("./react-native");
 
 type Sent = { headers: Record<string, string>; body: any };
 function collector() {
@@ -67,18 +67,47 @@ test("an explicit deviceType or userAgent wins over detection", async () => {
   Object.assign(native.Platform, { OS: "ios", Version: "17.4", isPad: false, constants: { osVersion: "17.4" } });
 });
 
-test("creating the tracker again with the same options reuses it; changed options replace it", () => {
+test("creating the tracker again with the same options reuses it; changed options or destroy replace it", () => {
   const { fetch } = collector(), site = domain();
   const before = listeners.size;
   const first = createMobileTracker({ domain: site, apiHost: "https://stats.example.com", fetch });
-  const again = createMobileTracker({ domain: site, apiHost: "https://stats.example.com", fetch: collector().fetch });
+  const again = createMobileTracker({ domain: site, apiHost: "https://stats.example.com", fetch });
   expect(again).toBe(first);
   expect(listeners.size).toBe(before + 1);
-  const changed = createMobileTracker({ domain: site, apiHost: "https://stats.example.com", appVersion: "2.0", fetch });
-  expect(changed).not.toBe(first);
+
+  // Changing fetch, storage, enabled, errors, onError, randomUUID or appVersion replaces the instance.
+  const changedFetch = createMobileTracker({ domain: site, apiHost: "https://stats.example.com", fetch: collector().fetch });
+  expect(changedFetch).not.toBe(first);
   expect(first.isEnabled()).toBe(false);
+
+  const storage = { getItem: () => null, setItem: () => {}, removeItem: () => {} };
+  const changedStorage = createMobileTracker({ domain: site, apiHost: "https://stats.example.com", fetch, storage });
+  expect(changedStorage).not.toBe(changedFetch);
+
+  const changedEnabled = createMobileTracker({ domain: site, apiHost: "https://stats.example.com", fetch, storage, enabled: false });
+  expect(changedEnabled).not.toBe(changedStorage);
+  expect(changedEnabled.isEnabled()).toBe(false);
+
+  const changedErrors = createMobileTracker({ domain: site, apiHost: "https://stats.example.com", fetch, storage, enabled: false, errors: { maxPerPage: 3, ignoreErrors: [/ignore/i] } });
+  expect(changedErrors).not.toBe(changedEnabled);
+
+  const changedOnError = createMobileTracker({ domain: site, apiHost: "https://stats.example.com", fetch, storage, enabled: false, errors: { maxPerPage: 3, ignoreErrors: [/ignore/i] }, onError: () => {} });
+  expect(changedOnError).not.toBe(changedErrors);
+
+  const changedUuid = createMobileTracker({ domain: site, apiHost: "https://stats.example.com", fetch, storage, enabled: false, errors: { maxPerPage: 3, ignoreErrors: [/ignore/i] }, randomUUID: () => "0b1f0c2e-6a4b-4c8e-9d2f-3a5b7c9d1e2f" });
+  expect(changedUuid).not.toBe(changedOnError);
+
+  const changed = createMobileTracker({ domain: site, apiHost: "https://stats.example.com", appVersion: "2.0", fetch });
+  expect(changed).not.toBe(changedUuid);
   expect(listeners.size).toBe(before + 1);
+
+  // Destroying removes the entry from the registry so recreating with identical options returns a fresh live tracker.
   changed.destroy();
+  expect(listeners.size).toBe(before);
+  const recreated = createMobileTracker({ domain: site, apiHost: "https://stats.example.com", appVersion: "2.0", fetch });
+  expect(recreated).not.toBe(changed);
+  expect(recreated.isEnabled()).toBe(true);
+  recreated.destroy();
   expect(listeners.size).toBe(before);
 });
 
@@ -132,4 +161,84 @@ test("React Navigation routes are reported by name, once per screen instance, wi
   expect(requests.filter(request => request.body.n === "pageview")).toHaveLength(3);
   expect(() => trackReactNavigation(tracker, { getCurrentRoute: () => { throw new Error("not ready"); } }).onReady()).not.toThrow();
   tracker.destroy();
+});
+
+test("captureErrors uninstall silences a wrapped handler so ErrorUtils chains never duplicate reports", () => {
+  const reported1: unknown[] = [], reported2: unknown[] = [], origCalls: unknown[] = [], wrapperCalls: unknown[] = [];
+  let globalHandler: ((error: unknown, isFatal?: boolean) => void) | undefined = (e, f) => { origCalls.push([e, f]); };
+  const g = globalThis as unknown as { ErrorUtils?: { getGlobalHandler(): typeof globalHandler; setGlobalHandler(h: typeof globalHandler): void } };
+  const prevUtils = g.ErrorUtils;
+  g.ErrorUtils = { getGlobalHandler: () => globalHandler, setGlobalHandler: h => { globalHandler = h; } };
+  try {
+    const t1 = { captureException: async (e: unknown) => { reported1.push(e); return { status: "sent" as const }; } };
+    const t2 = { captureException: async (e: unknown) => { reported2.push(e); return { status: "sent" as const }; } };
+    const stop1 = captureErrors(t1);
+    // Simulate a third-party crash reporter wrapping our handler after installation.
+    const inner = globalHandler!;
+    globalHandler = (e, f) => { wrapperCalls.push([e, f]); inner(e, f); };
+    // Installing a second handler (or uninstalling stop1) must disable t1 even though inner stays in the chain.
+    const stop2 = captureErrors(t2);
+    const err = new Error("crash");
+    globalHandler!(err, true);
+    expect(reported1).toHaveLength(0);
+    expect(reported2).toEqual([err]);
+    expect(wrapperCalls).toEqual([[err, true]]);
+    expect(origCalls).toEqual([[err, true]]);
+    stop1();
+    stop2();
+    // After stop2, t2 is also inactive while wrapper + orig still run.
+    globalHandler!(err, false);
+    expect(reported1).toHaveLength(0);
+    expect(reported2).toHaveLength(1);
+    expect(origCalls).toHaveLength(2);
+  } finally {
+    g.ErrorUtils = prevUtils;
+  }
+});
+
+test("useExpoRouterScreens does not override a non-root pathname with '/' when segments are empty", async () => {
+  const { build } = await import("esbuild");
+  const { runInNewContext } = await import("node:vm");
+  const output = await build({
+    entryPoints: [import.meta.dir + "/react-native.ts"],
+    bundle: true,
+    write: false,
+    format: "iife",
+    globalName: "rn",
+    plugins: [
+      {
+        name: "mocks",
+        setup(b) {
+          b.onResolve({ filter: /^react$/ }, () => ({ path: "react", namespace: "mock" }));
+          b.onLoad({ filter: /^react$/, namespace: "mock" }, () => ({
+            contents: `export const useRef = (v) => ({ current: v }); export const useEffect = (fn) => fn();`,
+            loader: "js",
+          }));
+          b.onResolve({ filter: /^react-native$/ }, () => ({ path: "react-native", namespace: "mock" }));
+          b.onLoad({ filter: /^react-native$/, namespace: "mock" }, () => ({
+            contents: `export const AppState = { currentState: "active", addEventListener: () => ({ remove() {} }) }; export const Platform = { OS: "ios", Version: "17.4", isPad: false, constants: null }; export const Dimensions = { get: () => ({ width: 390, height: 844 }) };`,
+            loader: "js",
+          }));
+        },
+      },
+    ],
+  });
+  const ctx: any = {};
+  runInNewContext(output.outputFiles[0]!.text, ctx);
+  const calls: { screen: string; opts: any }[] = [];
+  const fakeTracker = {
+    trackScreen: async (screen: string, opts?: any) => {
+      calls.push({ screen, opts });
+      return { status: "sent" as const };
+    },
+  };
+  ctx.rn.useExpoRouterScreens(fakeTracker, "/pricing", []);
+  ctx.rn.useExpoRouterScreens(fakeTracker, "/", []);
+  ctx.rn.useExpoRouterScreens(fakeTracker, "/users/42", ["(tabs)", "users", "[id]"]);
+  expect(calls[0]!.screen).toBe("/pricing");
+  expect(calls[0]!.opts.routeTemplate).toBeUndefined();
+  expect(calls[1]!.screen).toBe("/");
+  expect(calls[1]!.opts.routeTemplate).toBeUndefined();
+  expect(calls[2]!.screen).toBe("/users/42");
+  expect(calls[2]!.opts.routeTemplate).toBe("/(tabs)/users/[id]");
 });

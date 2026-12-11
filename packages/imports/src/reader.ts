@@ -109,7 +109,7 @@ export async function walkSources(sources: SourceFile[], cap: Pick<Limits, 'comp
         if (error instanceof HttpError) throw error;
         throw new HttpError(422, 'Invalid ZIP archive');
       } finally { stream?.destroy(); zip.close(); }
-    } else if (source.filename.endsWith('.csv.gz')) {
+    } else if (/\.csv\.gz$/i.test(source.filename)) {
       const filename = source.filename.slice(0, -3);
       if (handlers.accept(filename) === false) continue;
       const raw = createReadStream(source.path, { highWaterMark: 64 * 1024 }), gunzip = createGunzip();

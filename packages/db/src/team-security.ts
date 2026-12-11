@@ -105,12 +105,12 @@ export function setTeamTwoFactorRequirement(db: ControlDatabase, userId: string,
  * What the invitee sees before accepting: whether the team requires two-factor authentication
  * and whether their account already has it. Only the invitation's recipient may ask.
  */
-export function invitationTwoFactor(db: ControlDatabase, userId: string, invitationId: string) {
-  const row = db.sqlite.query<{ required: number; enabled: number }, [string, string]>(
+export function invitationTwoFactor(db: ControlDatabase, userId: string, invitationId: string, now = Date.now()) {
+  const row = db.sqlite.query<{ required: number; enabled: number }, [string, string, number]>(
     `SELECT t.require_two_factor AS required, u.two_factor_enabled AS enabled
      FROM organization_invitations i JOIN teams t ON t.id=i.team_id JOIN user u ON lower(u.email)=lower(i.email)
-     WHERE i.id=? AND u.id=?`,
-  ).get(invitationId, userId);
+     WHERE i.id=? AND u.id=? AND i.status='pending' AND i.expires_at>?`,
+  ).get(invitationId, userId, now);
   if (!row) throw new HttpError(404, "Invitation not found");
   return { requireTwoFactor: !!row.required, twoFactorEnabled: !!row.enabled };
 }

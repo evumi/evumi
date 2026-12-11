@@ -104,6 +104,22 @@ const RETURN_DELAY = 1500;
 const MAX_PENDING = 64;
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const HOSTNAME = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/;
+const CAMPAIGN_PARAMS = new Set<string>(campaignParameters);
+
+function stripCampaignParams(url: string): string {
+  const mark = url.indexOf("?");
+  if (mark < 0) return url;
+  const keptPairs = url
+    .slice(mark + 1)
+    .split("&")
+    .filter(pair => {
+      if (!pair) return false;
+      const eq = pair.indexOf("=");
+      const name = decodeSegment(eq < 0 ? pair : pair.slice(0, eq));
+      return !CAMPAIGN_PARAMS.has(name);
+    });
+  return keptPairs.length ? `${url.slice(0, mark)}?${keptPairs.join("&")}` : url.slice(0, mark);
+}
 
 export interface MobileDevice {
   os: "ios" | "android";
@@ -261,20 +277,27 @@ export function createMobileTrackerRuntime(options: MobileTrackerOptions, platfo
   };
   /** One ID per installation, like the browser SDK's per-origin ID; never invented without storage. */
   async function loadInstallId(): Promise<string | null> {
-    if (options.identity !== "install" || !storage || !enabled) return null;
+    if (options.identity !== "install" || !storage || !enabled || destroyed) return null;
     try {
       const stored = await storage.getItem(identityKey);
+      if (!enabled || destroyed) return null;
       if (typeof stored === "string" && UUID_V4.test(stored)) return stored.toLowerCase();
       const created = uuid();
       await storage.setItem(identityKey, created);
-      return created;
+      return !enabled || destroyed ? null : created;
     } catch { return null; }
   }
   async function forget() {
     installId = null;
+    if (destroyed) return;
     buffer?.removeItem();
     try { await storage?.removeItem(identityKey); } catch { /* Nothing more can be removed. */ }
     await buffer?.settled();
+  }
+  function wakeDelivery() {
+    if (destroyed || !enabled) return;
+    if (delivery) delivery.wake(endpoint, domain);
+    else serial = serial.then(() => { if (!destroyed && enabled) delivery?.wake(endpoint, domain); }).catch(() => {});
   }
   function post(url: string, body: string, callback: (result: DeliveryResult) => void) {
     const send = options.fetch ?? platform.fetch ?? globalThis.fetch;
@@ -292,15 +315,23 @@ export function createMobileTrackerRuntime(options: MobileTrackerOptions, platfo
     let saved: string | null = null;
     if (storage) {
       try { const value = await storage.getItem(queueKey); saved = typeof value === "string" ? value : null; } catch { /* Start with an empty buffer. */ }
+      if (destroyed) return;
       buffer = bufferedKey(storage, queueKey, saved);
     }
+    if (destroyed) return;
     delivery = createDelivery({
       now: platform.now, monotonic: platform.monotonic, random: platform.random, uuid,
       enabled: () => enabled && !destroyed,
       storage: buffer, later: platform.later, cancel: platform.cancel, post, size: utf8Length,
     });
-    if (enabled) installId = await loadInstallId();
-    else await forget();
+    if (enabled) {
+      installId = await loadInstallId();
+      if (destroyed || !enabled) return;
+      // Flush any unexpired buffer left by the previous launch even before a new event is sent.
+      if (saved) delivery.wake(endpoint, domain);
+    } else {
+      await forget();
+    }
   })().catch(() => {});
 
   function enqueue(payload: Record<string, unknown>, onResult?: (result: TrackResult) => void): Promise<TrackResult> {
@@ -353,7 +384,12 @@ export function createMobileTrackerRuntime(options: MobileTrackerOptions, platfo
       if (enabled && !returning) reportEngagement();
       return;
     }
-    if (inactiveAt && platform.now() - inactiveAt >= SESSION_TIMEOUT) returning = true;
+    if (inactiveAt && platform.now() - inactiveAt >= SESSION_TIMEOUT) {
+      returning = true;
+      // The previous visit timed out: strip stale campaign attribution immediately so any custom
+      // track() fired during the RETURN_DELAY period cannot inherit the prior visit's tags.
+      if (screen) screen.url = stripCampaignParams(screen.url);
+    }
     inactiveAt = 0;
     if (screen) screen.since = platform.monotonic();
     // The visit has ended on the server, so the screen the visitor returns to starts the next one.
@@ -363,12 +399,13 @@ export function createMobileTrackerRuntime(options: MobileTrackerOptions, platfo
       returnTimer = undefined;
       if (destroyed || !enabled || !returning || !screen || !active) return;
       returning = false;
+      screen.url = stripCampaignParams(screen.url);
       screen.engaged = 0;
       screen.since = platform.monotonic();
       screen.reported = false;
       void enqueue(pageview(screen));
     }, RETURN_DELAY);
-    delivery?.wake();
+    wakeDelivery();
   });
 
   function trackScreen(name: string, screenOptions: ScreenOptions = {}): Promise<TrackResult> {
@@ -401,7 +438,20 @@ export function createMobileTrackerRuntime(options: MobileTrackerOptions, platfo
   }
 
   // A native bundle has no origin in its frames, so they classify as the app's own.
-  const errors = createErrorReporter((name, event) => api.track(name, event), { ...options.errors, release: options.errors?.release ?? options.appVersion });
+  // Bind tracker consent/lifecycle state so pre-consent or post-destroy errors never burn budgets.
+  const errorEnabled = options.errors?.enabled;
+  const errors = createErrorReporter(
+    (name, event) => api.track(name, event),
+    {
+      ...options.errors,
+      release: options.errors?.release ?? options.appVersion,
+      enabled: () => {
+        if (!enabled || destroyed) return false;
+        if (typeof errorEnabled === "function") return errorEnabled();
+        return errorEnabled !== false;
+      },
+    },
+  );
   const api: MobileTracker = {
     captureException: (error, capture) => errors.capture(error, capture),
     trackScreen,
@@ -436,7 +486,7 @@ export function createMobileTrackerRuntime(options: MobileTrackerOptions, platfo
       return serial.then(() => {});
     },
     isEnabled: () => enabled && !destroyed,
-    flush() { if (!destroyed) delivery?.wake(); },
+    flush() { wakeDelivery(); },
     destroy() {
       if (destroyed) return;
       // Leave the stored buffer for the next launch: detach before the delivery layer clears it.

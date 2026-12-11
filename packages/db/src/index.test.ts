@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { ControlDatabase } from "./index";
+import { ControlDatabase, oidcSingleLinkVersion } from "./index";
 test("roles isolate guests, reject viewer writes and preserve the last owner", () => {
   const db = new ControlDatabase(":memory:");
   try {
@@ -360,5 +360,66 @@ test("ingestRevision increments immediately on site, domain, and preference muta
     expect(db.ingestRevision).toBeGreaterThan(r3);
   } finally {
     db.close();
+  }
+});
+
+test("idx_account_oidc_user enforces at most one OIDC account per user and migrates idempotently", async () => {
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = mkdtempSync(join(tmpdir(), "evumi-oidc-idx-"));
+  const path = join(dir, "control.sqlite");
+  let db: ControlDatabase | undefined;
+  try {
+    db = new ControlDatabase(path);
+    // Replay the migration on an existing database without the index, and again with it present.
+    db.sqlite.exec(`DROP INDEX idx_account_oidc_user; DELETE FROM schema_migrations WHERE version=${oidcSingleLinkVersion};`);
+    db.close();
+    db = new ControlDatabase(path);
+    db.sqlite.exec(`DELETE FROM schema_migrations WHERE version=${oidcSingleLinkVersion};`);
+    db.close();
+    db = new ControlDatabase(path);
+
+    for (const id of ["u1", "u2"]) {
+      db.sqlite
+        .query("INSERT INTO user(id,name,email,email_verified,created_at,updated_at) VALUES (?,?,?,1,0,0)")
+        .run(id, id, `${id}@corp.test`);
+    }
+    const insertAccount = db.sqlite.query(
+      "INSERT INTO account(id,account_id,provider_id,user_id,created_at,updated_at) VALUES (?,?,?,?,0,0)",
+    );
+    insertAccount.run("acc-cred", "u1", "credential", "u1");
+    insertAccount.run("acc-oidc-1", "iss|sub-1", "oidc", "u1");
+    insertAccount.run("acc-oidc-u2", "iss|sub-2", "oidc", "u2");
+
+    // A second OIDC link for the same user is rejected by SQLite's partial unique index.
+    expect(() => insertAccount.run("acc-oidc-dup", "iss|sub-dup", "oidc", "u1")).toThrow(/UNIQUE constraint failed/i);
+    // Non-OIDC providers are unaffected by the partial index.
+    expect(() => insertAccount.run("acc-other-1", "ext-1", "other", "u1")).not.toThrow();
+    expect(() => insertAccount.run("acc-other-2", "ext-2", "other", "u1")).not.toThrow();
+
+    // Upgrading an existing DB that already accumulated duplicate OIDC links deduplicates
+    // (keeping the earliest link per user) instead of bricking startup.
+    db.sqlite.exec(`DROP INDEX idx_account_oidc_user; DELETE FROM schema_migrations WHERE version=${oidcSingleLinkVersion};`);
+    db.sqlite
+      .query("INSERT INTO account(id,account_id,provider_id,user_id,created_at,updated_at) VALUES (?,?,?,?,?,?)")
+      .run("acc-oidc-later", "iss|sub-later", "oidc", "u1", 5000, 5000);
+    db.sqlite
+      .query("INSERT INTO account(id,account_id,provider_id,user_id,created_at,updated_at) VALUES (?,?,?,?,?,?)")
+      .run("acc-oidc-earlier", "iss|sub-earlier", "oidc", "u2", -100, -100);
+    db.close();
+    db = new ControlDatabase(path);
+    const remaining = db.sqlite
+      .query<{ user_id: string; id: string }, []>(
+        "SELECT user_id, id FROM account WHERE provider_id='oidc' ORDER BY user_id",
+      )
+      .all();
+    expect(remaining).toEqual([
+      { user_id: "u1", id: "acc-oidc-1" },
+      { user_id: "u2", id: "acc-oidc-earlier" },
+    ]);
+  } finally {
+    db?.close();
+    rmSync(dir, { recursive: true, force: true });
   }
 });

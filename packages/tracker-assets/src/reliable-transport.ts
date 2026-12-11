@@ -166,7 +166,10 @@ export function createDelivery(env: DeliveryEnvironment) {
   }
   return {
     send(endpoint: string, payload: Payload, callback?: Callback) { lane(endpoint, payload.d).send(payload, callback); },
-    wake() { for (const state of lanes.values()) state.wake(); },
+    wake(endpoint?: string, domain?: unknown) {
+      if (endpoint !== undefined && domain !== undefined) lane(endpoint, domain);
+      for (const state of lanes.values()) state.wake();
+    },
     flush() { for (const state of lanes.values()) state.flush(); },
   };
 }

@@ -90,3 +90,73 @@ test("an organization update cannot change the two-factor requirement", async ()
     expect(f.db.teams(owner.user.id)[0]).toMatchObject({ twoFactorRequired: false, locked: false });
   } finally { f.db.close(); }
 });
+
+test("organizationGuard rejects parameter smuggling across query, body, invitationId and activeOrganizationId", async () => {
+  const f = fixture();
+  try {
+    const owner = await f.signup("owner-smuggle@example.test");
+    const lockedAdmin = await f.signup("locked-admin@example.test");
+    const viewer = await f.signup("viewer-smuggle@example.test");
+    const guest = await f.signup("guest-smuggle@example.test");
+    const team = f.db.teams(owner.user.id)[0]!;
+    const adminOwn = f.db.teams(lockedAdmin.user.id)[0]!;
+    const viewerOwn = f.db.teams(viewer.user.id)[0]!;
+    const guestOwn = f.db.teams(guest.user.id)[0]!;
+    f.db.sqlite.query("INSERT INTO memberships(team_id,user_id,role,created_at) VALUES (?,?,'admin',0)").run(team.id, lockedAdmin.user.id);
+    f.db.sqlite.query("INSERT INTO memberships(team_id,user_id,role,created_at) VALUES (?,?,'viewer',0)").run(team.id, viewer.user.id);
+    f.db.sqlite.query("INSERT INTO memberships(team_id,user_id,role,created_at) VALUES (?,?,'guest',0)").run(team.id, guest.user.id);
+    const pending = await (await f.request("/organization/invite-member", { organizationId: team.id, email: "pending@example.test", role: "viewer" }, owner.cookie)).json();
+
+    // Viewer and guest cannot smuggle their own organizationSlug to read victim team's invitations.
+    for (const [cookie, ownSlug] of [[viewer.cookie, viewerOwn.slug], [guest.cookie, guestOwn.slug]] as const) {
+      const res = await f.request(`/organization/list-invitations?organizationId=${team.id}&organizationSlug=${ownSlug}`, undefined, cookie);
+      expect(res.status).toBe(403);
+      // Even with activeOrganizationId set to victim team and only ownSlug in query, list-invitations refuses.
+      expect((await f.request("/organization/set-active", { organizationId: team.id }, cookie)).status).toBe(200);
+      const activeFallback = await f.request(`/organization/list-invitations?organizationSlug=${ownSlug}`, undefined, cookie);
+      expect(activeFallback.status).toBe(403);
+    }
+
+    // Require 2FA on victim team so lockedAdmin is 2FA-locked.
+    f.enroll(owner.user.id);
+    setTeamTwoFactorRequirement(f.db, owner.user.id, team.id, true);
+    expect((await f.request("/organization/set-active", { organizationId: team.id }, lockedAdmin.cookie)).status).toBe(200);
+
+    const refused2fa = async (response: Response) => {
+      expect(response.status).toBe(403);
+      expect((await response.json()).code).toBe(TEAM_TWO_FACTOR_REQUIRED);
+    };
+
+    // Smuggling ?organizationSlug=nonexistent on mutating endpoints with body.organizationId, body.invitationId, or activeOrganizationId.
+    await refused2fa(await f.request("/organization/invite-member?organizationSlug=nonexistent", { organizationId: team.id, email: "smuggled@example.test", role: "viewer" }, lockedAdmin.cookie));
+    await refused2fa(await f.request("/organization/invite-member?organizationSlug=nonexistent", { email: "smuggled2@example.test", role: "viewer" }, lockedAdmin.cookie));
+    await refused2fa(await f.request("/organization/update?organizationSlug=nonexistent", { organizationId: team.id, data: { name: "Hacked" } }, lockedAdmin.cookie));
+    await refused2fa(await f.request("/organization/update?organizationSlug=nonexistent", { data: { name: "Hacked2" } }, lockedAdmin.cookie));
+    await refused2fa(await f.request("/organization/cancel-invitation?organizationSlug=nonexistent", { invitationId: pending.id }, lockedAdmin.cookie));
+    await refused2fa(await f.request(`/organization/cancel-invitation?organizationSlug=${adminOwn.slug}`, { invitationId: pending.id }, lockedAdmin.cookie));
+
+    // Smuggling body.data.organizationId pointing at an unlocked team without top-level organizationId
+    // must NOT suppress activeOrganizationId fallback on mutating org endpoints.
+    const viewerMember = f.db.sqlite.query<{ id: string }, [string, string]>("SELECT id FROM memberships WHERE team_id=? AND user_id=?").get(team.id, viewer.user.id)!;
+    await refused2fa(await f.request("/organization/invite-member", { email: "smuggled-data@example.test", role: "viewer", data: { organizationId: adminOwn.id } }, lockedAdmin.cookie));
+    await refused2fa(await f.request("/organization/update", { data: { name: "HackedViaDataOrg", organizationId: adminOwn.id } }, lockedAdmin.cookie));
+    await refused2fa(await f.request("/organization/remove-member", { memberIdOrEmail: viewerMember.id, data: { organizationId: adminOwn.id } }, lockedAdmin.cookie));
+    await refused2fa(await f.request("/organization/update-member-role", { memberId: viewerMember.id, role: "editor", data: { organizationId: adminOwn.id } }, lockedAdmin.cookie));
+
+    // Active-member endpoint ignores query params and reads activeOrganizationId.
+    await refused2fa(await f.request("/organization/get-active-member?organizationSlug=nonexistent", undefined, lockedAdmin.cookie));
+    await refused2fa(await f.request(`/organization/get-active-member?organizationId=${adminOwn.id}`, undefined, lockedAdmin.cookie));
+    // list-invitations with victim organizationId + attacker organizationSlug for 2FA-locked admin.
+    await refused2fa(await f.request(`/organization/list-invitations?organizationId=${team.id}&organizationSlug=${adminOwn.slug}`, undefined, lockedAdmin.cookie));
+    await refused2fa(await f.request(`/organization/list-invitations?organizationSlug=${adminOwn.slug}`, undefined, lockedAdmin.cookie));
+
+    // Confirm nothing mutated.
+    expect(f.db.sqlite.query("SELECT name FROM teams WHERE id=?").get(team.id)).toEqual({ name: team.name });
+    expect(f.db.sqlite.query("SELECT status FROM organization_invitations WHERE id=?").get(pending.id)).toEqual({ status: "pending" });
+    expect(f.db.sqlite.query("SELECT role FROM memberships WHERE id=?").get(viewerMember.id)).toEqual({ role: "viewer" });
+    expect(f.db.sqlite.query("SELECT 1 FROM organization_invitations WHERE team_id=? AND email='smuggled-data@example.test'").get(team.id)).toBeNull();
+    // Legitimate access to lockedAdmin's own team still works even while activeOrganizationId is the locked team.
+    expect((await f.request(`/organization/list-invitations?organizationId=${adminOwn.id}`, undefined, lockedAdmin.cookie)).status).toBe(200);
+    expect((await f.request("/organization/update", { organizationId: adminOwn.id, data: { name: "Renamed Own" } }, lockedAdmin.cookie)).status).toBe(200);
+  } finally { f.db.close(); }
+});

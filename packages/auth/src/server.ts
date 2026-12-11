@@ -122,7 +122,7 @@ export function createAuth(
         : [opts.appUrl],
     hooks: { before: organizationGuard(db) },
     databaseHooks: {
-      ...(oidc ? { account: oidcAccountHooks() } : {}),
+      ...(oidc ? { account: oidcAccountHooks(db) } : {}),
       // The address is resolved for rate limiting only; never persist it.
       session: {
         create: { before: async (session) => ({ data: { ...session, ipAddress: null } }) },

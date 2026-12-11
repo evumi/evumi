@@ -146,7 +146,7 @@ export function recordPaymentEvent(db: ControlDatabase, siteId: string, provider
     const taken = key !== null && paymentKeySeen(db, siteId, provider, key);
     db.sqlite.query("INSERT OR IGNORE INTO payment_events(site_id,provider,event_id,payment_key,received_at) VALUES (?,?,?,?,?)")
       .run(siteId, provider, eventId, taken ? null : key, now);
-  })();
+  }).immediate();
 }
 
 export type PaymentAttributionRow = { visitorIds: string[]; at: number };

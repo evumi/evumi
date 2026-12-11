@@ -1,4 +1,4 @@
-import { DELIVERY_QUEUE_LIMIT_MS, HttpError, normalizeDomain, object, type EventInput, type Properties } from '@evumi/shared';
+import { DELIVERY_QUEUE_LIMIT_MS, ERROR_EVENT_NAME, HttpError, WEB_VITALS_EVENT_NAME, normalizeDomain, object, type EventInput, type Properties } from '@evumi/shared';
 
 const fail = (message: string): never => { throw new HttpError(400, message, 'invalid_event'); };
 const byteLength = (s: string) => Buffer.byteLength(s, 'utf8');
@@ -58,6 +58,7 @@ export function parseEvent(payload: unknown): EventInput {
     revenue = { amount, currency };
   }
   const ref = v.r ?? v.referrer;
+  const diagnosticEvent = name === ERROR_EVENT_NAME || name === WEB_VITALS_EVENT_NAME;
   return {
     ...(deliveryId ? { deliveryId: String(deliveryId).toLowerCase(), queueTime: queueTime as number } : {}),
     ...(browserId ? {browserId: String(browserId).toLowerCase()} : {}),
@@ -65,7 +66,7 @@ export function parseEvent(payload: unknown): EventInput {
     name, domains, hostname, pathname: decode(url.pathname || '/').trimEnd() + hash,
     referrer: typeof ref === 'string' ? ref.slice(0, 2000) : '',
     props: properties(v.m ?? v.meta ?? v.p ?? v.props),
-    interactive: typeof (v.i ?? v.interactive) === 'boolean' ? Boolean(v.i ?? v.interactive) : true,
+    interactive: diagnosticEvent ? false : typeof (v.i ?? v.interactive) === 'boolean' ? Boolean(v.i ?? v.interactive) : true,
     scrollDepth: name === 'engagement' ? scrollDepth : null,
     engagementTime: name === 'engagement' ? engagementTime : 0,
     trackerVersion: integer(v.v) ?? 0, revenue,

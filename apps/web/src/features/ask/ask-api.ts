@@ -11,23 +11,65 @@ export type AskRequest = {
   context: { start: number; end: number; label?: string; filters?: unknown[] };
 };
 
-/** Splits a server-sent event stream into parsed Ask events as chunks arrive. */
+const MAX_EVENT_BYTES = 4 * 1024 * 1024;
+
+function parseEventBlock(block: string): AskServerEvent | null {
+  const dataLines: string[] = [];
+  for (const line of block.split("\n")) {
+    if (!line || line.startsWith(":")) continue;
+    const colon = line.indexOf(":");
+    const field = colon < 0 ? line : line.slice(0, colon);
+    if (field !== "data") continue;
+    const value = colon < 0 ? "" : line.slice(colon + 1).replace(/^ /, "");
+    dataLines.push(value);
+  }
+  const data = dataLines.join("\n");
+  if (!data) return null;
+  try {
+    return JSON.parse(data) as AskServerEvent;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Splits a server-sent event stream into parsed Ask events as chunks arrive.
+ * Handles split CRLF sequences across chunks, ignores `: keepalive` comments,
+ * bounds the buffer at 4 MiB, and flushes any trailing block on EOF.
+ */
 export async function* readAskEvents(body: ReadableStream<Uint8Array>): AsyncGenerator<AskServerEvent> {
-  const reader = body.getReader(), decoder = new TextDecoder();
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
   let buffer = "";
+  let trailingCR = false;
   try {
     while (true) {
       const { done, value } = await reader.read();
-      buffer += decoder.decode(value, { stream: !done }).replace(/\r\n?/g, "\n");
+      let chunk = decoder.decode(value, { stream: !done });
+      if (trailingCR) {
+        if (chunk.startsWith("\n")) chunk = chunk.slice(1);
+        trailingCR = false;
+      }
+      if (!done && chunk.endsWith("\r")) {
+        trailingCR = true;
+        chunk = chunk.slice(0, -1) + "\n";
+      }
+      buffer += chunk.replace(/\r\n?/g, "\n");
+      if (buffer.length > MAX_EVENT_BYTES) {
+        throw new Error("Ask stream event exceeded size limit");
+      }
       let end: number;
       while ((end = buffer.indexOf("\n\n")) >= 0) {
         const block = buffer.slice(0, end);
         buffer = buffer.slice(end + 2);
-        const data = block.split("\n").filter(line => line.startsWith("data:")).map(line => line.slice(5).replace(/^ /, "")).join("\n");
-        if (!data) continue;
-        try { yield JSON.parse(data) as AskServerEvent; } catch { /* a malformed event is skipped */ }
+        const parsed = parseEventBlock(block);
+        if (parsed) yield parsed;
       }
       if (done) break;
+    }
+    if (buffer.trim()) {
+      const parsed = parseEventBlock(buffer);
+      if (parsed) yield parsed;
     }
   } finally {
     reader.cancel().catch(() => {});

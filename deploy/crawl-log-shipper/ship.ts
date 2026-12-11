@@ -10,23 +10,56 @@ const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "
 // $remote_addr - $remote_user [$time_local] "$request" $status $body_bytes_sent "$http_referer" "$http_user_agent"
 const combined = /^(\S+) \S+ \S+ \[(\d{2})\/(\w{3})\/(\d{4}):(\d{2}:\d{2}:\d{2}) ([+-]\d{4})\] "[A-Z]+ (\S+) [^"]*" (\d{3}) (\d+|-) "[^"]*" "([^"]*)"/;
 
+const normalizeUnixTimestamp = (numeric: number) =>
+  Math.round(numeric >= 1e12 ? numeric : numeric * 1000);
+
+function parseCaddyTimestamp(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value)) return normalizeUnixTimestamp(value);
+  if (typeof value === "string" && value.trim()) {
+    const numeric = Number(value);
+    if (Number.isFinite(numeric)) return normalizeUnixTimestamp(numeric);
+    const parsed = Date.parse(value);
+    if (!Number.isNaN(parsed)) return parsed;
+  }
+  return null;
+}
+
 export function parseLine(line: string): CrawlRecord | null {
-  if (line.startsWith("{")) {
+  const clean = line.replace(/\r$/, "");
+  if (clean.startsWith("{")) {
     try {
-      const entry = JSON.parse(line);
+      const entry = JSON.parse(clean);
       const agent = entry.request?.headers?.["User-Agent"]?.[0];
-      if (typeof entry.request?.uri !== "string" || typeof agent !== "string" || !Number.isInteger(entry.status)) return null;
+      const timestamp = parseCaddyTimestamp(entry.ts);
+      if (timestamp === null || typeof entry.request?.uri !== "string" || typeof agent !== "string" || !Number.isInteger(entry.status)) return null;
       const ip = entry.request.client_ip ?? entry.request.remote_ip;
-      return { timestamp: Math.round(Number(entry.ts) * 1000), path: entry.request.uri, status: entry.status, bytes: Number.isInteger(entry.size) ? entry.size : undefined, userAgent: agent, ip: typeof ip === "string" ? ip : undefined };
+      return { timestamp, path: entry.request.uri, status: entry.status, bytes: Number.isInteger(entry.size) ? entry.size : undefined, userAgent: agent, ip: typeof ip === "string" ? ip : undefined };
     } catch { return null; }
   }
-  const match = combined.exec(line);
+  const match = combined.exec(clean);
   if (!match) return null;
   const [, ip, day, month, year, time, zone, path, status, bytes, userAgent] = match;
   const monthIndex = months.indexOf(month!);
   if (monthIndex < 0) return null;
   const timestamp = Date.parse(`${year}-${String(monthIndex + 1).padStart(2, "0")}-${day}T${time}${zone!.slice(0, 3)}:${zone!.slice(3)}`);
   return Number.isNaN(timestamp) ? null : { timestamp, path: path!, status: Number(status), bytes: bytes === "-" ? undefined : Number(bytes), userAgent: userAgent!, ip };
+}
+
+export async function shipStream(stream: AsyncIterable<Buffer | string>, record: (entry: CrawlRecord) => void) {
+  let buffer = "";
+  for await (const chunk of stream) {
+    buffer += typeof chunk === "string" ? chunk : chunk.toString("utf8");
+    const lines = buffer.split("\n");
+    buffer = lines.pop()!;
+    for (const line of lines) {
+      const parsed = parseLine(line);
+      if (parsed) record(parsed);
+    }
+  }
+  if (buffer) {
+    const parsed = parseLine(buffer);
+    if (parsed) record(parsed);
+  }
 }
 
 if (import.meta.main) {
@@ -36,15 +69,6 @@ if (import.meta.main) {
     process.exit(1);
   }
   const reporter = createCrawlReporter({ domain: env.EVUMI_SITE, apiHost: env.EVUMI_API_HOST, apiKey: env.EVUMI_CRAWL_KEY, onError: (error) => console.error(error.message) });
-  let buffer = "";
-  for await (const chunk of process.stdin as AsyncIterable<Buffer>) {
-    buffer += chunk.toString("utf8");
-    const lines = buffer.split("\n");
-    buffer = lines.pop()!;
-    for (const line of lines) {
-      const record = parseLine(line);
-      if (record) reporter.record(record);
-    }
-  }
+  await shipStream(process.stdin as AsyncIterable<Buffer>, (entry) => reporter.record(entry));
   await reporter.close();
 }

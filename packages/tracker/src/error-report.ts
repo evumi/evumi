@@ -1,4 +1,4 @@
-import { ERROR_LIMITS, ERROR_NOISE_FINGERPRINT, ERROR_NOISE_ORIGINS, ERROR_EVENT_NAME, type ErrorOrigin, type ErrorSource } from "./errors-contract.js";
+import { ERROR_LIMITS, ERROR_NOISE_FINGERPRINT, ERROR_NOISE_ORIGINS, ERROR_EVENT_NAME, clipErrorText, sanitizeErrorRelease, scrubErrorText, utf8ByteLength, type ErrorOrigin, type ErrorSource } from "./errors-contract.js";
 import type { EventOptions, Properties, TrackResult } from "./core.js";
 
 // Platform-neutral core of error capture. It uses no DOM, URL, TextEncoder or crypto globals
@@ -39,54 +39,18 @@ export interface ErrorEnvironment {
   ownOrigins?: readonly string[];
 }
 
-const utf8Bytes = (text: string) => {
-  let bytes = 0;
-  for (let i = 0; i < text.length; i++) {
-    const code = text.charCodeAt(i);
-    if (code < 0x80) bytes += 1;
-    else if (code < 0x800) bytes += 2;
-    else if (code >= 0xd800 && code <= 0xdbff) { bytes += 4; i++; }
-    else bytes += 3;
-  }
-  return bytes;
-};
-/** The longest prefix of at most `limit` characters that is also at most `bytes` UTF-8 bytes, without splitting a surrogate pair. */
-function clip(text: string, chars: number, bytes = chars * 4): string {
-  let out = text.length > chars ? text.slice(0, chars) : text;
-  if (out.length < text.length && /[\ud800-\udbff]$/.test(out)) out = out.slice(0, -1);
-  while (utf8Bytes(out) > bytes) out = out.slice(0, -1);
-  return out;
-}
+const utf8Bytes = utf8ByteLength;
+const clip = clipErrorText;
 
 // ---- Scrubbing -------------------------------------------------------------------------------
 
-const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/g;
-const URL_WITH_QUERY = /\b([a-z][a-z0-9+.-]*:\/\/[^\s"'<>?#)\]}]*)[?#][^\s"'<>)\]}]*/gi;
-const JWT = /\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]*/g;
-const BEARER = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi;
-const SECRET_PAIR = /\b((?:access|refresh|id|api|auth|session|csrf|xsrf)?[_-]?(?:token|secret|password|passwd|pwd|apikey|api[_-]key|authorization|signature|sig|key)\b["']?\s*[:=]\s*["']?)[^\s"'&,;)]+/gi;
-const UUID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
-const LONG_TOKEN = /\b(?=[A-Za-z0-9_-]*\d)(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9_-]{24,}\b/g;
-const LONG_HEX = /\b[0-9a-f]{16,}\b/gi;
-const LONG_DIGITS = /\b\d{6,}\b/g;
-
 /**
  * Removes what must not leave the browser from free text: query strings and fragments of any
- * URL, email addresses, bearer and JWT tokens, values of token/password/key pairs, UUIDs, long
- * opaque tokens and digit runs of six or more (card, phone and account numbers).
+ * URL, data: payloads, local home usernames, email addresses, bearer and JWT tokens, values of
+ * token/password/key pairs, UUIDs, IPv4/IPv6 addresses, separated phone/card numbers, long
+ * opaque tokens and digit runs of six or more.
  */
-export function scrubText(text: string): string {
-  return text
-    .replace(URL_WITH_QUERY, "$1")
-    .replace(EMAIL, "[email]")
-    .replace(JWT, "[token]")
-    .replace(BEARER, "$1 [token]")
-    .replace(SECRET_PAIR, "$1[redacted]")
-    .replace(UUID, "[id]")
-    .replace(LONG_HEX, "[token]")
-    .replace(LONG_TOKEN, "[token]")
-    .replace(LONG_DIGITS, "[num]");
-}
+export const scrubText = scrubErrorText;
 
 /**
  * The message as a grouping key: what varies between occurrences of one bug (numbers, ids,
@@ -97,7 +61,7 @@ export function normalizeMessage(message: string): string {
   return scrubText(message)
     .replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/gi, "URL")
     .replace(/"[^"\n]*"|'[^'\n]*'|`[^`\n]*`/g, "S")
-    .replace(/\[(?:email|token|id|num|redacted)\]/g, "N")
+    .replace(/\[(?:email|token|id|num|ip|data|user|redacted)\]/g, "N")
     .replace(/\b0x[0-9a-f]+\b/gi, "N")
     .replace(/\b\d+(?:\.\d+)?\b/g, "N")
     .replace(/\s+/g, " ")
@@ -113,12 +77,15 @@ const LOCATION = /^(.*?):(\d+)(?::(\d+))?$/;
 
 /** Path of a script URL without origin, query or fragment; build hashes in file names collapse so a deploy keeps the fingerprint. */
 export function scriptPath(url: string): string {
+  if (/^data:/i.test(url)) return "[data]";
   let rest = url.replace(/[?#].*$/, "");
+  rest = rest.replace(/^blob:/i, "");
   rest = rest.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]*/i, "");
-  rest = rest.replace(/^(?:blob|data|file):/i, "");
+  rest = rest.replace(/^file:/i, "");
   rest = rest.replace(/[.-][0-9a-f]{8,}(?=\.|$|\/)/gi, ".[hash]");
   // Bundler names such as index-DX3kLm_p.js.
   rest = rest.replace(/[.-](?=[A-Za-z0-9_-]*\d)(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9_-]{8,}(?=\.c?m?js$)/g, ".[hash]");
+  rest = scrubText(rest);
   return rest || "/";
 }
 const originOfUrl = (url: string) => /^([a-z][a-z0-9+.-]*:\/\/[^/]*)/i.exec(url)?.[1]?.toLowerCase() ?? "";
@@ -252,7 +219,7 @@ export function stackProperty(frames: readonly ErrorFrame[]): string {
   const lines: string[] = [];
   let bytes = 0;
   for (const f of frames.slice(0, ERROR_LIMITS.frames)) {
-    const line = `${f.fn || "?"} ${f.path}:${f.line}:${f.col}`;
+    const line = scrubText(`${f.fn || "?"} ${f.path}:${f.line}:${f.col}`);
     bytes += utf8Bytes(line) + 1;
     if (bytes > ERROR_LIMITS.stackBytes) break;
     lines.push(line);
@@ -273,8 +240,8 @@ export function reportProps(report: ErrorReport, source: ErrorSource, release: s
     const stack = stackProperty(report.frames);
     if (stack) props.stack = stack;
   }
-  const version = release?.trim();
-  if (version) props.release = clip(scrubText(version), ERROR_LIMITS.releaseChars);
+  const version = release ? sanitizeErrorRelease(release) : "";
+  if (version) props.release = version;
   return props;
 }
 
@@ -296,9 +263,16 @@ export function createErrorReporter(send: Send, options: ErrorCaptureOptions = {
   const seen = new Map<string, number>();
   const noiseSent = new Set<string>();
   let sent = 0;
+  let capturing = false;
+  const toError = (error: unknown) => {
+    if (error instanceof Error) return error;
+    try { return new Error(String(error)); } catch { return new Error("Error capture failed"); }
+  };
   const allowed = () => typeof options.enabled === "function" ? (() => { try { return options.enabled(); } catch { return false; } })() : options.enabled !== false;
   const ignored = (message: string) => !!options.ignoreErrors?.some(rule => typeof rule === "string" ? message.includes(rule) : (rule.lastIndex = 0, rule.test(message)));
   function captureRaw(raw: RawError, capture: CaptureExceptionOptions = {}): Promise<TrackResult> {
+    if (capturing) return skipped();
+    capturing = true;
     try {
       if (!allowed()) return skipped();
       const env = environment();
@@ -318,9 +292,14 @@ export function createErrorReporter(send: Send, options: ErrorCaptureOptions = {
         sent++;
       }
       const props = reportProps(report, capture.source ?? "manual", options.release, capture.props);
-      return send(ERROR_EVENT_NAME, { props, interactive: false });
+      return Promise.resolve(send(ERROR_EVENT_NAME, { props, interactive: false })).catch(error => ({
+        status: "error" as const,
+        error: toError(error),
+      }));
     } catch (error) {
-      return Promise.resolve({ status: "error", error: error instanceof Error ? error : new Error(String(error)) });
+      return Promise.resolve({ status: "error", error: toError(error) });
+    } finally {
+      capturing = false;
     }
   }
   return { captureRaw, capture: (value, capture) => captureRaw(readError(value), capture) };

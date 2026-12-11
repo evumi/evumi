@@ -53,6 +53,18 @@ describe("board layout", () => {
     expect(sameDefinition({ widgets }, { widgets: [...widgets] })).toBe(true);
     expect(sameDefinition({ widgets }, { widgets: moveWidget(widgets, 0, 1) })).toBe(false);
   });
+
+  test("newWidgetId falls back cleanly when crypto.randomUUID is unavailable on plain HTTP", () => {
+    const desc = Object.getOwnPropertyDescriptor(globalThis, "crypto");
+    const fakeCrypto = { getRandomValues: (buf: Uint8Array) => buf.fill(0xab) };
+    Object.defineProperty(globalThis, "crypto", { value: fakeCrypto, configurable: true, writable: true });
+    try {
+      const id = newWidgetId([]);
+      expect(id).toMatch(/^[A-Za-z0-9_-]{1,12}$/);
+    } finally {
+      if (desc) Object.defineProperty(globalThis, "crypto", desc);
+    }
+  });
 });
 
 describe("board dates", () => {

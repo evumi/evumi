@@ -3,7 +3,7 @@ import type { ControlDatabase } from "@evumi/db";
 // The settings entry point avoids loading the ORM schema in intake replicas.
 import { excludes, sitePreferences, allowsCollection } from "@evumi/db/settings";
 import { readEvent } from "@evumi/plausible-compat";
-import { HttpError, type Receipt, type BotReceipt, type SitePreferences } from "@evumi/shared";
+import { ERROR_EVENT_NAME, HttpError, WEB_VITALS_EVENT_NAME, sanitizeErrorProps, type Receipt, type BotReceipt, type SitePreferences } from "@evumi/shared";
 import {
   dimensions,
   resolveClient,
@@ -127,6 +127,8 @@ export function createIngestService({
     const blockedNetwork = trafficFilter.blocked(ip);
     const geo = mergeGeo(locate(ip), geoFromHeaders(request.headers, locationSources));
     const { domains, browserId, referralSource, deliveryId, queueTime, ...data } = input;
+    if (data.name === ERROR_EVENT_NAME || data.name === WEB_VITALS_EVENT_NAME) data.interactive = false;
+    if (data.name === ERROR_EVENT_NAME) data.props = sanitizeErrorProps(data.props);
     const source = typeof sourceOrLoader === "function" ? await sourceOrLoader({ domains, occurredAt, now }) : sourceOrLoader;
     data.referrer = safeReferrer(data.referrer, input.hostname);
     const seen = new Set<string>();

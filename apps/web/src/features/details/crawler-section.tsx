@@ -24,8 +24,8 @@ const statusLabels: Record<StatusClass, () => string> = {
   "5xx": () => m.crawler_status_5xx(),
   other: () => m.crawler_status_other(),
 };
-// Five operator hues that read on light and dark surfaces; the sixth, a theme token, is "other operators".
-const stackColors = ["#4f46e5", "#0ea5e9", "#10b981", "#f59e0b", "#ec4899", "var(--views-other)"];
+// Five chart-series theme tokens plus the muted "other operators" token.
+const stackColors = ["var(--views-1)", "var(--views-2)", "var(--views-3)", "var(--views-4)", "var(--views-5)", "var(--views-other)"];
 const statusColors: Record<StatusClass, string> = { "2xx": "var(--success)", "3xx": "var(--primary)", "4xx": "var(--warning)", "5xx": "var(--destructive)", other: "var(--muted-foreground)" };
 
 const percent = (part: number, whole: number) => (whole ? Math.round((part / whole) * 100) : 0);
@@ -97,31 +97,33 @@ export function CrawlerSection({ site, range }: { site: Site; range: Pick<TimeRa
               <p className="mt-1 text-xs leading-5 text-muted-foreground">{m.crawler_human_help()}</p>
             </div>
           </dl>
-          <div className="rounded-md bg-card px-5 py-4">
-            <h3 className="text-sm font-medium">{m.crawler_over_time()}</h3>
-            <div role="img" aria-label={m.crawler_chart_label()} className="mt-3 flex h-40 items-end gap-px">
-              {stacked!.bars.map((bar) => (
-                <div key={bar.bucket} className="flex h-full min-w-0 flex-1 flex-col justify-end" title={`${label(bar.bucket)}: ${formatNumber(bar.total)}`}>
-                  {[...bar.parts].reverse().map((part) => {
-                    const index = part.operator === null ? -1 : stacked!.operators.indexOf(part.operator);
-                    return part.requests ? <div key={part.operator ?? "other"} style={{ height: `${(part.requests / peak) * 100}%`, background: colorFor(index, part.operator) }} /> : null;
-                  })}
-                </div>
-              ))}
+          {stacked && stacked.bars.length > 0 && (
+            <div className="rounded-md bg-card px-5 py-4">
+              <h3 className="text-sm font-medium">{m.crawler_over_time()}</h3>
+              <div role="img" aria-label={m.crawler_chart_label()} className="mt-3 flex h-40 items-end gap-px">
+                {stacked.bars.map((bar) => (
+                  <div key={bar.bucket} className="flex h-full min-w-0 flex-1 flex-col justify-end" title={`${label(bar.bucket)}: ${formatNumber(bar.total)}`}>
+                    {[...bar.parts].reverse().map((part) => {
+                      const index = part.operator === null ? -1 : stacked.operators.indexOf(part.operator);
+                      return part.requests ? <div key={part.operator ?? "other"} style={{ height: `${(part.requests / peak) * 100}%`, background: colorFor(index, part.operator) }} /> : null;
+                    })}
+                  </div>
+                ))}
+              </div>
+              <div className="mt-1 flex justify-between text-xs text-muted-foreground">
+                <span>{label(stacked.bars[0]!.bucket)}</span>
+                <span>{label(stacked.bars.at(-1)!.bucket)}</span>
+              </div>
+              <ul className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs">
+                {[...stacked.operators, ...(stacked.hasOther ? [null] : [])].map((operator, index) => (
+                  <li key={operator ?? "other"} className="flex items-center gap-1.5">
+                    <span className="size-2.5 rounded-sm" style={{ background: colorFor(index, operator) }} />
+                    {operator ?? m.crawler_other_operators()}
+                  </li>
+                ))}
+              </ul>
             </div>
-            <div className="mt-1 flex justify-between text-xs text-muted-foreground">
-              <span>{label(stacked!.bars[0]!.bucket)}</span>
-              <span>{label(stacked!.bars.at(-1)!.bucket)}</span>
-            </div>
-            <ul className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs">
-              {[...stacked!.operators, ...(stacked!.hasOther ? [null] : [])].map((operator, index) => (
-                <li key={operator ?? "other"} className="flex items-center gap-1.5">
-                  <span className="size-2.5 rounded-sm" style={{ background: colorFor(index, operator) }} />
-                  {operator ?? m.crawler_other_operators()}
-                </li>
-              ))}
-            </ul>
-          </div>
+          )}
           <div className="rounded-md bg-card px-5 py-4">
             <h3 className="text-sm font-medium">{m.crawler_status_heading()}</h3>
             <div className="mt-3 flex h-2 overflow-hidden rounded-sm" role="img" aria-label={mix.map((s) => `${statusLabels[s.statusClass]()} ${percent(s.requests, data.requests)}%`).join(", ")}>

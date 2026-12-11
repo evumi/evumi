@@ -1,11 +1,16 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Elysia } from "elysia";
+import { AnalyticsStore } from "@evumi/analytics";
 import { ControlDatabase, createSegment, setTeamTwoFactorRequirement } from "@evumi/db";
-import { defaultPublicSettings, type ErrorIssueDetail, type ErrorsReport, type PublicSettings } from "@evumi/shared";
+import { ERROR_LIMITS, defaultPublicSettings, type ErrorIssueDetail, type ErrorsReport, type PublicSettings, type Receipt } from "@evumi/shared";
 import { errorHandler } from "../middleware/error-handler";
 import { reportsModule } from "../module/reports";
 import type { AnalyticsClient } from "./analytics";
 import type { ServerServices } from "./index";
+import { createIngestService, localIngestSource } from "./ingest";
 import { ReportService } from "./reports";
 import { userPrincipal, type ReportPrincipal } from "./report-principal";
 
@@ -177,5 +182,118 @@ describe("error report routes", () => {
     const locked = await post(`${site.id}/reports/errors`, range);
     expect([locked.status, locked.body.code]).toEqual([403, "two_factor_required"]);
     expect(calls).toHaveLength(2);
+  });
+});
+
+describe("public share isolation and server-side error scrubbing", () => {
+  test("public share visitors cannot extract JavaScript Error stacks/messages or Web Vitals via property-values or session timelines", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "evumi-pub-err-"));
+    const store = await AnalyticsStore.open(dir, { maxAttached: 1 });
+    const { db, shared, publish } = fixture();
+    try {
+      // Enable every public section EXCEPT vitals first.
+      const allOn = Object.fromEntries(Object.keys(defaultPublicSettings().sections).map((key) => [key, true])) as PublicSettings["sections"];
+      publish({ sections: { ...allOn, vitals: false } });
+      const at = START + 3_600_000;
+      const base: Omit<Receipt, "id" | "sequence" | "name" | "props" | "receivedAt" | "interactive"> = {
+        teamId: shared.teamId, siteId: shared.id, visitorId: "v1", previousVisitorId: "v1",
+        hostname: shared.domain, pathname: "/app", referrer: "", source: "", scrollDepth: null,
+        engagementTime: 0, trackerVersion: 1, utmSource: "", utmMedium: "", utmCampaign: "", utmContent: "", utmTerm: "",
+        browser: "Chrome", os: "Mac", device: "Desktop", country: "US", revenue: null,
+      };
+      await store.ingest({
+        id: crypto.randomUUID(),
+        teamId: shared.teamId,
+        events: [
+          { ...base, id: crypto.randomUUID(), sequence: "1", receivedAt: at, name: "pageview", interactive: true, props: {} },
+          { ...base, id: crypto.randomUUID(), sequence: "2", receivedAt: at + 1000, name: "JavaScript Error", interactive: false, props: { fingerprint: FP, origin: "own", source: "window", type: "TypeError", message: "internal token leak", stack: "secretFn /internal/admin.js:42:7" } },
+          { ...base, id: crypto.randomUUID(), sequence: "3", receivedAt: at + 2000, name: "Web Vitals", interactive: false, props: { metric: "LCP", value: "1800", rating: "good", path: "/app" } },
+        ],
+      });
+      const analytics = (async (path: string, payload?: any) => {
+        if (path === "/breakdown") return store.breakdown(payload, payload.dimension, payload.limit, payload.search, payload.offset, payload);
+        if (path === "/properties") return store.properties(payload);
+        if (path === "/details") return store.details(payload, payload.options);
+        if (path === "/session-timeline") return store.sessionTimeline(payload, payload.sessionId);
+        if (path === "/explore") return store.explore(payload, payload.journey);
+        throw new Error(`Unexpected path: ${path}`);
+      }) as AnalyticsClient;
+      const reports = new ReportService(db, analytics);
+      const anon = userPrincipal(null);
+
+      // Property values and property keys leak nothing from JavaScript Error or Web Vitals.
+      expect(await reports.properties(anon, shared.id, range, true)).toEqual([]);
+      expect((await reports.propertyValues(anon, shared.id, { ...range, property: "stack" }, true)).rows.filter((r: { missing?: boolean }) => !r.missing)).toEqual([]);
+      expect((await reports.propertyValues(anon, shared.id, { ...range, property: "message" }, true)).rows.filter((r: { missing?: boolean }) => !r.missing)).toEqual([]);
+      expect((await reports.propertyValues(anon, shared.id, { ...range, property: "metric" }, true)).rows.filter((r: { missing?: boolean }) => !r.missing)).toEqual([]);
+
+      // Sessions detail + timeline leak no JavaScript Error or Web Vitals entries.
+      const sessions = await reports.details(anon, shared.id, range, "sessions", true);
+      expect(sessions.rows).toHaveLength(1);
+      const timeline = await reports.sessionTimeline(anon, shared.id, { ...range, sessionId: sessions.rows[0]!.id }, true);
+      expect(timeline.map((e: { name: string }) => e.name)).toEqual(["pageview"]);
+      expect(JSON.stringify(timeline)).not.toContain("secretFn");
+      expect(JSON.stringify(timeline)).not.toContain("internal token leak");
+      expect(JSON.stringify(timeline)).not.toContain("Web Vitals");
+    } finally {
+      await store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("POST /api/event enforces non-interactive, prop caps and PII scrubbing on JavaScript Error and Web Vitals", async () => {
+    const { db, site } = fixture();
+    const enqueued: Receipt[] = [];
+    const ingest = createIngestService({
+      config: { authSecret: "test-secret-012345678901234567890123" } as ServerServices["config"],
+      source: localIngestSource(db),
+      queue: { enqueue: async (items: Receipt[]) => { enqueued.push(...items); } },
+      bots: undefined,
+      getPeer: () => "198.51.100.10",
+      classifier: { classify: async () => ({ bot: false }) } as unknown as ServerServices["classifier"],
+    });
+    const send = (payload: Record<string, unknown>) =>
+      ingest(new Request("http://localhost/api/event", {
+        method: "POST",
+        headers: { "content-type": "application/json", "user-agent": "Mozilla/5.0" },
+        body: JSON.stringify(payload),
+      }));
+
+    await send({
+      n: "JavaScript Error",
+      d: site.domain,
+      u: `https://${site.domain}/checkout`,
+      i: true,
+      p: {
+        fingerprint: FP,
+        origin: "own",
+        source: "window",
+        type: "Error",
+        message: `user alice@corp.test card 4111-1111-1111-1111 ip 203.0.113.5 ${"x".repeat(600)}`,
+        stack: Array.from({ length: 10 }, (_, i) => `fn${i} file:///Users/alice/app.js?token=secret:${i}:1`).join("\n"),
+        release: `v1.0.0-${"r".repeat(200)}`,
+      },
+    });
+    await send({
+      n: "Web Vitals",
+      d: site.domain,
+      u: `https://${site.domain}/checkout`,
+      i: true,
+      p: { metric: "LCP", value: "1200" },
+    });
+
+    expect(enqueued).toHaveLength(2);
+    const err = enqueued[0]!;
+    expect(err.interactive).toBe(false);
+    expect(err.props.message!.length).toBeLessThanOrEqual(ERROR_LIMITS.messageChars);
+    expect(err.props.message).not.toContain("alice@corp.test");
+    expect(err.props.message).not.toContain("4111-1111-1111-1111");
+    expect(err.props.message).not.toContain("203.0.113.5");
+    expect(err.props.stack!.split("\n").length).toBeLessThanOrEqual(ERROR_LIMITS.frames);
+    expect(Buffer.byteLength(err.props.stack!, "utf8")).toBeLessThanOrEqual(ERROR_LIMITS.stackBytes);
+    expect(err.props.stack).not.toContain("/Users/alice");
+    expect(err.props.stack).not.toContain("token=secret");
+    expect(err.props.release!.length).toBeLessThanOrEqual(ERROR_LIMITS.releaseChars);
+    expect(enqueued[1]!.interactive).toBe(false);
   });
 });

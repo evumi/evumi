@@ -6,7 +6,9 @@ import {
 	type ControlDatabase,
 } from "@evumi/db";
 import {
+	ERROR_EVENT_NAME,
 	HttpError,
+	WEB_VITALS_EVENT_NAME,
 	canFilterDimension,
 	canViewSection,
 	expandSegmentFilters,
@@ -66,8 +68,10 @@ function authorizePublicEventSpec(site: Site, spec: RetentionEventSpec) {
 		}
 		return;
 	}
-	if (spec.kind === "event" && !canViewSection(site, "events")) {
-		throw new HttpError(403, "This report is not public");
+	if (spec.kind === "event") {
+		if (!canViewSection(site, "events") || spec.name === ERROR_EVENT_NAME || spec.name === WEB_VITALS_EVENT_NAME) {
+			throw new HttpError(403, "This report is not public");
+		}
 	}
 	if (spec.kind === "goal" && !canViewSection(site, "goals")) {
 		throw new HttpError(403, "This report is not public");

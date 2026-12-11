@@ -148,12 +148,13 @@ function dayResolver(timezone: string) {
 }
 
 const crcTable = Array.from({ length: 256 }, (_, i) => { let n = i; for (let j = 0; j < 8; j++) n = n & 1 ? 0xedb88320 ^ (n >>> 1) : n >>> 1; return n >>> 0; });
+const stripNull = (value: string) => (value.includes('\0') ? value.replaceAll('\0', '') : value);
 const text = (value: unknown, max: number) => {
   if (typeof value !== 'string' || value === '\\N') return '';
-  const clean = value.includes('\0') ? value.replaceAll('\0', '') : value;
+  const clean = stripNull(value);
   return clean.length > max ? clean.slice(0, max) : clean;
 };
-const decodePath = (path: string) => { try { return decodeURIComponent(path); } catch { return path; } };
+const decodePath = (path: string) => { try { return stripNull(decodeURIComponent(path)); } catch { return stripNull(path); } };
 class NotAnEventFile extends Error {}
 
 /** One accepted row, as written to its day's work file. */
@@ -161,7 +162,15 @@ type EventRecord = [at: number, kind: 1 | 2, session: string, visit: string, hos
   source: string, referrer: string, utmSource: string, utmMedium: string, utmCampaign: string, utmContent: string, utmTerm: string,
   browser: string, system: string, systemVersion: string, device: string, country: string, region: string, city: string];
 
-type Group = { visitors: Set<number>; visits: number; duration: number; bounces: number; pageviews: number };
+type IdSet = number | Set<number>;
+const addId = (set: IdSet, id: number): IdSet => {
+  if (typeof set === 'number') return set === id ? set : new Set([set, id]);
+  set.add(id);
+  return set;
+};
+const countIds = (set: IdSet) => (typeof set === 'number' ? 1 : set.size);
+
+type Group = { visitors: IdSet; visits: number; duration: number; bounces: number; pageviews: number };
 /** A visit of one day. Its dimensions are numbers into that day's tuple tables, taken from its first pageview. */
 type Visit = { index: number; min: number; max: number; pageviews: number; custom: boolean; first: number; last: number; entry: number; exit: number; source: number; location: number; device: number; browser: number; system: number };
 
@@ -287,10 +296,14 @@ export async function readUmamiBundle(sources: SourceFile[], options: UmamiOptio
         if (!/^[A-Za-z0-9_-]{1,64}$/.test(visitId)) { visit = `${session}|${Math.floor(at / 3_600_000)}`; sessionHour = true; }
         const hostname = normalizeDomain(text(input.hostname, 253));
         const query = text(input.url_query, 2000), params = /(?:^|[?&])(?:utm_|ref=|source=)/.test(query) ? new URLSearchParams(query) : null;
-        const utm = (key: string) => (text(input[key], 500) || params?.get(key) || '').slice(0, 500);
+        const param = (key: string) => {
+          const raw = params?.get(key);
+          return raw ? stripNull(raw).slice(0, 500) : '';
+        };
+        const utm = (key: string) => text(input[key], 500) || param(key);
         const referrerHost = normalizeDomain(text(input.referrer_domain, 253)), external = !!referrerHost && referrerHost !== hostname && referrerHost !== 'localhost' && !own.has(referrerHost);
         const referrerPath = text(input.referrer_path, 500), utmSource = utm('utm_source');
-        const sourceName = utmSource || (params?.get('source') || params?.get('ref') || '').slice(0, 500) || (external ? referrerHost : '');
+        const sourceName = utmSource || param('source') || param('ref') || (external ? referrerHost : '');
         const referrer = external ? referrerHost + (referrerPath && referrerPath !== '/' ? (referrerPath.startsWith('/') ? '' : '/') + referrerPath : '') : '';
         let path = decodePath(text(input.url_path, 2000)).trimEnd() || '/';
         if (!path.startsWith('/')) path = '/' + path;
@@ -388,17 +401,17 @@ export async function readUmamiBundle(sources: SourceFile[], options: UmamiOptio
 
 const groupKey = (parts: string[]) => parts.join('\u0000');
 const byKey = <T extends { key: string }>(rows: Iterable<T>) => [...rows].sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
-/** Gives each distinct dimension tuple of a day a small number, so a visit stores numbers instead of strings. */
+/** Gives each distinct dimension tuple of a day a small number, storing only the joined key. */
 class Tuples {
   private ids = new Map<string, number>();
-  readonly parts: string[][] = [];
-  readonly keys: string[] = [];
-  id(parts: string[]) {
-    const key = groupKey(parts);
+  keys: string[] = [];
+  id(key: string) {
     let id = this.ids.get(key);
-    if (id === undefined) { this.ids.set(key, id = this.parts.length); this.parts.push(parts); this.keys.push(key); }
+    if (id === undefined) { this.ids.set(key, id = this.keys.length); this.keys.push(key); }
     return id;
   }
+  freeze() { this.ids.clear(); }
+  clear() { this.ids.clear(); this.keys = []; }
 }
 
 /** Calls `handle` for every line of a work file, reading it in bounded pieces. */
@@ -429,8 +442,8 @@ async function eachLine(path: string, handle: (line: string) => void) {
 async function reduceDay(path: string, date: string, write: (dataset: Dataset, values: Record<string, string>) => Promise<void>) {
   const sessions = new Map<string, number>(), visits = new Map<string, Visit>();
   const sources = new Tuples(), paths = new Tuples(), locations = new Tuples(), deviceNames = new Tuples(), browserNames = new Tuples(), systemNames = new Tuples();
-  const pages = new Map<string, { hostname: string; page: string; pageviews: number; visits: Set<number> }>();
-  const events = new Map<string, { events: number; visitors: Set<number> }>();
+  const pages = new Map<string, { pageviews: number; visits: IdSet }>();
+  const events = new Map<string, { events: number; visitors: IdSet }>();
   const visitSessions: number[] = [];
   await eachLine(path, line => {
     const record = JSON.parse(line) as EventRecord, at = record[0];
@@ -442,56 +455,132 @@ async function reduceDay(path: string, date: string, write: (dataset: Dataset, v
     if (at > visit.max) visit.max = at;
     if (record[1] === 2) {
       visit.custom = true;
-      let event = events.get(record[6]);
-      if (!event) events.set(record[6], event = { events: 0, visitors: new Set() });
-      event.events++; event.visitors.add(session);
+      const event = events.get(record[6]);
+      if (!event) events.set(record[6], { events: 1, visitors: session });
+      else { event.events++; event.visitors = addId(event.visitors, session); }
       return;
     }
     visit.pageviews++;
     // Equal timestamps keep file order: the first row is the entry, the last the exit.
     if (at < visit.first) {
-      visit.first = at; visit.entry = paths.id([record[5]]);
-      visit.source = sources.id(record.slice(7, 14) as string[]); visit.location = locations.id([record[18], record[19], record[20]]);
-      visit.device = deviceNames.id([record[17]]); visit.browser = browserNames.id([record[14]]); visit.system = systemNames.id([record[15], record[16]]);
+      visit.first = at; visit.entry = paths.id(record[5]);
+      visit.source = sources.id(`${record[7]}\0${record[8]}\0${record[9]}\0${record[10]}\0${record[11]}\0${record[12]}\0${record[13]}`);
+      visit.location = locations.id(`${record[18]}\0${record[19]}\0${record[20]}`);
+      visit.device = deviceNames.id(record[17]); visit.browser = browserNames.id(record[14]);
+      visit.system = systemNames.id(`${record[15]}\0${record[16]}`);
     }
-    if (at >= visit.last) { visit.last = at; visit.exit = paths.id([record[5]]); }
+    if (at >= visit.last) { visit.last = at; visit.exit = paths.id(record[5]); }
     const key = groupKey([record[4], record[5]]);
-    let page = pages.get(key);
-    if (!page) pages.set(key, page = { hostname: record[4], page: record[5], pageviews: 0, visits: new Set() });
-    page.pageviews++; page.visits.add(visit.index);
+    const page = pages.get(key);
+    if (!page) pages.set(key, { pageviews: 1, visits: visit.index });
+    else { page.pageviews++; page.visits = addId(page.visits, visit.index); }
   });
-  const tables = { total: new Map<number, Group>(), sources: new Map<number, Group>(), entry: new Map<number, Group>(), exit: new Map<number, Group>(), locations: new Map<number, Group>(), devices: new Map<number, Group>(), browsers: new Map<number, Group>(), systems: new Map<number, Group>() };
-  const add = (table: Map<number, Group>, id: number, visit: Visit, duration: number) => {
-    let group = table.get(id);
-    if (!group) table.set(id, group = { visitors: new Set(), visits: 0, duration: 0, bounces: 0, pageviews: 0 });
-    group.visitors.add(visitSessions[visit.index]!); group.visits++; group.duration += duration; group.pageviews += visit.pageviews;
-    if (visit.pageviews === 1 && !visit.custom) group.bounces++;
-  };
+  // Release Pass-2 lookup maps immediately and pack active visits into compact typed arrays.
+  sessions.clear();
+  sources.freeze(); paths.freeze(); locations.freeze(); deviceNames.freeze(); browserNames.freeze(); systemNames.freeze();
+  let activeCount = 0;
+  for (const visit of visits.values()) if (visit.pageviews) activeCount++;
+  const vSession = new Uint32Array(activeCount);
+  const vDuration = new Uint32Array(activeCount);
+  const vPageviews = new Uint32Array(activeCount);
+  const vBounce = new Uint8Array(activeCount);
+  const vEntry = new Uint32Array(activeCount);
+  const vExit = new Uint32Array(activeCount);
+  const vSource = new Uint32Array(activeCount);
+  const vLocation = new Uint32Array(activeCount);
+  const vDevice = new Uint32Array(activeCount);
+  const vBrowser = new Uint32Array(activeCount);
+  const vSystem = new Uint32Array(activeCount);
+  let activeIndex = 0;
   for (const visit of visits.values()) {
     if (!visit.pageviews) continue;
-    const duration = Math.floor((visit.max - visit.min) / 1000);
-    add(tables.total, 0, visit, duration); add(tables.sources, visit.source, visit, duration);
-    add(tables.entry, visit.entry, visit, duration); add(tables.exit, visit.exit, visit, duration);
-    add(tables.locations, visit.location, visit, duration); add(tables.devices, visit.device, visit, duration);
-    add(tables.browsers, visit.browser, visit, duration); add(tables.systems, visit.system, visit, duration);
+    vSession[activeIndex] = visitSessions[visit.index]!;
+    vDuration[activeIndex] = Math.floor((visit.max - visit.min) / 1000);
+    vPageviews[activeIndex] = visit.pageviews;
+    vBounce[activeIndex] = visit.pageviews === 1 && !visit.custom ? 1 : 0;
+    vEntry[activeIndex] = visit.entry;
+    vExit[activeIndex] = visit.exit;
+    vSource[activeIndex] = visit.source;
+    vLocation[activeIndex] = visit.location;
+    vDevice[activeIndex] = visit.device;
+    vBrowser[activeIndex] = visit.browser;
+    vSystem[activeIndex] = visit.system;
+    activeIndex++;
   }
-  visits.clear(); sessions.clear();
-  const metrics = (group: Group) => ({ date, visitors: String(group.visitors.size), visits: String(group.visits), visit_duration: String(group.duration), bounces: String(group.bounces), pageviews: String(group.pageviews) });
-  const each = async (table: Map<number, Group>, tuples: Tuples, dataset: Dataset, row: (parts: string[], group: Group) => Record<string, string>) => {
-    for (const { id, group } of byKey([...table].map(([id, group]) => ({ key: tuples.keys[id]!, id, group })))) await write(dataset, row(tuples.parts[id]!, group));
+  visits.clear();
+
+  // Emit and release pages & custom events before allocating any visit-dimension grouping tables.
+  for (const { key, page } of byKey([...pages].map(([key, page]) => ({ key, page })))) {
+    const sep = key.indexOf('\u0000');
+    const hostname = key.slice(0, sep), pagePath = key.slice(sep + 1);
+    let visitorCount = 1, visitCount = 1;
+    if (typeof page.visits !== 'number') {
+      visitCount = page.visits.size;
+      const visitors = new Set<number>();
+      for (const visit of page.visits) visitors.add(visitSessions[visit]!);
+      visitorCount = visitors.size;
+    }
+    await write('imported_pages', { date, hostname, page: pagePath, visitors: String(visitorCount), visits: String(visitCount), pageviews: String(page.pageviews) });
+  }
+  pages.clear();
+  visitSessions.length = 0;
+
+  for (const { key, event } of byKey([...events].map(([key, event]) => ({ key, event })))) {
+    await write('imported_custom_events', { date, name: key, visitors: String(countIds(event.visitors)), events: String(event.events) });
+  }
+  events.clear();
+
+  // Emit each visit-dimension dataset one at a time so only one grouping table is live in heap.
+  const metrics = (group: Group) => ({ date, visitors: String(countIds(group.visitors)), visits: String(group.visits), visit_duration: String(group.duration), bounces: String(group.bounces), pageviews: String(group.pageviews) });
+  if (activeCount > 0) {
+    let visitors: IdSet = vSession[0]!, duration = 0, bounces = 0, pageviews = 0;
+    for (let i = 0; i < activeCount; i++) {
+      visitors = addId(visitors, vSession[i]!);
+      duration += vDuration[i]!;
+      bounces += vBounce[i]!;
+      pageviews += vPageviews[i]!;
+    }
+    await write('imported_visitors', { date, visitors: String(countIds(visitors)), visits: String(activeCount), visit_duration: String(duration), bounces: String(bounces), pageviews: String(pageviews) });
+  }
+  const emitDimension = async (
+    col: Uint32Array,
+    tuples: Tuples,
+    dataset: Dataset,
+    row: (key: string, group: Group) => Record<string, string>,
+    release = true,
+  ) => {
+    const table = new Map<number, Group>();
+    for (let i = 0; i < activeCount; i++) {
+      const id = col[i]!, session = vSession[i]!, duration = vDuration[i]!, bounce = vBounce[i]!, pageviews = vPageviews[i]!;
+      const group = table.get(id);
+      if (!group) table.set(id, { visitors: session, visits: 1, duration, bounces: bounce, pageviews });
+      else {
+        group.visitors = addId(group.visitors, session);
+        group.visits++;
+        group.duration += duration;
+        group.bounces += bounce;
+        group.pageviews += pageviews;
+      }
+    }
+    for (const { id, group } of byKey([...table].map(([id, group]) => ({ key: tuples.keys[id]!, id, group })))) {
+      await write(dataset, row(tuples.keys[id]!, group));
+    }
+    if (release) tuples.clear();
   };
-  for (const group of tables.total.values()) await write('imported_visitors', metrics(group));
-  await each(tables.sources, sources, 'imported_sources', (p, group) => ({ ...metrics(group), source: p[0]!, referrer: p[1]!, utm_source: p[2]!, utm_medium: p[3]!, utm_campaign: p[4]!, utm_content: p[5]!, utm_term: p[6]! }));
-  for (const { page } of byKey([...pages].map(([key, page]) => ({ key, page })))) {
-    const visitors = new Set<number>();
-    for (const visit of page.visits) visitors.add(visitSessions[visit]!);
-    await write('imported_pages', { date, hostname: page.hostname, page: page.page, visitors: String(visitors.size), visits: String(page.visits.size), pageviews: String(page.pageviews) });
-  }
-  await each(tables.entry, paths, 'imported_entry_pages', (p, group) => ({ ...metrics(group), entry_page: p[0]!, entrances: String(group.visits) }));
-  await each(tables.exit, paths, 'imported_exit_pages', (p, group) => ({ ...metrics(group), exit_page: p[0]!, exits: String(group.visits) }));
-  for (const { key, event } of byKey([...events].map(([key, event]) => ({ key, event })))) await write('imported_custom_events', { date, name: key, visitors: String(event.visitors.size), events: String(event.events) });
-  await each(tables.locations, locations, 'imported_locations', (p, group) => ({ ...metrics(group), country: p[0]!, region: p[1]!, city_name: p[2]! }));
-  await each(tables.devices, deviceNames, 'imported_devices', (p, group) => ({ ...metrics(group), device: p[0]! }));
-  await each(tables.browsers, browserNames, 'imported_browsers', (p, group) => ({ ...metrics(group), browser: p[0]! }));
-  await each(tables.systems, systemNames, 'imported_operating_systems', (p, group) => ({ ...metrics(group), operating_system: p[0]!, operating_system_version: p[1]! }));
+  await emitDimension(vSource, sources, 'imported_sources', (key, group) => {
+    const p = key.split('\u0000');
+    return { ...metrics(group), source: p[0]!, referrer: p[1]!, utm_source: p[2]!, utm_medium: p[3]!, utm_campaign: p[4]!, utm_content: p[5]!, utm_term: p[6]! };
+  });
+  await emitDimension(vEntry, paths, 'imported_entry_pages', (key, group) => ({ ...metrics(group), entry_page: key, entrances: String(group.visits) }), false);
+  await emitDimension(vExit, paths, 'imported_exit_pages', (key, group) => ({ ...metrics(group), exit_page: key, exits: String(group.visits) }));
+  await emitDimension(vLocation, locations, 'imported_locations', (key, group) => {
+    const p = key.split('\u0000');
+    return { ...metrics(group), country: p[0]!, region: p[1]!, city_name: p[2]! };
+  });
+  await emitDimension(vDevice, deviceNames, 'imported_devices', (key, group) => ({ ...metrics(group), device: key }));
+  await emitDimension(vBrowser, browserNames, 'imported_browsers', (key, group) => ({ ...metrics(group), browser: key }));
+  await emitDimension(vSystem, systemNames, 'imported_operating_systems', (key, group) => {
+    const p = key.split('\u0000');
+    return { ...metrics(group), operating_system: p[0]!, operating_system_version: p[1]! };
+  });
 }

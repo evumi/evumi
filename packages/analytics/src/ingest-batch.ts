@@ -1,8 +1,9 @@
 import type { DuckDBConnection, DuckDBValue } from "@duckdb/node-api";
-import { DELIVERY_QUEUE_LIMIT_MS, type Receipt } from "@evumi/shared";
+import { DELIVERY_QUEUE_LIMIT_MS, ERROR_EVENT_NAME, UNATTRIBUTED_PAYMENT_SOURCE, WEB_VITALS_EVENT_NAME, type Receipt } from "@evumi/shared";
 
 import { checkpointCatalog } from "./checkpoint";
 import type { NativeMutation } from "./native-mutations";
+import { SESSION_WINDOW_MS, excludeNonTrafficSQL } from "./report-sql";
 type Row = Record<string, any>;
 const attributionKeys = [
   "referrer",
@@ -299,8 +300,8 @@ export async function insertReceipts(
         AND site_id IN (${sites.map(() => "?").join(",")})
         AND latest_visitor_id IN (${visitors.map(() => "?").join(",")})`,
     [
-      BigInt(Math.min(...times) - 1800000),
-      BigInt(Math.max(...times) + 1800000),
+      BigInt(Math.min(...times) - SESSION_WINDOW_MS),
+      BigInt(Math.max(...times) + SESSION_WINDOW_MS),
       ...sites,
       ...visitors,
     ],
@@ -358,15 +359,30 @@ export async function insertReceipts(
     const marks = ids.map(() => "?").join(",");
     const found = (
       await rows(
-        `SELECT id,source,attribution FROM ${db}.sessions
+        `SELECT id,source,attribution,started_at,last_at FROM ${db}.sessions
           WHERE last_at>=? AND started_at<=? AND site_id=?
             AND (latest_visitor_id IN (${marks}) OR visitor_id IN (${marks}))
           ORDER BY started_at DESC LIMIT 1`,
-        [BigInt(e.origin!.at - 1800000), BigInt(e.origin!.at + originSkew), e.siteId, ...ids, ...ids],
+        [BigInt(e.origin!.at - SESSION_WINDOW_MS), BigInt(e.origin!.at + originSkew), e.siteId, ...ids, ...ids],
       )
     )[0];
     if (!found) continue;
     if (typeof found.attribution === "string") found.attribution = JSON.parse(found.attribution);
+    if (!found.attribution) {
+      const first = (
+        await rows(
+          `SELECT ${attributionColumns.join(",")} FROM ${db}.events
+            WHERE site_id=? AND session_id=? AND received_at>=? AND received_at<=? AND ${excludeNonTrafficSQL()}
+            ORDER BY received_at,sequence,id LIMIT 1`,
+          [e.siteId, found.id, BigInt(Number(found.started_at)), BigInt(Number(found.last_at))],
+        )
+      )[0];
+      if (first) {
+        found.attribution = Object.fromEntries(
+          attributionKeys.map((k, i) => [k, first[attributionColumns[i]!] ?? null]),
+        );
+      }
+    }
     origins.set(e.id, found);
   }
   // Sessions touched by this batch are newer than the stored rows, so they are preferred.
@@ -376,7 +392,7 @@ export async function insertReceipts(
     let best: Row | undefined;
     for (const id of ids)
       for (const s of lookup.get(key(e.siteId, id)) || [])
-        if (s.last_at >= e.origin!.at - 1800000 && s.started_at <= e.origin!.at + originSkew && (!best || s.started_at > best.started_at)) best = s;
+        if (s.last_at >= e.origin!.at - SESSION_WINDOW_MS && s.started_at <= e.origin!.at + originSkew && (!best || s.started_at > best.started_at)) best = s;
     return best ?? origins.get(e.id);
   };
   const repair = new Set<string>();
@@ -384,6 +400,7 @@ export async function insertReceipts(
   const dirty = new Map<string, Row>(),
     inserted: Row[] = [];
   for (let e of events) {
+    const isDiagnostic = e.name === ERROR_EVENT_NAME || e.name === WEB_VITALS_EVENT_NAME;
     const matches = [
       ...(lookup.get(key(e.siteId, e.visitorId)) || []),
       ...(e.followingVisitorId ? lookup.get(key(e.siteId, e.followingVisitorId)) || [] : []),
@@ -392,10 +409,108 @@ export async function insertReceipts(
         : lookup.get(key(e.siteId, e.previousVisitorId)) || []),
     ];
     const overlapping = [...new Set(matches)].filter(s =>
-      s.last_at >= e.receivedAt - 1800000 && s.started_at <= e.receivedAt + (e.name === "engagement" ? 0 : 1800000),
+      s.last_at >= e.receivedAt - SESSION_WINDOW_MS && s.started_at <= e.receivedAt + (e.name === "engagement" || isDiagnostic ? 0 : SESSION_WINDOW_MS),
     ).sort((a, b) => a.started_at - b.started_at);
     let session = overlapping[0];
     if (e.name === "engagement" && !session) continue;
+    if (isDiagnostic) {
+      // Diagnostic events (Web Vitals, JavaScript Error) attach to an active session when present
+      // without opening phantom sessions, bridging sessions, or mutating traffic metrics.
+      const active = overlapping.at(-1);
+      const a = (active?.attribution ? { ...e, ...active.attribution } : e) as Receipt;
+      inserted.push({
+        id: e.id,
+        site_id: e.siteId,
+        received_at: e.receivedAt,
+        sequence: e.sequence,
+        visitor_id: e.visitorId,
+        session_id: active?.id ?? "",
+        name: e.name,
+        hostname: e.hostname,
+        pathname: e.pathname,
+        props: e.props,
+        interactive: false,
+        referrer: a.referrer ?? "",
+        source: active ? active.source : e.source,
+        utm_source: a.utmSource ?? "",
+        utm_medium: a.utmMedium ?? "",
+        utm_campaign: a.utmCampaign ?? "",
+        utm_content: a.utmContent ?? "",
+        utm_term: a.utmTerm ?? "",
+        browser: a.browser ?? "",
+        os: a.os ?? "",
+        device: a.device ?? "",
+        country: a.country ?? "",
+        scroll_depth: e.scrollDepth,
+        engagement_time: e.engagementTime,
+        revenue_amount: null,
+        revenue_currency: null,
+        region: a.region || "",
+        city: a.city || "",
+        latitude: a.latitude ?? null,
+        longitude: a.longitude ?? null,
+        region_code: a.regionCode || "",
+        city_geoname_id: a.cityGeonameId ?? null,
+        browser_version: a.browserVersion || "",
+        os_version: a.osVersion || "",
+      });
+      continue;
+    }
+    const isPaymentWebhook = Boolean(
+      e.paymentWebhook ||
+      e.origin ||
+      (e.source === UNATTRIBUTED_PAYMENT_SOURCE && e.pathname === "" && !e.interactive),
+    );
+    if (isPaymentWebhook) {
+      // Payment webhooks inherit acquisition from the checkout-origin visit (or an overlapping
+      // visit when the origin visit is no longer on record), never overwrite another visit's
+      // acquisition, and never synthesize fake human sessions for late/unattributed payments.
+      const originSession = e.origin ? originOf(e) : undefined;
+      const attached = originSession
+        ? overlapping.find((s) => s.id === originSession.id)
+        : e.origin
+          ? overlapping[0]
+          : undefined;
+      const inherit = originSession ?? attached;
+      const a = (inherit?.attribution ? { ...e, ...inherit.attribution } : e) as Receipt;
+      inserted.push({
+        id: e.id,
+        site_id: e.siteId,
+        received_at: e.receivedAt,
+        sequence: e.sequence,
+        visitor_id: e.visitorId,
+        session_id: attached?.id ?? "",
+        name: e.name,
+        hostname: e.hostname,
+        pathname: e.pathname,
+        props: e.props,
+        interactive: false,
+        referrer: a.referrer ?? "",
+        source: inherit ? inherit.source : e.source,
+        utm_source: a.utmSource ?? "",
+        utm_medium: a.utmMedium ?? "",
+        utm_campaign: a.utmCampaign ?? "",
+        utm_content: a.utmContent ?? "",
+        utm_term: a.utmTerm ?? "",
+        browser: a.browser ?? "",
+        os: a.os ?? "",
+        device: a.device ?? "",
+        country: a.country ?? "",
+        scroll_depth: e.scrollDepth,
+        engagement_time: e.engagementTime,
+        revenue_amount: e.revenue?.amount ?? null,
+        revenue_currency: e.revenue?.currency ?? null,
+        region: a.region || "",
+        city: a.city || "",
+        latitude: a.latitude ?? null,
+        longitude: a.longitude ?? null,
+        region_code: a.regionCode || "",
+        city_geoname_id: a.cityGeonameId ?? null,
+        browser_version: a.browserVersion || "",
+        os_version: a.osVersion || "",
+      });
+      continue;
+    }
     // A bounded delayed event can bridge two previously separate sessions. Merge
     // only identities already matched above, within the same owner transaction.
     for (const other of overlapping.slice(1)) {
@@ -406,7 +521,7 @@ export async function insertReceipts(
         mutations?.push({ kind: "merge-session", into: session!.id, from: other.id, site: e.siteId });
         await connection.run(
           `UPDATE ${db}.events SET session_id=? WHERE session_id=? AND site_id=? AND received_at>=? AND received_at<=?`,
-          [session!.id, other.id, e.siteId, BigInt(otherOrig.startedAt), BigInt(otherOrig.lastAt)],
+          [session!.id, other.id, e.siteId, BigInt(otherOrig.startedAt - SESSION_WINDOW_MS), BigInt(otherOrig.lastAt + SESSION_WINDOW_MS)],
         );
         await connection.run(
           `DELETE FROM ${db}.sessions WHERE id=? AND site_id=? AND last_at=?`,
@@ -430,12 +545,6 @@ export async function insertReceipts(
       session!.pageviews += other.pageviews;
       session!.events += other.events;
       session!.is_bounce &&= other.is_bounce && session!.pageviews < 2;
-    }
-    if (e.origin) {
-      // The payment carries the acquisition of the visit that started checkout; without one, that of
-      // the visit it joins. It never brings an acquisition of its own into an existing visit.
-      const inherit = originOf(e) ?? session;
-      if (inherit) e = { ...e, source: inherit.source, ...(inherit.attribution || {}) } as Receipt;
     }
     const earlier = session && e.name !== "engagement" && e.receivedAt < session.started_at;
     if (earlier) attributionChanged.add(session!.id);
@@ -553,7 +662,7 @@ export async function insertReceipts(
     session.exit_page = pages[0]?.exit_page || "";
     if (attributionChanged.has(id)) {
       const first = (await rows(
-        `SELECT visitor_id,source,${attributionColumns.join(",")} FROM ${db}.events WHERE session_id=? AND site_id=? AND name!='engagement' AND received_at>=? AND received_at<=? ORDER BY received_at,sequence,id LIMIT 1`,
+        `SELECT visitor_id,source,${attributionColumns.join(",")} FROM ${db}.events WHERE session_id=? AND site_id=? AND ${excludeNonTrafficSQL()} AND received_at>=? AND received_at<=? ORDER BY received_at,sequence,id LIMIT 1`,
         [id, session.site_id, minStartedAt, maxLastAt],
       ))[0];
       if (first) {
@@ -563,7 +672,7 @@ export async function insertReceipts(
         mutations?.push({ kind: "attribution", session: id, source: first.source, values: attributionColumns.map(c => first[c] ?? null) });
         await connection.run(
           `UPDATE ${db}.events SET source=?,${attributionColumns.map(c => `${c}=?`).join(",")} WHERE session_id=? AND site_id=? AND received_at>=? AND received_at<=?`,
-          [first.source, ...attributionColumns.map(c => first[c] ?? null), id, session.site_id, minStartedAt, maxLastAt],
+          [first.source, ...attributionColumns.map(c => first[c] ?? null), id, session.site_id, minStartedAt - BigInt(SESSION_WINDOW_MS), maxLastAt + BigInt(SESSION_WINDOW_MS)],
         );
       }
     }

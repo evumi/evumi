@@ -1,5 +1,6 @@
 import {
   HttpError,
+  anomalyWindow,
   formatCurrencyAmount,
   object,
   string,
@@ -63,6 +64,13 @@ type AlertBaseline = {
 
 export function isSummaryRuleKind(kind: NotificationRuleConfig["kind"]): boolean {
   return kind === "daily" || kind === "weekly" || kind === "monthly";
+}
+
+function occurrenceMaxAgeMs(config: NotificationRuleConfig): number | null {
+  if (isSummaryRuleKind(config.kind)) return 86400000;
+  if (config.kind === "anomaly")
+    return config.anomalyGranularity === "hour" ? 3600000 : 86400000;
+  return null;
 }
 
 function previousCalendarMonth(year: number, month: number): [number, number] {
@@ -1153,10 +1161,32 @@ export class NotificationEngine {
               "UPDATE notification_runs SET payload=NULL WHERE created_at<? AND payload IS NOT NULL",
             )
             .run(now - 7 * 86400000);
-          // Threshold rules record a no-send evaluation every five minutes; keep only a week of them.
+          // Threshold rules record a no-send evaluation every five minutes; keep only a week of them,
+          // while preserving the latest evaluation of each current rule version so pruning never
+          // falls back to an older 'scheduled' run's stale anomalyAlerting / alertBaselines map.
           this.db.sqlite
             .query(
-              "DELETE FROM notification_runs WHERE status='evaluated' AND created_at<?",
+              `DELETE FROM notification_runs
+               WHERE status='evaluated'
+                 AND created_at<?
+                 AND (
+                   rule_id IS NULL
+                   OR NOT EXISTS (
+                     SELECT 1 FROM notification_rules nr
+                     WHERE nr.id=notification_runs.rule_id
+                       AND nr.version=notification_runs.rule_version
+                   )
+                   OR EXISTS (
+                     SELECT 1 FROM notification_runs newer
+                     WHERE newer.rule_id=notification_runs.rule_id
+                       AND newer.rule_version=notification_runs.rule_version
+                       AND newer.status IN ('scheduled','evaluated')
+                       AND (
+                         newer.created_at>notification_runs.created_at
+                         OR (newer.created_at=notification_runs.created_at AND newer.id>notification_runs.id)
+                       )
+                   )
+                 )`,
             )
             .run(now - 7 * 86400000);
           this.db.sqlite
@@ -1164,7 +1194,29 @@ export class NotificationEngine {
             .run(now - 7 * 86400000);
           this.db.sqlite
             .query(
-              "DELETE FROM notification_runs WHERE created_at<? AND NOT EXISTS(SELECT 1 FROM notification_deliveries d WHERE d.run_id=notification_runs.id AND d.status IN ('queued','retrying','sending'))",
+              `DELETE FROM notification_runs
+               WHERE created_at<?
+                 AND NOT EXISTS(SELECT 1 FROM notification_deliveries d WHERE d.run_id=notification_runs.id AND d.status IN ('queued','retrying','sending'))
+                 AND NOT (
+                   rule_id IS NOT NULL
+                   AND status IN ('scheduled','evaluated')
+                   AND EXISTS (
+                     SELECT 1 FROM notification_rules nr
+                     WHERE nr.id=notification_runs.rule_id
+                       AND nr.version=notification_runs.rule_version
+                       AND nr.alerting=1
+                   )
+                   AND NOT EXISTS (
+                     SELECT 1 FROM notification_runs newer
+                     WHERE newer.rule_id=notification_runs.rule_id
+                       AND newer.rule_version=notification_runs.rule_version
+                       AND newer.status IN ('scheduled','evaluated')
+                       AND (
+                         newer.created_at>notification_runs.created_at
+                         OR (newer.created_at=notification_runs.created_at AND newer.id>notification_runs.id)
+                       )
+                   )
+                 )`,
             )
             .run(now - 90 * 86400000);
           this.db.sqlite
@@ -1235,12 +1287,10 @@ export class NotificationEngine {
   }
   private async evaluateRule(teamId: string, id: string, at: number) {
     const rule = this.service.rule(teamId, id),
-      now = this.now();
+      now = this.now(),
+      maxAge = occurrenceMaxAgeMs(rule.config);
     // Check expiry before querying analytics, including after a long process outage.
-    if (
-      isSummaryRuleKind(rule.config.kind) &&
-      now - at >= 86400000
-    ) {
+    if (maxAge !== null && now - at >= maxAge) {
       this.db.sqlite
         .query(
           "UPDATE notification_rules SET next_run_at=?,occurrence_at=NULL,last_state='occurrence_expired' WHERE id=? AND version=?",
@@ -1262,7 +1312,9 @@ export class NotificationEngine {
         ? `${id}:${statsDate(at, rule.config.timezone).slice(0, 7)}`
         : rule.config.kind === "daily" || rule.config.kind === "weekly"
           ? `${id}:${statsDate(at, rule.config.timezone)}`
-          : `${id}:${Math.floor(at / 300000)}`;
+          : rule.config.kind === "anomaly"
+            ? `${id}:${anomalyWindow(at, rule.config.timezone, rule.config.anomalyGranularity).label}`
+            : `${id}:${Math.floor(at / 300000)}`;
     if (
       this.db.sqlite
         .query(
@@ -1289,10 +1341,7 @@ export class NotificationEngine {
       const report = await this.buildReport(actor, rule, at);
       this.db.sqlite.transaction(() => {
         if (this.service.rule(teamId, id).version !== rule.version) return;
-        if (
-          isSummaryRuleKind(rule.config.kind) &&
-          this.now() - at >= 86400000
-        ) {
+        if (maxAge !== null && this.now() - at >= maxAge) {
           this.db.sqlite
             .query(
               "UPDATE notification_rules SET next_run_at=?,occurrence_at=NULL,last_state='occurrence_expired' WHERE id=? AND version=?",
@@ -1326,7 +1375,7 @@ export class NotificationEngine {
         const summary = isSummaryRuleKind(rule.config.kind),
           anomaly = rule.config.kind === "anomaly";
         const previousEvidence =
-          !summary && rule.config.operator === "below"
+          anomaly || (!summary && rule.config.operator === "below")
             ? this.db.sqlite
                 .query<
                   { evidence: string | null },
@@ -1334,16 +1383,29 @@ export class NotificationEngine {
                 >("SELECT evidence FROM notification_runs WHERE rule_id=? AND rule_version=? AND status IN ('scheduled','evaluated') ORDER BY created_at DESC,id DESC LIMIT 1")
                 .get(id, rule.version)
             : null;
+        const parsedEvidence = previousEvidence?.evidence
+          ? JSON.parse(previousEvidence.evidence)
+          : {};
         const priorBaselines: Record<string, AlertBaseline> =
-          previousEvidence?.evidence
-            ? (JSON.parse(previousEvidence.evidence).alertBaselines ?? {})
+          parsedEvidence.alertBaselines ?? {};
+        const hasPriorAnomalyMap =
+          Boolean(parsedEvidence.anomalyAlerting) &&
+          typeof parsedEvidence.anomalyAlerting === "object";
+        const priorAnomalyAlerting: Record<string, "spike" | "drop"> =
+          anomaly && state.alerting && hasPriorAnomalyMap
+            ? parsedEvidence.anomalyAlerting
             : {};
+        const legacyAnomalyAlerting = Boolean(
+          anomaly && state.alerting && !hasPriorAnomalyMap,
+        );
         const alertBaselines: Record<string, AlertBaseline> = {};
         // The value each site was judged on (a held-baseline change may differ from the rolling delta).
         const alertValues: Record<string, number> = {};
         let qualifies = summary;
-        // Anomaly sites in a state that gives no evidence either way (learning, quiet, DST gap).
-        let anomalyStates: string[] = [];
+        const anomalyStates: string[] = [];
+        const nextAnomalyAlerting: Record<string, "spike" | "drop"> = {};
+        const recoveredSiteIds = new Set<string>();
+        let anomalyTriggered = false;
         if (anomaly) {
           for (const r of report.reports) {
             const found = (r as { anomaly?: SiteAnomaly }).anomaly;
@@ -1351,6 +1413,18 @@ export class NotificationEngine {
             anomalyStates.push(found.state);
             if (typeof found.deviation === "number")
               alertValues[r.siteId] = found.deviation;
+            const prior = priorAnomalyAlerting[r.siteId];
+            if (found.state === "spike" || found.state === "drop") {
+              nextAnomalyAlerting[r.siteId] = found.state;
+              if (!legacyAnomalyAlerting && prior !== found.state)
+                anomalyTriggered = true;
+            } else if (found.state === "normal") {
+              if (prior !== undefined || legacyAnomalyAlerting)
+                recoveredSiteIds.add(r.siteId);
+            } else if (prior !== undefined) {
+              // Site gave no evidence (learning / low_volume / skipped): hold only its own episode.
+              nextAnomalyAlerting[r.siteId] = prior;
+            }
           }
           qualifies = anomalyStates.some((v) => v === "spike" || v === "drop");
         } else if (!summary) {
@@ -1408,28 +1482,67 @@ export class NotificationEngine {
               "Sample or comparison baseline is insufficient; evaluation deferred",
             );
         }
-        const consecutive = qualifies ? state.consecutive + 1 : 0,
-          // An anomaly only clears on positive evidence, never while a site is learning or too quiet.
-          anomalyNormal =
-            anomaly &&
-            anomalyStates.length > 0 &&
-            anomalyStates.every((v) => v === "normal"),
-          recovery =
-            !summary &&
-            !qualifies &&
-            !!state.alerting &&
-            rule.config.recovery &&
-            (!anomaly || anomalyNormal);
-        const holdAlerting = anomaly && !qualifies && !anomalyNormal;
+        const consecutive = qualifies ? state.consecutive + 1 : 0;
+        const anomalyWasAlerting =
+          anomaly &&
+          (Object.keys(priorAnomalyAlerting).length > 0 ||
+            legacyAnomalyAlerting);
+        const anomalyAlertFire =
+          anomaly &&
+          qualifies &&
+          // An ongoing same-direction anomaly alerts once; direction flips or newly affected sites fire again.
+          anomalyTriggered &&
+          consecutive >= rule.config.consecutive &&
+          (!state.last_sent_at ||
+            now - state.last_sent_at >= rule.config.cooldownMinutes * 60000);
+        const priorAlertingStillActive =
+          anomaly &&
+          Object.keys(nextAnomalyAlerting).some(
+            (siteId) => priorAnomalyAlerting[siteId] !== undefined,
+          );
+        // Legacy rows without per-site state stay unresolved while any site reports learning/low_volume/skipped.
+        const legacyUnresolved =
+          legacyAnomalyAlerting &&
+          anomalyStates.some(
+            (v) => v !== "normal" && v !== "spike" && v !== "drop",
+          );
+        // Legacy rows without per-site state only clear once every site reports normal.
+        const anomalyHasRemaining =
+          Object.keys(nextAnomalyAlerting).length > 0 ||
+          (legacyAnomalyAlerting &&
+            !anomalyStates.every((v) => v === "normal"));
+        // Modern episodes clear once every previously alerted site is clear and no new anomaly
+        // alert is firing to carry the episode forward (a suppressed new site must not drop recovery).
+        const anomalyCleared =
+          anomaly &&
+          anomalyWasAlerting &&
+          (legacyAnomalyAlerting
+            ? !anomalyHasRemaining
+            : !anomalyAlertFire && !priorAlertingStillActive);
+        const recovery =
+          !summary &&
+          rule.config.recovery &&
+          (anomaly ? anomalyCleared : !qualifies && !!state.alerting);
         const fire =
           summary ||
           recovery ||
-          (qualifies &&
-            // An ongoing anomaly alerts once; the episode ends when the series is normal again.
-            (!anomaly || !state.alerting) &&
-            consecutive >= rule.config.consecutive &&
-            (!state.last_sent_at ||
-              now - state.last_sent_at >= rule.config.cooldownMinutes * 60000));
+          (anomaly
+            ? anomalyAlertFire
+            : qualifies &&
+              consecutive >= rule.config.consecutive &&
+              (!state.last_sent_at ||
+                now - state.last_sent_at >= rule.config.cooldownMinutes * 60000));
+        // If an anomaly trigger was suppressed (e.g. by cooldown or consecutive > 1), preserve
+        // prior per-site state for already-alerted sites without marking un-notified sites as alerted.
+        const savedAnomalyAlerting: Record<string, "spike" | "drop"> = {};
+        if (anomaly) {
+          for (const [siteId, dir] of Object.entries(nextAnomalyAlerting)) {
+            const prior = priorAnomalyAlerting[siteId];
+            if (anomalyAlertFire || legacyAnomalyAlerting || prior === dir)
+              savedAnomalyAlerting[siteId] = dir;
+            else if (prior !== undefined) savedAnomalyAlerting[siteId] = prior;
+          }
+        }
         if (recovery) {
           report.message.title =
             (rule.config.language === "zh" ? "已恢复：" : "Recovered: ") +
@@ -1440,6 +1553,11 @@ export class NotificationEngine {
           consecutive,
           readiness: report.readiness,
           alertBaselines,
+          // Keep legacy alerting unresolved while any site is inconclusive so the next run does
+          // not read an empty `anomalyAlerting: {}` map and drop recovery permanently.
+          ...(anomaly && !legacyUnresolved
+            ? { anomalyAlerting: savedAnomalyAlerting }
+            : {}),
         });
         if (!summary) {
           const sentences = anomaly
@@ -1451,7 +1569,7 @@ export class NotificationEngine {
                         rule.config.language,
                         rule.config.metric,
                         found,
-                        recovery,
+                        recoveredSiteIds.has(r.siteId),
                       )}`,
                     ]
                   : [];
@@ -1530,14 +1648,29 @@ export class NotificationEngine {
               ? "queued"
               : qualifies
                 ? "qualifying"
-                : anomaly && anomalyStates.every((v) => v === "learning" || v === "skipped")
+                : anomaly &&
+                    anomalyStates.length > 0 &&
+                    anomalyStates.every(
+                      (v) => v === "learning" || v === "skipped",
+                    )
                   ? "learning"
-                  : anomaly && !anomalyNormal && anomalyStates.length
+                  : anomaly &&
+                      anomalyStates.length > 0 &&
+                      !anomalyStates.includes("normal")
                     ? "low_volume"
                     : "healthy",
             consecutive,
             fire && !recovery ? now : state.last_sent_at,
-            qualifies ? (fire ? 1 : state.alerting) : holdAlerting ? state.alerting : 0,
+            anomaly
+              ? Object.keys(savedAnomalyAlerting).length > 0 ||
+                (legacyAnomalyAlerting && anomalyHasRemaining)
+                ? 1
+                : 0
+              : qualifies
+                ? fire
+                  ? 1
+                  : state.alerting
+                : 0,
             id,
             rule.version,
           );
@@ -1546,8 +1679,7 @@ export class NotificationEngine {
       const status = error instanceof HttpError ? error.status : 503,
         denied = [403, 404].includes(status),
         // Missing goals, oversized reports and disabled channels never clear by retrying.
-        invalid = [400, 409, 413].includes(status),
-        summary = isSummaryRuleKind(rule.config.kind);
+        invalid = [400, 409, 413].includes(status);
       if (denied || invalid) {
         this.db.sqlite
           .query(
@@ -1560,15 +1692,15 @@ export class NotificationEngine {
           );
         return;
       }
-      // Transient deferral keeps the streak. A summary retries its own window for a day, then moves on.
-      const expired = summary && now - at > 86400000;
+      // Transient deferral keeps the streak. Windowed rules retry their own window until maxAge, then move on.
+      const expired = maxAge !== null && now - at >= maxAge;
       this.db.sqlite
         .query(
           "UPDATE notification_rules SET next_run_at=?,occurrence_at=?,last_state=? WHERE id=? AND version=?",
         )
         .run(
           expired ? nextScheduleOccurrence(rule.config, now) : now + 300000,
-          summary && !expired ? at : null,
+          maxAge !== null && !expired ? at : null,
           expired ? "occurrence_expired" : "evaluation_deferred",
           id,
           rule.version,

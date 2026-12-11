@@ -14,7 +14,7 @@ import {
   type WebVitalsBreakdownOptions,
   type WebVitalsReport,
 } from "@evumi/shared";
-import { field, filterSQL, filtersNeedSessions, localTimestampSQL } from "./report-sql";
+import { SESSION_WINDOW_MS, field, filterSQL, filtersNeedSessions, localTimestampSQL } from "./report-sql";
 
 type Row = Record<string, unknown>;
 type SQL = { sql: string; values: DuckDBValue[] };
@@ -75,7 +75,7 @@ function sampleScope(q: ReportRequest, db: string, join = ""): SQL {
     sql: `FROM ${db}.events e${withSessions ? ` JOIN ${db}.sessions s ON e.session_id=s.id` : ""}${join} WHERE e.site_id=? AND e.received_at>=? AND e.received_at<?${withSessions ? " AND s.site_id=? AND s.last_at>=? AND s.started_at<?" : ""} AND e.name=? AND e.source_id='native'${filters.sql}`,
     values: [
       q.siteId, BigInt(q.start), BigInt(q.end),
-      ...(withSessions ? [q.siteId, BigInt(q.start), BigInt(q.end)] : []),
+      ...(withSessions ? [q.siteId, BigInt(q.start - SESSION_WINDOW_MS), BigInt(q.end + SESSION_WINDOW_MS)] : []),
       WEB_VITALS_EVENT_NAME, ...filters.values,
     ],
   };

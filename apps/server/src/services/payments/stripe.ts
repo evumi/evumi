@@ -132,10 +132,12 @@ function refund(refund: Json, created: number): Pick<ProviderEvent, "payment" | 
     ),
     startedAt: seconds(refund.created) ?? created,
   };
+  // A refund waiting on customer/bank action has not moved money yet.
+  if (refund.status === "requires_action") return { payment: null, ignored: "ignored_not_paid" };
   // A refund that failed or was canceled gives the money back to the merchant: undo it, if it was counted.
   if (refund.status === "failed" || refund.status === "canceled")
     return { payment: { ...context, kind: "refund_reversal", key: `refund_reversal:${id}`, requiresKey: `refund:${id}`, amountMinor: amount, currency, occurredAt: created } };
-  return { payment: { ...context, kind: "refund", key: `refund:${id}`, amountMinor: -amount, currency, occurredAt: created } };
+  return { payment: { ...context, kind: "refund", key: `refund:${id}`, blockedByKey: `refund_reversal:${id}`, amountMinor: -amount, currency, occurredAt: created } };
 }
 
 export const stripeAdapter: PaymentProviderAdapter = {

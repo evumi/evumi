@@ -4,13 +4,15 @@ import { connected, redis } from "./index";
 
 const prefix = "evumi-bots-v1";
 const backpressureTtlMs = 5_000;
+export const BOT_QUEUE_CAPACITY = 32;
 const options = {
   namespace: prefix,
   legacyName: `${prefix}-legacy`,
   partitions: 1,
-  capacity: 8,
+  capacity: BOT_QUEUE_CAPACITY,
   flushMs: 1000,
-  maxBatchBytes: 16384,
+  maxBatchBytes: 65536,
+  maxPending: 1024,
   removeCompleted: true,
 };
 
@@ -80,9 +82,13 @@ export class BotQueue {
     }
   }
   async enqueue(events: BotReceipt[]) {
+    if (!events.length) return true;
     if (this.pending >= 64) return false;
     this.pending++;
     try {
+      // Hand the full batch to OrderedIngestQueue once so flush() splits by count (64)
+      // and maxBatchBytes (64 KiB), flushes bursts immediately without a 1s tail stall,
+      // and commits every resulting job atomically in one transaction.
       await this.queue.enqueue(events);
       return true;
     } catch {

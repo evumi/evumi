@@ -1,4 +1,4 @@
-import { useDeferredValue, useMemo, useState } from "react";
+import { useDeferredValue, useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { getLocale } from "@evumi/i18n";
@@ -73,16 +73,40 @@ export function ErrorsPage({
   const [origin, setOrigin] = useState("");
   const [page, setPage] = useState(0);
   const [open, setOpen] = useState<string | null>(null);
+  const scopeSignature = JSON.stringify([
+    site.id,
+    selection.period,
+    selection.from,
+    selection.to,
+    selection.comparison,
+    selection.compareFrom,
+    selection.compareTo,
+    selection.matchDayOfWeek,
+    filters,
+  ]);
+  const [prevScope, setPrevScope] = useState(scopeSignature);
+  if (prevScope !== scopeSignature) {
+    setPrevScope(scopeSignature);
+    if (page !== 0) setPage(0);
+  }
+  const effectivePage = prevScope !== scopeSignature ? 0 : page;
   const deferred = useDeferredValue(search), order = errorOrder(sorting);
   // A stable cutoff per selection, like the other detail pages: the range does not move while reading.
   const range = useMemo(() => {
     const at = now ?? Date.now();
     return safeReportRange(safeDateSelection(selection, at, site.timezone), at, site.timezone);
   }, [now, selection.period, selection.from, selection.to, selection.comparison, selection.compareFrom, selection.compareTo, selection.matchDayOfWeek, site.timezone]);
-  const options = { ...order, search: deferred, release, origin, limit: pageSize, offset: page * pageSize };
+  const options = { ...order, search: deferred, release, origin, limit: pageSize, offset: effectivePage * pageSize };
+  const queryKey = errorsKey(site, range, filters, options);
   const query = useQuery({
-    queryKey: errorsKey(site, range, filters, options),
-    placeholderData: (rows: ErrorsReport | undefined) => rows,
+    queryKey,
+    placeholderData: (previousData: ErrorsReport | undefined, previousQuery) => {
+      const prev = previousQuery?.queryKey;
+      if (!prev || prev.length < 7) return undefined;
+      return JSON.stringify(prev.slice(0, 7)) === JSON.stringify(queryKey.slice(0, 7))
+        ? previousData
+        : undefined;
+    },
     queryFn: ({ signal }: { signal: AbortSignal }) => api<ErrorsReport>(`/api/sites/${site.id}/reports/errors`, { start: range.start, end: range.end, filters, ...options }, undefined, signal),
   });
   const header = (
@@ -98,7 +122,7 @@ export function ErrorsPage({
   const reset = (change: () => void) => { change(); setPage(0); };
   const nothing = data.summary.occurrences === 0 && data.total === 0 && !deferred && !release && !origin;
   const noise = data.summary.noise.extension + data.summary.noise.opaque;
-  const shown = page + 1;
+  const shown = effectivePage + 1;
   return (
     <section className="grid min-w-0 grid-cols-1 gap-6">
       {header}
@@ -117,14 +141,14 @@ export function ErrorsPage({
         <>
           <Card className="gap-0 overflow-hidden py-0">
             <CardContent className="grid gap-4 px-4 py-4 sm:grid-cols-[auto_1fr] sm:px-6">
-              <dl className="grid grid-cols-3 gap-6">
+              <dl className="grid min-w-0 grid-cols-2 gap-4 min-[420px]:grid-cols-3 sm:gap-6">
                 {([
                   [m.errors_kpi_occurrences(), data.summary.occurrences],
                   [m.errors_kpi_visitors(), data.summary.visitors],
                   [m.errors_kpi_issues(), data.summary.issues],
                 ] as const).map(([name, value]) => (
-                  <div key={name}>
-                    <dt className="whitespace-nowrap text-xs font-medium text-muted-foreground">{name}</dt>
+                  <div key={name} className="min-w-0">
+                    <dt className="text-xs font-medium leading-4 text-muted-foreground">{name}</dt>
                     <dd className="text-2xl font-semibold tabular-nums" title={formatExactNumber(value)}>{formatNumber(value)}</dd>
                   </div>
                 ))}
@@ -195,8 +219,8 @@ export function ErrorsPage({
                     <div className="mt-2 flex items-center justify-between border-t border-border pt-3 text-xs text-muted-foreground">
                       <span>{m.total_76e547()} {formatNumber(data.total)} {m.items_page_6c7d68()} {shown} {m.label_d24d3c()}</span>
                       <div className="flex gap-2">
-                        <Button variant="ghost" size="icon-32" aria-label={m.previous_c9b9ae()} disabled={!page || query.isFetching} onClick={() => setPage(page - 1)}><ChevronLeft /></Button>
-                        <Button variant="ghost" size="icon-32" aria-label={m.next_8a8542()} disabled={!data.hasMore || query.isFetching} onClick={() => setPage(page + 1)}><ChevronRight /></Button>
+                        <Button variant="ghost" size="icon-32" aria-label={m.previous_c9b9ae()} disabled={!effectivePage || query.isFetching} onClick={() => setPage(effectivePage - 1)}><ChevronLeft /></Button>
+                        <Button variant="ghost" size="icon-32" aria-label={m.next_8a8542()} disabled={!data.hasMore || query.isFetching} onClick={() => setPage(effectivePage + 1)}><ChevronRight /></Button>
                       </div>
                     </div>
                   )}
@@ -222,6 +246,7 @@ function IssueDialog({ site, range, filters, fingerprint, onClose }: {
   site: Site; range: { start: number; end: number }; filters: DashboardFilter[]; fingerprint: string | null; onClose: () => void;
 }) {
   const [session, setSession] = useState<string | null>(null);
+  useEffect(() => { setSession(null); }, [fingerprint]);
   const query = useQuery({
     queryKey: errorIssueKey(site, range, filters, fingerprint ?? ""),
     enabled: !!fingerprint,
@@ -230,7 +255,7 @@ function IssueDialog({ site, range, filters, fingerprint, onClose }: {
   const detail = query.data, issue: ErrorIssue | null | undefined = detail?.issue;
   return (
     <>
-      <Dialog open={!!fingerprint} onOpenChange={(value) => { if (!value) onClose(); }}>
+      <Dialog open={!!fingerprint} onOpenChange={(value) => { if (!value) { setSession(null); onClose(); } }}>
         <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-3xl">
           <DialogHeader>
             <DialogTitle className="break-words">{issue ? issue.type : m.errors_detail_title()}</DialogTitle>
@@ -275,7 +300,7 @@ function IssueDialog({ site, range, filters, fingerprint, onClose }: {
                           {new Date(row.at).toLocaleString(getLocale(), { timeZone: site.timezone })} · {[row.browser, row.os, row.release, label(sourceLabels, row.source)].filter(Boolean).join(" · ")}
                         </div>
                       </div>
-                      <Button variant="outline" size="32" onClick={() => setSession(row.sessionId)}>{m.errors_view_session()}</Button>
+                      {row.sessionId && <Button variant="outline" size="32" onClick={() => setSession(row.sessionId)}>{m.errors_view_session()}</Button>}
                     </li>
                   ))}
                 </ul>

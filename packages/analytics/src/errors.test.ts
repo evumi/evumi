@@ -1,7 +1,11 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { DuckDBInstance, type DuckDBConnection } from "@duckdb/node-api";
-import { ERROR_TREND_BUCKETS, validErrorsOptions, type ReportRequest } from "@evumi/shared";
+import { ERROR_TREND_BUCKETS, validErrorsOptions, type Receipt, type ReportRequest } from "@evumi/shared";
 import { buildErrorIssueSQL, buildErrorsSQL, queryErrorIssue, queryErrors } from "./errors";
+import { AnalyticsStore } from "./index";
 
 const HOUR = 3_600_000, DAY = 24 * HOUR;
 const START = Date.UTC(2026, 2, 1), END = START + 28 * DAY;
@@ -232,5 +236,147 @@ describe("error issue detail", () => {
     expect(detail.breakdowns.page).toHaveLength(10);
     expect(detail.recent).toHaveLength(20);
     expect(detail.issue!.occurrences).toBe(60);
+  });
+
+  test("noise fingerprint and extension/opaque origins are excluded consistently, and ev AS MATERIALIZED never buffers stack/message", async () => {
+    const { insert, list, issue } = await database();
+    await insert([
+      { fp: FP.a, origin: "own", message: "real bug" },
+      // Forged noise fingerprint with non-noise origin must never be listed as an issue.
+      { props: { fingerprint: "0000000000000000", origin: "own", type: "Error", message: "forged", release: "9.9.9", source: "window" } },
+      // Forged real fingerprint with noise origin must be excluded from both list AND issue detail.
+      { props: { fingerprint: FP.a, origin: "extension", type: "Error", message: "ext noise", source: "window", stack: "ext /ext.js:1:1" } },
+      { props: { fingerprint: FP.b, origin: "opaque", type: "Error", message: "opaque noise", source: "window" } },
+    ]);
+    const report = await list();
+    expect(report.issues.map((i) => [i.fingerprint, i.occurrences])).toEqual([[FP.a, 1]]);
+    expect(report.releases).toEqual([]);
+    expect(report.summary.noise).toEqual({ extension: 1, opaque: 1 });
+    expect((await issue(FP.a)).issue?.occurrences).toBe(1);
+    expect((await issue(FP.b)).issue).toBeNull();
+
+    const listSql = buildErrorsSQL("main", { teamId: "t", siteId: "s", start: START, end: END, timezone: "UTC" }, validErrorsOptions({})).sql;
+    const issueSql = buildErrorIssueSQL("main", { teamId: "t", siteId: "s", start: START, end: END, timezone: "UTC" }, FP.a).sql;
+    const materializedClause = (sql: string) => sql.match(/ev AS MATERIALIZED \(([^)]+(?:\([^)]*\)[^)]*)*)\)/)?.[1] ?? "";
+    expect(materializedClause(listSql)).not.toContain("message");
+    expect(materializedClause(listSql)).not.toContain("stack");
+    expect(materializedClause(issueSql)).not.toContain("message");
+    expect(materializedClause(issueSql)).not.toContain("stack");
+  });
+});
+
+describe("diagnostic event isolation in AnalyticsStore", () => {
+  test("Web Vitals and JavaScript Errors never inflate sessions, traffic metrics, custom events, properties, or timelines", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "evumi-diag-iso-"));
+    const store = await AnalyticsStore.open(dir, { maxAttached: 1 });
+    try {
+      const at = Date.UTC(2026, 9, 14, 10, 0, 0);
+      const receipt = (overrides: Partial<Receipt>): Receipt => ({
+        id: crypto.randomUUID(), sequence: "1", receivedAt: at, teamId: "team-1", siteId: "site-1",
+        visitorId: "v1", previousVisitorId: "v1", name: "pageview", hostname: "example.com", pathname: "/home",
+        referrer: "", source: "Google", props: {}, interactive: true, scrollDepth: null, engagementTime: 0,
+        trackerVersion: 1, utmSource: "", utmMedium: "", utmCampaign: "", utmContent: "", utmTerm: "",
+        browser: "Chrome", os: "Mac", device: "Desktop", country: "US", revenue: null, ...overrides,
+      } as Receipt);
+
+      await store.ingest({
+        id: crypto.randomUUID(),
+        teamId: "team-1",
+        events: [
+          // Pre-pageview JS error (no session exists yet) -> must not open a phantom session.
+          receipt({ visitorId: "v-orphan", previousVisitorId: "v-orphan", name: "JavaScript Error", interactive: true, receivedAt: at - 60_000, sequence: "1", props: { fingerprint: FP.a, origin: "own", source: "window", type: "TypeError", message: "secret pre-load crash", stack: "boot /secret.js:1:1" } }),
+          // Real single-pageview visit by v1.
+          receipt({ visitorId: "v1", previousVisitorId: "v1", name: "pageview", pathname: "/pricing", receivedAt: at, sequence: "2" }),
+          // In-session JS error and Web Vitals -> attach to session without altering bounce/duration/events.
+          receipt({ visitorId: "v1", previousVisitorId: "v1", name: "JavaScript Error", interactive: true, pathname: "/pricing", receivedAt: at + 10_000, sequence: "3", props: { fingerprint: FP.a, origin: "own", source: "window", type: "TypeError", message: "in-session crash", stack: "pay /checkout.js:10:2" } }),
+          receipt({ visitorId: "v1", previousVisitorId: "v1", name: "Web Vitals", interactive: true, pathname: "/pricing", receivedAt: at + 20_000, sequence: "4", props: { metric: "LCP", value: "1200", rating: "good", path: "/pricing" } }),
+          // Late Web Vital & JS error > 30 minutes after pageview -> must NOT open new sessions or inflate visits.
+          receipt({ visitorId: "v1", previousVisitorId: "v1", name: "Web Vitals", interactive: true, pathname: "/pricing", receivedAt: at + 45 * 60_000, sequence: "5", props: { metric: "CLS", value: "0.05", rating: "good", path: "/pricing" } }),
+          receipt({ visitorId: "v1", previousVisitorId: "v1", name: "JavaScript Error", interactive: true, pathname: "/pricing", receivedAt: at + 50 * 60_000, sequence: "6", props: { fingerprint: FP.b, origin: "own", source: "promise", type: "Error", message: "late error", stack: "late /bg.js:2:1" } }),
+        ],
+      });
+
+      const q: ReportRequest = { teamId: "team-1", siteId: "site-1", start: at - 120_000, end: at + 60 * 60_000, timezone: "UTC" };
+      const overview = await store.overviewCard(q);
+      // Only v1's single pageview counts: 1 visitor, 1 visit, 1 pageview, 1 event, 100% bounce, 0s duration.
+      expect(overview).toMatchObject({ visitors: 1, visits: 1, pageviews: 1, events: 1, bounceRate: 100, visitDuration: 0 });
+      // Custom events, properties, property values, realtime, explore, and StatsQueryEngine exclude diagnostic events.
+      expect((await store.breakdown(q, "event")).rows).toEqual([]);
+      expect(await store.properties(q)).toEqual([]);
+      expect((await store.breakdown(q, "prop:stack")).rows.filter((r) => !r.missing)).toEqual([]);
+      expect((await store.breakdown(q, "prop:message")).rows.filter((r) => !r.missing)).toEqual([]);
+      expect((await store.breakdown(q, "prop:metric")).rows.filter((r) => !r.missing)).toEqual([]);
+      expect((await store.details(q, { kind: "events" })).rows).toEqual([]);
+      expect((await store.details(q, { kind: "realtime" })).rows.map((r) => r.name)).toEqual(["/pricing"]);
+      const sessions = await store.details(q, { kind: "sessions" });
+      expect(sessions.rows).toHaveLength(1);
+      expect(sessions.rows[0]).toMatchObject({ pageviews: 1, events: 1, bounceRate: 100, duration: 0 });
+      const timeline = await store.sessionTimeline(q, sessions.rows[0]!.id);
+      expect(timeline.map((e) => e.name)).toEqual(["pageview"]);
+      const explore = await store.explore(q, { direction: "forward", path: [] });
+      expect(explore.rows).toEqual([{ kind: "page", value: "/pricing", count: 1 }]);
+      const stats = await store.statsQuery({ teamId: "team-1", siteId: "site-1", timezone: "UTC" }, { site_id: "example.com", metrics: ["visitors", "visits", "pageviews", "events", "bounce_rate", "visit_duration"], date_range: [new Date(q.start).toISOString(), new Date(q.end - 1).toISOString()] });
+      expect(stats.results[0]!.metrics).toEqual([1, 1, 1, 1, 100, 0]);
+
+      // Meanwhile, dedicated Errors and Web Vitals reports STILL count every diagnostic event accurately!
+      const errorsReport = await store.errors(q, {});
+      expect(errorsReport.summary).toMatchObject({ occurrences: 3, visitors: 2, issues: 2 });
+      const issueA = await store.errorIssue(q, FP.a);
+      expect(issueA.issue).toMatchObject({ occurrences: 2, visitors: 2 });
+      const vitals = await store.webVitals(q);
+      expect(vitals.metrics.find((m) => m.metric === "LCP")!.samples).toBe(1);
+      expect(vitals.metrics.find((m) => m.metric === "CLS")!.samples).toBe(1);
+    } finally {
+      await store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("sessionTimeline opens a session cleanly across a day boundary when only diagnostic events occurred on Day 2", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "evumi-diag-crossday-"));
+    const store = await AnalyticsStore.open(dir, { maxAttached: 1 });
+    try {
+      const day1 = Date.UTC(2026, 9, 14, 0, 0, 0);
+      const day2 = Date.UTC(2026, 9, 15, 0, 0, 0);
+      const day3 = Date.UTC(2026, 9, 16, 0, 0, 0);
+      const receipt = (overrides: Partial<Receipt>): Receipt => ({
+        id: crypto.randomUUID(), sequence: "1", receivedAt: day2 - 5 * 60_000, teamId: "team-1", siteId: "site-1",
+        visitorId: "v-cross", previousVisitorId: "v-cross", name: "pageview", hostname: "example.com", pathname: "/pricing",
+        referrer: "", source: "Google", props: {}, interactive: true, scrollDepth: null, engagementTime: 0,
+        trackerVersion: 1, utmSource: "", utmMedium: "", utmCampaign: "", utmContent: "", utmTerm: "",
+        browser: "Chrome", os: "Mac", device: "Desktop", country: "US", revenue: null, ...overrides,
+      } as Receipt);
+
+      await store.ingest({
+        id: crypto.randomUUID(),
+        teamId: "team-1",
+        events: [
+          receipt({ name: "pageview", pathname: "/pricing", receivedAt: day2 - 5 * 60_000, sequence: "1" }),
+          receipt({ name: "JavaScript Error", interactive: false, pathname: "/pricing", receivedAt: day2 + 5 * 60_000, sequence: "2", props: { fingerprint: FP.a, origin: "own", source: "window", type: "TypeError", message: "after-midnight crash", stack: "fn /app.js:1:1" } }),
+        ],
+      });
+
+      const day2Query: ReportRequest = { teamId: "team-1", siteId: "site-1", start: day2, end: day3, timezone: "UTC" };
+      const issue = await store.errorIssue(day2Query, FP.a);
+      expect(issue.recent).toHaveLength(1);
+      const sessionId = issue.recent[0]!.sessionId;
+      expect(sessionId).not.toBe("");
+
+      // Clicking "View session" from Day 2's error row succeeds even though the only Day 2 event is diagnostic.
+      const timeline = await store.sessionTimeline(day2Query, sessionId);
+      expect(timeline.map((e) => [e.name, e.pathname])).toEqual([["pageview", "/pricing"]]);
+      // Still works with an entry_page filter active across the midnight boundary.
+      const filteredTimeline = await store.sessionTimeline(
+        { ...day2Query, filters: [{ dimension: "entry_page", operator: "is", values: ["/pricing"] }] },
+        sessionId,
+      );
+      expect(filteredTimeline.map((e) => e.name)).toEqual(["pageview"]);
+      // Never leaks diagnostic events into the timeline, and still rejects out-of-range days.
+      expect(JSON.stringify(timeline)).not.toContain("after-midnight crash");
+      await expect(store.sessionTimeline({ ...day2Query, start: day1 - 86_400_000, end: day1 }, sessionId)).rejects.toThrow("Session not found");
+    } finally {
+      await store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

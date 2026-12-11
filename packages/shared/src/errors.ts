@@ -1,4 +1,4 @@
-import { HttpError } from "./index";
+import { HttpError, type Properties } from "./index";
 // The published tracker owns the event contract; it cannot depend on this private package.
 import {
   ERROR_EVENT_NAME,
@@ -7,11 +7,27 @@ import {
   ERROR_NOISE_ORIGINS,
   ERROR_ORIGINS,
   ERROR_SOURCES,
+  clipErrorText,
+  sanitizeErrorRelease,
+  scrubErrorText,
+  utf8ByteLength,
   type ErrorOrigin,
   type ErrorSource,
 } from "../../tracker/src/errors-contract";
 
-export { ERROR_EVENT_NAME, ERROR_LIMITS, ERROR_NOISE_FINGERPRINT, ERROR_NOISE_ORIGINS, ERROR_ORIGINS, ERROR_SOURCES, type ErrorOrigin, type ErrorSource };
+export {
+  ERROR_EVENT_NAME,
+  ERROR_LIMITS,
+  ERROR_NOISE_FINGERPRINT,
+  ERROR_NOISE_ORIGINS,
+  ERROR_ORIGINS,
+  ERROR_SOURCES,
+  clipErrorText,
+  sanitizeErrorRelease,
+  scrubErrorText,
+  type ErrorOrigin,
+  type ErrorSource,
+};
 
 /** Origins an issue can have: noise (extensions, opaque cross-origin errors) is counted, never listed. */
 export const errorIssueOrigins = ERROR_ORIGINS.filter((origin) => !ERROR_NOISE_ORIGINS.includes(origin)) as readonly ErrorOrigin[];
@@ -115,4 +131,67 @@ export function validErrorsOptions(input: Record<string, unknown>): ErrorsListOp
 export function validErrorFingerprint(value: unknown): string {
   if (typeof value !== "string" || !ERROR_FINGERPRINT.test(value) || value === ERROR_NOISE_FINGERPRINT) throw new HttpError(400, "Invalid error fingerprint");
   return value;
+}
+
+const RESERVED_ERROR_KEYS = new Set(["fingerprint", "origin", "source", "type", "message", "stack", "release"]);
+
+/**
+ * Enforces server-side bounds and PII scrubbing on incoming "JavaScript Error" event properties,
+ * so direct POST /api/event traffic cannot bypass client-side caps or scrubbers.
+ */
+export function sanitizeErrorProps(raw: Properties): Properties {
+  const out: Properties = Object.create(null);
+  const rawOrigin = typeof raw.origin === "string" ? raw.origin.trim() : "";
+  const origin: ErrorOrigin = (ERROR_ORIGINS as readonly string[]).includes(rawOrigin) ? (rawOrigin as ErrorOrigin) : "unknown";
+  const rawSource = typeof raw.source === "string" ? raw.source.trim() : "";
+  const source: ErrorSource = (ERROR_SOURCES as readonly string[]).includes(rawSource) ? (rawSource as ErrorSource) : "manual";
+  const rawFp = typeof raw.fingerprint === "string" ? raw.fingerprint.trim() : "";
+  const noise = (ERROR_NOISE_ORIGINS as readonly string[]).includes(origin) || rawFp === ERROR_NOISE_FINGERPRINT;
+
+  if (noise) {
+    out.fingerprint = ERROR_NOISE_FINGERPRINT;
+    out.origin = (ERROR_NOISE_ORIGINS as readonly string[]).includes(origin) ? origin : "opaque";
+  } else {
+    if (ERROR_FINGERPRINT.test(rawFp)) out.fingerprint = rawFp;
+    out.origin = origin;
+  }
+  out.source = source;
+
+  if (!noise) {
+    if (typeof raw.type === "string" && raw.type.trim()) {
+      const cleanedType = clipErrorText(scrubErrorText(raw.type).replace(/[^\w$.:-]/g, "") || "Error", ERROR_LIMITS.typeChars);
+      out.type = cleanedType;
+    }
+    if (typeof raw.message === "string" && raw.message.trim()) {
+      const cleanedMsg = clipErrorText(scrubErrorText(raw.message).replace(/\s+/g, " ").trim(), ERROR_LIMITS.messageChars);
+      if (cleanedMsg) out.message = cleanedMsg;
+    }
+    if (typeof raw.stack === "string" && raw.stack.trim()) {
+      const lines: string[] = [];
+      let bytes = 0;
+      const maxLineChars = ERROR_LIMITS.frameFunctionChars + ERROR_LIMITS.framePathChars + 24;
+      for (const line of raw.stack.split(/\r?\n/)) {
+        const cleaned = clipErrorText(scrubErrorText(line).replace(/\s+/g, " ").trim(), maxLineChars);
+        if (!cleaned) continue;
+        const lineBytes = utf8ByteLength(cleaned) + (lines.length ? 1 : 0);
+        if (bytes + lineBytes > ERROR_LIMITS.stackBytes) break;
+        bytes += lineBytes;
+        lines.push(cleaned);
+        if (lines.length >= ERROR_LIMITS.frames) break;
+      }
+      if (lines.length) out.stack = lines.join("\n");
+    }
+  }
+
+  if (typeof raw.release === "string") {
+    const cleanedRelease = sanitizeErrorRelease(raw.release);
+    if (cleanedRelease) out.release = cleanedRelease;
+  }
+
+  for (const [key, value] of Object.entries(raw)) {
+    if (RESERVED_ERROR_KEYS.has(key)) continue;
+    const cleaned = clipErrorText(scrubErrorText(value), 500, 1500).trim();
+    if (cleaned) out[key] = cleaned;
+  }
+  return out;
 }

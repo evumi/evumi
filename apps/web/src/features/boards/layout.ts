@@ -36,8 +36,20 @@ const defaultSizes: Record<BoardWidgetKind, { w: BoardWidth; h: BoardHeight }> =
 };
 export const defaultSize = (kind: BoardWidgetKind) => defaultSizes[kind];
 
+/** Plain-HTTP-safe random ID source: browsers omit crypto.randomUUID outside secure contexts. */
+function randomWidgetId(): string {
+  const source = globalThis.crypto;
+  if (typeof source?.randomUUID === "function") return source.randomUUID();
+  if (typeof source?.getRandomValues === "function") {
+    const bytes = new Uint8Array(8);
+    source.getRandomValues(bytes);
+    return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  }
+  return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+}
+
 /** IDs are generated in the browser; the server only checks their shape and uniqueness. */
-export function newWidgetId(existing: readonly BoardWidget[], random: () => string = () => crypto.randomUUID()): string {
+export function newWidgetId(existing: readonly BoardWidget[], random: () => string = randomWidgetId): string {
   const taken = new Set(existing.map((widget) => widget.id));
   for (;;) {
     const id = random().replace(/[^A-Za-z0-9_-]/g, "").slice(0, 12);

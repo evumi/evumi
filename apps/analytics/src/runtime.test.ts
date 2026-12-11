@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AnalyticsStore } from "@evumi/analytics";
@@ -262,4 +262,60 @@ test("POST /lifecycle/export-events strips hiddenProperties in CSV and NDJSON an
     hiddenProperties: "not-an-array",
   });
   expect(badRes.status).toBe(400);
+});
+
+test("analytics runtime sweeps orphaned import-work temp directories on startup", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "evumi-rt-import-work-"));
+  dirs.push(dir);
+  const orphanDir = join(dir, "import-work", "abandoned-job");
+  mkdirSync(orphanDir, { recursive: true });
+  writeFileSync(join(orphanDir, "2024-03-01.jsonl"), "[]\n");
+  expect(existsSync(orphanDir)).toBe(true);
+
+  const runtime = createAnalyticsRuntime(makeConfig(dir), { startConsumers: false });
+  await runtime.open();
+  closers.push(() => runtime.close());
+  expect(existsSync(join(dir, "import-work"))).toBe(false);
+});
+
+test("POST /session-timeline rejects empty, whitespace-only, and missing sessionId with 400", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "evumi-rt-timeline-"));
+  dirs.push(dir);
+  const seed = await AnalyticsStore.open(dir);
+  await seed.ingest({
+    id: "rt-timeline-seed",
+    teamId: "team-rt",
+    events: [
+      makeReceipt({
+        id: "sessionless-pay",
+        name: "Payment",
+        pathname: "",
+        source: "Unattributed payment",
+        interactive: false,
+        paymentWebhook: true,
+      }),
+    ],
+  });
+  await seed.close();
+
+  const runtime = createAnalyticsRuntime(makeConfig(dir), { startConsumers: false });
+  await runtime.open();
+  closers.push(() => runtime.close());
+
+  const base = {
+    teamId: "team-rt",
+    siteId: "site-rt",
+    timezone: "UTC",
+    start: at - 3600_000,
+    end: at + 3600_000,
+  };
+  for (const payload of [
+    { ...base, sessionId: "" },
+    { ...base, sessionId: "   " },
+    { ...base },
+    { ...base, sessionId: 123 },
+  ]) {
+    const res = await post(runtime, "/session-timeline", payload);
+    expect(res.status).toBe(400);
+  }
 });

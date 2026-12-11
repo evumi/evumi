@@ -335,7 +335,7 @@ test("webhook: raw bytes are verified before parsing, without a session, and onl
     expect(accepted.headers.get("access-control-allow-credentials")).toBeNull();
     expect(accepted.headers.get("cache-control")).toBe("no-store");
     expect(f.receipts).toHaveLength(1);
-    expect(f.receipts[0]).toMatchObject({ name: "Payment", siteId: f.site.id, teamId: f.team.id, hostname: "shop.test", pathname: "", revenue: { amount: "49.00", currency: "USD" },
+    expect(f.receipts[0]).toMatchObject({ name: "Payment", siteId: f.site.id, teamId: f.team.id, hostname: "shop.test", pathname: "", paymentWebhook: true, revenue: { amount: "49.00", currency: "USD" },
       source: UNATTRIBUTED_PAYMENT_SOURCE, props: { provider: "stripe", payment_kind: "one_time" }, receivedAt: (event.created as number) * 1000 });
     expect(f.receipts[0]!.origin).toBeUndefined();
     for (const type of ["text/plain", "application/octet-stream", "application/x-www-form-urlencoded"])
@@ -648,5 +648,139 @@ test("rate limits: per endpoint, per client guessing endpoints, per client askin
     f.clock.now += 61_000;
     expect((await f.deliver(id, SECRET)).status).toBe(200);
     expect((await ask()).status).toBe(200);
+  } finally { f.db.close(); }
+});
+
+test("concurrent webhooks for the same payment enqueue once, and payment_events is only written after enqueue succeeds", async () => {
+  const db = new ControlDatabase(":memory:");
+  try {
+    db.sqlite.query("INSERT INTO user(id,name,email,email_verified,image,created_at,updated_at) VALUES ('owner','Owner','owner@example.invalid',1,NULL,0,0)").run();
+    const team = db.createTeam("owner", "Team"), site = db.createSite("owner", team.id, "shop.test", "UTC");
+    const clock = { now: Date.UTC(2026, 11, 1, 12, 0, 0) };
+    const receipts: Receipt[] = [];
+    const seenCountsDuringEnqueue: number[] = [];
+    let failNext = false;
+    let releaseEnqueue!: () => void;
+    let enqueueStarted!: () => void;
+    let gate = new Promise<void>((resolve) => { releaseEnqueue = resolve; });
+    let started = new Promise<void>((resolve) => { enqueueStarted = resolve; });
+    const service = new PaymentService({
+      db,
+      config: { appUrl: "https://stats.example.test", authSecret: "service-secret-of-at-least-32-characters", trustProxy: false },
+      queue: {
+        async enqueue(events) {
+          seenCountsDuringEnqueue.push((db.sqlite.query("SELECT count(*) n FROM payment_events").get() as { n: number }).n);
+          enqueueStarted();
+          await gate;
+          if (failNext) { failNext = false; throw new Error("Redis down"); }
+          receipts.push(...events);
+        },
+      },
+      getPeer: () => "192.0.2.1",
+      key: Buffer.alloc(32, 3),
+      now: () => clock.now,
+    });
+    const id = new URL(service.save("owner", site.id, "stripe", { secret: SECRET }).connections[0]!.webhookUrl!).pathname.split("/").at(-1)!;
+    const token = issueAttributionToken(attributionKey("service-secret-of-at-least-32-characters"), site.id, ["a".repeat(32)], clock.now);
+    const send = (ev: unknown) => {
+      const body = JSON.stringify(ev);
+      return service.webhook("stripe", id, new Request("https://stats.example.test/hook", { method: "POST", body, headers: { "stripe-signature": signature(body, SECRET, clock.now) } }));
+    };
+
+    const checkoutEv = stripeEvent("checkout.session.completed", session({ mode: "subscription", invoice: "in_race", subscription: "sub_race", payment_intent: null, amount_total: 2900, client_reference_id: token, created: seconds(clock.now) }), { created: seconds(clock.now) });
+    const invoiceEv = stripeEvent("invoice.paid", invoice({ id: "in_race", billing_reason: "subscription_create", amount_paid: 2900, parent: { subscription_details: { subscription: "sub_race", metadata: {} } }, created: seconds(clock.now) }), { created: seconds(clock.now) });
+
+    // Deliver checkout.session.completed and invoice.paid concurrently while queue.enqueue is paused.
+    const p1 = send(checkoutEv);
+    await started;
+    // Crucially: nothing is committed to payment_events BEFORE enqueue completes (a crash here never loses revenue).
+    expect(seenCountsDuringEnqueue).toEqual([0]);
+    const p2 = send(invoiceEv);
+    releaseEnqueue();
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect([r1.status, r2.status]).toEqual([200, 200]);
+    // Only ONE receipt is enqueued, and it kept the attribution token and paymentWebhook flag!
+    expect(receipts).toHaveLength(1);
+    expect(receipts[0]!.paymentWebhook).toBe(true);
+    expect(receipts[0]!.origin?.visitorIds).toEqual(["a".repeat(32)]);
+
+    // If enqueue fails, payment_events stays untouched so a retry succeeds cleanly.
+    gate = Promise.resolve();
+    started = Promise.resolve();
+    enqueueStarted = () => {};
+    failNext = true;
+    const retryEv = stripeEvent("invoice.paid", invoice({ id: "in_retry", amount_paid: 1900, created: seconds(clock.now) }), { created: seconds(clock.now) });
+    const beforeFailCount = (db.sqlite.query("SELECT count(*) n FROM payment_events").get() as { n: number }).n;
+    expect((await send(retryEv)).status).toBe(503);
+    expect((db.sqlite.query("SELECT count(*) n FROM payment_events").get() as { n: number }).n).toBe(beforeFailCount);
+    expect(receipts).toHaveLength(1);
+    expect((await send(retryEv)).status).toBe(200);
+    expect(receipts).toHaveLength(2);
+
+    // If recordPaymentEvent fails AFTER enqueue succeeds, the webhook still succeeds and a retry produces the same deterministic receipt id.
+    db.sqlite.exec("CREATE TRIGGER block_payment_events BEFORE INSERT ON payment_events BEGIN SELECT RAISE(ABORT, 'disk busy'); END;");
+    const crashRecordEv = stripeEvent("invoice.paid", invoice({ id: "in_record_fail", amount_paid: 9900, created: seconds(clock.now) }), { created: seconds(clock.now) });
+    expect((await send(crashRecordEv)).status).toBe(200);
+    db.sqlite.exec("DROP TRIGGER block_payment_events;");
+    expect((await send(crashRecordEv)).status).toBe(200);
+    expect(receipts).toHaveLength(4);
+    expect(receipts[3]!.id).toBe(receipts[2]!.id);
+  } finally { db.close(); }
+});
+
+test("public /api/event never sets paymentWebhook or origin even when forged or carrying utm_source=Unattributed payment", async () => {
+  const f = await fixture();
+  try {
+    const res = await f.request("/api/event", {
+      method: "POST",
+      headers: {
+        "content-type": "text/plain",
+        "user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/131.0 Safari/537.36",
+        "x-forwarded-for": "203.0.113.88",
+      },
+      body: JSON.stringify({
+        n: "pageview",
+        u: "https://shop.test/pricing?utm_source=Unattributed+payment",
+        d: "shop.test",
+        paymentWebhook: true,
+        origin: { at: Date.now(), visitorIds: ["spoofed"] },
+      }),
+    });
+    expect(res.status).toBe(202);
+    expect(f.receipts).toHaveLength(1);
+    expect(f.receipts[0]!.paymentWebhook).toBeUndefined();
+    expect(f.receipts[0]!.origin).toBeUndefined();
+    expect(f.receipts[0]!.source).toBe(UNATTRIBUTED_PAYMENT_SOURCE);
+    expect(f.receipts[0]!.pathname).toBe("/pricing");
+    expect(f.receipts[0]!.interactive).toBe(true);
+  } finally { await f.close(); }
+});
+
+test("out-of-order refund.failed/canceled tombstones block late refund.created, and requires_action is ignored", async () => {
+  const f = serviceFixture();
+  try {
+    const id = new URL(f.service.save("owner", f.site.id, "stripe", { secret: SECRET }).connections[0]!.webhookUrl!).pathname.split("/").at(-1)!;
+    const makeRefund = (refundId: string, status: string) => ({
+      id: refundId, object: "refund", amount: 1500, currency: "usd", status, payment_intent: "pi_ooo", charge: "ch_ooo", created: seconds(f.clock.now),
+    });
+
+    // Out-of-order refund.failed arrives BEFORE refund.created.
+    expect((await f.deliver(id, SECRET, stripeEvent("refund.failed", makeRefund("re_ooo1", "failed"), { created: seconds(f.clock.now) }))).status).toBe(200);
+    expect(f.receipts).toHaveLength(0);
+    // Late refund.created arrives afterwards -> blocked by tombstone!
+    expect((await f.deliver(id, SECRET, stripeEvent("refund.created", makeRefund("re_ooo1", "pending"), { created: seconds(f.clock.now) }))).status).toBe(200);
+    expect(f.receipts).toHaveLength(0);
+
+    // Same for refund.updated with status "canceled" arriving before refund.created.
+    expect((await f.deliver(id, SECRET, stripeEvent("refund.updated", makeRefund("re_ooo2", "canceled"), { created: seconds(f.clock.now) }))).status).toBe(200);
+    expect((await f.deliver(id, SECRET, stripeEvent("refund.created", makeRefund("re_ooo2", "succeeded"), { created: seconds(f.clock.now) }))).status).toBe(200);
+    expect(f.receipts).toHaveLength(0);
+
+    // refund.created with status "requires_action" is ignored; later refund.updated ("succeeded") counts it once.
+    expect((await f.deliver(id, SECRET, stripeEvent("refund.created", makeRefund("re_action", "requires_action"), { created: seconds(f.clock.now) }))).status).toBe(200);
+    expect(f.receipts).toHaveLength(0);
+    expect((await f.deliver(id, SECRET, stripeEvent("refund.updated", makeRefund("re_action", "succeeded"), { created: seconds(f.clock.now) }))).status).toBe(200);
+    expect(f.receipts).toHaveLength(1);
+    expect(f.receipts[0]).toMatchObject({ name: "Refund", revenue: { amount: "-15.00", currency: "USD" } });
   } finally { f.db.close(); }
 });

@@ -105,20 +105,30 @@ function Deliveries({ connection }: { connection: PaymentConnectionStatus }) {
 export function PaymentSettingsPanel({ siteId }: { siteId: string }) {
   const client = useQueryClient(), secretId = useId(), testId = useId();
   const [secret, setSecret] = useState(""), [rotating, setRotating] = useState(false), [confirming, setConfirming] = useState(false);
-  const disconnectButton = useRef<HTMLButtonElement>(null);
+  const disconnectButton = useRef<HTMLButtonElement>(null), createUrlButton = useRef<HTMLButtonElement>(null);
   const key = ["payments", siteId], path = `/api/sites/${siteId}/payments`;
   const query = useQuery({ queryKey: key, queryFn: ({ signal }) => api<PaymentSettings>(path, undefined, "GET", signal) });
   const apply = (data: PaymentSettings) => client.setQueryData(key, data);
-  const reserve = useMutation({ mutationFn: () => api<PaymentSettings>(`${path}/stripe`, {}, "PUT"), onSuccess: apply });
+  const reserve = useMutation({
+    mutationFn: () => api<PaymentSettings>(`${path}/stripe`, {}, "PUT"),
+    onMutate: () => { save.reset(); testMode.reset(); disconnect.reset(); },
+    onSuccess: apply,
+  });
   const save = useMutation({
     meta: { successMessage: m.payments_secret_saved() },
     mutationFn: (value: string) => api<PaymentSettings>(`${path}/stripe`, { secret: value }, "PUT"),
+    onMutate: () => { reserve.reset(); testMode.reset(); disconnect.reset(); },
     onSuccess: (data) => { apply(data); setSecret(""); setRotating(false); },
   });
-  const testMode = useMutation({ mutationFn: (acceptTestEvents: boolean) => api<PaymentSettings>(`${path}/stripe`, { acceptTestEvents }, "PUT"), onSuccess: apply });
+  const testMode = useMutation({
+    mutationFn: (acceptTestEvents: boolean) => api<PaymentSettings>(`${path}/stripe`, { acceptTestEvents }, "PUT"),
+    onMutate: () => { reserve.reset(); save.reset(); disconnect.reset(); },
+    onSuccess: apply,
+  });
   const disconnect = useMutation({
     meta: { successMessage: m.payments_disconnected() },
     mutationFn: () => api<PaymentSettings>(`${path}/stripe`, undefined, "DELETE"),
+    onMutate: () => { reserve.reset(); save.reset(); testMode.reset(); },
     onSuccess: (data) => { apply(data); setConfirming(false); setSecret(""); setRotating(false); },
   });
 
@@ -134,7 +144,7 @@ export function PaymentSettingsPanel({ siteId }: { siteId: string }) {
   if (query.error) return <ErrorState error={query.error} retry={() => void query.refetch()} />;
   if (!query.data) return <Skeleton className="h-56" />;
   const settings = query.data, connection = settings.connections.find((entry) => entry.provider === "stripe")!;
-  const failure = reserve.error ?? save.error ?? testMode.error ?? disconnect.error;
+  const failure = reserve.error ?? save.error ?? testMode.error;
   const submit = (event: FormEvent) => { event.preventDefault(); if (secret.trim()) save.mutate(secret.trim()); };
 
   const secretForm = (
@@ -147,7 +157,7 @@ export function PaymentSettingsPanel({ siteId }: { siteId: string }) {
       </div>
       <div className="flex flex-wrap gap-2">
         <Button type="submit" disabled={!secret.trim() || save.isPending}>{connection.connected ? m.payments_rotate_save() : m.payments_connect()}</Button>
-        {rotating && <Button type="button" variant="ghost" onClick={() => { setRotating(false); setSecret(""); }}>{m.payments_cancel()}</Button>}
+        {rotating && <Button type="button" variant="ghost" onClick={() => { setRotating(false); setSecret(""); save.reset(); }}>{m.payments_cancel()}</Button>}
       </div>
     </form>
   );
@@ -167,7 +177,7 @@ export function PaymentSettingsPanel({ siteId }: { siteId: string }) {
             {!connection.webhookUrl ? (
               <div className="space-y-3">
                 <p className="text-sm leading-6">{m.payments_start_help()}</p>
-                <Button disabled={!settings.canSave || reserve.isPending} onClick={() => reserve.mutate()}>{m.payments_create_url()}</Button>
+                <Button ref={createUrlButton} disabled={!settings.canSave || reserve.isPending} onClick={() => reserve.mutate()}>{m.payments_create_url()}</Button>
               </div>
             ) : (
               <>
@@ -213,7 +223,7 @@ export function PaymentSettingsPanel({ siteId }: { siteId: string }) {
                   </>
                 )}
                 <div className="border-t border-border pt-5">
-                  <Button ref={disconnectButton} variant="outline" onClick={() => setConfirming(true)}>
+                  <Button ref={disconnectButton} variant="outline" onClick={() => { disconnect.reset(); setConfirming(true); }}>
                     {connection.connected ? m.payments_disconnect() : m.payments_remove_url()}
                   </Button>
                 </div>
@@ -221,12 +231,13 @@ export function PaymentSettingsPanel({ siteId }: { siteId: string }) {
             )}
           </div>
         )}
-        <Dialog open={confirming} onOpenChange={setConfirming}>
-          <DialogContent onCloseAutoFocus={(event) => { event.preventDefault(); disconnectButton.current?.focus(); }}>
+        <Dialog open={confirming} onOpenChange={(open) => { setConfirming(open); if (!open) disconnect.reset(); }}>
+          <DialogContent onCloseAutoFocus={(event) => { event.preventDefault(); (disconnectButton.current ?? createUrlButton.current)?.focus(); }}>
             <DialogHeader>
               <DialogTitle>{m.payments_disconnect_title()}</DialogTitle>
               <DialogDescription>{m.payments_disconnect_description()}</DialogDescription>
             </DialogHeader>
+            {disconnect.error && <p role="alert" className="text-sm leading-6 text-destructive">{disconnect.error.message}</p>}
             <DialogFooter>
               <DialogClose asChild><Button variant="ghost">{m.payments_cancel()}</Button></DialogClose>
               <Button variant="destructive" disabled={disconnect.isPending} onClick={() => disconnect.mutate()}>{m.payments_disconnect()}</Button>

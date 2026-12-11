@@ -1,6 +1,6 @@
 import {
-  HttpError, boardLimits, boardWidgetSegments, isBoardSiteWidget, object, validBoardInput, validBoardName, validBoardVisibility,
-  type Board, type BoardDefinition, type BoardSiteState, type BoardSummary, type BoardVisibility, type BoardWidget, type TeamRole,
+  HttpError, boardBreakdownLimits, boardLimits, boardWidgetSegments, isBoardSiteWidget, object, validBoardDefinition, validBoardInput, validBoardName, validBoardRange, validBoardVisibility,
+  type Board, type BoardDefinition, type BoardSiteState, type BoardSiteWidget, type BoardSummary, type BoardVisibility, type BoardWidget, type TeamRole,
 } from "@evumi/shared";
 import type { ControlDatabase } from "./index";
 
@@ -87,22 +87,115 @@ type SegmentRow = { type: "personal" | "site"; ownerId: string | null };
 const segmentOf = (db: ControlDatabase, siteId: string, id: string) =>
   db.sqlite.query<SegmentRow, [string, string]>("SELECT type,owner_id ownerId FROM segments WHERE id=? AND site_id=?").get(id, siteId);
 
+function widgetFunctionalConfig(widget: BoardSiteWidget): string {
+  const { id: _id, title: _title, w: _w, h: _h, ...functional } = widget;
+  return JSON.stringify(functional);
+}
+
+function redactNoAccessWidget(
+  widget: BoardWidget,
+  unavailable: Record<string, BoardSiteState>,
+): BoardWidget {
+  if (!isBoardSiteWidget(widget) || unavailable[widget.siteId] !== "no_access") return widget;
+  const base = {
+    id: widget.id,
+    title: "",
+    w: widget.w,
+    h: widget.h,
+    siteId: widget.siteId,
+    filters: [] as BoardSiteWidget["filters"],
+  };
+  switch (widget.kind) {
+    case "metric": return { ...base, kind: "metric", metric: widget.metric };
+    case "timeseries": return { ...base, kind: "timeseries", metrics: widget.metrics };
+    case "breakdown": return { ...base, kind: "breakdown", dimension: "page", limit: widget.limit };
+    case "funnel": return { ...base, kind: "funnel", funnelId: "" };
+    case "retention": return { ...base, kind: "retention" };
+    case "realtime": return { ...base, kind: "realtime" };
+  }
+}
+
+function matchesRedactedWidget(raw: Record<string, unknown>, stored: BoardSiteWidget): boolean {
+  if (raw.kind !== stored.kind || raw.siteId !== stored.siteId) return false;
+  if (raw.title !== undefined && raw.title !== "") return false;
+  if (raw.filters !== undefined && (!Array.isArray(raw.filters) || raw.filters.length !== 0)) return false;
+  switch (stored.kind) {
+    case "metric":
+      return raw.metric === stored.metric;
+    case "timeseries":
+      return Array.isArray(raw.metrics)
+        && raw.metrics.length === stored.metrics.length
+        && raw.metrics.every((metric, index) => metric === stored.metrics[index]);
+    case "breakdown":
+      return raw.dimension === "page" && (raw.limit ?? boardBreakdownLimits.default) === stored.limit;
+    case "funnel":
+      return raw.funnelId === "";
+    case "retention":
+    case "realtime":
+      return true;
+  }
+}
+
+/**
+ * Reconciles a widget returned to the writer in redacted `no_access` form back to its stored
+ * configuration and title while keeping the incoming layout (`w`, `h`) and order.
+ */
+function restoreInaccessibleWidget(
+  raw: unknown,
+  before: ReadonlyMap<string, BoardWidget>,
+  open: ReadonlySet<string>,
+): unknown {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return raw;
+  const candidate = raw as Record<string, unknown>;
+  if (typeof candidate.id !== "string") return raw;
+  const stored = before.get(candidate.id);
+  if (!stored || !isBoardSiteWidget(stored) || open.has(stored.siteId)) return raw;
+  if (matchesRedactedWidget(candidate, stored)) {
+    return { ...stored, w: candidate.w, h: candidate.h };
+  }
+  if (candidate.siteId === stored.siteId && candidate.kind === "funnel" && candidate.funnelId === "") {
+    throw new HttpError(400, "A widget refers to a site you cannot open in this team");
+  }
+  return raw;
+}
+
 /**
  * What a saved board may refer to. A new or re-pointed widget needs a site of this team that the
- * writer can open, and segments the board's readers can use: a shared board never carries a
- * personal segment. A widget left as it was keeps a site or segment that has since been removed
- * (it renders as "source removed") so one stale widget does not block every later save.
+ * writer can open, funnels belonging to that site, and segments the board's readers can use: a
+ * shared board never carries a personal segment. A widget left functionally unchanged keeps a
+ * site, funnel or segment that has since been removed or revoked so one stale widget does not
+ * block every later save — without ever probing unauthorized sites.
  */
 function requireReferences(
-  db: ControlDatabase, userId: string, teamId: string, visibility: BoardVisibility, next: BoardDefinition, stored?: BoardDefinition,
+  db: ControlDatabase,
+  userId: string,
+  teamId: string,
+  visibility: BoardVisibility,
+  next: BoardDefinition,
+  stored?: BoardDefinition,
+  openSites?: ReadonlySet<string>,
 ) {
-  const open = new Set(db.sites(userId, teamId).map((site) => site.id));
+  const open = openSites ?? new Set(db.sites(userId, teamId).map((site) => site.id));
   const before = new Map(stored?.widgets.map((widget) => [widget.id, widget]));
   for (const widget of next.widgets) {
     if (!isBoardSiteWidget(widget)) continue;
     const old = before.get(widget.id);
     const kept = old && isBoardSiteWidget(old) && old.siteId === widget.siteId ? old : undefined;
-    if (!kept && !open.has(widget.siteId)) throw new HttpError(400, "A widget refers to a site you cannot open in this team");
+    if (!open.has(widget.siteId)) {
+      if (!kept || widgetFunctionalConfig(kept) !== widgetFunctionalConfig(widget))
+        throw new HttpError(400, "A widget refers to a site you cannot open in this team");
+      continue;
+    }
+    if (widget.kind === "funnel") {
+      const keptFunnel = kept?.kind === "funnel" && kept.funnelId === widget.funnelId;
+      const funnel = db.sqlite
+        .query<{ archived: number }, [string, string]>(
+          "SELECT archived FROM funnels WHERE id=? AND site_id=?",
+        )
+        .get(widget.funnelId, widget.siteId);
+      if ((!funnel || funnel.archived) && !keptFunnel)
+        throw new HttpError(400, "A widget refers to a funnel that does not exist on this site");
+    }
     const keptSegments = new Set(kept ? boardWidgetSegments(kept) : []);
     for (const id of boardWidgetSegments(widget)) {
       const segment = segmentOf(db, widget.siteId, id);
@@ -130,29 +223,34 @@ export function listBoards(db: ControlDatabase, userId: string, teamId: string):
  */
 export function getBoard(db: ControlDatabase, userId: string, boardId: string): Board {
   const { row, role } = readable(db, userId, boardId);
-  const definition = JSON.parse(row.definition) as BoardDefinition;
+  const stored = JSON.parse(row.definition) as BoardDefinition;
   const open = new Map(db.sites(userId, row.teamId).map((site) => [site.id, site]));
   const sites: Board["sites"] = [], unavailableSites: Record<string, BoardSiteState> = {};
-  for (const id of new Set(definition.widgets.filter(isBoardSiteWidget).map((widget) => widget.siteId))) {
+  for (const id of new Set(stored.widgets.filter(isBoardSiteWidget).map((widget) => widget.siteId))) {
     const site = open.get(id);
     if (site) sites.push(site);
     else unavailableSites[id] = db.sqlite.query("SELECT 1 FROM sites WHERE id=? AND team_id=?").get(id, row.teamId) ? "no_access" : "removed";
   }
+  const definition: BoardDefinition = {
+    range: stored.range,
+    widgets: stored.widgets.map((widget) => redactNoAccessWidget(widget, unavailableSites)),
+  };
   return { ...summary(row, userId, role), definition, sites, unavailableSites };
 }
 
 export function createBoard(db: ControlDatabase, userId: string, teamId: string, raw: unknown, now = Date.now()): Board {
   const input = validBoardInput(raw), visibility = input.visibility!, definition = input.definition!;
-  // Any member keeps personal boards; sharing one with the team needs editor access.
-  if (!canShare(db.teamRole(userId, teamId)) && visibility === "team") throw new HttpError(403, "Team editor access required to share a board");
   const id = crypto.randomUUID();
-  db.sqlite.transaction(() => {
+  return db.sqlite.transaction(() => {
+    // Any member keeps personal boards; sharing one with the team needs editor access.
+    if (!canShare(db.teamRole(userId, teamId)) && visibility === "team")
+      throw new HttpError(403, "Team editor access required to share a board");
     requireCapacity(db, teamId, userId, visibility);
     requireReferences(db, userId, teamId, visibility, definition);
     db.sqlite.query("INSERT INTO boards(id,team_id,visibility,owner_id,created_by,updated_by,name,definition,version,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,1,?,?)")
       .run(id, teamId, visibility, visibility === "personal" ? userId : null, userId, userId, input.name!, JSON.stringify(definition), now, now);
-  })();
-  return getBoard(db, userId, id);
+    return getBoard(db, userId, id);
+  }).immediate();
 }
 
 /**
@@ -161,21 +259,37 @@ export function createBoard(db: ControlDatabase, userId: string, teamId: string,
  * board private makes it the writer's personal board.
  */
 export function updateBoard(db: ControlDatabase, userId: string, boardId: string, raw: unknown, now = Date.now()): Board {
-  const input = validBoardInput(raw, true);
-  db.sqlite.transaction(() => {
+  const fields = object(raw);
+  const rawDefinition = fields.definition;
+  const input = validBoardInput({ ...fields, definition: undefined }, true);
+  if (rawDefinition !== undefined) {
+    const def = object(rawDefinition);
+    for (const key of Object.keys(def))
+      if (key !== "range" && key !== "widgets") throw new HttpError(400, `Unknown board field: ${key.slice(0, 40)}`);
+    if (!Array.isArray(def.widgets) || def.widgets.length > boardLimits.widgets)
+      throw new HttpError(400, `A board holds at most ${boardLimits.widgets} widgets`);
+    validBoardRange(def.range);
+  }
+  return db.sqlite.transaction(() => {
     const { row, role } = readable(db, userId, boardId);
     const visibility = input.visibility ?? row.visibility;
     if ((row.visibility === "team" || visibility === "team") && !canShare(role))
       throw new HttpError(403, "Team editor access required to change a shared board");
     if (input.version !== row.version) throw conflict();
     if (visibility !== row.visibility) requireCapacity(db, row.teamId, userId, visibility);
-    const stored = JSON.parse(row.definition) as BoardDefinition, definition = input.definition ?? stored;
-    if (input.definition || visibility !== row.visibility) requireReferences(db, userId, row.teamId, visibility, definition, stored);
+    const stored = JSON.parse(row.definition) as BoardDefinition;
+    const open = new Set(db.sites(userId, row.teamId).map((site) => site.id));
+    const before = new Map(stored.widgets.map((widget) => [widget.id, widget]));
+    const definition = rawDefinition === undefined
+      ? stored
+      : validBoardDefinition(rawDefinition, (widget) => restoreInaccessibleWidget(widget, before, open));
+    if (rawDefinition !== undefined || visibility !== row.visibility)
+      requireReferences(db, userId, row.teamId, visibility, definition, stored, open);
     const changed = db.sqlite.query("UPDATE boards SET name=?,visibility=?,owner_id=?,definition=?,version=version+1,updated_by=?,updated_at=? WHERE id=? AND version=?")
       .run(input.name ?? row.name, visibility, visibility === "personal" ? userId : null, JSON.stringify(definition), userId, now, boardId, row.version).changes;
     if (!changed) throw conflict();
-  })();
-  return getBoard(db, userId, boardId);
+    return getBoard(db, userId, boardId);
+  }).immediate();
 }
 
 /**
@@ -189,7 +303,7 @@ export function duplicateBoard(db: ControlDatabase, userId: string, boardId: str
     if (key !== "name" && key !== "visibility") throw new HttpError(400, `Unknown board field: ${key.slice(0, 40)}`);
   const visibility = input.visibility === undefined ? "personal" : validBoardVisibility(input.visibility);
   const id = crypto.randomUUID();
-  db.sqlite.transaction(() => {
+  return db.sqlite.transaction(() => {
     const { row, role } = readable(db, userId, boardId);
     if (visibility === "team" && !canShare(role)) throw new HttpError(403, "Team editor access required to share a board");
     const name = input.name === undefined ? validBoardName(`${row.name.slice(0, boardLimits.nameLength - 7)} (copy)`) : validBoardName(input.name);
@@ -211,8 +325,8 @@ export function duplicateBoard(db: ControlDatabase, userId: string, boardId: str
     };
     db.sqlite.query("INSERT INTO boards(id,team_id,visibility,owner_id,created_by,updated_by,name,definition,version,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,1,?,?)")
       .run(id, row.teamId, visibility, visibility === "personal" ? userId : null, userId, userId, name, JSON.stringify(definition), now, now);
-  })();
-  return getBoard(db, userId, id);
+    return getBoard(db, userId, id);
+  }).immediate();
 }
 
 export function deleteBoard(db: ControlDatabase, userId: string, boardId: string) {
@@ -220,6 +334,6 @@ export function deleteBoard(db: ControlDatabase, userId: string, boardId: string
     const { row, role } = readable(db, userId, boardId);
     if (row.visibility === "team" && !canShare(role)) throw new HttpError(403, "Team editor access required to delete a shared board");
     db.sqlite.query("DELETE FROM boards WHERE id=?").run(boardId);
-  })();
+  }).immediate();
   return { deleted: true };
 }

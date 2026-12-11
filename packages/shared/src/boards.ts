@@ -170,13 +170,14 @@ function validWidget(raw: unknown): BoardWidget {
 }
 
 /** The stored form of a board: a default range and its widgets, in display order. */
-export function validBoardDefinition(value: unknown): BoardDefinition {
+export function validBoardDefinition(value: unknown, prepareWidget?: (raw: unknown) => unknown): BoardDefinition {
 	const input = object(value);
 	for (const key of Object.keys(input))
 		if (key !== "range" && key !== "widgets") throw new HttpError(400, `Unknown board field: ${key.slice(0, 40)}`);
 	if (!Array.isArray(input.widgets) || input.widgets.length > boardLimits.widgets)
 		throw new HttpError(400, `A board holds at most ${boardLimits.widgets} widgets`);
-	const definition: BoardDefinition = { range: validBoardRange(input.range), widgets: input.widgets.map(validWidget) };
+	const rawWidgets = prepareWidget ? input.widgets.map(prepareWidget) : input.widgets;
+	const definition: BoardDefinition = { range: validBoardRange(input.range), widgets: rawWidgets.map(validWidget) };
 	if (new Set(definition.widgets.map((widget) => widget.id)).size !== definition.widgets.length)
 		throw new HttpError(400, "Widget IDs must be unique within a board");
 	if (new TextEncoder().encode(JSON.stringify(definition)).length > boardLimits.definitionBytes)

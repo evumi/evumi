@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { ERROR_EVENT_NAME, ERROR_LIMITS } from "./errors-contract";
-import { buildReport, createErrorReporter, fingerprint, normalizeMessage, parseStack, scrubText, stackProperty } from "./error-report";
+import { buildReport, createErrorReporter, fingerprint, normalizeMessage, parseStack, scriptPath, scrubText, stackProperty } from "./error-report";
 import { captureErrors, installErrorHandlers, createBrowserErrorReporter } from "./errors";
 import type { EventOptions, TrackResult } from "./core";
 
@@ -125,6 +125,54 @@ describe("scrubbing", () => {
   test("the stack property respects its byte budget with multi-byte paths", () => {
     const frames = parseStack(Array.from({ length: 10 }, (_, i) => `at ${"漢".repeat(20)} (https://shop.example/${"字".repeat(40)}${i}.js:1:1)`).join("\n"), env);
     expect(Buffer.byteLength(stackProperty(frames))).toBeLessThanOrEqual(ERROR_LIMITS.stackBytes);
+  });
+
+  test("scrubs IPv4, IPv6, separated phone/card numbers, local usernames and data: payloads in text and stack paths", () => {
+    const text = scrubText("peer 203.0.113.42 and 2001:db8::1 and ::ffff:192.0.2.128 card 4111-1111-1111-1111 alt 4111 1111 1111 1111 phone +1 (415) 555-0199 or 415-555-0199 or +44 20 7946 0958 date 2026-03-01");
+    for (const leaked of ["203.0.113.42", "2001:db8::1", "192.0.2.128", "4111-1111-1111-1111", "4111 1111 1111 1111", "415", "555-0199", "7946"]) {
+      expect(text).not.toContain(leaked);
+    }
+    expect(text).toContain("[ip]");
+    expect(text).toContain("[num]");
+    // Keep ISO dates intact.
+    expect(text).toContain("2026-03-01");
+
+    expect(scriptPath("file:///Users/alice/projects/app/index.js")).toBe("/Users/[user]/projects/app/index.js");
+    expect(scriptPath("file:///home/bob/app/main.js")).toBe("/home/[user]/app/main.js");
+    expect(scriptPath("file:///C:/Users/charlie/Desktop/app.js")).toBe("/C:/Users/[user]/Desktop/app.js");
+    expect(scriptPath("data:text/javascript;base64,Y29uc29sZS5sb2coInNlY3JldCIp")).toBe("[data]");
+    expect(scriptPath("https://shop.example/u/alice@corp.test/app.js")).toBe("/u/[email]/app.js");
+    expect(stackProperty([{ fn: "run", path: "/Users/alice/app.js", line: 1, col: 2, origin: "own" }])).toBe("run /Users/[user]/app.js:1:2");
+  });
+
+  test("preserves legitimate web paths, CDN package@version paths, non-URI data: tokens, :line:col, and standard release IDs", () => {
+    // Anchored, case-sensitive home scrubbing preserves web routes and :line:col suffixes.
+    expect(scrubText("/src/pages/home/index.js:42:5")).toBe("/src/pages/home/index.js:42:5");
+    expect(scrubText("/api/users/settings")).toBe("/api/users/settings");
+    expect(scrubText("/users/settings")).toBe("/users/settings");
+    expect(scrubText("https://shop.example/home/index.js:10:2")).toBe("https://shop.example/home/index.js:10:2");
+    expect(scrubText("/Users/alice:42:5")).toBe("/Users/[user]:42:5");
+    expect(scrubText("C:\\Users\\charlie:12:3")).toBe("C:\\Users\\[user]:12:3");
+    expect(scrubText("fn@/home/bob/app.js:8:1")).toBe("fn@/home/[user]/app.js:8:1");
+    expect(scrubText("file:///Users/alice/app.js:9:4")).toBe("file:///Users/[user]/app.js:9:4");
+
+    // DATA_URL requires RFC 2397 comma syntax; JS object/error payloads stay intact while real data URIs scrub.
+    expect(scrubText("Failed: {data:null}, {data:undefined}, data:123, data:error, {data:null,status:500}"))
+      .toBe("Failed: {data:null}, {data:undefined}, data:123, data:error, {data:null,status:500}");
+    expect(scrubText("inline data:text/html,<h1>secret</h1> and data:image/png;base64,iVBORw0KGgo= and data:,hello"))
+      .toBe("inline [data] and [data] and [data]");
+
+    // EMAIL requires an alphabetic TLD so CDN package@version paths survive while real emails still scrub.
+    expect(scriptPath("https://cdn.jsdelivr.net/npm/react@18.2.0/index.js")).toBe("/npm/react@18.2.0/index.js");
+    expect(scrubText("/npm/react@18.2.0/index.js and contact alice@corp.test")).toBe("/npm/react@18.2.0/index.js and contact [email]");
+
+    // Release identifiers (package@version, git SHA, 4-part version, date build) are never mangled by PII regexes.
+    for (const release of ["app@1.4.2", "@scope/web@2.1.0+build.45", "a1b2c3d4e5f60718293a4b5c6d7e8f90", "1.2.3.4", "20261211"]) {
+      const sent: EventOptions[] = [];
+      const reporter = createErrorReporter(async (_n, opts) => { sent.push(opts); return { status: "sent" }; }, { release }, () => env);
+      void reporter.capture(new Error("boom"));
+      expect(sent[0]!.props!.release, release).toBe(release);
+    }
   });
 });
 
@@ -252,5 +300,48 @@ describe("window handlers", () => {
   test("handlers are a no-op without a window", () => {
     delete g.window;
     expect(installErrorHandlers(createBrowserErrorReporter({ track: async () => ({ status: "skipped" }) }))).toBeInstanceOf(Function);
+  });
+
+  test("throwing getters, null-prototype rejections, async send() rejections and re-entrancy never throw or loop", async () => {
+    g.window = fake; g.location = fake.location;
+    let calls = 0;
+    const tracker = {
+      track: async () => {
+        calls++;
+        // Re-entrancy: triggering another window error synchronously inside track() must be ignored.
+        if (calls === 1) fire("error", { message: "recursive", error: new Error("recursive") });
+        // Async rejection from track() must be caught and never bubble as an unhandled rejection.
+        throw new Error("transport failed asynchronously");
+      },
+    };
+    const reporter = createBrowserErrorReporter(tracker, { dedupeWindowMs: 0, maxPerPage: 10 });
+    const stop = installErrorHandlers(reporter);
+    try {
+      const throwingError = Object.defineProperties({}, {
+        name: { get() { throw new Error("bad name"); } },
+        message: { get() { throw new Error("bad message"); } },
+        stack: { get() { throw new Error("bad stack"); } },
+      });
+      expect(() => fire("error", { message: "", error: throwingError })).not.toThrow();
+
+      // Null-prototype rejection reason (String(Object.create(null)) throws TypeError).
+      const nullProto = Object.create(null);
+      nullProto.self = nullProto; // circular so JSON.stringify also throws
+      expect(() => fire("unhandledrejection", { reason: nullProto })).not.toThrow();
+
+      // Proxy rejection with throwing getters.
+      const hostileReason = new Proxy({}, {
+        get() { throw new Error("hostile getter"); },
+      });
+      expect(() => fire("unhandledrejection", { reason: hostileReason })).not.toThrow();
+
+      // capture() directly also catches async send() rejection instead of rejecting.
+      const direct = await reporter.capture(new Error("direct"));
+      expect(direct.status).toBe("error");
+      // Re-entrant call during call #1 was suppressed, so 4 external captures => 4 calls, never 5+.
+      expect(calls).toBe(4);
+    } finally {
+      stop();
+    }
   });
 });

@@ -70,6 +70,12 @@ export type Receipt = Omit<EventInput, "domains" | "browserId" | "referralSource
   /** Matching an already ingested session after a retry crosses UTC midnight. */
   followingVisitorId?: string;
   /**
+   * Payment webhooks only: marks server-side provider revenue receipts so analytics attaches or
+   * inherits acquisition without misclassifying human traffic whose utm_source happens to match
+   * UNATTRIBUTED_PAYMENT_SOURCE.
+   */
+  paymentWebhook?: boolean;
+  /**
    * Payment webhooks only: the visit that started checkout (anonymous visitor hashes and the time
    * they were observed). When that visit is no longer active, the payment inherits its acquisition.
    */

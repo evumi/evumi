@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
-import { ControlDatabase } from "@evumi/db";
-import { validNotificationRule } from "@evumi/shared";
+import { ControlDatabase, deleteSiteControl } from "@evumi/db";
+import { anomalyWindow, validNotificationRule } from "@evumi/shared";
 import { NotificationService } from "./notifications";
-import { NotificationEngine } from "./notification-engine";
+import { NotificationEngine, nextScheduleOccurrence } from "./notification-engine";
 import { anomalySentence } from "./notification-anomaly";
 import { renderHonkCard } from "./notification-honk";
 import { renderDiscordPayload, renderSlackPayload } from "./notification-providers";
@@ -34,8 +34,12 @@ function fixture() {
   let now = NOW,
     queries: any[] = [],
     sends = 0;
-  // The value of the latest complete hour, and when the series starts.
-  const control = { current: undefined as number | undefined, from: "2000-01-01" };
+  // The value of the latest complete hour/day, and when the series starts (globally or per site).
+  const control = {
+    current: undefined as number | undefined,
+    from: "2000-01-01",
+    bySite: {} as Record<string, { current?: number; from?: string }>,
+  };
   const engine = new NotificationEngine(service, {
     appUrl: "https://evumi.test",
     now: () => now,
@@ -43,17 +47,32 @@ function fixture() {
       queries.push(raw.query);
       const [start, end] = raw.query.date_range as [string, string];
       const dimension = raw.query.dimensions[0] as string;
+      const siteId = String(raw.siteId ?? "");
+      const siteCtrl = control.bySite[siteId];
+      const currentVal = siteCtrl && "current" in siteCtrl ? siteCtrl.current : control.current;
+      const from = siteCtrl?.from ?? control.from;
       const labels: string[] = [];
       const first = new Date(Math.floor(Date.parse(start) / 3600000) * 3600000);
       for (let at = first.getTime(); at <= Date.parse(end); at += dimension === "time:hour" ? 3600000 : 86400000) {
         const d = new Date(at).toISOString();
         labels.push(dimension === "time:hour" ? `${d.slice(0, 10)} ${d.slice(11, 13)}:00:00` : d.slice(0, 10));
       }
+      const latestLabel = anomalyWindow(
+        now,
+        "UTC",
+        dimension === "time:hour" ? "hour" : "day",
+      ).label;
       const results = labels
-        .filter((l) => l.slice(0, 10) >= control.from)
+        .filter((l) => l.slice(0, 10) >= from)
         .map((l) => ({
           dimensions: [l],
-          metrics: [l === CURRENT && control.current !== undefined ? control.current : dimension === "time:hour" ? seasonal(l) : seasonal(l) * 24].map((v) => v),
+          metrics: [
+            l === latestLabel && currentVal !== undefined
+              ? currentVal
+              : dimension === "time:hour"
+                ? seasonal(l)
+                : seasonal(l) * 24,
+          ],
         }))
         .filter((r) => r.metrics[0]! > 0);
       return {
@@ -208,10 +227,9 @@ test("a spike alerts once, an ongoing anomaly does not repeat, and recovery send
     expect(sent).toContain("previous 5 weeks");
     expect(sent).toContain("medium sensitivity");
 
-    // Still anomalous for the next evaluations, even after the cooldown has passed: no repeat.
+    // Still anomalous for the next hourly evaluations, even after the cooldown has passed: no repeat.
     for (let i = 0; i < 4; i++) {
-      f.advance(300000);
-      f.due(r.id);
+      f.advance(3600000);
       await f.engine.schedule();
     }
     expect(f.state(r.id)).toMatchObject({ last_state: "qualifying", alerting: 1 });
@@ -219,15 +237,13 @@ test("a spike alerts once, an ongoing anomaly does not repeat, and recovery send
 
     // Back to normal: exactly one recovered message, then silence.
     f.control.current = undefined;
-    f.advance(300000);
-    f.due(r.id);
+    f.advance(3600000);
     await f.engine.schedule();
     expect(f.state(r.id)).toMatchObject({ alerting: 0, consecutive: 0 });
     const list = f.deliveries();
     expect(list).toHaveLength(2);
     expect(JSON.stringify(JSON.parse(list[1].payload))).toContain("back within the expected range");
-    f.advance(300000);
-    f.due(r.id);
+    f.advance(3600000);
     await f.engine.schedule();
     expect(f.deliveries()).toHaveLength(2);
     expect(f.state(r.id).last_state).toBe("healthy");
@@ -251,8 +267,7 @@ test("a drop alerts, direction spike ignores it, and recovery can be disabled", 
     expect(f.deliveries()).toHaveLength(1);
     expect(JSON.stringify(JSON.parse(f.deliveries()[0].payload))).toContain("below the expected range");
     f.control.current = undefined;
-    f.advance(300000);
-    f.due(drop.id);
+    f.advance(3600000);
     await f.engine.schedule();
     // No recovery message was requested; the episode still ends.
     expect(f.state(drop.id).alerting).toBe(0);
@@ -272,8 +287,7 @@ test("while history is too short the alert state is held, never recovered", asyn
     expect(f.state(r.id).alerting).toBe(1);
     // The baseline becomes unusable (history disappears): no false recovery.
     f.control.from = "2026-12-09";
-    f.advance(300000);
-    f.due(r.id);
+    f.advance(3600000);
     await f.engine.schedule();
     expect(f.state(r.id)).toMatchObject({ alerting: 1, last_state: "learning" });
     expect(f.deliveries()).toHaveLength(1);
@@ -384,4 +398,317 @@ test("messages: one plain sentence in both languages, and every channel card car
   expect(discord).toContain("expected range of 120–210");
   expect(discord).toContain("vs expected");
   expect(renderNotificationEmail(message as any).text ?? message.text).toContain("expected range");
+  // An unaffected normal site (recovered = false) says "within", never "back within".
+  const normalEn = anomalySentence("en", "visitors", { ...anomaly, state: "normal" }, false);
+  expect(normalEn).toContain("within the expected range");
+  expect(normalEn).not.toContain("back within");
+  const normalZh = anomalySentence("zh", "visitors", { ...anomaly, state: "normal" }, false);
+  expect(normalZh).toContain("处于预期范围内");
+  expect(normalZh).not.toContain("已回到预期范围");
+});
+
+test("schedule cadence is hourly/daily shortly after boundaries and expires stale windows after outages", async () => {
+  const hourly = validNotificationRule({
+    kind: "anomaly",
+    siteIds: ["s"],
+    channelIds: ["c"],
+    timezone: "UTC",
+    anomalyGranularity: "hour",
+  });
+  expect(
+    new Date(nextScheduleOccurrence(hourly, Date.parse("2026-12-10T15:02:00Z"))).toISOString(),
+  ).toBe("2026-12-10T15:05:00.000Z");
+  expect(
+    new Date(nextScheduleOccurrence(hourly, Date.parse("2026-12-10T15:05:00Z"))).toISOString(),
+  ).toBe("2026-12-10T16:05:00.000Z");
+  const kolkata = validNotificationRule({
+    kind: "anomaly",
+    siteIds: ["s"],
+    channelIds: ["c"],
+    timezone: "Asia/Kolkata",
+    anomalyGranularity: "hour",
+  });
+  expect(
+    new Date(nextScheduleOccurrence(kolkata, Date.parse("2026-12-10T04:32:00Z"))).toISOString(),
+  ).toBe("2026-12-10T04:35:00.000Z");
+  expect(
+    new Date(nextScheduleOccurrence(kolkata, Date.parse("2026-12-10T04:40:00Z"))).toISOString(),
+  ).toBe("2026-12-10T05:35:00.000Z");
+  const daily = validNotificationRule({
+    kind: "anomaly",
+    siteIds: ["s"],
+    channelIds: ["c"],
+    timezone: "UTC",
+    anomalyGranularity: "day",
+  });
+  expect(
+    new Date(nextScheduleOccurrence(daily, Date.parse("2026-12-10T00:02:00Z"))).toISOString(),
+  ).toBe("2026-12-10T00:05:00.000Z");
+  expect(
+    new Date(nextScheduleOccurrence(daily, Date.parse("2026-12-10T00:05:00Z"))).toISOString(),
+  ).toBe("2026-12-11T00:05:00.000Z");
+
+  // After a 2-hour outage, a stale hourly occurrence expires without querying or alerting.
+  const f = fixture();
+  try {
+    const r = f.rule({ anomalyGranularity: "hour" });
+    f.db.sqlite
+      .query("UPDATE notification_rules SET status='active',last_state='scheduled',next_run_at=? WHERE id=?")
+      .run(NOW - 2 * 3600000, r.id);
+    f.control.current = 500;
+    await f.engine.schedule();
+    expect(f.state(r.id).last_state).toBe("occurrence_expired");
+    expect(f.state(r.id).next_run_at).toBe(Date.parse("2026-12-10T16:05:00Z"));
+    expect(f.queries).toHaveLength(0);
+    expect(f.deliveries()).toHaveLength(0);
+  } finally {
+    f.db.close();
+  }
+});
+
+test("multi-site: a learning site does not wedge alerting and unaffected normal sites are not described as recovered", async () => {
+  const f = fixture();
+  try {
+    const r = f.rule({ siteIds: [f.site.id, f.other.id], cooldownMinutes: 5 });
+    f.due(r.id);
+    f.control.bySite[f.site.id] = { current: 400 };
+    f.control.bySite[f.other.id] = { from: "2026-12-09" }; // learning
+    await f.engine.schedule();
+    expect(f.state(r.id)).toMatchObject({ last_state: "queued", alerting: 1 });
+    expect(f.deliveries()).toHaveLength(1);
+
+    // Site A recovers while Site B is still learning: alerting must clear and recovery must send.
+    f.control.bySite[f.site.id] = {};
+    f.advance(3600000);
+    await f.engine.schedule();
+    expect(f.state(r.id).alerting).toBe(0);
+    expect(f.deliveries()).toHaveLength(2);
+    const recoveryPayload = JSON.parse(f.deliveries()[1].payload);
+    expect(recoveryPayload.text).toContain("example.test · Visitors is back within the expected range");
+    expect(recoveryPayload.text).toContain("other.test · Learning:");
+
+    // Site A spikes again while Site B is normal: new spike fires, and Site B says "within", not "back within".
+    f.control.bySite[f.site.id] = { current: 400 };
+    f.control.bySite[f.other.id] = { from: "2000-01-01" };
+    f.advance(3600000);
+    await f.engine.schedule();
+    expect(f.state(r.id).alerting).toBe(1);
+    expect(f.deliveries()).toHaveLength(3);
+    const secondSpike = JSON.parse(f.deliveries()[2].payload);
+    expect(secondSpike.text).toContain("example.test · Visitors totaled 400");
+    expect(secondSpike.text).toContain("other.test · Visitors is within the expected range");
+    expect(secondSpike.text).not.toContain("other.test · Visitors is back within");
+
+    // Site A recovers while Site B was always normal: only Site A says "back within".
+    f.control.bySite[f.site.id] = {};
+    f.advance(3600000);
+    await f.engine.schedule();
+    expect(f.state(r.id).alerting).toBe(0);
+    expect(f.deliveries()).toHaveLength(4);
+    const secondRecovery = JSON.parse(f.deliveries()[3].payload);
+    expect(secondRecovery.text).toContain("example.test · Visitors is back within the expected range");
+    expect(secondRecovery.text).toContain("other.test · Visitors is within the expected range");
+    expect(secondRecovery.text).not.toContain("other.test · Visitors is back within");
+  } finally {
+    f.db.close();
+  }
+});
+
+test("direction flip (spike -> drop -> spike) fires a new alert instead of being suppressed", async () => {
+  const f = fixture();
+  try {
+    const r = f.rule({ cooldownMinutes: 5 });
+    f.due(r.id);
+    f.control.current = 400;
+    await f.engine.schedule();
+    expect(f.state(r.id)).toMatchObject({ last_state: "queued", alerting: 1 });
+    expect(f.deliveries()).toHaveLength(1);
+    expect(JSON.parse(f.deliveries()[0].payload).text).toContain("above the expected range");
+
+    // Next hour flips directly from spike to complete outage (0): must alert!
+    f.control.current = 0;
+    f.advance(3600000);
+    await f.engine.schedule();
+    expect(f.state(r.id)).toMatchObject({ last_state: "queued", alerting: 1 });
+    expect(f.deliveries()).toHaveLength(2);
+    expect(JSON.parse(f.deliveries()[1].payload).text).toContain("below the expected range");
+
+    // Staying at 0 does not repeat.
+    f.advance(3600000);
+    await f.engine.schedule();
+    expect(f.deliveries()).toHaveLength(2);
+
+    // Flipping back to spike fires again.
+    f.control.current = 400;
+    f.advance(3600000);
+    await f.engine.schedule();
+    expect(f.deliveries()).toHaveLength(3);
+    expect(JSON.parse(f.deliveries()[2].payload).text).toContain("above the expected range");
+  } finally {
+    f.db.close();
+  }
+});
+
+test("legacy anomaly alerting stays unresolved across learning/low_volume ticks and recovers once all sites return to normal", async () => {
+  const f = fixture();
+  try {
+    const r = f.rule({ siteIds: [f.site.id, f.other.id], cooldownMinutes: 5 });
+    // Simulate an upgraded legacy alerting rule with alerting=1 and no anomalyAlerting map in prior runs.
+    f.db.sqlite
+      .query("UPDATE notification_rules SET status='active',last_state='queued',alerting=1,next_run_at=? WHERE id=?")
+      .run(NOW, r.id);
+
+    // Tick 1: site A is normal while site B is learning (inconclusive) -> must stay alerting=1 and NOT write anomalyAlerting:{}.
+    f.control.bySite[f.site.id] = {};
+    f.control.bySite[f.other.id] = { from: "2026-12-09" };
+    await f.engine.schedule();
+    expect(f.state(r.id).alerting).toBe(1);
+    expect(f.deliveries()).toHaveLength(0);
+    const tick1Run = f.db.sqlite
+      .query<{ evidence: string }, [string]>("SELECT evidence FROM notification_runs WHERE rule_id=? ORDER BY created_at DESC LIMIT 1")
+      .get(r.id)!;
+    expect(JSON.parse(tick1Run.evidence).anomalyAlerting).toBeUndefined();
+
+    // Tick 2: site B also becomes normal -> recovery MUST fire and clear alerting to 0!
+    f.control.bySite[f.other.id] = { from: "2000-01-01" };
+    f.advance(3600000);
+    await f.engine.schedule();
+    expect(f.state(r.id).alerting).toBe(0);
+    expect(f.deliveries()).toHaveLength(1);
+    const recoveryPayload = JSON.parse(f.deliveries()[0].payload);
+    expect(recoveryPayload.title).toContain("Recovered:");
+    expect(recoveryPayload.text).toContain("back within the expected range");
+  } finally {
+    f.db.close();
+  }
+});
+
+test("multi-site: Site A recovery is still sent when Site B spikes during cooldown, and Site B alerts once cooldown passes", async () => {
+  const f = fixture();
+  try {
+    // Cooldown longer than 1 hour so Tick 2 falls inside cooldown.
+    const r = f.rule({ siteIds: [f.site.id, f.other.id], cooldownMinutes: 120 });
+    f.due(r.id);
+
+    // Tick 1: Site A drops, Site B normal -> alert fires, alerting=1, last_sent_at=NOW.
+    f.control.bySite[f.site.id] = { current: 0 };
+    f.control.bySite[f.other.id] = {};
+    await f.engine.schedule();
+    expect(f.state(r.id)).toMatchObject({ alerting: 1, last_state: "queued" });
+    expect(f.deliveries()).toHaveLength(1);
+
+    // Tick 2 (+1h, still inside 2h cooldown): Site A returns to normal, Site B spikes (suppressed by cooldown).
+    // Site A's recovery MUST still fire (and must NOT mark Site B as already alerted!).
+    f.control.bySite[f.site.id] = {};
+    f.control.bySite[f.other.id] = { current: 400 };
+    f.advance(3600000);
+    await f.engine.schedule();
+    expect(f.state(r.id).alerting).toBe(0);
+    expect(f.deliveries()).toHaveLength(2);
+    const recovery = JSON.parse(f.deliveries()[1].payload);
+    expect(recovery.title).toContain("Recovered:");
+    expect(recovery.text).toContain("example.test · Visitors is back within the expected range");
+
+    // Tick 3 (+2h from initial alert, cooldown passed): Site B is still spiking -> Site B fires its own alert!
+    f.advance(3600000);
+    await f.engine.schedule();
+    expect(f.state(r.id).alerting).toBe(1);
+    expect(f.deliveries()).toHaveLength(3);
+    const siteBAlert = JSON.parse(f.deliveries()[2].payload);
+    expect(siteBAlert.title).not.toContain("Recovered:");
+    expect(siteBAlert.text).toContain("other.test · Visitors totaled 400");
+  } finally {
+    f.db.close();
+  }
+});
+
+test("deleting a site from an alerting multi-site anomaly rule preserves sibling state without entering legacy mode", async () => {
+  const f = fixture();
+  try {
+    const r1 = f.rule({ siteIds: [f.site.id, f.other.id], cooldownMinutes: 5 });
+    const third = f.db.createSite("owner", f.team.id, "third.test", "UTC");
+    // Ensure channel covers third site before creating r2.
+    const ch = f.db.sqlite.query<{ id: string; version: number }, []>("SELECT id, version FROM notification_channels LIMIT 1").get()!;
+    f.service.updateChannel(f.actor, f.team.id, ch.id, { version: ch.version, siteIds: [f.site.id, f.other.id, third.id] });
+    const r2 = f.rule({ siteIds: [f.site.id, third.id], cooldownMinutes: 5 });
+    f.due(r1.id);
+    f.due(r2.id);
+
+    // Rule 1: ONLY `site` spikes (`other` is normal). Rule 2: BOTH `site` and `third` spike.
+    f.control.bySite[f.site.id] = { current: 400 };
+    f.control.bySite[f.other.id] = {};
+    f.control.bySite[third.id] = { current: 400 };
+    await f.engine.schedule();
+    await f.engine.schedule();
+    expect(f.state(r1.id).alerting).toBe(1);
+    expect(f.state(r2.id).alerting).toBe(1);
+    expect(f.deliveries()).toHaveLength(2);
+
+    // Delete `site`:
+    // - Rule 1 had only `site` alerting -> resets alerting=0 (no phantom recovery for `other`).
+    // - Rule 2 still has `third` alerting -> stays alerting=1 with carried anomalyAlerting={ [third.id]: "spike" }.
+    deleteSiteControl(f.db, f.site.id, NOW + 1000);
+    expect(f.state(r1.id).alerting).toBe(0);
+    expect(f.state(r2.id).alerting).toBe(1);
+
+    // Next hour: `other` stays normal, `third` is still spiking -> NO phantom recovery on r1 and NO duplicate alert on r2!
+    f.advance(3600000);
+    await f.engine.schedule();
+    await f.engine.schedule();
+    expect(f.deliveries()).toHaveLength(2);
+    expect(f.state(r1.id).alerting).toBe(0);
+    expect(f.state(r2.id).alerting).toBe(1);
+
+    // Hour after that: `third` recovers -> genuine recovery fires on r2!
+    f.control.bySite[third.id] = {};
+    f.advance(3600000);
+    await f.engine.schedule();
+    await f.engine.schedule();
+    expect(f.state(r2.id).alerting).toBe(0);
+    expect(f.deliveries()).toHaveLength(3);
+    expect(JSON.parse(f.deliveries()[2].payload).title).toContain("Recovered:");
+    expect(JSON.parse(f.deliveries()[2].payload).reportUrl).toContain("third.test");
+    expect(JSON.parse(f.deliveries()[2].payload).text).toContain("Visitors is back within the expected range");
+  } finally {
+    f.db.close();
+  }
+});
+
+test("7-day evaluated run pruning preserves the latest evaluation so an older scheduled run never resurrects stale anomalyAlerting", async () => {
+  const f = fixture();
+  try {
+    const r = f.rule({ siteIds: [f.site.id, f.other.id], cooldownMinutes: 5 });
+    f.due(r.id);
+
+    // Day 0: BOTH sites spike -> creates 'scheduled' run with anomalyAlerting: { site: "spike", other: "spike" }.
+    f.control.bySite[f.site.id] = { current: 400 };
+    f.control.bySite[f.other.id] = { current: 400 };
+    await f.engine.schedule();
+    expect(f.deliveries()).toHaveLength(1);
+
+    // Hour 1: Site A recovers to normal while Site B stays spiking -> creates 'evaluated' run with anomalyAlerting: { other: "spike" }.
+    f.control.bySite[f.site.id] = {};
+    f.advance(3600000);
+    await f.engine.schedule();
+    expect(f.state(r.id).alerting).toBe(1);
+    expect(f.deliveries()).toHaveLength(1);
+
+    // Advance 8 days (> 7d evaluated retention, < 90d scheduled retention) and run dispatch cleanup!
+    f.advance(8 * 86400000);
+    await f.engine.dispatch({ enqueue: async () => {} });
+
+    // Now Site B also returns to normal. If the Hour 1 'evaluated' run had been pruned, the Day 0 'scheduled'
+    // run would resurface and falsely report Site A as "back within the expected range" again!
+    f.control.bySite[f.other.id] = {};
+    f.db.sqlite.query("UPDATE notification_rules SET next_run_at=? WHERE id=?").run(NOW + 3600000 + 8 * 86400000, r.id);
+    await f.engine.schedule();
+    expect(f.state(r.id).alerting).toBe(0);
+    expect(f.deliveries()).toHaveLength(2);
+    const recovery = JSON.parse(f.deliveries()[1].payload);
+    expect(recovery.text).toContain("other.test · Visitors is back within the expected range");
+    expect(recovery.text).toContain("example.test · Visitors is within the expected range");
+    expect(recovery.text).not.toContain("example.test · Visitors is back within");
+  } finally {
+    f.db.close();
+  }
 });

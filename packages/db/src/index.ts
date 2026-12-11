@@ -76,6 +76,29 @@ function forgetSdkConsent(db: Database) {
   db.exec('DELETE FROM "oauthConsent" WHERE "clientId" IN (SELECT client_id FROM integration_grants)');
 }
 
+// Enforce at most one OIDC identity per user at the database layer so concurrent callbacks
+// cannot race past application-level checks and attach a second OIDC subject.
+function oidcSingleLinkMigration(db: Database) {
+  // Partial schemas in upgrade tests may lack the account table; skip safely there.
+  if (!db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='account'").get()) return;
+  // Clean up any historical duplicate OIDC rows (keeping the earliest link per user) so
+  // upgrading existing databases never fails startup with SQLITE_CONSTRAINT_UNIQUE.
+  db.exec(`
+    DELETE FROM account
+    WHERE provider_id = 'oidc'
+      AND EXISTS (
+        SELECT 1 FROM account a2
+        WHERE a2.provider_id = 'oidc'
+          AND a2.user_id = account.user_id
+          AND (
+            a2.created_at < account.created_at
+            OR (a2.created_at = account.created_at AND a2.rowid < account.rowid)
+          )
+      );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_account_oidc_user ON account(user_id, provider_id) WHERE provider_id = 'oidc';
+  `);
+}
+
 const migrations = [
 	String.raw`
 CREATE TABLE user (id TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL UNIQUE, email_verified INTEGER NOT NULL DEFAULT 0, image TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
@@ -253,6 +276,7 @@ CREATE UNIQUE INDEX host_enrollments_token_hash ON host_enrollments(token_hash) 
   paymentsMigration,
   crawlIngestKeyMigration,
   aiAssistantMigration,
+  oidcSingleLinkMigration,
 ];
 
 /** Versions the integration grant upgrade tests replay. */
@@ -268,6 +292,8 @@ export const teamTwoFactorVersion = migrations.indexOf(teamTwoFactorMigration) +
 export const boardsVersion = migrations.indexOf(boardsMigration) + 1;
 /** Version of the payment-provider migration. */
 export const paymentsVersion = migrations.indexOf(paymentsMigration) + 1;
+/** Version of the OIDC single-link partial unique index migration. */
+export const oidcSingleLinkVersion = migrations.indexOf(oidcSingleLinkMigration) + 1;
 
 /** Version of the notification ownership migration; the email migration follows it. Upgrade tests replay these two. */
 export const notificationOwnershipVersion = migrations.indexOf(notificationOwnershipMigration) + 1;

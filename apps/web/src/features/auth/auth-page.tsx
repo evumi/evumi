@@ -67,6 +67,7 @@ export function AuthPage({
     queryFn: () => api<{ allowSignup: boolean; emailOtp: boolean; sso?: SsoConfig }>("/api/public-config"),
   });
   const sso = config.data?.sso ?? null, ssoOnly = !!sso?.only && !showCredentials;
+  const signupDisabled = register && !config.isPending && !config.data?.allowSignup;
   async function complete(data: unknown) {
     const result = data as { redirect?: boolean; url?: string; twoFactorRedirect?: boolean } | null;
     if (result?.twoFactorRedirect) { setTwoFactor(true); setError(""); return; }
@@ -131,20 +132,20 @@ export function AuthPage({
           {twoFactor ? m.two_factor_title() : register ? m.create_your_account_33bbd0() : m.sign_in_to_your_account_d5abfe()}
         </h1>
         {twoFactor ? (
-          <TwoFactorChallenge onSuccess={complete} onRestart={() => { setTwoFactor(false); setPassword(""); setAttempt(value => value + 1); }} />
+          <TwoFactorChallenge onSuccess={complete} onRestart={() => { setTwoFactor(false); setSsoCallback(undefined); setPassword(""); setAttempt(value => value + 1); }} />
         ) : <>
         {register && (
           <p className="mt-3 text-center text-sm text-muted-foreground">
             {m.one_account_for_your_sites_eb22fd()} </p>
         )}
-        {sso && !(register && !config.isPending && !config.data?.allowSignup) && <div className="mt-8">
+        {sso && !signupDisabled && <div className="mt-8">
           <Button type="button" variant="outline" size="48" className="w-full" disabled={ssoBusy} aria-busy={ssoBusy} iconLeft={ssoBusy ? <Loader2 className="animate-spin"/> : <LogIn/>} onClick={() => void startSso()}>{ssoBusy ? m.sso_redirecting() : m.sso_continue({ p0: sso.name })}</Button>
           {ssoError && <p role="alert" className="mt-3 text-sm leading-6 text-destructive">{ssoError}</p>}
           {ssoOnly && <p className="mt-4 text-center text-sm leading-6 text-muted-foreground">{m.sso_only_notice()}</p>}
-          {!ssoOnly && <p aria-hidden className="mt-6 text-center text-xs uppercase tracking-wide text-muted-foreground">{m.sso_divider()}</p>}
+          {!ssoOnly && <p aria-hidden className="mt-6 text-center text-xs text-muted-foreground">{m.sso_divider()}</p>}
         </div>}
         {!sso && ssoError && <p role="alert" className="mt-6 text-sm leading-6 text-destructive">{ssoError}</p>}
-        {ssoOnly ? null : register && config.error ? (<div className="mt-8"><ErrorState error={config.error} retry={()=>void config.refetch()}/></div>) : register && !config.isPending && !config.data?.allowSignup ? (
+        {register && config.error ? (<div className="mt-8"><ErrorState error={config.error} retry={()=>void config.refetch()}/></div>) : signupDisabled ? (
           <div className="mt-9 space-y-5 text-center">
             <p className="text-sm leading-6 text-muted-foreground">
               {m.registration_is_disabled_on_this_25519b()} </p>
@@ -152,7 +153,7 @@ export function AuthPage({
               <Link to="/login" search={returnTo ? {returnTo} : {}}>{m.back_to_sign_in_747b0f()}</Link>
             </Button>
           </div>
-        ) : config.data?.emailOtp && (!passwordMode || register) ? (
+        ) : ssoOnly ? null : config.data?.emailOtp && (!passwordMode || register) ? (
           <EmailOtpForm key={attempt} register={register} onSuccess={complete} />
         ) : (
           <form className="mt-8 space-y-5" onSubmit={submit}>
@@ -242,7 +243,7 @@ export function AuthPage({
             </Button>
           </form>
         )}
-        {sso?.only && <div className="mt-4 text-center"><Button variant="ghost" size="36" onClick={() => { setShowCredentials(value => !value); setError(""); }}>{showCredentials ? m.sso_use_sso() : m.sso_use_credentials()}</Button></div>}
+        {sso?.only && !signupDisabled && <div className="mt-4 text-center"><Button variant="ghost" size="36" onClick={() => { setShowCredentials(value => !value); setError(""); }}>{showCredentials ? m.sso_use_sso() : m.sso_use_credentials()}</Button></div>}
         {!register && !ssoOnly && config.data?.emailOtp && <div className="mt-4 text-center"><Button variant="ghost" size="36" onClick={() => { setPasswordMode(value => !value); setError(""); }}>{passwordMode ? m.sign_in_with_an_email_ce0707() : m.sign_in_with_a_password_55cb6e()}</Button></div>}
         <p className="mt-7 text-center text-sm text-muted-foreground">
           {register ? (

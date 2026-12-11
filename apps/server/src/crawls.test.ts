@@ -186,3 +186,38 @@ test("only a path is kept, never the query string or fragment", () => {
   expect(crawlPath("/bad\u0000")).toBeNull();
   expect(crawlPath("/" + "x".repeat(2001))).toBeNull();
 });
+
+test("crawler keys use fail-closed evumi_crawl_ prefix, check issuer role before 403, classify >64 UAs directly, and unwrap IPv4-mapped IPv6", async () => {
+  const f = fixture();
+  try {
+    // Distinct prefix so earlier releases' evumi_<43> regex cannot accept a crawler key as a stats key.
+    expect(f.keys.crawls.token).toMatch(/^evumi_crawl_[A-Za-z0-9_-]{43}$/);
+    expect(/^Bearer (?:evumi|mizu)_[A-Za-z0-9_-]{43}$/i.test("Bearer " + f.keys.crawls.token)).toBe(false);
+
+    // Demoted issuer of a stats key gets 401 (not 403 wrong-kind leak).
+    const editor = "editor";
+    f.db.sqlite.query("INSERT INTO user(id,name,email,email_verified,image,created_at,updated_at) VALUES (?,?,?,0,NULL,0,0)").run(editor, editor, "editor@example.invalid");
+    f.db.sqlite.query("INSERT INTO memberships(team_id,user_id,role,created_at) VALUES (?,?,'editor',0)").run(f.team.id, editor);
+    const editorStats = createApiKey(f.db, editor, f.team.id, { name: "ed-stats" });
+    f.db.sqlite.query("UPDATE memberships SET role='viewer' WHERE team_id=? AND user_id=?").run(f.team.id, editor);
+    expect((await f.post(f.batch([f.record()]), editorStats.token)).status).toBe(401);
+
+    // >64 distinct User-Agents are not truncated, and IPv4-mapped IPv6 addresses verify against IPv4 CIDRs.
+    const spy = spyOn(classifier, "classify");
+    try {
+      const records = [
+        ...Array.from({ length: 80 }, (_, i) => f.record({ user_agent: `CustomBrowser/${i}.0` })),
+        f.record({ path: "/v6-dotted", user_agent: GPT, ip: "::ffff:20.125.66.80" }),
+        f.record({ path: "/v6-hex", user_agent: GPT, ip: "::ffff:147d:4250" }),
+      ];
+      const res = await f.post(f.batch(records, { batch_id: "batch-many-uas" }));
+      expect(res.status).toBe(202);
+      expect(await res.json()).toEqual({ batch_id: "batch-many-uas", received: 82, accepted: 2, ignored: 80 });
+      expect(spy).not.toHaveBeenCalled();
+      expect(f.queued.flat().map((e) => [e.pathname, e.crawl!.verified])).toEqual([
+        ["/v6-dotted", true],
+        ["/v6-hex", true],
+      ]);
+    } finally { spy.mockRestore(); }
+  } finally { f.db.close(); }
+});

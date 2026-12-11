@@ -86,12 +86,36 @@ test('the self-hosted query shape, gzip and a ZIP with other tables give the sam
   const body = csv(selfHostedColumns, story.filter(r => r.event_type !== 5).map(r => ({ ...r, created_at: r.created_at.replace(' ', 'T') + '.123+00' })));
   const plain = await run([upload('umami.csv', body)]);
   const gzip = await run([upload('umami.csv.gz', gzipSync(body))]);
+  const upperGzip = await run([upload('UMAMI.CSV.GZ', gzipSync(body))]);
   const archive = await run([upload('export.zip', zip([{ name: 'export/event_data.csv', data: 'website_event_id,data_key,string_value\nx,plan,pro\n' }, { name: 'export/website_event.csv', data: body }]))]);
   expect(plain.files.find(f => f.dataset === 'imported_visitors')!.totals).toEqual({ visitors: '3', visits: '4', visit_duration: '390', bounces: '2', pageviews: '5' });
   expect(gzip.sha256).toBe(plain.sha256);
+  expect(upperGzip.sha256).toBe(plain.sha256);
   expect(archive.sha256).toBe(plain.sha256);
   expect(archive.details.ignoredFiles).toEqual(['event_data.csv']);
   expect(archive.details.rows.read).toBe(8);
+});
+
+test('percent-encoded null bytes (%00) in paths and query parameters are stripped after decoding', async () => {
+  const rows = [
+    view('a', '1', '2024-03-01 10:00:00', '/blog%00post', {
+      ...mac,
+      url_query: 'utm_source=news%00letter&utm_medium=em%00ail&utm_campaign=c%001',
+    }),
+    view('b', '2', '2024-03-01 11:00:00', '/%00', {
+      ...phone,
+      url_query: 'source=ref%00x',
+    }),
+  ];
+  const { rows: out } = await run([upload('nulls.csv', csv(cloudColumns, rows))]);
+  expect(pick(out.imported_pages, '2024-03-01', { page: '/blogpost' })).toHaveLength(1);
+  expect(pick(out.imported_pages, '2024-03-01', { page: '/' })).toHaveLength(1);
+  expect(pick(out.imported_sources, '2024-03-01', { source: 'newsletter' })[0]).toMatchObject({
+    utm_source: 'newsletter',
+    utm_medium: 'email',
+    utm_campaign: 'c1',
+  });
+  expect(pick(out.imported_sources, '2024-03-01', { source: 'refx' })).toHaveLength(1);
 });
 
 test('the fully quoted output of the documented MySQL query reads the same, including quotes, commas and newlines in values', async () => {

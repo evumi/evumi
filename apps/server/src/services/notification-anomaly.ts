@@ -127,10 +127,14 @@ export function anomalySentence(
     ? `过去 ${weeks} 周${slot}的中位数；灵敏度：${sens}`
     : `median of ${slot} over the previous ${weeks} weeks; ${sens} sensitivity`;
   const observed = number(a.observed ?? 0);
-  if (a.state === "normal" || recovered)
+  if (recovered)
     return zh
       ? `${name}已回到预期范围：${when}为 ${observed}，预期 ${range}（${basis}）。`
       : `${name} is back within the expected range: ${observed} in ${when}, expected ${range} (${basis}).`;
+  if (a.state === "normal")
+    return zh
+      ? `${name}处于预期范围内：${when}为 ${observed}，预期 ${range}（${basis}）。`
+      : `${name} is within the expected range: ${observed} in ${when}, expected ${range} (${basis}).`;
   const direction =
     a.state === "spike" ? (zh ? "高于" : "above") : zh ? "低于" : "below";
   return zh

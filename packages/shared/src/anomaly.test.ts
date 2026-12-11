@@ -218,15 +218,27 @@ test("DST: nonexistent and repeated local hours are never judged or used as base
   expect(localHourOccurrences("2026-03-08", 3, "America/New_York")).toBe(1);
   expect(localHourOccurrences("2026-11-01", 1, "America/New_York")).toBe(2);
   expect(localHourOccurrences("2026-11-02", 1, "America/New_York")).toBe(1);
-  // 03:10 EDT on the gap day: the last complete local hour is 02:00, which does not exist.
-  const gap = run({
+  // 03:10 EDT on the spring-forward day: 02:00 does not exist, so the last real completed
+  // local hour is 01:00 EST and an outage during 01:00 is evaluated rather than skipped.
+  const afterGap = run({
     now: Date.parse("2026-03-08T07:10:00Z"),
     timezone: "America/New_York",
     history: () => 50,
     observed: () => 0,
   });
-  expect(gap.window.label).toBe("2026-03-08 02:00:00");
-  expect(gap.result.state).toBe("skipped");
+  expect(afterGap.window.label).toBe("2026-03-08 01:00:00");
+  expect(afterGap.result.state).toBe("drop");
+  // An explicitly requested nonexistent DST gap hour is still skipped.
+  const nonexistent = detectAnomaly({
+    window: { granularity: "hour", label: "2026-03-08 02:00:00", date: "2026-03-08", hour: 2 },
+    timezone: "America/New_York",
+    values: new Map([["2026-03-08 02:00:00", 0]]),
+    labels: ["2026-03-08 02:00:00"],
+    direction: "both",
+    sensitivity: "medium",
+    minBaseline: 10,
+  });
+  expect(nonexistent.state).toBe("skipped");
   // The repeated hour itself (2026-11-01 01:00) merges two hours into one bucket.
   const repeated = run({
     now: Date.parse("2026-11-01T07:07:00Z"),
@@ -245,4 +257,88 @@ test("DST: nonexistent and repeated local hours are never judged or used as base
   expect(after.window.label).toBe("2026-11-08 01:00:00");
   expect(after.result.state).toBe("normal");
   expect(after.result.samples).toBe(4);
+});
+
+test("complete outage (observed = 0) is a drop even when margin >= expected", () => {
+  // expected = 15 with low sensitivity (z = 5, absolute = 20) yields margin = 20 > expected.
+  const outage = run({ history: () => 15, observed: () => 0, sensitivity: "low", minBaseline: 10 });
+  expect(outage.result.state).toBe("drop");
+  expect(outage.result.low).toBe(1);
+  expect(outage.result.observed).toBeLessThan(outage.result.low!);
+  // Observed = 1 is not a complete outage and stays within range when raw expected - margin <= 0.
+  expect(run({ history: () => 15, observed: () => 1, sensitivity: "low", minBaseline: 10 }).result.state).toBe("normal");
+  // Direction = spike still ignores the outage and keeps low = 0 so [low, high] never contradicts normal state.
+  const spikeOnlyOutage = run({ history: () => 15, observed: () => 0, sensitivity: "low", minBaseline: 10, direction: "spike" }).result;
+  expect(spikeOnlyOutage.state).toBe("normal");
+  expect(spikeOnlyOutage.low).toBe(0);
+  expect(spikeOnlyOutage.observed).toBeGreaterThanOrEqual(spikeOnlyOutage.low!);
+});
+
+test("expected [low, high] integer bounds never contradict spike/drop state", () => {
+  // expected = 20, mad = 0, medium hour: spread = sqrt(20) = 4.4721, margin = 17.8885 -> rawHigh = 37.8885, rawLow = 2.1115.
+  const atHigh = run({ history: () => 20, observed: () => 37, sensitivity: "medium" }).result;
+  expect(atHigh.high).toBe(37);
+  expect(atHigh.state).toBe("normal");
+  const aboveHigh = run({ history: () => 20, observed: () => 38, sensitivity: "medium" }).result;
+  expect(aboveHigh.high).toBe(37);
+  expect(aboveHigh.state).toBe("spike");
+  expect(aboveHigh.observed).toBeGreaterThan(aboveHigh.high!);
+
+  const atLow = run({ history: () => 20, observed: () => 3, sensitivity: "medium" }).result;
+  expect(atLow.low).toBe(3);
+  expect(atLow.state).toBe("normal");
+  const belowLow = run({ history: () => 20, observed: () => 2, sensitivity: "medium" }).result;
+  expect(belowLow.low).toBe(3);
+  expect(belowLow.state).toBe("drop");
+  expect(belowLow.observed).toBeLessThan(belowLow.low!);
+});
+
+test("firstSeen compares full bucket labels, not only the calendar date", () => {
+  const window = anomalyWindow(Date.parse("2026-12-10T15:07:00Z"), "UTC", "hour");
+  const labels = labelsFor("hour", anomalyHistoryStartDate(window), window.label);
+  const values = new Map<string, number>();
+  // Traffic begins on 2026-11-19 at 18:00:00 — 4 hours AFTER that day's 14:00:00 slot.
+  // Only 2026-11-26 14:00:00 and 2026-12-03 14:00:00 exist after firstSeen (< 3 samples => learning).
+  for (const label of labels) {
+    if (label < "2026-11-19 18:00:00") continue;
+    values.set(label, label === window.label ? 0 : 100);
+  }
+  const result = detectAnomaly({
+    window,
+    timezone: "UTC",
+    values,
+    labels,
+    direction: "both",
+    sensitivity: "medium",
+    minBaseline: 10,
+  });
+  expect(result.samples).toBe(2);
+  expect(result.state).toBe("learning");
+});
+
+test("DST: 30-minute shifts (Australia/Lord_Howe) and 26-hour fall-back days (Antarctica/Troll)", () => {
+  // Lord Howe springs forward 30m at 02:00 -> 02:30 on 2026-10-04 (half-hour) and falls back 30m on 2026-04-05 (90m).
+  expect(localHourOccurrences("2026-10-04", 2, "Australia/Lord_Howe")).toBe(0.5);
+  expect(localHourOccurrences("2026-04-05", 1, "Australia/Lord_Howe")).toBe(1.5);
+  // 2026-10-04 03:10 LHDT (+11:00) = 2026-10-03T16:10:00Z -> last completed hour is the 30-min 02:00 bucket -> skipped.
+  const lordHoweGap = run({
+    now: Date.parse("2026-10-03T16:10:00Z"),
+    timezone: "Australia/Lord_Howe",
+    history: () => 50,
+    observed: () => 25,
+  });
+  expect(lordHoweGap.window.label).toBe("2026-10-04 02:00:00");
+  expect(lordHoweGap.result.state).toBe("skipped");
+  // Antarctica/Troll falls back 2 hours (UTC+2 -> UTC+0) on 2026-10-25: a 26-hour day.
+  // Hour 23 starts 25 hours after local midnight (step 100 of 15-min ticks).
+  expect(localHourOccurrences("2026-10-25", 23, "Antarctica/Troll")).toBe(1);
+  expect(
+    anomalyWindowRange(
+      { granularity: "hour", label: "2026-10-25 23:00:00", date: "2026-10-25", hour: 23 },
+      "Antarctica/Troll",
+    ),
+  ).toEqual({
+    start: Date.parse("2026-10-25T23:00:00Z"),
+    end: Date.parse("2026-10-26T00:00:00Z"),
+  });
 });

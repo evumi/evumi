@@ -109,8 +109,9 @@ export function WidgetEditor({ initial, id, sites, visibility, selection, onSave
     if (next.kind === "note" && !next.text.trim()) return setError(m.board_editor_note_required());
     if (next.kind === "funnel" && !next.funnelId) return setError(m.board_editor_funnel_required());
     if (next.kind === "breakdown" && customProperty) {
-      if (!property.length || property.length > 200) return setError(m.board_editor_property_required());
-      next = { ...next, dimension: `prop:${property}` };
+      const trimmed = property.trim();
+      if (!trimmed.length || trimmed.length > 200) return setError(m.board_editor_property_required());
+      next = { ...next, dimension: `prop:${trimmed}` };
     }
     onSave(next);
   }

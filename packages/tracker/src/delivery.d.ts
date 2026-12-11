@@ -21,7 +21,7 @@ export interface DeliveryEnvironment {
 }
 export interface Delivery {
   send(endpoint: string, payload: Record<string, unknown>, callback?: DeliveryCallback): void;
-  wake(): void;
+  wake(endpoint?: string, domain?: unknown): void;
   flush(): void;
 }
 export declare function createDelivery(env: DeliveryEnvironment): Delivery;

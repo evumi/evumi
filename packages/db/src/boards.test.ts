@@ -223,3 +223,285 @@ test("personal boards leave with their owner's membership or account; team board
   db.sqlite.query("DELETE FROM user WHERE id='viewer'").run();
   expect(names()).toEqual(["Shared"]);
 });
+
+test("no_access site widgets are redacted in getBoard and cannot be mutated or probed in updateBoard", () => {
+  const { db, team, site, hidden } = fixture();
+  const insertFunnel = (id: string, siteId: string, archived = 0) =>
+    db.sqlite
+      .query("INSERT INTO funnels(id,site_id,name,version,archived,created_at) VALUES (?,?,?,1,?,0)")
+      .run(id, siteId, `Funnel ${id}`, archived);
+  insertFunnel("f-hidden", hidden.id);
+  insertFunnel("f-site", site.id);
+  const hiddenPersonalSegment = createSegment(db, "owner", hidden.id, {
+    name: "Owner Secret",
+    filters: [{ dimension: "page", operator: "is", values: ["/vip"] }],
+  });
+
+  // 1) Team board with sensitive breakdown + funnel widgets on hidden site.
+  const teamBoard = createBoard(db, "owner", team.id, {
+    name: "Exec",
+    visibility: "team",
+    definition: definition(
+      metric("a", site.id),
+      {
+        id: "b",
+        kind: "breakdown",
+        title: "Secret two.test breakdown",
+        w: 6,
+        h: "m",
+        siteId: hidden.id,
+        dimension: "prop:secret_plan",
+        limit: 9,
+        filters: [{ dimension: "page", operator: "is", values: ["/internal-admin"] }],
+      },
+      {
+        id: "f",
+        kind: "funnel",
+        title: "Secret revenue funnel",
+        w: 6,
+        h: "m",
+        siteId: hidden.id,
+        funnelId: "f-hidden",
+        filters: [{ dimension: "country", operator: "is", values: ["US"] }],
+      },
+    ),
+  });
+  const guestView = getBoard(db, "guest", teamBoard.id);
+  expect(guestView.unavailableSites).toEqual({ [hidden.id]: "no_access" });
+  const serialized = JSON.stringify(guestView);
+  expect(serialized).not.toContain("Secret two.test");
+  expect(serialized).not.toContain("secret_plan");
+  expect(serialized).not.toContain("/internal-admin");
+  expect(serialized).not.toContain("Secret revenue funnel");
+  expect(serialized).not.toContain("f-hidden");
+  expect(guestView.definition.widgets[1]).toMatchObject({ id: "b", kind: "breakdown", title: "", dimension: "page", filters: [] });
+  expect(guestView.definition.widgets[2]).toMatchObject({ id: "f", kind: "funnel", title: "", funnelId: "", filters: [] });
+
+  // 2) Revoked-site widget on a personal board: unchanged functional config is allowed,
+  //    but mutating config or probing segments on the unauthorized site is rejected without oracle leaks.
+  saveSiteMember(db, "owner", hidden.id, { email: "guest@example.test", role: "viewer" });
+  const personal = createBoard(db, "guest", team.id, {
+    name: "Guest Personal",
+    definition: definition(metric("ok", site.id), metric("revoked", hidden.id)),
+  });
+  removeSiteMember(db, "owner", hidden.id, "guest");
+  // Saving while leaving the revoked widget functionally unchanged succeeds.
+  const kept = updateBoard(db, "guest", personal.id, {
+    version: 1,
+    definition: definition(metric("ok", site.id, { metric: "pageviews" }), metric("revoked", hidden.id)),
+  });
+  expect(kept.version).toBe(2);
+  // Mutating the revoked widget's metric or filters fails with "cannot open" (never probes segmentOf!).
+  expect(
+    refusal(() =>
+      updateBoard(db, "guest", personal.id, {
+        version: 2,
+        definition: definition(metric("revoked", hidden.id, { metric: "pageviews" })),
+      }),
+    ),
+  ).toMatchObject({ status: 400, message: "A widget refers to a site you cannot open in this team" });
+  expect(
+    refusal(() =>
+      updateBoard(db, "guest", personal.id, {
+        version: 2,
+        definition: definition(
+          metric("revoked", hidden.id, {
+            filters: [{ dimension: "segment", operator: "is", values: [hiddenPersonalSegment.id] }],
+          }),
+        ),
+      }),
+    ),
+  ).toMatchObject({ status: 400, message: "A widget refers to a site you cannot open in this team" });
+});
+
+test("funnel widgets validate that funnelId belongs to widget.siteId and is active", () => {
+  const { db, team, site, hidden } = fixture();
+  const insertFunnel = (id: string, siteId: string, archived = 0) =>
+    db.sqlite
+      .query("INSERT INTO funnels(id,site_id,name,version,archived,created_at) VALUES (?,?,?,1,?,0)")
+      .run(id, siteId, `Funnel ${id}`, archived);
+  insertFunnel("f-site", site.id, 0);
+  insertFunnel("f-archived", site.id, 1);
+  insertFunnel("f-other", hidden.id, 0);
+  const funnelWidget = (id: string, siteId: string, funnelId: string) => ({
+    id, kind: "funnel", title: "", w: 6, h: "m", siteId, funnelId, filters: [],
+  });
+
+  // Cross-site funnel, nonexistent funnel, and archived funnel are rejected.
+  expect(status(() => createBoard(db, "owner", team.id, { name: "Bad1", definition: definition(funnelWidget("w", site.id, "f-other")) }))).toBe(400);
+  expect(status(() => createBoard(db, "owner", team.id, { name: "Bad2", definition: definition(funnelWidget("w", site.id, "missing")) }))).toBe(400);
+  expect(status(() => createBoard(db, "owner", team.id, { name: "Bad3", definition: definition(funnelWidget("w", site.id, "f-archived")) }))).toBe(400);
+
+  // Matching site's active funnel succeeds; archiving it later still lets unchanged widget save.
+  const ok = createBoard(db, "owner", team.id, { name: "Good", definition: definition(funnelWidget("w", site.id, "f-site")) });
+  db.sqlite.query("UPDATE funnels SET archived=1 WHERE id='f-site'").run();
+  expect(updateBoard(db, "owner", ok.id, { version: 1, name: "Still saves", definition: definition(funnelWidget("w", site.id, "f-site")) }).version).toBe(2);
+  // Adding a new widget pointing to that now-archived funnel is refused.
+  expect(status(() => updateBoard(db, "owner", ok.id, { version: 2, definition: definition(funnelWidget("w2", site.id, "f-site")) }))).toBe(400);
+});
+
+test("round-tripping redacted no_access widgets preserves stored config and title on saveDefaultRange, resize, reorder, delete, and rejects tampering", () => {
+  const { db, team, site, hidden } = fixture();
+  db.sqlite
+    .query("INSERT INTO funnels(id,site_id,name,version,archived,created_at) VALUES (?,?,?,1,0,0)")
+    .run("f-hidden", hidden.id, "Hidden Funnel");
+  // Guest initially has access to both sites and creates a personal board with titled/filtered/breakdown/funnel widgets.
+  saveSiteMember(db, "owner", hidden.id, { email: "guest@example.test", role: "viewer" });
+  const personal = createBoard(db, "guest", team.id, {
+    name: "Guest Mixed Board",
+    definition: definition(
+      metric("open-m", site.id, { title: "Open Visitors" }),
+      metric("hid-m", hidden.id, { title: "Secret Metric Title" }),
+      {
+        id: "hid-b",
+        kind: "breakdown",
+        title: "Secret Breakdown",
+        w: 6,
+        h: "m",
+        siteId: hidden.id,
+        dimension: "prop:secret_plan",
+        limit: 15,
+        filters: [{ dimension: "page", operator: "is", values: ["/vip"] }],
+      },
+      {
+        id: "hid-f",
+        kind: "funnel",
+        title: "Secret Funnel",
+        w: 6,
+        h: "m",
+        siteId: hidden.id,
+        funnelId: "f-hidden",
+        filters: [{ dimension: "country", operator: "is", values: ["US"] }],
+      },
+    ),
+  });
+  // Revoke guest's access to `hidden`: getBoard now returns redacted shapes.
+  removeSiteMember(db, "owner", hidden.id, "guest");
+  const loaded = getBoard(db, "guest", personal.id);
+  expect(loaded.unavailableSites).toEqual({ [hidden.id]: "no_access" });
+  expect(loaded.definition.widgets[1]).toMatchObject({ id: "hid-m", title: "", filters: [] });
+  expect(loaded.definition.widgets[2]).toMatchObject({ id: "hid-b", title: "", dimension: "page", limit: 15, filters: [] });
+  expect(loaded.definition.widgets[3]).toMatchObject({ id: "hid-f", title: "", funnelId: "", filters: [] });
+
+  // 1) saveDefaultRange: sending back the exact redacted definition with a new range succeeds
+  //    without wiping stored title, filters, breakdown dimension, or funnelId!
+  const rangeSaved = updateBoard(db, "guest", personal.id, {
+    version: loaded.version,
+    definition: { ...loaded.definition, range: { period: "28d" } },
+  });
+  expect(rangeSaved.version).toBe(2);
+  expect(rangeSaved.definition.range).toEqual({ period: "28d" });
+  // Verify stored JSON directly (what gets revealed again if access is restored).
+  const storedAfterRange = JSON.parse(
+    db.sqlite.query<{ definition: string }, [string]>("SELECT definition FROM boards WHERE id=?").get(personal.id)!.definition,
+  );
+  expect(storedAfterRange.widgets[1]).toMatchObject({ id: "hid-m", title: "Secret Metric Title" });
+  expect(storedAfterRange.widgets[2]).toMatchObject({
+    id: "hid-b",
+    title: "Secret Breakdown",
+    dimension: "prop:secret_plan",
+    limit: 15,
+    filters: [{ dimension: "page", operator: "is", values: ["/vip"] }],
+  });
+  expect(storedAfterRange.widgets[3]).toMatchObject({
+    id: "hid-f",
+    title: "Secret Funnel",
+    funnelId: "f-hidden",
+    filters: [{ dimension: "country", operator: "is", values: ["US"] }],
+  });
+
+  // 2) Resizing and reordering redacted widgets preserves stored config + title while applying layout changes.
+  const [openM, hidM, hidB, hidF] = rangeSaved.definition.widgets;
+  const reordered = updateBoard(db, "guest", personal.id, {
+    version: rangeSaved.version,
+    definition: {
+      range: rangeSaved.definition.range,
+      widgets: [
+        { ...hidF!, w: 12, h: "l" },
+        { ...hidB!, w: 8, h: "s" },
+        { ...hidM!, w: 4, h: "m" },
+        openM!,
+      ],
+    },
+  });
+  expect(reordered.version).toBe(3);
+  const storedAfterLayout = JSON.parse(
+    db.sqlite.query<{ definition: string }, [string]>("SELECT definition FROM boards WHERE id=?").get(personal.id)!.definition,
+  );
+  expect(storedAfterLayout.widgets.map((w: { id: string; w: number; h: string }) => [w.id, w.w, w.h])).toEqual([
+    ["hid-f", 12, "l"],
+    ["hid-b", 8, "s"],
+    ["hid-m", 4, "m"],
+    ["open-m", 3, "s"],
+  ]);
+  expect(storedAfterLayout.widgets[0]).toMatchObject({ id: "hid-f", title: "Secret Funnel", funnelId: "f-hidden" });
+  expect(storedAfterLayout.widgets[1]).toMatchObject({ id: "hid-b", title: "Secret Breakdown", dimension: "prop:secret_plan" });
+  expect(storedAfterLayout.widgets[2]).toMatchObject({ id: "hid-m", title: "Secret Metric Title" });
+
+  // 3) Tampering with functional fields of redacted widgets or adding a new widget for the hidden site is rejected with 400 "cannot open".
+  const [rF, rB, rM, rOpen] = reordered.definition.widgets;
+  expect(
+    refusal(() =>
+      updateBoard(db, "guest", personal.id, {
+        version: reordered.version,
+        definition: {
+          range: reordered.definition.range,
+          widgets: [{ ...rB!, dimension: "country" }, rOpen!],
+        },
+      }),
+    ),
+  ).toMatchObject({ status: 400, message: "A widget refers to a site you cannot open in this team" });
+  expect(
+    refusal(() =>
+      updateBoard(db, "guest", personal.id, {
+        version: reordered.version,
+        definition: {
+          range: reordered.definition.range,
+          widgets: [{ ...rF!, filters: [{ dimension: "page", operator: "is", values: ["/probe"] }] }, rOpen!],
+        },
+      }),
+    ),
+  ).toMatchObject({ status: 400, message: "A widget refers to a site you cannot open in this team" });
+  expect(
+    refusal(() =>
+      updateBoard(db, "guest", personal.id, {
+        version: reordered.version,
+        definition: {
+          range: reordered.definition.range,
+          widgets: [{ ...rF!, funnelId: "other-funnel" }, rOpen!],
+        },
+      }),
+    ),
+  ).toMatchObject({ status: 400, message: "A widget refers to a site you cannot open in this team" });
+  expect(
+    refusal(() =>
+      updateBoard(db, "guest", personal.id, {
+        version: reordered.version,
+        definition: {
+          range: reordered.definition.range,
+          widgets: [{ ...rM!, metric: "pageviews" }, rOpen!],
+        },
+      }),
+    ),
+  ).toMatchObject({ status: 400, message: "A widget refers to a site you cannot open in this team" });
+  expect(
+    refusal(() =>
+      updateBoard(db, "guest", personal.id, {
+        version: reordered.version,
+        definition: {
+          range: reordered.definition.range,
+          widgets: [rOpen!, metric("brand-new", hidden.id)],
+        },
+      }),
+    ),
+  ).toMatchObject({ status: 400, message: "A widget refers to a site you cannot open in this team" });
+
+  // 4) Deleting no_access widgets is allowed.
+  const pruned = updateBoard(db, "guest", personal.id, {
+    version: reordered.version,
+    definition: { range: reordered.definition.range, widgets: [rOpen!] },
+  });
+  expect(pruned.version).toBe(4);
+  expect(pruned.definition.widgets.map((w) => w.id)).toEqual(["open-m"]);
+  expect(pruned.unavailableSites).toEqual({});
+});
