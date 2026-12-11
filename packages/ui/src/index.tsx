@@ -176,7 +176,6 @@ export function TrendChart({
             dot(data, { x: "date", y: (d: TrendPoint) => d[metric] ?? NaN, r: 4, fill: "var(--views-1)" }),
             ...(comparing ? [dot(data, { x: "date", y: (d: TrendPoint) => d.comparison ?? NaN, r: 4, fill: "var(--muted-foreground)" })] : []),
           ] : []),
-          ...(isolated.length ? [dot(isolated, { x: "date", y: (d: TrendPoint) => d[metric] ?? NaN, r: 4, fill: "var(--views-1)" })] : []),
 					areaY(data, {
 						x: "date",
 						y: (d: TrendPoint) => d[metric] ?? NaN,
@@ -208,6 +207,7 @@ export function TrendChart({
 							]
 						: []),
           // Last, so the x domain keeps the series order (a point scale orders values as marks list them).
+          ...(isolated.length ? [dot(isolated, { x: "date", y: (d: TrendPoint) => d[metric] ?? NaN, r: 4, fill: "var(--views-1)" })] : []),
           ...(markerDates.length ? [decorative(ruleX(markerDates.map((date) => ({ date })), {
             x: "date",
             stroke: "var(--muted-foreground)",

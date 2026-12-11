@@ -189,7 +189,7 @@ export function ErrorsPage({
                     manualSorting
                     sorting={sorting}
                     onSortingChange={(next) => reset(() => setSorting(next))}
-                    minWidth={760}
+                    minWidth={860}
                     label={m.errors_title()}
                     empty={deferred || release || origin ? m.errors_no_match() : m.errors_empty_body()}
                     data={data.issues}
@@ -210,8 +210,8 @@ export function ErrorsPage({
                       },
                       { id: "occurrences", accessorKey: "occurrences", sortDescFirst: true, header: m.errors_col_occurrences(), size: 110, cell: ({ row }) => <span title={formatExactNumber(row.original.occurrences)}>{formatNumber(row.original.occurrences)}</span> },
                       { id: "visitors", accessorKey: "visitors", sortDescFirst: true, header: m.errors_col_visitors(), size: 100, cell: ({ row }) => <span title={formatExactNumber(row.original.visitors)}>{formatNumber(row.original.visitors)}</span> },
-                      { id: "firstSeen", accessorKey: "firstSeen", sortDescFirst: true, header: m.errors_col_first_seen(), size: 130, cell: ({ row }) => <span className="whitespace-nowrap text-xs">{new Date(row.original.firstSeen).toLocaleString(getLocale(), { timeZone: site.timezone, dateStyle: "medium", timeStyle: "short" })}</span> },
-                      { id: "lastSeen", accessorKey: "lastSeen", sortDescFirst: true, header: m.errors_col_last_seen(), size: 130, cell: ({ row }) => <span className="whitespace-nowrap text-xs">{new Date(row.original.lastSeen).toLocaleString(getLocale(), { timeZone: site.timezone, dateStyle: "medium", timeStyle: "short" })}</span> },
+                      { id: "firstSeen", accessorKey: "firstSeen", sortDescFirst: true, header: m.errors_col_first_seen(), size: 168, cell: ({ row }) => <span className="whitespace-nowrap text-xs">{new Date(row.original.firstSeen).toLocaleString(getLocale(), { timeZone: site.timezone, dateStyle: "medium", timeStyle: "short" })}</span> },
+                      { id: "lastSeen", accessorKey: "lastSeen", sortDescFirst: true, header: m.errors_col_last_seen(), size: 168, cell: ({ row }) => <span className="whitespace-nowrap text-xs">{new Date(row.original.lastSeen).toLocaleString(getLocale(), { timeZone: site.timezone, dateStyle: "medium", timeStyle: "short" })}</span> },
                       { id: "trend", enableSorting: false, header: m.errors_col_trend(), size: 120, cell: ({ row }) => <Trend trend={row.original.trend} range={range} buckets={data.trendBuckets} /> },
                     ]}
                   />
