@@ -1,7 +1,7 @@
 import { getLocale } from "@evumi/i18n";
 import * as m from "@evumi/i18n/messages";
 import { useState, type FormEvent } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, Copy, Download, LoaderCircle, LogIn, ShieldCheck } from "lucide-react";
 import { authClient } from "@evumi/auth/client";
 import { Button } from "@evumi/ui/components/button";
@@ -11,6 +11,7 @@ import { Skeleton } from "@evumi/ui/components/skeleton";
 import { toast } from "@evumi/ui/components/sonner";
 import { ErrorState } from "@evumi/ui";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@evumi/ui/components/dialog";
+import { api } from "../../lib/api";
 import { copyText } from "../../lib/feedback";
 import type { Me } from "../../lib/session";
 import { QrCode } from "./qr-code";
@@ -34,6 +35,8 @@ function failure(error: Failure) {
 export function TwoFactorSettings({ me }: { me: Me }) {
   const session = authClient.useSession();
   const accounts = useQuery({ queryKey: ["auth-accounts", me.user.id], queryFn: async () => unwrap(await authClient.listAccounts()) });
+  // Teams that refuse this account without two-factor authentication; named before it is turned off.
+  const requiring = useQuery({ queryKey: ["two-factor-teams", me.user.id], retry: false, queryFn: () => api<{ teams: { id: string; name: string }[] }>("/api/account/two-factor-teams") });
   const [action, setAction] = useState<Action | null>(null), [startAt, setStartAt] = useState(0);
   const enabled = !!(session.data?.user as { twoFactorEnabled?: boolean | null } | undefined)?.twoFactorEnabled;
   const hasPassword = !!accounts.data?.some(account => account.providerId === "credential");
@@ -65,13 +68,16 @@ export function TwoFactorSettings({ me }: { me: Me }) {
           </> : <Button iconLeft={<ShieldCheck/>} onClick={() => open("enable")}>{m.two_factor_enable()}</Button>}
         </div>
       </div>
-      {action && <TwoFactorDialog key={startAt} action={action} email={me.user.email} hasPassword={hasPassword}
+      {action && <TwoFactorDialog key={startAt} action={action} email={me.user.email} hasPassword={hasPassword} requiringTeams={requiring.data?.teams ?? []}
         recent={startAt - signedInAt < REAUTH_WINDOW_MS} onClose={() => setAction(null)}/>}
     </>}
   </SettingsSection>;
 }
 
-function TwoFactorDialog({ action, email, hasPassword, recent, onClose }: { action: Action; email: string; hasPassword: boolean; recent: boolean; onClose: () => void }) {
+function TwoFactorDialog({ action, email, hasPassword, recent, requiringTeams, onClose }: { action: Action; email: string; hasPassword: boolean; recent: boolean; requiringTeams: { id: string; name: string }[]; onClose: () => void }) {
+  const client = useQueryClient();
+  // Enabling or disabling changes which teams a two-factor requirement lets this account into.
+  const refreshTeams = () => client.invalidateQueries({ queryKey: ["workspace"] });
   const [step, setStep] = useState<Step>(hasPassword || recent ? "identify" : "reauth");
   const [password, setPassword] = useState(""), [code, setCode] = useState("");
   const [totpURI, setTotpURI] = useState(""), [codes, setCodes] = useState<string[]>([]);
@@ -97,6 +103,7 @@ function TwoFactorDialog({ action, email, hasPassword, recent, onClose }: { acti
         const result = await authClient.twoFactor.disable(credentials);
         if (result.error) return fail(result.error);
         toast.success(m.two_factor_disabled_toast());
+        void refreshTeams();
         onClose();
       }
     } catch { setError(m.could_not_connect_please_try_7877d3()); }
@@ -112,6 +119,7 @@ function TwoFactorDialog({ action, email, hasPassword, recent, onClose }: { acti
       // Backup codes are revealed only once the authenticator has proven it works.
       setStep("codes");
       toast.success(m.two_factor_enabled_toast());
+      void refreshTeams();
     } catch { setError(m.could_not_connect_please_try_7877d3()); }
     finally { setPending(false); }
   }
@@ -139,6 +147,7 @@ function TwoFactorDialog({ action, email, hasPassword, recent, onClose }: { acti
           <Input id="two-factor-password" type="password" autoComplete="current-password" autoFocus required value={password} onChange={e => setPassword(e.target.value)} disabled={pending} aria-invalid={!!error} aria-describedby={error ? "two-factor-dialog-error" : undefined}/>
           <p className="text-xs leading-5 text-muted-foreground">{m.two_factor_password_prompt()}</p>
         </div> : <p className="text-sm leading-6 text-muted-foreground">{m.two_factor_recent_sign_in()}</p>}
+        {action === "disable" && requiringTeams.length > 0 && <p className="break-words text-sm leading-6 text-destructive">{m.team_two_factor_disable_warning({ teams: requiringTeams.map(team => team.name).join(", ") })}</p>}
         {errorText}
         <DialogFooter>
           <Button type="button" variant="outline" disabled={pending} onClick={onClose}>{m.cancel_2cd0f3()}</Button>

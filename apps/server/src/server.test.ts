@@ -299,6 +299,46 @@ test('an invalid TRUSTED_PROXIES entry stops the app before it listens', async (
   expect(await new Response(child.stderr).text()).toContain('TRUSTED_PROXIES: invalid entry "10.0.0.0/33"');
 });
 
+test('a partial or invalid OIDC configuration stops the app before it listens', async () => {
+  for (const [oidc, expected] of [[{OIDC_ONLY: 'true'}, 'OIDC_ISSUER is required'], [{OIDC_ISSUER: 'http://idp.example.test', OIDC_CLIENT_ID: 'id', OIDC_CLIENT_SECRET: 'leaked-secret-value'}, 'must use https']] as const) {
+    const child = Bun.spawn([process.execPath, join(import.meta.dir, 'app.ts')], {
+      env: {...process.env, ...oidc, BETTER_AUTH_SECRET: 'x'.repeat(32), INTERNAL_API_SECRET: 'y'.repeat(32),
+        EVUMI_OWNERSHIP: '', EVUMI_HANDOFF: '', PORT: '0', SQLITE_PATH: ':memory:', REDIS_URL: 'redis://127.0.0.1:9/0'},
+      stdout: 'pipe', stderr: 'pipe',
+    });
+    expect(await child.exited).not.toBe(0);
+    const stderr = await new Response(child.stderr).text();
+    expect(stderr).toContain('Invalid OpenID Connect configuration');
+    expect(stderr).toContain(expected);
+    expect(stderr).not.toContain('leaked-secret-value');
+  }
+});
+
+test('readiness and the public configuration report single sign-on without secrets', async () => {
+  let port = 0;
+  const idp = Bun.serve({port: 0, hostname: '127.0.0.1', fetch(request): Response {
+    const base = `http://127.0.0.1:${port}`;
+    return new URL(request.url).pathname === '/.well-known/openid-configuration'
+      ? Response.json({issuer: base, authorization_endpoint: base + '/authorize', token_endpoint: base + '/token', jwks_uri: base + '/jwks', id_token_signing_alg_values_supported: ['RS256']})
+      : new Response('not found', {status: 404});
+  }});
+  port = idp.port!;
+  const restore = withEnv({OIDC_ISSUER: `http://127.0.0.1:${idp.port}`, OIDC_CLIENT_ID: 'evumi', OIDC_CLIENT_SECRET: 'super-secret-client-secret', OIDC_NAME: 'Corp SSO'});
+  let f: Awaited<ReturnType<typeof fixture>> | undefined;
+  try {
+    f = await fixture();
+    const ready = await f.request('/health/ready'), body = await ready.text();
+    expect(JSON.parse(body).sso).toEqual({configured: true, ready: true, only: false});
+    const config = await (await f.request('/api/public-config')).text();
+    expect(JSON.parse(config).sso).toEqual({name: 'Corp SSO', only: false, available: true});
+    for (const text of [body, config]) { expect(text).not.toContain('super-secret-client-secret'); expect(text).not.toContain(String(idp.port)); }
+  } finally {
+    restore();
+    await f?.close();
+    idp.stop(true);
+  }
+});
+
 test('a relayed request keeps the trust decision on the original client-facing peer, which clients cannot forge', async () => {
   const secret = 'isolated-fixture-secret-at-least-32-characters';
   for (const [trusted, cases] of [
@@ -430,7 +470,7 @@ test("nested module session guards protect private routes without leaking into c
     }
     expect((await f.request("/health/ready")).status).toBe(200);
     expect(await (await f.request("/api/public-config")).json()).toEqual({
-      allowSignup: true, emailOtp: false, selfTrackingDomain: null,
+      allowSignup: true, emailOtp: false, selfTrackingDomain: null, sso: null,
     });
     for (const path of [
       "/api/v1/sites",
@@ -1015,6 +1055,98 @@ test("Better Auth organization roles authorize sites, protect the roster and cle
     expect(newOrg.status).toBe(200);
     const org = await newOrg.json();
     expect((await f.call("/api/sites", f.json({ teamId: org.id, domain: "second-org.test", timezone: "UTC" }))).status).toBe(200);
+  } finally { await f.close(); }
+});
+
+test("a team that requires two-factor authentication refuses members who have not enrolled, on every session path", async () => {
+  const f = await fixture();
+  try {
+    const security = `/api/teams/${f.team.id}/security`, put = (body: unknown) => ({ ...f.json(body), method: "PUT" });
+    const ownerId = (await (await f.call("/api/me")).json()).user.id as string;
+    const enroll = (id: string, enabled = true) => f.db.sqlite.query("UPDATE user SET two_factor_enabled=? WHERE id=?").run(enabled ? 1 : 0, id);
+    const signedUp = await f.request("/api/auth/sign-up/email", f.json({ name: "Admin", email: "admin@example.test", password: crypto.randomUUID() }));
+    const admin = (await signedUp.json()).user as { id: string };
+    const cookie = signedUp.headers.getSetCookie().map(v => v.split(";")[0]).join("; ");
+    const as = (path: string, init: RequestInit = {}) => f.request(path, { ...init, headers: { ...init.headers, cookie, origin: "http://localhost:8787" } });
+    f.db.sqlite.query("INSERT INTO memberships(team_id,user_id,role,created_at) VALUES (?,?,'admin',0)").run(f.team.id, admin.id);
+    // Issued while the administrator could still reach the console.
+    const key = createApiKey(f.db, admin.id, f.team.id, { name: "reports" });
+    const segment = await (await f.call(`/api/sites/${f.site.id}/segments`, f.json({ name: "Pricing", type: "site", filters: [{ dimension: "page", operator: "is", values: ["/pricing"] }] }))).json();
+    const stats = (filters: unknown[] = []) => f.request("/api/v2/query", { method: "POST", headers: { authorization: `Bearer ${key.token}`, "content-type": "application/json" }, body: JSON.stringify({ site_id: f.site.domain, metrics: ["visitors"], date_range: "7d", filters }) });
+    expect((await f.request(security)).status).toBe(401);
+    expect(await (await f.call(security)).json()).toMatchObject({ requireTwoFactor: false, memberCount: 2, membersWithoutTwoFactorCount: 2, viewerTwoFactorEnabled: false, canManage: true });
+    expect(await (await as(security)).json()).toMatchObject({ requireTwoFactor: false, canManage: false });
+    // The owner enrolls first; an administrator can never change the requirement.
+    const early = await f.call(security, put({ requireTwoFactor: true }));
+    expect(early.status).toBe(409);
+    expect((await early.json()).error).toContain("your own account");
+    expect((await f.call(security, put({ requireTwoFactor: "yes" }))).status).toBe(400);
+    enroll(ownerId);
+    expect((await as(security, put({ requireTwoFactor: true }))).status).toBe(403);
+    const enabled = await f.call(security, put({ requireTwoFactor: true }));
+    expect(enabled.status).toBe(200);
+    expect(await enabled.json()).toMatchObject({ requireTwoFactor: true, membersWithoutTwoFactor: [admin.id], membersWithoutTwoFactorCount: 1, viewerTwoFactorEnabled: true });
+
+    // The workspace still loads: the team is listed as locked and contributes no sites.
+    const workspace = await as("/api/workspace");
+    expect(workspace.status).toBe(200);
+    const listed = await workspace.json();
+    expect(listed.teams).toHaveLength(2);
+    expect(listed.teams.find((t: { id: string }) => t.id === f.team.id)).toMatchObject({ role: "admin", twoFactorRequired: true, locked: true });
+    expect(listed.teams.find((t: { id: string }) => t.id !== f.team.id)).toMatchObject({ twoFactorRequired: false, locked: false });
+    expect(listed.sites).toEqual([]);
+    expect((await as("/api/me")).status).toBe(200);
+    expect((await (await as("/api/account/two-factor-teams")).json()).teams).toEqual([{ id: f.team.id, name: f.team.name }]);
+    expect((await as(`/api/teams/by-slug/${f.db.teams(admin.id).find(t => t.id === f.team.id)!.slug}`)).status).toBe(200);
+    const refused = await as(`/api/sites/${f.site.id}/overview`);
+    expect(refused.status).toBe(403);
+    expect(await refused.json()).toEqual({ error: "This team requires two-factor authentication. Enable it under Settings → Security to continue.", code: "two_factor_required" });
+    // Other refusals keep their plain shape.
+    expect(await (await as(`/api/teams/${crypto.randomUUID()}/security`)).json()).toEqual({ error: "Team not found" });
+    const access = await as(`/api/site-access/${f.site.domain}`);
+    expect(access.status).toBe(403);
+    expect((await access.json()).code).toBe("two_factor_required");
+    for (const path of [security, `/api/sites/${f.site.id}/settings`, `/api/teams/${f.team.id}/api-keys`, `/api/teams/${f.team.id}/integrations`])
+      expect((await as(path)).status).toBe(403);
+    expect((await as("/api/sites", f.json({ teamId: f.team.id, domain: "refused.test", timezone: "UTC" }))).status).toBe(403);
+    // Better Auth's organization endpoints do not pass through teamRole; the guard covers them.
+    for (const route of ["get-full-organization", "list-members", "list-invitations"]) {
+      const response = await as(`/api/auth/organization/${route}?organizationId=${f.team.id}`);
+      expect(response.status).toBe(403);
+      expect((await response.json()).code).toBe("TEAM_TWO_FACTOR_REQUIRED");
+    }
+    const post = (path: string, body: unknown) => as(path, { ...f.json(body), headers: { "content-type": "application/json" } });
+    expect((await post("/api/auth/organization/invite-member", { organizationId: f.team.id, email: "new@example.test", role: "viewer" })).status).toBe(403);
+    expect((await post("/api/auth/organization/update", { organizationId: f.team.id, data: { name: "Taken over" } })).status).toBe(403);
+    expect(f.db.sqlite.query("SELECT name FROM teams WHERE id=?").get(f.team.id)).toEqual({ name: f.team.name });
+    expect((await as("/api/auth/organization/list")).status).toBe(200);
+    // The API key that administrator issued is a machine credential and keeps answering.
+    expect((await stats()).status).toBe(200);
+    expect((await stats([["is", "segment", [segment.id]]])).status).toBe(200);
+    expect((f.queries.at(-1)!.body.query as { filters: unknown }).filters).toEqual([["is", "event:page", ["/pricing"]]]);
+    // The owner, who has enrolled, is unaffected and still manages the member who has not.
+    expect((await f.call(`/api/sites/${f.site.id}/overview`)).status).toBe(200);
+    expect((await f.call(`/api/auth/organization/list-members?organizationId=${f.team.id}`)).status).toBe(200);
+
+    // A public site stays readable, as it is for any visitor.
+    f.db.setSiteVisibility(ownerId, f.site.id, true);
+    expect((await as(`/api/sites/${f.site.id}/overview`)).status).toBe(200);
+    expect((await as(`/api/sites/${f.site.id}/settings`)).status).toBe(403);
+    f.db.setSiteVisibility(ownerId, f.site.id, false);
+
+    // Enrolling restores access at once.
+    enroll(admin.id);
+    expect((await as(`/api/sites/${f.site.id}/overview`)).status).toBe(200);
+    expect((await as(`/api/auth/organization/list-members?organizationId=${f.team.id}`)).status).toBe(200);
+    const restored = await (await as("/api/workspace")).json();
+    expect(restored.teams.find((t: { id: string }) => t.id === f.team.id)).toMatchObject({ locked: false, twoFactorRequired: true });
+    expect(restored.sites.map((s: { id: string }) => s.id)).toEqual([f.site.id]);
+    expect((await as(security, put({ requireTwoFactor: false }))).status).toBe(403);
+    // A refused member may always leave the team.
+    enroll(admin.id, false);
+    expect((await post("/api/auth/organization/leave", { organizationId: f.team.id })).status).toBe(200);
+    expect(await (await f.call(security)).json()).toMatchObject({ memberCount: 1, membersWithoutTwoFactorCount: 0 });
+    expect((await f.call(security, put({ requireTwoFactor: false }))).status).toBe(200);
   } finally { await f.close(); }
 });
 

@@ -2,6 +2,7 @@ import { getLocale } from "@evumi/i18n";
 import * as m from "@evumi/i18n/messages";
 import { CeImport } from './ce-import';
 import { Ga4Import, Ga4QualityNote } from './ga4-import';
+import { UmamiImport, UmamiImportNote, type UmamiDetails } from './umami-import';
 import { useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Button } from '@evumi/ui/components/button';
@@ -20,8 +21,9 @@ import { api, ApiError } from '../../lib/api';
 import { siteReportQuery } from '../../lib/report-query';
 
 type ImportFile={filename:string;dataset:string;startDate:string;endDate:string;rows:number;columns:string[];totals:Record<string,string|null>};
-type Run={ga4?:{quality?:React.ComponentProps<typeof Ga4QualityNote>['quality'];progress?:{dataset:string;date:string;offset:number;rows:number}};id:string;filename:string;timezone:string;state:string;error:string|null;summary:{rows:number;files:ImportFile[]}|null};
-type Preview={id:string;timezone:string;summary:{rows:number;files:ImportFile[]};conflicts:{filename?:string;reason:string}[];canPublish:boolean};
+type ImportSource="csv"|"umami"|"ce"|"ga4";
+type Run={source?:string;ga4?:{quality?:React.ComponentProps<typeof Ga4QualityNote>['quality'];progress?:{dataset:string;date:string;offset:number;rows:number}};id:string;filename:string;timezone:string;state:string;error:string|null;summary:{rows:number;files:ImportFile[];details?:UmamiDetails}|null};
+type Preview={id:string;timezone:string;summary:{rows:number;files:ImportFile[];details?:UmamiDetails};conflicts:{filename?:string;reason:string}[];canPublish:boolean};
 const states:Record<string,string>={get downloading() { return m.downloading_ga4_data_6f9791(); }, get 'waiting-quota'() { return m.waiting_for_google_quota_retry_ca170e(); }, get uploading() { return m.awaiting_upload_09c31e(); },get queued() { return m.queued_d6f766(); },get processing() { return m.validating_322bbe(); },get staging() { return m.validating_322bbe(); },get ready() { return m.ready_to_publish_07901d(); },get published() { return m.published_d33472(); },get failed() { return m.import_failed_01aaeb(); },get revoked() { return m.removed_174688(); }};
 const reasons:Record<string,string>={get duplicate_package() { return m.this_archive_has_already_been_37784a(); },get unfinished_calendar_day() { return m.includes_dates_that_have_not_26fd84(); },get overlapping_package_files() { return m.date_ranges_overlap_within_the_28a65c(); },get published_coverage() { return m.overlaps_published_historical_data_839bd0(); },get native_event_coverage() { return m.overlaps_collected_data_cea46e(); }};
 const datasets:Record<string,string>={get imported_visitors() { return m.overview_a33db5(); },get imported_sources() { return m.sources_a488e9(); },get imported_pages() { return m.pages_452c7b(); },get imported_entry_pages() { return m.entry_pages_b2fc1f(); },get imported_exit_pages() { return m.exit_pages_68962c(); },get imported_custom_events() { return m.events_c56020(); },get imported_locations() { return m.locations_8dc9d6(); },get imported_devices() { return m.devices_e15064(); },get imported_browsers() { return m.browsers_e19c3b(); },get imported_operating_systems() { return m.operating_systems_360480(); }};
@@ -29,7 +31,7 @@ const number=(v:string|null|undefined)=>v==null?'—':BigInt(v).toLocaleString(g
 function Panel({title,description,children}:{title:string;description:string;children:React.ReactNode}){
   return <Card className="gap-0 py-0"><CardContent className="p-5 sm:p-6"><div className="mb-5 border-b border-border pb-5"><h2 className="text-base font-medium">{title}</h2><p className="mt-1.5 text-sm leading-6 text-muted-foreground">{description}</p></div>{children}</CardContent></Card>;
 }
-export function ImportSettings({site,canManage,source="csv",onSource}:{site:Site;canManage:boolean;source?:"csv"|"ce"|"ga4";onSource:(source:"csv"|"ce"|"ga4")=>void}) {
+export function ImportSettings({site,canManage,source="csv",onSource}:{site:Site;canManage:boolean;source?:ImportSource;onSource:(source:ImportSource)=>void}) {
   const client=useQueryClient(),key=['imports',site.id],base=`/api/sites/${site.id}/imports`;
   const input=useRef<HTMLInputElement>(null),uploadId=useRef<string|null>(null),[file,setFile]=useState<File|null>(null),[timezone,setTimezone]=useState(site.timezone),[progress,setProgress]=useState(0);
   const [selected,setSelected]=useState<Run|null>(null),[remove,setRemove]=useState<Run|null>(null),[history,setHistory]=useState<Run|null>(null);
@@ -51,10 +53,10 @@ export function ImportSettings({site,canManage,source="csv",onSource}:{site:Site
   },onSettled:refresh});
   const action=useMutation({meta:{successMessage:m.request_submitted_check_the_import_bf51be()},mutationFn:({run,action}:{run:Run;action:string})=>api(`${base}/${run.id}/${action}`,{}),onSuccess:(_data,variables)=>{if(variables.action==='revoke'&&variables.run.id===uploadId.current)uploadId.current=null;setRemove(null);setSelected(null);refresh();}});
   const preview=useQuery({queryKey:['import-preview',site.id,selected?.id],enabled:!!selected,queryFn:()=>api<Preview>(`${base}/${selected!.id}/preview`,{})});
-  const sourceRuns=runs.data?.filter(run=>source==='ga4'?!!run.ga4:!run.ga4)||[];
+  const sourceRuns=runs.data?.filter(run=>source==='ga4'?!!run.ga4:source==='umami'?run.source==='umami':!run.ga4&&run.source!=='umami')||[];
   const visibleRuns=sourceRuns.filter(run=>showRemoved||run.state!=='revoked');
   return <div className="space-y-6">
-    <Tabs className="gap-6" value={source} onValueChange={value=>onSource(value as "csv"|"ce"|"ga4")}><TabsList aria-label={m.import_source_53b599()} className="flex h-auto w-full flex-wrap justify-start gap-1 bg-transparent p-0"><TabsTrigger value="csv">Plausible CSV</TabsTrigger><TabsTrigger value="ce">Plausible CE</TabsTrigger><TabsTrigger value="ga4">Google Analytics</TabsTrigger></TabsList>
+    <Tabs className="gap-6" value={source} onValueChange={value=>onSource(value as ImportSource)}><TabsList aria-label={m.import_source_53b599()} className="flex h-auto w-full flex-wrap justify-start gap-1 bg-transparent p-0"><TabsTrigger value="csv">Plausible CSV</TabsTrigger><TabsTrigger value="ce">Plausible CE</TabsTrigger><TabsTrigger value="ga4">Google Analytics</TabsTrigger><TabsTrigger value="umami">Umami</TabsTrigger></TabsList>
     <TabsContent value="csv" forceMount hidden={source!=='csv'}><Panel title={m.import_plausible_history_f877e8()} description={m.upload_zip_csv_or_csv_9fc8a4()}>
       <div className="mb-5 rounded-md bg-muted/60 px-4 py-3 text-sm leading-6 text-muted-foreground">{m.once_published_supported_history_appears_4dc16a()}</div>
       {canManage?<div className="max-w-md space-y-5">
@@ -69,8 +71,9 @@ export function ImportSettings({site,canManage,source="csv",onSource}:{site:Site
       </div>:<p className="text-sm text-muted-foreground">{m.only_team_owners_and_administrators_620b97()}</p>}
     </Panel></TabsContent>
     <TabsContent value="ce" forceMount hidden={source!=='ce'}><Panel title={m.migrate_plausible_ce_raw_data_936f3e()} description={m.supports_resumable_folder_uploads_and_6f8194()}><CeImport site={site} canManage={canManage}/></Panel></TabsContent>
+    <TabsContent value="umami" forceMount hidden={source!=='umami'}><Panel title={m.umami_import_title()} description={m.umami_import_description()}><UmamiImport site={site} canManage={canManage} onChange={refresh}/></Panel></TabsContent>
     <TabsContent value="ga4" forceMount hidden={source!=='ga4'}><Panel title={m.import_from_google_analytics_dab3a1()} description={m.authorize_google_to_migrate_ga4_7c0c04()}><Ga4Import site={site} canManage={canManage}/></Panel></TabsContent></Tabs>
-    <div hidden={source==='ce'}><Panel title={source==='ga4'?m.ga4_imports_b1d666():m.csv_imports_5a72e0()} description={m.after_validation_review_the_dates_6b268c()}>
+    <div hidden={source==='ce'}><Panel title={source==='ga4'?m.ga4_imports_b1d666():source==='umami'?m.umami_imports():m.csv_imports_5a72e0()} description={m.after_validation_review_the_dates_6b268c()}>
       {!!sourceRuns.some(run=>run.state==='revoked')&&<div className="mb-3 flex justify-end"><Button variant="ghost" size="sm" aria-pressed={showRemoved} onClick={()=>setShowRemoved(!showRemoved)}>{showRemoved?m.hide_removed_imports_e41c35():m.show_removed_imports_2a6c5f()}</Button></div>}
       {runs.isPending?<Skeleton className="h-32"/>:runs.error?<ErrorState error={runs.error} retry={()=>runs.refetch()}/>:<div className="divide-y divide-border">{visibleRuns.length?visibleRuns.map(run=><div key={run.id} className="flex flex-wrap items-center gap-3 py-4 first:pt-0 last:pb-0"><div className="min-w-0 flex-1 basis-44"><p className="break-all text-sm font-medium">{run.filename}</p><p className="mt-1 text-xs leading-5 text-muted-foreground">{states[run.state]||run.state} · {run.timezone}{run.summary?m.value_rows_51a936({p0: formatNumber(run.summary.rows)}):''}</p>{run.ga4?.progress&&<p className="mt-1 text-xs text-muted-foreground">{datasets[run.ga4.progress.dataset]} · {run.ga4.progress.date} · {formatNumber(run.ga4.progress.rows)} {m.rows_4cc7b0()}</p>}{run.ga4?.quality&&<Ga4QualityNote quality={run.ga4.quality}/>} {run.error&&run.state==='failed'&&<p className="mt-1 text-xs text-destructive">{run.error}</p>}</div><div className="flex flex-wrap gap-1">
         {['ready','published'].includes(run.state)&&<Button variant="ghost" size="sm" iconLeft={<Eye/>} onClick={event=>{dialogOpener.current=event.currentTarget;action.reset();setSelected(run);}}>{m.preview_13d61f()}</Button>}
@@ -84,6 +87,7 @@ export function ImportSettings({site,canManage,source="csv",onSource}:{site:Site
       {preview.isPending?<Skeleton className="h-40"/>:preview.error?<ErrorState error={preview.error}/>:preview.data&&<>
         <DataTable minWidth={420} label={m.import_preview_e9f5bf()} data={preview.data.summary.files} columns={[{accessorKey:'dataset',header:m.data_5440f7(),cell:({row})=>datasets[row.original.dataset]||row.original.dataset},{id:'range',header:m.date_range_c95ff6(),size:190,cell:({row})=><span className="text-xs">{row.original.startDate} — {row.original.endDate}</span>},{accessorKey:'rows',header:m.rows_b64884(),size:70,cell:({row})=>formatNumber(row.original.rows)}]}/>
         {preview.data.conflicts.length>0?<div role="alert" className="space-y-2 rounded-md bg-destructive/5 p-3 text-sm text-destructive"><p className="font-medium">{m.resolve_these_conflicts_first_d333ba()}</p>{preview.data.conflicts.map((c,i)=><p key={i} className="break-all">{c.filename?m.import_conflict_with_file({ reason: reasons[c.reason]||c.reason, filename: c.filename }):(reasons[c.reason]||c.reason)}</p>)}</div>:<p className="text-sm text-muted-foreground">{m.file_integrity_and_date_ranges_013af4()}</p>}
+        <UmamiImportNote details={preview.data.summary.details}/>
         <Ga4QualityNote quality={selected?.ga4?.quality}/><p className="text-xs leading-5 text-muted-foreground">{m.published_data_becomes_available_in_093efe()}</p>
         {action.error&&<p role="alert" className="text-sm text-destructive">{action.error.message}</p>}
         {canManage&&selected?.state==='ready'&&<div className="flex justify-end gap-2"><Button variant="ghost" disabled={action.isPending} onClick={()=>setSelected(null)}>{m.back_572cf4()}</Button><Button disabled={!preview.data.canPublish||action.isPending} aria-busy={action.isPending} onClick={()=>action.mutate({run:selected,action:'publish'})}>{action.isPending?m.publishing_c7f77b():m.publish_to_historical_reports_6d7cdd()}</Button></div>}

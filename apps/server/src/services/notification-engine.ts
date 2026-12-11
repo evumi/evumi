@@ -20,6 +20,11 @@ import {
   statsTimestamps,
 } from "./analytics-query";
 import { NotificationService } from "./notifications";
+import {
+  anomalySentence,
+  evaluateSiteAnomaly,
+  type SiteAnomaly,
+} from "./notification-anomaly";
 import { scheduledActor, type NotificationActor } from "./notification-access";
 import {
   nextNotificationOccurrence,
@@ -264,6 +269,38 @@ export class NotificationEngine {
           goals.filter((g) => config.goals.includes(g.id)).map((g) => g.name),
         ]);
       }
+      if (config.kind === "anomaly") {
+        // One bounded series query per site; the most recent complete window against the same slot of earlier weeks.
+        const { range, anomaly } = await evaluateSiteAnomaly(
+          this.queries,
+          actor.userId,
+          site,
+          config,
+          filters,
+          at,
+        );
+        const observed = anomaly.observed,
+          expected = anomaly.expected;
+        reports.push({
+          siteId: site.id,
+          domain: site.domain,
+          timezone: site.timezone,
+          ...range,
+          values: { [config.metric]: observed },
+          comparison: {
+            metrics: [config.metric],
+            results: [
+              {
+                metrics: [observed],
+                previous: [expected],
+                deltas: [metricDelta(config.metric, observed, expected)],
+              },
+            ],
+          },
+          anomaly,
+        } as never);
+        continue;
+      }
       const metrics = [
         ...new Set<StatsMetric>([...config.metrics, config.metric, "visitors"]),
       ];
@@ -417,6 +454,9 @@ export class NotificationEngine {
     };
     const text = reports
       .map((report) => {
+        const anomaly = (report as { anomaly?: SiteAnomaly }).anomaly;
+        if (anomaly)
+          return `${report.domain}\n${anomalySentence(config.language, config.metric, anomaly)}`;
         const lines = [
           report.domain,
           `${new Date(report.start).toISOString()} – ${new Date(report.end).toISOString()} (${report.timezone})`,
@@ -875,7 +915,15 @@ export class NotificationEngine {
       },
     );
   }
+  /**
+   * A queued delivery is sent for the run it belongs to, long after the request that created
+   * it. Nobody signs in here, so the team's two-factor requirement is not applied; the run's
+   * author must still hold the role and the grant (see asMachine).
+   */
   async deliver(id: string) {
+    return this.db.asMachine(() => this.deliverQueued(id));
+  }
+  private async deliverQueued(id: string) {
     const now = this.now();
     const claimed = this.db.sqlite
       .query<
@@ -1181,7 +1229,11 @@ export class NotificationEngine {
       this.scheduling = false;
     }
   }
+  /** A schedule acts for the rule's author without a sign-in; see deliver(). */
   private async evaluate(teamId: string, id: string, at: number) {
+    return this.db.asMachine(() => this.evaluateRule(teamId, id, at));
+  }
+  private async evaluateRule(teamId: string, id: string, at: number) {
     const rule = this.service.rule(teamId, id),
       now = this.now();
     // Check expiry before querying analytics, including after a long process outage.
@@ -1271,7 +1323,8 @@ export class NotificationEngine {
             "SELECT consecutive,last_sent_at,alerting FROM notification_rules WHERE id=?",
           )
           .get(id)!;
-        const summary = isSummaryRuleKind(rule.config.kind);
+        const summary = isSummaryRuleKind(rule.config.kind),
+          anomaly = rule.config.kind === "anomaly";
         const previousEvidence =
           !summary && rule.config.operator === "below"
             ? this.db.sqlite
@@ -1289,7 +1342,18 @@ export class NotificationEngine {
         // The value each site was judged on (a held-baseline change may differ from the rolling delta).
         const alertValues: Record<string, number> = {};
         let qualifies = summary;
-        if (!summary) {
+        // Anomaly sites in a state that gives no evidence either way (learning, quiet, DST gap).
+        let anomalyStates: string[] = [];
+        if (anomaly) {
+          for (const r of report.reports) {
+            const found = (r as { anomaly?: SiteAnomaly }).anomaly;
+            if (!found) continue;
+            anomalyStates.push(found.state);
+            if (typeof found.deviation === "number")
+              alertValues[r.siteId] = found.deviation;
+          }
+          qualifies = anomalyStates.some((v) => v === "spike" || v === "drop");
+        } else if (!summary) {
           // Any breaching site qualifies; otherwise one unreadable site defers instead of reporting healthy.
           const outcomes = report.reports.map((r) => {
             const index = r.comparison.metrics.indexOf(rule.config.metric),
@@ -1345,12 +1409,24 @@ export class NotificationEngine {
             );
         }
         const consecutive = qualifies ? state.consecutive + 1 : 0,
+          // An anomaly only clears on positive evidence, never while a site is learning or too quiet.
+          anomalyNormal =
+            anomaly &&
+            anomalyStates.length > 0 &&
+            anomalyStates.every((v) => v === "normal"),
           recovery =
-            !summary && !qualifies && !!state.alerting && rule.config.recovery;
+            !summary &&
+            !qualifies &&
+            !!state.alerting &&
+            rule.config.recovery &&
+            (!anomaly || anomalyNormal);
+        const holdAlerting = anomaly && !qualifies && !anomalyNormal;
         const fire =
           summary ||
           recovery ||
           (qualifies &&
+            // An ongoing anomaly alerts once; the episode ends when the series is normal again.
+            (!anomaly || !state.alerting) &&
             consecutive >= rule.config.consecutive &&
             (!state.last_sent_at ||
               now - state.last_sent_at >= rule.config.cooldownMinutes * 60000));
@@ -1366,6 +1442,22 @@ export class NotificationEngine {
           alertBaselines,
         });
         if (!summary) {
+          const sentences = anomaly
+            ? report.reports.flatMap((r) => {
+                const found = (r as { anomaly?: SiteAnomaly }).anomaly;
+                return found
+                  ? [
+                      `${report.reports.length > 1 ? `${r.domain} · ` : ""}${anomalySentence(
+                        rule.config.language,
+                        rule.config.metric,
+                        found,
+                        recovery,
+                      )}`,
+                    ]
+                  : [];
+              })
+            : [];
+          if (anomaly) report.message.text = sentences.join("\n");
           report.message.data = {
             ...object(report.message.data),
             alertBaselines,
@@ -1377,9 +1469,10 @@ export class NotificationEngine {
               windowMinutes: rule.config.windowMinutes,
               recovered: recovery,
               values: alertValues,
+              ...(anomaly ? { summary: sentences.join("\n") } : {}),
             },
           };
-          for (const r of report.reports) {
+          for (const r of anomaly ? [] : report.reports) {
             const held = priorBaselines[r.siteId];
             if (!held) continue;
             const label =
@@ -1433,10 +1526,18 @@ export class NotificationEngine {
           )
           .run(
             nextScheduleOccurrence(rule.config, now),
-            fire ? "queued" : qualifies ? "qualifying" : "healthy",
+            fire
+              ? "queued"
+              : qualifies
+                ? "qualifying"
+                : anomaly && anomalyStates.every((v) => v === "learning" || v === "skipped")
+                  ? "learning"
+                  : anomaly && !anomalyNormal && anomalyStates.length
+                    ? "low_volume"
+                    : "healthy",
             consecutive,
             fire && !recovery ? now : state.last_sent_at,
-            qualifies ? (fire ? 1 : state.alerting) : 0,
+            qualifies ? (fire ? 1 : state.alerting) : holdAlerting ? state.alerting : 0,
             id,
             rule.version,
           );

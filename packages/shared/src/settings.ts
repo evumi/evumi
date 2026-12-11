@@ -29,6 +29,18 @@ export const trackerFeatures = [
     label: "收入跟踪",
     description: "允许事件携带收入金额和货币。",
   },
+  {
+    // Not a compiled capture variant: the hosted script appends the Web Vitals add-on.
+    id: "web-vitals",
+    label: "网页性能指标",
+    description: "采集 LCP、INP、CLS、FCP 和 TTFB，用于性能报表。",
+  },
+  {
+    // Not a compiled capture variant: the hosted script appends the JavaScript errors add-on.
+    id: "js-errors",
+    label: "JavaScript 错误",
+    description: "采集访客遇到的未捕获错误，用于错误报表。",
+  },
 ] as const;
 export type SitePreferences = {
   allowedDomains: string[];

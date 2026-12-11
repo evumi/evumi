@@ -19,7 +19,8 @@ export class SiteMemberService {
     if (!member) await auth.api.addMember({ body: { organizationId: site.teamId, userId: target.id, role: "guest" } });
     db.sqlite.transaction(() => {
       db.requireTeamAdmin(actor, site.teamId);
-      if (db.teamRole(target.id, site.teamId) !== "guest") throw new HttpError(409, "该用户已有团队权限，请在团队设置中管理");
+      // The invited person is the target, not the actor: their role is read whatever the team's sign-in policy.
+      if (db.membershipRole(target.id, site.teamId) !== "guest") throw new HttpError(409, "该用户已有团队权限，请在团队设置中管理");
       db.sqlite.query("INSERT INTO site_grants VALUES (?,?,?) ON CONFLICT(site_id,user_id) DO UPDATE SET role=excluded.role").run(siteId, target.id, input.role as string);
     })();
     return siteMembers(db, actor, siteId);

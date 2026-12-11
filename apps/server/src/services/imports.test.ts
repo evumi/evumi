@@ -200,3 +200,46 @@ test("import endpoints enforce administrator rights, reserve quotas and recover 
     await s.close();
   }
 });
+test("an Umami upload keeps its own filename rules, seals the range and site domains into the manifest and stays administrator-only", async () => {
+  const s = setup();
+  try {
+    const events = "session_id,created_at,event_type,url_path\nabc,2024-03-01 10:00:00,1,/\n",
+      body = { source: "umami", filename: "umami-export.csv.gz", bytes: Buffer.byteLength(events), timezone: "Europe/Berlin" };
+    expect(() => s.service.create("viewer", s.site.id, body)).toThrow("administrator");
+    expect(() => s.service.create("owner", s.site.id, { ...body, source: "matomo" })).toThrow("Unsupported import source");
+    expect(() => s.service.create("owner", s.site.id, { ...body, filename: "export.json" })).toThrow(".csv or .csv.gz");
+    // The Plausible naming rule still applies to its own source.
+    expect(() => s.service.create("owner", s.site.id, { ...body, source: "plausible-csv" })).toThrow("imported_TABLE");
+    const run = s.service.create("owner", s.site.id, body);
+    expect(s.db.sqlite.query("SELECT source FROM import_runs WHERE id=?").get(run.id)).toEqual({ source: "umami" });
+    const put = (query: string, user = "owner") =>
+      s.service.upload(user, s.site.id, run.id, new Request(`http://localhost/upload${query}`, { method: "PUT", body: events }));
+    await expect(put("", "viewer")).rejects.toThrow("administrator");
+    await expect(put("?endDate=2024-13-01")).rejects.toThrow("Invalid import date");
+    await expect(put("?startDate=2024-03-02&endDate=2024-03-01")).rejects.toThrow("Invalid import date range");
+    expect(s.db.sqlite.query("SELECT state FROM import_runs WHERE id=?").get(run.id)).toEqual({ state: "uploading" });
+    s.db.sqlite.query("INSERT INTO site_domains VALUES (?,?)").run("blog.example.com", s.site.id);
+    expect(await put("?startDate=2024-01-01&endDate=2024-03-31")).toMatchObject({ state: "queued" });
+    s.fake.available = true;
+    await s.service.dispatch();
+    const job = s.jobs.get(run.id)!, loaded = await loadImportSource(s.dir, job);
+    expect(loaded.spec).toMatchObject({ source: "umami", timezone: "Europe/Berlin", siteId: s.site.id, teamId: s.team.id });
+    expect(loaded.umami).toEqual({ startDate: "2024-01-01", endDate: "2024-03-31", hostnames: ["example.com", "blog.example.com"] });
+    expect(loaded.sources).toEqual([{ path: join(s.dir, run.id, "source.bin"), filename: "umami-export.csv.gz" }]);
+    // The range is part of the checksummed manifest: editing it afterwards is refused.
+    const manifestPath = join(s.dir, run.id, "manifest.json");
+    writeFileSync(manifestPath, readFileSync(manifestPath, "utf8").replace("2024-03-31", "2024-04-30"));
+    await expect(loadImportSource(s.dir, job)).rejects.toThrow("manifest checksum");
+    const listed = await s.service.list("owner", s.site.id, async () => []);
+    expect(listed.map((r) => r.source)).toEqual(["umami"]);
+    // A Plausible upload is unchanged and carries no Umami options.
+    const csv = s.service.create("owner", s.site.id, { filename, bytes: Buffer.byteLength(content) });
+    await s.service.upload("owner", s.site.id, csv.id, new Request("http://localhost/upload?endDate=2024-03-31", { method: "PUT", body: content }));
+    await s.service.dispatch();
+    const plain = await loadImportSource(s.dir, s.jobs.get(csv.id)!);
+    expect(plain.spec.source).toBe("plausible-csv");
+    expect(plain.umami).toBeUndefined();
+  } finally {
+    await s.close();
+  }
+});

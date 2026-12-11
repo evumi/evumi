@@ -4,9 +4,21 @@ export class ApiError extends Error {
 	constructor(
 		public status: number,
 		message: string,
+		/** The server's machine-readable reason, when it gave one (for example two_factor_required). */
+		public code?: string,
 	) {
 		super(message);
 	}
+}
+/** The refusal of a team that requires two-factor authentication from a member who has not enabled it. */
+export const TWO_FACTOR_REQUIRED = "two_factor_required";
+export function isTwoFactorRequired(error: unknown): boolean {
+	return error instanceof ApiError && error.status === 403 && error.code === TWO_FACTOR_REQUIRED;
+}
+function errorCode(data: unknown): string | undefined {
+	if (!data || typeof data !== "object" || Array.isArray(data)) return undefined;
+	const { code } = data as { code?: unknown };
+	return typeof code === "string" && code ? code : undefined;
 }
 
 /**
@@ -67,7 +79,7 @@ export async function api<T>(
 		body: body ? JSON.stringify(body) : undefined,
 	});
 	const { data, notJson } = await readBody(response);
-	if (!response.ok) throw new ApiError(response.status, apiErrorMessage(response.status, data));
+	if (!response.ok) throw new ApiError(response.status, apiErrorMessage(response.status, data), errorCode(data));
 	// A success that is not JSON (a page from something in between) is not data. An empty
 	// success is: some endpoints answer nothing.
 	if (notJson) throw new ApiError(response.status, m.service_temporarily_unavailable_retry_5b03d1());

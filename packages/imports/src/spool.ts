@@ -3,14 +3,28 @@ import { createReadStream } from 'node:fs';
 import { lstat, readFile } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
 import { HttpError } from '@evumi/shared';
-import { validSpec, parseFilename, type ImportSpec } from './schema';
+import { validSpec, parseFilename, day, type ImportSpec } from './schema';
 import { importLimits } from './reader';
+import type { UmamiRange } from './umami';
 
 export const importDirectory = (root:string,id:string) => {
   if(!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id))throw new HttpError(422,'Invalid import ID');
   return join(resolve(root),id);
 };
-export type SpoolManifest = {spec:ImportSpec;filename:string;bytes:number;sha256:string};
+export type SpoolManifest = {spec:ImportSpec;filename:string;bytes:number;sha256:string;umami?:UmamiRange};
+/** The date range and site domains an Umami upload was accepted with; part of the checksummed manifest. */
+export function validUmamiRange(input:unknown):UmamiRange {
+  if(!input||typeof input!=='object'||Array.isArray(input))throw new HttpError(422,'Invalid Umami import options');
+  const raw=input as Record<string,unknown>,range:UmamiRange={};
+  if(raw.startDate!==undefined)range.startDate=day(raw.startDate);
+  if(raw.endDate!==undefined)range.endDate=day(raw.endDate);
+  if(range.startDate&&range.endDate&&range.startDate>range.endDate)throw new HttpError(422,'Invalid import date range');
+  if(raw.hostnames!==undefined){
+    if(!Array.isArray(raw.hostnames)||raw.hostnames.length>100||raw.hostnames.some(h=>typeof h!=='string'||!h||h.length>253||/[\x00-\x20/]/.test(h)))throw new HttpError(422,'Invalid Umami import hostnames');
+    range.hostnames=raw.hostnames as string[];
+  }
+  return range;
+}
 export type Ga4SpoolManifest = {spec:ImportSpec;sources:{filename:string;bytes:number;sha256:string}[]};
 export async function sourceDigest(path:string) {
   const hash=createHash('sha256'); let bytes=0;
@@ -35,8 +49,9 @@ export async function loadImportSource(root:string,job:{id:string;teamId:string;
   const content=await readFile(manifestPath,'utf8');
   if(createHash('sha256').update(content).digest('hex')!==job.manifestSha256)throw new HttpError(422,'Import manifest checksum mismatch');
   const manifest=JSON.parse(content) as SpoolManifest,spec=validSpec(manifest.spec);
-  if(spec.id!==job.id || spec.teamId!==job.teamId || spec.siteId!==job.siteId || spec.source!=='plausible-csv')throw new HttpError(422,'Import ownership mismatch');
+  if(spec.id!==job.id || spec.teamId!==job.teamId || spec.siteId!==job.siteId || !['plausible-csv','umami'].includes(spec.source))throw new HttpError(422,'Import ownership mismatch');
+  const umami=spec.source==='umami'?validUmamiRange(manifest.umami??{}):undefined;
   const digest=await sourceDigest(path);
   if(digest.sha256!==manifest.sha256 || digest.bytes!==manifest.bytes)throw new HttpError(422,'Import upload checksum mismatch');
-  return {spec,sources:[{path,filename:manifest.filename}]};
+  return {spec,sources:[{path,filename:manifest.filename}],...(umami?{umami}:{})};
 }

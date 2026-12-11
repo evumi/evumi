@@ -62,24 +62,26 @@ export async function readCsv(filename: string, source: Readable, emit: Emit, li
   }
 }
 
-export async function readBundle(sources: SourceFile[], emit: Emit, limits: Partial<Limits> = {}): Promise<{ files: ParsedFile[]; sha256: string; bytes: number; rows: number }> {
-  const cap = { ...importLimits, ...limits }, files: ParsedFile[] = [], seen = new Set<string>();
-  let bytes = 0, rows = 0, compressed = 0;
-  if (!sources.length || sources.length > cap.files) throw new HttpError(422, 'Invalid number of import files');
-  const read = async (filename: string, stream: Readable, expectedCrc?: number) => {
-    if (seen.has(filename) || files.length >= cap.files) { stream.destroy(); throw new HttpError(422, 'Duplicate filename or too many import files'); }
-    seen.add(filename);
-    const file = await readCsv(filename, stream, emit, { ...cap, bytes: cap.bytes - bytes, rows: cap.rows - rows });
-    if (expectedCrc !== undefined && file.crc32 !== expectedCrc) throw new HttpError(422, 'ZIP member checksum mismatch');
-    files.push(file); bytes += file.bytes; rows += file.rows;
-  };
+/**
+ * Opens every CSV in the uploaded sources (plain .csv, .csv.gz, or the .csv members of a ZIP)
+ * and hands each one to `read` as a stream. ZIP members are never extracted to disk; unsafe
+ * paths, encrypted or special members and oversized archives are rejected. `accept` validates a
+ * member name before it is opened: it throws to reject the upload or returns false to skip it.
+ */
+export async function walkSources(sources: SourceFile[], cap: Pick<Limits, 'compressedBytes' | 'bytes' | 'entries'>, handlers: {
+  accept: (filename: string) => boolean | void;
+  read: (filename: string, stream: Readable, expectedCrc?: number) => Promise<void>;
+  /** Uncompressed bytes read so far, for the declared-size check of the next ZIP. */
+  bytes: () => number;
+}) {
+  let compressed = 0;
   for (const source of sources) {
     const info = await stat(source.path); compressed += info.size;
     if (!info.isFile() || compressed > cap.compressedBytes) throw new HttpError(413, 'Import exceeds upload byte limit');
     if (/\.zip$/i.test(source.filename)) {
       const zip = await new Promise<ZipFile>((resolve, reject) => open(source.path, { lazyEntries: true, autoClose: false, validateEntrySizes: true, strictFileNames: true }, (error, value) => error ? reject(new HttpError(422, 'Invalid ZIP archive')) : resolve(value!)));
       let stream: Readable | undefined, zipError: Error | undefined, entries = 0, declared = 0;
-      const previousBytes = bytes;
+      const previousBytes = handlers.bytes();
       zip.on('error', error => { zipError = error; stream?.destroy(error); });
       try {
         for (;;) {
@@ -99,25 +101,41 @@ export async function readBundle(sources: SourceFile[], emit: Emit, limits: Part
           declared += entry.uncompressedSize;
           if (declared + previousBytes > cap.bytes) throw new HttpError(413, 'ZIP exceeds uncompressed byte limit');
           const filename = entry.fileName.split('/').pop()!;
-          parseFilename(filename);
+          if (handlers.accept(filename) === false) { declared -= entry.uncompressedSize; continue; }
           stream = await new Promise<Readable>((resolve, reject) => zip.openReadStream(entry, (error, value) => error ? reject(error) : resolve(value!)));
-          await read(filename, stream, entry.crc32); stream = undefined;
+          await handlers.read(filename, stream, entry.crc32); stream = undefined;
         }
       } catch (error) {
         if (error instanceof HttpError) throw error;
         throw new HttpError(422, 'Invalid ZIP archive');
       } finally { stream?.destroy(); zip.close(); }
     } else if (source.filename.endsWith('.csv.gz')) {
+      const filename = source.filename.slice(0, -3);
+      if (handlers.accept(filename) === false) continue;
       const raw = createReadStream(source.path, { highWaterMark: 64 * 1024 }), gunzip = createGunzip();
       const abort = new AbortController();
       const flowing = pipeline(raw, gunzip, { signal:abort.signal }); void flowing.catch(() => {});
-      try { await read(source.filename.slice(0, -3), gunzip); await flowing; }
+      try { await handlers.read(filename, gunzip); await flowing; }
       finally { abort.abort(); raw.destroy(); gunzip.destroy(); await flowing.catch(() => {}); }
     } else {
-      parseFilename(source.filename);
-      await read(source.filename, createReadStream(source.path, { highWaterMark: 64 * 1024 }));
+      if (handlers.accept(source.filename) === false) continue;
+      await handlers.read(source.filename, createReadStream(source.path, { highWaterMark: 64 * 1024 }));
     }
   }
+}
+
+export async function readBundle(sources: SourceFile[], emit: Emit, limits: Partial<Limits> = {}): Promise<{ files: ParsedFile[]; sha256: string; bytes: number; rows: number }> {
+  const cap = { ...importLimits, ...limits }, files: ParsedFile[] = [], seen = new Set<string>();
+  let bytes = 0, rows = 0;
+  if (!sources.length || sources.length > cap.files) throw new HttpError(422, 'Invalid number of import files');
+  const read = async (filename: string, stream: Readable, expectedCrc?: number) => {
+    if (seen.has(filename) || files.length >= cap.files) { stream.destroy(); throw new HttpError(422, 'Duplicate filename or too many import files'); }
+    seen.add(filename);
+    const file = await readCsv(filename, stream, emit, { ...cap, bytes: cap.bytes - bytes, rows: cap.rows - rows });
+    if (expectedCrc !== undefined && file.crc32 !== expectedCrc) throw new HttpError(422, 'ZIP member checksum mismatch');
+    files.push(file); bytes += file.bytes; rows += file.rows;
+  };
+  await walkSources(sources, cap, { accept: filename => { parseFilename(filename); }, read, bytes: () => bytes });
   if (!files.length) throw new HttpError(422, 'Archive contains no analytics CSV files');
   const sha256 = createHash('sha256').update(JSON.stringify(files.map(f => [f.filename, f.sha256]).sort((a,b) => a[0]!.localeCompare(b[0]!)))).digest('hex');
   return { files, sha256, bytes, rows };

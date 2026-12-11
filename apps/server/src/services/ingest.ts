@@ -7,9 +7,8 @@ import { HttpError, type Receipt, type BotReceipt, type SitePreferences } from "
 import {
   dimensions,
   resolveClient,
-  rootDomain,
+  identityScope,
   visitorId,
-  browserVisitorId,
   safeReferrer,
 } from "./identity";
 import { createTrafficFilter, isSpamReferrer } from "./traffic-filter";
@@ -177,20 +176,8 @@ export function createIngestService({
       }
       // Plausible counts this event; record that isbot alone would have dropped it.
       if (agent!.detector === "isbot") diagnostic({ ...agent!.label!, detector: "isbot" });
-      // Plausible hashes the registrable root domain, so subdomains share a visitor. Hosts under the
-      // site's own root keep its historical identity; other roots stay partitioned unless cross-domain.
-      const root = rootDomain(input.hostname);
-      const sameRoot = preferences.crossDomain || root === rootDomain(site.domain);
-      const identityDomain = sameRoot ? site.domain : JSON.stringify([site.domain, root]);
-      const stableId =
-        preferences.visitorIdentity === "browser" && browserId
-          ? browserVisitorId(
-              cfg.authSecret,
-              site.id,
-              sameRoot ? "" : root,
-              browserId,
-            )
-          : undefined;
+      // Shared with payment attribution tokens; see identityScope.
+      const { identityDomain, stableId } = identityScope(site, preferences, input.hostname, browserId, cfg.authSecret);
       if (!stableId) salts ??= source.salts(occurredAt);
       receipts.push({
         ...data,

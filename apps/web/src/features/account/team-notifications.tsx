@@ -419,7 +419,7 @@ export function TeamNotifications({
                   <p className="truncate text-xs text-muted-foreground">
                     {state.tab === "channels"
                       ? `${providerName(row.original.provider)} · ${row.original.provider === "webhook" || row.original.provider === "feishu" ? m.notification_configured_endpoint() : row.original.destination}`
-                      : ruleKindLabel(row.original.config.kind)}
+                      : `${ruleKindLabel(row.original.config.kind)}${row.original.config.kind === "anomaly" && ["learning", "low_volume"].includes(row.original.lastState) ? ` · ${row.original.lastState === "learning" ? m.anomaly_state_learning() : m.anomaly_state_quiet()}` : ""}`}
                   </p>
                 </div>
               </div>

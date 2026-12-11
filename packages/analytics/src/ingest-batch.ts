@@ -103,6 +103,14 @@ const jsonRows = "SELECT r.* FROM (SELECT unnest(from_json(?, ?)) r)";
  * Twice that limit leaves margin without scanning more history than needed.
  */
 export const receiptWindow = 2 * DELIVERY_QUEUE_LIMIT_MS;
+/** A token is issued while its page is open, so its visit began before it, give or take clock and delivery order. */
+const originSkew = 5 * 60_000;
+/** The visitor hashes of a payment's origin, or null when the receipt has none or it is malformed. */
+function validOrigin(origin: Receipt["origin"]): string[] | null {
+  if (!origin || !Number.isSafeInteger(origin.at) || !Array.isArray(origin.visitorIds)) return null;
+  const ids = origin.visitorIds.filter((id) => typeof id === "string" && id.length > 0 && id.length <= 64).slice(0, 4);
+  return ids.length ? ids : null;
+}
 export const INGEST_BATCH_RETENTION_MS = 30 * 86_400_000;
 
 /**
@@ -340,11 +348,42 @@ export async function insertReceipts(
       session.attribution = JSON.parse(session.attribution);
     add(session);
   }
+  // A payment webhook names the visit that started checkout (anonymous hashes and when they were
+  // observed). That visit has usually ended by the time the provider reports the payment, so it is
+  // found by its own time: one narrow, time-bounded scan per payment, no index.
+  const origins = new Map<string, Row>();
+  for (const e of events) {
+    const ids = validOrigin(e.origin);
+    if (!ids) continue;
+    const marks = ids.map(() => "?").join(",");
+    const found = (
+      await rows(
+        `SELECT id,source,attribution FROM ${db}.sessions
+          WHERE last_at>=? AND started_at<=? AND site_id=?
+            AND (latest_visitor_id IN (${marks}) OR visitor_id IN (${marks}))
+          ORDER BY started_at DESC LIMIT 1`,
+        [BigInt(e.origin!.at - 1800000), BigInt(e.origin!.at + originSkew), e.siteId, ...ids, ...ids],
+      )
+    )[0];
+    if (!found) continue;
+    if (typeof found.attribution === "string") found.attribution = JSON.parse(found.attribution);
+    origins.set(e.id, found);
+  }
+  // Sessions touched by this batch are newer than the stored rows, so they are preferred.
+  const originOf = (e: Receipt): Row | undefined => {
+    const ids = validOrigin(e.origin);
+    if (!ids) return undefined;
+    let best: Row | undefined;
+    for (const id of ids)
+      for (const s of lookup.get(key(e.siteId, id)) || [])
+        if (s.last_at >= e.origin!.at - 1800000 && s.started_at <= e.origin!.at + originSkew && (!best || s.started_at > best.started_at)) best = s;
+    return best ?? origins.get(e.id);
+  };
   const repair = new Set<string>();
   const attributionChanged = new Set<string>();
   const dirty = new Map<string, Row>(),
     inserted: Row[] = [];
-  for (const e of events) {
+  for (let e of events) {
     const matches = [
       ...(lookup.get(key(e.siteId, e.visitorId)) || []),
       ...(e.followingVisitorId ? lookup.get(key(e.siteId, e.followingVisitorId)) || [] : []),
@@ -391,6 +430,12 @@ export async function insertReceipts(
       session!.pageviews += other.pageviews;
       session!.events += other.events;
       session!.is_bounce &&= other.is_bounce && session!.pageviews < 2;
+    }
+    if (e.origin) {
+      // The payment carries the acquisition of the visit that started checkout; without one, that of
+      // the visit it joins. It never brings an acquisition of its own into an existing visit.
+      const inherit = originOf(e) ?? session;
+      if (inherit) e = { ...e, source: inherit.source, ...(inherit.attribution || {}) } as Receipt;
     }
     const earlier = session && e.name !== "engagement" && e.receivedAt < session.started_at;
     if (earlier) attributionChanged.add(session!.id);

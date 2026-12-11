@@ -124,6 +124,27 @@ Email code login uses `RESEND_API_KEY` and `EMAIL_FROM`, e.g.
 required DNS records, verify it with Resend, and then enable `ALLOW_SIGNUP=true`
 if requested. Do not reuse the example domain or somebody else's sender.
 
+Single sign-on is optional and instance-wide: set `OIDC_ISSUER`, `OIDC_CLIENT_ID` and
+`OIDC_CLIENT_SECRET` (all three, or startup fails), register
+`<APP_URL>/api/auth/callback/oidc` with the identity provider, and confirm
+`/health/ready` reports `sso.ready: true`. Optional: `OIDC_NAME`, `OIDC_SCOPES`,
+`OIDC_ALLOWED_DOMAINS`, `OIDC_ALLOW_SIGNUP` (defaults to `ALLOW_SIGNUP`) and `OIDC_ONLY`.
+`OIDC_ONLY=true` refuses password and email-code sign-in for everyone; for an identity
+provider outage use `bun scripts/admin.ts sso-break-glass user@example.com [minutes]`.
+Do not set `OIDC_ASSUME_EMAIL_VERIFIED` unless the user accepts the account-takeover
+risk. A team's two-factor requirement still means enrolling TOTP in Evumi. See
+`docs-site/guides/sso.mdx`.
+
+The in-app AI assistant ("Ask") is optional and bring-your-own-key: set `AI_PROVIDER`
+(`anthropic` or `openai-compatible`) with `AI_API_KEY` (required for `anthropic`) and, for
+`openai-compatible`, `AI_MODEL` and `AI_BASE_URL` (OpenAI, Azure OpenAI's `/openai/v1`, Ollama,
+vLLM). Any `AI_*` value without a valid provider stops startup. Optional: `AI_MODEL` (default
+`claude-opus-5-5` for `anthropic`), `AI_MAX_TOOL_CALLS`, `AI_USER_DAILY_REQUESTS` and
+`AI_TIMEOUT_SECONDS`. `/health/ready` reports `ai: { configured, provider, model }`, never the
+key. It sends questions and aggregated report results to that provider, so tell the user, and a
+team owner or administrator must still turn it on per team (Team settings). See
+`docs-site/guides/ask.mdx`.
+
 The same mail configuration sends separate English signup, sign-in, password-reset
 and team-invitation templates. Invitations include the team, role and a link to
 `/invitations/:id`; opening that page must never grant membership. The recipient

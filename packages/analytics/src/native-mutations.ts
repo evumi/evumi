@@ -8,7 +8,7 @@ export type NativeMutation =
   | { kind: 'merge-session'; into: string; from: string; site: string }
   | { kind: 'attribution'; session: string; source: string; values: DuckDBValue[] }
   | { kind: 'batch'; id: string; at: number; written: number }
-  | { kind: 'bots'; cutoff: number; rows: Row[]; detectors: Row[] };
+  | { kind: 'bots'; cutoff: number; rows: Row[]; detectors: Row[]; crawls?: Row[] };
 
 export const MAX_FRAME_BYTES = 4 * 1024 * 1024;
 const bad = (): never => { throw new HttpError(422, 'Invalid native migration mutations'); };
@@ -41,12 +41,13 @@ export function validateMutations(input: unknown): NativeMutation[] {
       case 'batch': if (!id(m.id) || !integer(m.at) || !integer(m.written) || m.written > 128) bad(); break;
       case 'bots':
         if (!integer(m.cutoff)) bad();
-        validRows(m.rows, botTypes); validRows(m.detectors, {id:'VARCHAR',detector:'VARCHAR'}); break;
+        validRows(m.rows, botTypes); validRows(m.detectors, {id:'VARCHAR',detector:'VARCHAR'}); validRows(m.crawls ?? [], crawlTypes); break;
       default: bad();
     }
   }
   return input as NativeMutation[];
 }
+const crawlTypes = { id:'VARCHAR',status:'BIGINT',bytes:'BIGINT',purpose:'VARCHAR',operator:'VARCHAR',verified:'BOOLEAN' };
 const botTypes = { id:'VARCHAR',site_id:'VARCHAR',received_at:'BIGINT',name:'VARCHAR',hostname:'VARCHAR',pathname:'VARCHAR',bot:'VARCHAR',category:'VARCHAR' };
 export async function applyMutations(c: DuckDBConnection, db: string, mutations: NativeMutation[]) {
   for (const m of mutations) {
@@ -72,7 +73,8 @@ export async function applyMutations(c: DuckDBConnection, db: string, mutations:
       case 'bots':
         await c.run(`DELETE FROM ${db}.bot_events WHERE received_at<?`,[BigInt(m.cutoff)]);
         await c.run(`DELETE FROM ${db}.bot_event_detectors d WHERE NOT EXISTS (SELECT 1 FROM ${db}.bot_events b WHERE b.id=d.id)`);
-        for (const [table,types,data] of [['bot_events',botTypes,m.rows],['bot_event_detectors',{id:'VARCHAR',detector:'VARCHAR'},m.detectors]] as const) {
+        await c.run(`DELETE FROM ${db}.bot_event_crawls d WHERE NOT EXISTS (SELECT 1 FROM ${db}.bot_events b WHERE b.id=d.id)`);
+        for (const [table,types,data] of [['bot_events',botTypes,m.rows],['bot_event_detectors',{id:'VARCHAR',detector:'VARCHAR'},m.detectors],['bot_event_crawls',crawlTypes,m.crawls ?? []]] as const) {
           if (!data.length) continue;
           await c.run(`INSERT INTO ${db}.${table} (${Object.keys(types).join(',')}) SELECT r.* FROM (SELECT unnest(from_json(?, ?)) r) ON CONFLICT DO NOTHING`,[JSON.stringify(data),JSON.stringify([types])]);
         }

@@ -7,17 +7,27 @@ reclassified: raw User-Agent strings are not retained.
 ## Classification order
 
 1. Explicit Electron identity and Electron version.
-2. Explicit application identity, including app variants such as Messenger Lite
+2. A native app reporting through the mobile SDK or the documented Events API:
+   a User-Agent whose first product is `EvumiApp`, as in
+   `EvumiApp/2.3.1 (iPhone; iOS 17.4; Mobile)`. It is displayed as **Mobile App**
+   with the app's own version as the client version. The token counts only in
+   first position, so a WebView or browser that appends it keeps its own name.
+3. Explicit application identity, including app variants such as Messenger Lite
    and Threads. These take priority over embedded Chrome, Safari and Facebook
    compatibility tokens.
-3. Named browsers such as Quark, Vivo, Huawei, OPPO, MIUI and Samsung Internet.
-4. Unnamed Android/iOS WebViews, displayed as **Mobile App** with a neutral mobile
+4. Named browsers such as Quark, Vivo, Huawei, OPPO, MIUI and Samsung Internet.
+5. Unnamed Android/iOS WebViews, displayed as **Mobile App** with a neutral mobile
    icon. A WebView without an app token cannot reliably identify its host app.
-5. General browsers and supported Client Hints already present on the request.
+6. General browsers and supported Client Hints already present on the request.
    Generic Chromium or GREASE brands never replace a named application. Evumi
    does not request additional high-entropy hints from the client.
 
 Browser, browser version, OS, OS version and device are separate dimensions.
+The native app User-Agent carries only what these dimensions need: no device
+model and no app name. A stock HTTP client's header (`okhttp/…`,
+`CFNetwork/… Darwin/…`, `Dalvik/…`) is still counted, but names neither a client
+nor, for the first two, an OS; the mobile guide tells native clients to set the
+header.
 HarmonyOS requires an explicit HarmonyOS/OpenHarmony marker; a Huawei device or
 browser alone is not enough. A source/referrer such as Instagram or X is not
 proof that the visit happened inside that application's browser. Client Hints

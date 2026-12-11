@@ -168,7 +168,7 @@ export function sdkModule({ auth, db, analytics, config }: ServerServices) {
             .all(host)
             .map((row) => row.site_id),
     );
-    const visible = db.teams(userId).flatMap((team) => db.sites(userId, team.id));
+    const visible = db.accessibleTeams(userId).flatMap((team) => db.sites(userId, team.id));
     const matched = visible.flatMap<{ site: Site; match?: SiteMatch }>((site) => {
       if (host === undefined) return [{ site, match: undefined }];
       const match = siteMatch(site, host, aliased);

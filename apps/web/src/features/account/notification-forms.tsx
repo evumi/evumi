@@ -609,8 +609,10 @@ export function RuleForm({
     threshold: m.notification_threshold(),
     change: m.notification_change(),
     event: m.notification_event(),
+    anomaly: m.anomaly_kind(),
   };
-  const alert = !["daily", "weekly", "monthly"].includes(config.kind),
+  const anomaly = config.kind === "anomaly",
+    alert = !["daily", "weekly", "monthly"].includes(config.kind),
     metricOptions = [
       "visitors",
       "visits",
@@ -765,6 +767,13 @@ export function RuleForm({
                   onChange={(v) => {
                     patch("kind", v);
                     if (v === "event") patch("metric", "events");
+                    if (
+                      v === "anomaly" &&
+                      !["visitors", "pageviews", "events"].includes(
+                        config.metric,
+                      )
+                    )
+                      patch("metric", "visitors");
                   }}
                 />
               </NotificationField>
@@ -779,7 +788,93 @@ export function RuleForm({
                 onChange={(v) => patch("siteIds", v)}
               />
             </div>
-            {alert && (
+            {anomaly && (
+              <div className="space-y-4">
+                <p className="text-sm leading-6 text-muted-foreground">
+                  {m.anomaly_help()}
+                </p>
+                {rule?.config.kind === "anomaly" &&
+                  ["learning", "low_volume"].includes(rule.lastState ?? "") && (
+                    <p
+                      role="status"
+                      className="rounded-md border border-border bg-muted/40 px-3 py-2 text-sm leading-6"
+                    >
+                      {rule.lastState === "learning"
+                        ? m.anomaly_learning()
+                        : m.anomaly_low_volume()}
+                    </p>
+                  )}
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <NotificationField
+                    label={m.notification_metric()}
+                    id="rule-metric"
+                  >
+                    <NotificationSelect
+                      disabled={pending}
+                      id="rule-metric"
+                      value={config.metric}
+                      options={["visitors", "pageviews", "events"].map(
+                        (value) => ({ value, label: metricNames[value]! }),
+                      )}
+                      onChange={(v) => patch("metric", v)}
+                    />
+                  </NotificationField>
+                  <NotificationField
+                    label={m.anomaly_granularity()}
+                    id="rule-anomaly-granularity"
+                  >
+                    <NotificationSelect
+                      disabled={pending}
+                      id="rule-anomaly-granularity"
+                      value={config.anomalyGranularity}
+                      options={[
+                        { value: "hour", label: m.anomaly_hour() },
+                        { value: "day", label: m.anomaly_day() },
+                      ]}
+                      onChange={(v) => patch("anomalyGranularity", v)}
+                    />
+                  </NotificationField>
+                  <NotificationField
+                    label={m.anomaly_direction()}
+                    id="rule-anomaly-direction"
+                  >
+                    <NotificationSelect
+                      disabled={pending}
+                      id="rule-anomaly-direction"
+                      value={config.anomalyDirection}
+                      options={[
+                        { value: "both", label: m.anomaly_both() },
+                        { value: "spike", label: m.anomaly_spike() },
+                        { value: "drop", label: m.anomaly_drop() },
+                      ]}
+                      onChange={(v) => patch("anomalyDirection", v)}
+                    />
+                  </NotificationField>
+                  <NotificationField
+                    label={m.anomaly_sensitivity()}
+                    id="rule-anomaly-sensitivity"
+                  >
+                    <NotificationSelect
+                      disabled={pending}
+                      id="rule-anomaly-sensitivity"
+                      value={config.anomalySensitivity}
+                      options={[
+                        { value: "low", label: m.anomaly_low() },
+                        { value: "medium", label: m.anomaly_medium() },
+                        { value: "high", label: m.anomaly_high() },
+                      ]}
+                      onChange={(v) => patch("anomalySensitivity", v)}
+                    />
+                  </NotificationField>
+                </div>
+                {config.metric === "events" && (
+                  <p className="text-xs leading-5 text-muted-foreground">
+                    {m.anomaly_conversions_help()}
+                  </p>
+                )}
+              </div>
+            )}
+            {alert && !anomaly && (
               <>
                 <div className="grid gap-4 sm:grid-cols-2">
                   <NotificationField
@@ -835,19 +930,26 @@ export function RuleForm({
                 </div>
               </>
             )}
-            <NotificationChecks
-              disabled={pending}
-              label={m.notification_metrics()}
-              options={metricOptions.map((id) => ({
-                id,
-                name: metricNames[id]!,
-              }))}
-              value={config.metrics}
-              onChange={(v) => patch("metrics", v)}
-            />
+            {!anomaly && (
+              <NotificationChecks
+                disabled={pending}
+                label={m.notification_metrics()}
+                options={metricOptions.map((id) => ({
+                  id,
+                  name: metricNames[id]!,
+                }))}
+                value={config.metrics}
+                onChange={(v) => patch("metrics", v)}
+              />
+            )}
             <details
               className="group"
-              open={config.kind === "event" ? true : undefined}
+              open={
+                config.kind === "event" ||
+                (anomaly && config.metric === "events")
+                  ? true
+                  : undefined
+              }
             >
               <summary className="flex cursor-pointer list-none items-center gap-1.5 text-sm text-muted-foreground [&::-webkit-details-marker]:hidden">
                 <ChevronDown className="size-4 group-open:rotate-180" />
@@ -882,14 +984,16 @@ export function RuleForm({
                 </NotificationField>
               </div>
             </details>
-            <Label className="flex min-h-10 items-center gap-2 font-normal">
-              <Checkbox
-                disabled={pending}
-                checked={config.includeSeo}
-                onCheckedChange={(v) => patch("includeSeo", v === true)}
-              />
-              {m.notification_seo()}
-            </Label>
+            {!anomaly && (
+              <Label className="flex min-h-10 items-center gap-2 font-normal">
+                <Checkbox
+                  disabled={pending}
+                  checked={config.includeSeo}
+                  onCheckedChange={(v) => patch("includeSeo", v === true)}
+                />
+                {m.notification_seo()}
+              </Label>
+            )}
           </TabsContent>
           <TabsContent
             value="delivery"
@@ -1041,11 +1145,18 @@ export function RuleForm({
             ) : (
               <>
                 <div className="grid gap-4 sm:grid-cols-2">
-                  {numbers.slice(2).map((n) => (
+                  {numbers
+                    .slice(2)
+                    .filter((n) => !anomaly || n.key !== "consecutive")
+                    .map((n) => (
                     <NotificationField
                       key={n.key}
                       id={`rule-${n.key}`}
-                      label={n.label}
+                      label={
+                        anomaly && n.key === "minVisitors"
+                          ? m.anomaly_min_volume()
+                          : n.label
+                      }
                     >
                       <Input
                         disabled={pending}
@@ -1059,6 +1170,11 @@ export function RuleForm({
                     </NotificationField>
                   ))}
                 </div>
+                {anomaly && (
+                  <p className="text-xs leading-5 text-muted-foreground">
+                    {m.anomaly_min_volume_help()}
+                  </p>
+                )}
                 <Label className="flex min-h-10 items-center gap-2 font-normal">
                   <Checkbox
                     disabled={pending}

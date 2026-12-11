@@ -43,11 +43,14 @@ export const campaignParameters = ["utm_source", "utm_medium", "utm_campaign", "
 export function reportUrl(url: string, routes: CompiledRoutes, template?: string, includeSearchParams: readonly string[] = campaignParameters) {
   const actual = new URL(url);
   if (!/^https?:$/.test(actual.protocol)) throw new Error("Only HTTP(S) page URLs can be tracked");
-  const path = template ? normalizeRouteTemplate(template) : routes.find((route) => route.matcher.test(actual.pathname))?.template || actual.pathname;
   // Build explicitly: URL.pathname encodes '?' in optional parameter templates.
   const query = new URLSearchParams();
   for (const name of includeSearchParams) for (const value of actual.searchParams.getAll(name)) query.append(name, value);
+  return actual.origin + reportPath(actual.pathname, routes, template) + (query.size ? `?${query}` : "");
+}
+/** The path reported for a pathname: an explicit template, else the first matching pattern, else the pathname. */
+export function reportPath(pathname: string, routes: CompiledRoutes, template?: string) {
+  const path = template ? normalizeRouteTemplate(template) : routes.find((route) => route.matcher.test(pathname))?.template || pathname;
   // Report optional/repeated params using the same :name spelling, independent of router grammar.
-  const canonicalPath = path.replace(/(:\w+)[?*+]/g, "$1");
-  return actual.origin + canonicalPath + (query.size ? `?${query}` : "");
+  return path.replace(/(:\w+)[?*+]/g, "$1");
 }

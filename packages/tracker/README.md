@@ -2,7 +2,7 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-One analytics core with React, Next.js, TanStack Router/Start, Vue, and Electron adapters. The SDK wraps the verified Plausible v3.2.1 MIT tracker and adds route templates, initialization, and duplicate-navigation suppression. Its capture implementation is statically imported; the SDK does not dynamically fetch another tracker module before the first event. Your application's bundler still determines how its JavaScript is split and loaded. The SDK leaves `window.plausible` alone, so Plausible's own script or npm SDK may run on the same page; it refuses to start only when an Evumi script tag already reports to the same server.
+One analytics core with React, Next.js, TanStack Router/Start, Vue, and Electron adapters, plus a React Native / Expo entry for mobile apps. The SDK wraps the verified Plausible v3.2.1 MIT tracker and adds route templates, initialization, and duplicate-navigation suppression. Its capture implementation is statically imported; the SDK does not dynamically fetch another tracker module before the first event. Your application's bundler still determines how its JavaScript is split and loaded. The SDK leaves `window.plausible` alone, so Plausible's own script or npm SDK may run on the same page; it refuses to start only when an Evumi script tag already reports to the same server.
 
 Do not enable both the original automatic pageview script and this SDK on the same page.
 
@@ -177,6 +177,48 @@ For React, TanStack, or Vue desktop apps, pass this `analytics` instance to that
 Each renderer window initializes separately, using the server's anonymous session rules without adding a permanent device identifier. Local renderer traffic, including development traffic, is enabled; mount conditionally by environment if needed. Automatic outbound-link, download, and form capture are disabled. Main-process calls return `skipped`; there is no main-process Node SDK or persistent offline queue.
 
 No Electron dependency, preload bridge, or IPC is required. Keep `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`, and default `webSecurity`. Add your Evumi HTTPS origin to CSP `connect-src`. Public event CORS supports `file://` renderers without disabling security. See [Electron security](https://www.electronjs.org/docs/latest/tutorial/security).
+
+## React Native / Expo
+
+```ts
+// src/analytics.ts
+import AsyncStorage from '@react-native-async-storage/async-storage'
+import { createMobileTracker } from '@evumi/tracker/react-native'
+
+export const analytics = createMobileTracker({
+  domain: 'app.example.com', // Create this site in Evumi first.
+  apiHost: 'https://stats.example.com',
+  appVersion: '2.3.1',
+  storage: AsyncStorage,
+  // identity: 'install', // with "Browser anonymous ID" enabled for the site
+})
+```
+
+Mount one screen integration:
+
+```tsx
+// Expo Router, in app/_layout.tsx: /orders/981 reports as /orders/:id
+useExpoRouterScreens(analytics, usePathname(), useSegments())
+
+// React Navigation: routes report by name; route params are not sent
+const screens = trackReactNavigation(analytics, navigationRef)
+<NavigationContainer ref={navigationRef} onReady={screens.onReady} onStateChange={screens.onStateChange} />
+
+// Any other router
+void analytics.trackScreen('/orders/981', { routeTemplate: '/orders/:id' })
+void analytics.track('Purchase', { revenue: { amount: '49.90', currency: 'USD' } })
+```
+
+This entry does not load the browser tracker. A screen is sent as a pageview for `app://<site domain>/<screen path>` with the User-Agent `EvumiApp/<appVersion> (iPhone; iOS 17.4; Mobile)`, which Evumi reports as **Mobile App** with the app version, OS and phone or tablet. No device model, advertising identifier or location permission is used.
+
+- **Identity.** Cookieless identification changes when a phone changes network. `identity: 'install'` keeps one random UUID per installation in `storage`; it also needs the site's Browser anonymous ID mode. Without storage the SDK stays cookieless.
+- **Consent.** Create with `enabled: false`, then `await analytics.setEnabled(true)`. Disabling drops buffered events and deletes the stored ID.
+- **Engagement.** `AppState` drives time on screen; returning to the foreground after 30 minutes reports the current screen again.
+- **Delivery.** The same retry rules as the browser: receipt IDs, 64 events / 256 KB / five minutes, persisted through `storage` so the next launch can finish a delivery. Longer offline periods lose events. `analytics.flush()` retries now.
+
+`appVersion`, `hostname`, `routePatterns`, `includeSearchParams`, `deviceType`, `userAgent`, `randomUUID`, `fetch` and `onError` are optional. Hermes has no `crypto.randomUUID`; pass `randomUUID` from `expo-crypto` for a cryptographic source. Swift, Kotlin and Flutter apps send the same request directly; the [mobile guide](https://github.com/evumi/evumi/blob/main/docs-site/guides/mobile.mdx) specifies it.
+
+Not run on a device or simulator in this repository: the entry is covered by unit tests against injected React Native APIs and by tests that post its events to the collector.
 
 ## Package boundaries
 

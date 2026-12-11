@@ -16,8 +16,14 @@ export const publicSections = [
   "seo",
   "bots",
   "retention",
+  "vitals",
 ] as const;
 export type PublicSection = (typeof publicSections)[number];
+/**
+ * Sections added after public sharing shipped. They stay private until an administrator
+ * enables them, so stored settings without the key never start publishing a new report.
+ */
+const optInSections: readonly PublicSection[] = ["retention", "vitals"];
 export type PublicSettings = {
   hideName: boolean;
   label: string;
@@ -30,7 +36,7 @@ export function defaultPublicSettings(): PublicSettings {
     label: "***",
     hidePaths: false,
     sections: Object.fromEntries(
-      publicSections.map((key) => [key, key !== "retention"]),
+      publicSections.map((key) => [key, !optInSections.includes(key)]),
     ) as PublicSettings["sections"],
   };
 }
@@ -40,7 +46,7 @@ export function validPublicSettings(raw: unknown): PublicSettings {
   const resolvedSections = Object.fromEntries(
     publicSections.map((key) => [
       key,
-      key === "retention" && sections[key] === undefined ? false : sections[key],
+      optInSections.includes(key) && sections[key] === undefined ? false : sections[key],
     ]),
   );
   if (

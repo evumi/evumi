@@ -53,7 +53,22 @@ export function authorizePublicReport(
       throw new HttpError(403, "This search is not public");
     return;
   }
-  const section = report === "funnel" ? "funnels" : String(report);
+  if (report === "web-vitals" || report === "web-vitals-breakdown") {
+    // Opt-in like retention. A ranking also needs its own dimension's section, and
+    // page names stay private while paths are hidden: masked rows would rank nothing.
+    requirePublicSection(site, "vitals");
+    if (report === "web-vitals-breakdown") {
+      const dimension = validDimension(input.dimension),
+        section = dimensionSection(dimension);
+      if (!section || !canFilterDimension(site, dimension))
+        throw new HttpError(403, "This dimension is not public");
+    }
+    return;
+  }
+  // Error messages and stacks can name internal pages and code: never part of a public report.
+  if (report === "errors" || report === "error-issue") throw new HttpError(403, "This report is not public");
+  // Crawler counts are as public as the bot diagnostics beside them, and no more.
+  const section = report === "funnel" ? "funnels" : report === "bot-crawls" ? "bots" : String(report);
   if (!["bots", "goals", "funnels", "explore", "properties"].includes(section))
     throw new HttpError(400, "Invalid report");
   requirePublicSection(site, section);

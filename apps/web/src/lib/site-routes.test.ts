@@ -29,12 +29,15 @@ test("settings and imports migrate without leaking report filters; paths win ove
   const router = makeRouter("/demo.evumi.test?view=settings&settingsTab=imports&importSource=ga4");
   await router.load();
   expect(router.state.location.href).toBe("/demo.evumi.test/settings/imports/ga4");
+  const umami = makeRouter("/demo.evumi.test?view=settings&settingsTab=imports&importSource=umami");
+  await umami.load();
+  expect(umami.state.location.href).toBe("/demo.evumi.test/settings/imports/umami");
   expect(canonicalSiteLocation("/demo.evumi.test/realtime", validate({ view: "settings", settingsTab: "ai" }))?.href).toBe("/demo.evumi.test/realtime");
   expect(canonicalSiteLocation("/demo.evumi.test/settings/ai", validate({ view: "realtime", settingsTab: "general" }))?.href).toBe("/demo.evumi.test/settings/ai");
 });
 
 test("direct deep links, defaults, OAuth errors and invalid routes", async () => {
-  for (const path of ["/seo?google=denied", "/settings/integrations?google=denied", "/settings/ai", "/pages?period=7d", "/settings/imports/ce"]) {
+  for (const path of ["/seo?google=denied", "/settings/integrations?google=denied", "/settings/ai", "/pages?period=7d", "/settings/imports/ce", "/settings/imports/umami"]) {
     const router = makeRouter(`/demo.evumi.test${path}`);
     await router.load();
     expect(router.state.location.href).toBe(`/demo.evumi.test${path}`);

@@ -11,6 +11,7 @@ import { Skeleton } from "@evumi/ui/components/skeleton";
 import { ErrorState, formatNumber } from "@evumi/ui";
 import { api } from "../../lib/api";
 import { safeReportRange, type DateSelection } from "../../lib/report-range";
+import { CrawlerSection } from "./crawler-section";
 
 type CategoryFilter = "all" | BotCategory;
 
@@ -233,6 +234,7 @@ export function BotPage({
       )}
       <p className="text-xs leading-5 text-muted-foreground">
         {m.normal_traffic_is_prioritized_bot_64a38f()} </p>
+      <CrawlerSection site={site} range={range} />
     </section>
   );
 }

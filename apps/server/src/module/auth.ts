@@ -26,7 +26,9 @@ export function authModule(services: ServerServices) {
   const handle = (request: Request) =>
     auth.handler(new Request(request, { headers: trustedAuthHeaders(request, services) }));
   return new Elysia({ name: "evumi-auth", aot: false })
-    .get("/public-config", () => ({ allowSignup: config.allowSignup, emailOtp: !!authEmailConfig(), selfTrackingDomain: selfTrackingDomainFromEnv() }))
+    .get("/public-config", async () => ({ allowSignup: config.allowSignup, emailOtp: !!authEmailConfig(), selfTrackingDomain: selfTrackingDomainFromEnv(),
+      // The button label and policy only: never the issuer, client or secret. `only` hides password and email-code sign-in.
+      sso: auth.sso.config ? { name: auth.sso.config.name, only: auth.sso.config.only, available: await auth.sso.ready() } : null }))
     // Elysia's method-specific web wildcard wins over an ALL route, even when
     // registered last. Register both Better Auth methods explicitly.
     .get("/auth/*", ({ request }) => handle(request))

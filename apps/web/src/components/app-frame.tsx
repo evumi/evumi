@@ -19,7 +19,7 @@ import {
 } from "@evumi/ui/components/dropdown-menu";
 import { Skeleton } from "@evumi/ui/components/skeleton";
 import { ErrorState } from "@evumi/ui";
-import { ChevronDown, Check, Globe, RefreshCw, Settings2, Users } from "lucide-react";
+import { ChevronDown, Check, Globe, LockKeyhole, RefreshCw, Settings2, Users } from "lucide-react";
 import { TeamAvatar } from "./team-avatar";
 import { useWorkspace, type Me } from "../lib/session";
 import { EvumiBrand } from "./evumi-brand";
@@ -30,11 +30,12 @@ export function useSignedInWorkspace(user: Me["user"]) {
 	const error = workspace.error || organizations.error;
 	const me = useMemo<Me | null>(() => {
 		if (!workspace.data || !organizations.data) return null;
-		const roles = new Map(workspace.data.teams.map((team) => [team.id, team.role]));
+		const memberships = new Map(workspace.data.teams.map((team) => [team.id, team]));
 		const teams = organizations.data.flatMap((organization) => {
-			const role = roles.get(organization.id);
-			return role
-				? [{ id: organization.id, slug: organization.slug, name: organization.name, logo: organization.logo, role }]
+			const membership = memberships.get(organization.id);
+			return membership
+				? [{ id: organization.id, slug: organization.slug, name: organization.name, logo: organization.logo, role: membership.role,
+					twoFactorRequired: !!membership.twoFactorRequired, locked: !!membership.locked }]
 				: [];
 		});
 		return { user, teams, isAdmin: workspace.data.isAdmin, sites: workspace.data.sites };
@@ -153,12 +154,16 @@ export function AppFrame({
 									}}
 								>
 									<TeamAvatar name={t.name} logo={t.logo} />
-									<span className="min-w-0 flex-1 truncate">{t.name}</span>
+									{/* The row is a three-column grid; the lock stays inside the name column. */}
+									<span className="flex min-w-0 flex-1 items-center gap-1.5">
+										<span className="truncate">{t.name}</span>
+										{t.locked && <LockKeyhole className="size-3.5 shrink-0 text-muted-foreground" role="img" aria-label={m.team_two_factor_locked_label()} />}
+									</span>
 									{t.id === team?.id ? <Check className="size-4 text-primary" /> : <span/>}
 								</DropdownMenuItem>
 							))}
 							<DropdownMenuSeparator />
-							{team && ["owner", "admin"].includes(team.role) && <>
+							{team && !team.locked && ["owner", "admin"].includes(team.role) && <>
 								<DropdownMenuItem asChild className="evumi-menu-row"><Link to="/teams/$teamId/settings" params={{teamId:team.id}} activeOptions={{exact:true}}><Settings2 className="size-4"/><span>{m.team_settings_d44e0d()}</span></Link></DropdownMenuItem>
 								<DropdownMenuItem asChild className="evumi-menu-row"><Link to="/teams/$teamId/settings/$section" params={{teamId:team.id,section:"members"}} activeOptions={{exact:true}}><Users className="size-4"/><span>{m.team_members_2e6bfe()}</span></Link></DropdownMenuItem>
 								<DropdownMenuSeparator />

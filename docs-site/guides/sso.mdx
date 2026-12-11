@@ -1,0 +1,115 @@
+---
+title: "Single sign-on (OpenID Connect)"
+description: "Let people sign in to Evumi with your company identity provider, with account linking, domain limits, two-factor authentication and a break-glass path."
+---
+
+Evumi can sign people in through any identity provider that speaks OpenID Connect (OIDC): Okta, Microsoft Entra ID, Google Workspace, Keycloak, Authentik, Auth0, Zitadel and similar. It is configured once for the whole installation with environment variables. There is no plan gate: it is part of every self-hosted Evumi.
+
+<Note>
+SSO is per installation, not per team. Per-team SAML, domain verification and SCIM provisioning are not part of Evumi; see [Limitations](#limitations).
+</Note>
+
+## Set it up
+
+1. In your identity provider, create an application of type **Web application / confidential client** that uses the **authorization code** flow.
+2. Add this redirect URI exactly, with your own `APP_URL`:
+
+   ```text
+   https://analytics.example.com/api/auth/callback/oidc
+   ```
+
+3. Allow the scopes `openid`, `email` and `profile`, and make sure the **ID token** contains the `email` claim and, ideally, `email_verified`. Evumi reads the ID token only; it does not call the userinfo endpoint.
+4. Copy the issuer URL, client ID and client secret into Evumi's environment and restart it:
+
+   ```bash
+   OIDC_ISSUER=https://idp.example.com/realms/main
+   OIDC_CLIENT_ID=evumi
+   OIDC_CLIENT_SECRET=...
+   OIDC_NAME="Company SSO"
+   ```
+
+5. Open `/health/ready`. `sso` reads `{"configured": true, "ready": true, ...}` when the provider's discovery document was fetched. The sign-in and registration pages now show **Continue with Company SSO**.
+
+The issuer is the URL whose `/.well-known/openid-configuration` describes your provider. It must be `https` (plain `http` is accepted only for `localhost`) and must equal the `iss` claim the provider puts in its ID tokens. Typical issuers: Okta `https://<org>.okta.com` or `https://<org>.okta.com/oauth2/default`; Entra ID `https://login.microsoftonline.com/<tenant-id>/v2.0`; Google `https://accounts.google.com`; Keycloak `https://<host>/realms/<realm>`; Authentik `https://<host>/application/o/<slug>/`.
+
+### Settings
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `OIDC_ISSUER` | none | Issuer URL used for discovery. Required once any `OIDC_*` value is set. |
+| `OIDC_CLIENT_ID` | none | Client ID. Required. |
+| `OIDC_CLIENT_SECRET` | none | Client secret. Required; never shown by Evumi. |
+| `OIDC_NAME` | `SSO` | Label of the **Continue with ...** button (40 characters). |
+| `OIDC_SCOPES` | `openid email profile` | Space or comma separated; must include `openid`. |
+| `OIDC_ALLOWED_DOMAINS` | any | Comma-separated email domains that may sign in, such as `example.com,example.org`. Exact match: a subdomain is not the listed domain. |
+| `OIDC_ALLOW_SIGNUP` | value of `ALLOW_SIGNUP` | Create an account the first time someone signs in. An address with a pending team invitation may always create its account. |
+| `OIDC_ONLY` | `false` | Refuse password and email-code sign-in and registration for everyone. See [SSO only](#sso-only-and-break-glass). |
+| `OIDC_ASSUME_EMAIL_VERIFIED` | `false` | **Risk.** See [Linking to existing accounts](#linking-to-existing-accounts). |
+
+A partial or invalid configuration, for example a missing client secret, an `http` issuer, `OIDC_ONLY` without an issuer, or a scope list without `openid`, stops Evumi at startup with a message that names every problem. If the provider cannot be reached at startup, Evumi retries a few times and then continues without SSO (password and email-code sign-in keep working); `/health/ready` shows `ready: false`. Restart Evumi once the provider is reachable.
+
+## What a sign-in checks
+
+- **Authorization code flow with PKCE (S256) and `state`.** The `state` is bound to the browser that started the sign-in, expires after ten minutes and works once, so a callback started elsewhere is refused.
+- **ID token.** Its signature is verified with the provider's published keys, its issuer must be the discovered issuer **and** your `OIDC_ISSUER`, its audience must be your client ID (a token for several audiences must name your client in `azp`), it must not be expired, and its `nonce` must match the one Evumi sent. A token response without an ID token is refused; Evumi does not fall back to the userinfo endpoint, which has no nonce.
+- **The redirect URI is derived from `APP_URL`**, never from the request.
+- **Accounts are keyed by issuer and subject** (`sub`), not by email. Moving `OIDC_ISSUER` to a different provider never lets that provider's users inherit existing links.
+- **No identity-provider tokens are kept.** Evumi does not store the access, refresh or ID token, or write them to logs or queues. Only the account link (issuer and subject) is saved.
+- **Names and avatars.** The display name comes from the `name` claim; the provider's picture is ignored.
+
+Every sign-in is checked again: narrowing `OIDC_ALLOWED_DOMAINS` also stops people who signed in before.
+
+## Linking to existing accounts
+
+If the address in the ID token matches an Evumi account, the two are linked **only when both sides prove the address**:
+
+- the ID token says `email_verified: true` (the string `"true"` is accepted), and
+- the existing account's own address is verified in Evumi. Email-code sign-in verifies it; a password account that never received a code is not linked, because anyone could have registered someone else's address with a password before the real owner arrived.
+
+Otherwise Evumi refuses and shows an explanation. The first reason is the common one: an unverified or missing `email_verified` claim. Some providers omit the claim. Set `OIDC_ASSUME_EMAIL_VERIFIED=true` only when you trust every address the provider can issue; a user who can set an arbitrary, unverified email in your provider can then take over the matching Evumi account. An explicit `email_verified: false` is always refused, whatever this setting says.
+
+After linking, the account keeps its password and email-code sign-in (unless `OIDC_ONLY` is set).
+
+## Registration and invitations
+
+With `OIDC_ALLOW_SIGNUP=false` (or `ALLOW_SIGNUP=false`), only existing accounts can sign in through SSO. Exceptions: a person whose email address has a **pending, unexpired team invitation** can create their account by signing in with SSO, and then accept the invitation. The domain list still applies to them. Invitations open `/invitations/<id>`, and signing in through SSO from there brings you back to the confirmation page.
+
+A new account created through SSO has no password.
+
+## Two-factor authentication still applies
+
+An account with two-factor authentication enabled is asked for its authenticator or backup code after a successful SSO sign-in, before any session exists. The code page is the normal sign-in page; nothing is skipped because the identity provider has its own MFA. Evumi does not read `amr` or `acr` claims. MCP clients and SDK hosts that send a person through sign-in resume their authorization after SSO and after the second factor.
+
+A team can [require two-factor authentication](/guides/two-factor#requiring-two-factor-for-a-team). For SSO users that still means enrolling an authenticator in **Account settings → Security**; until then the team is not accessible.
+
+Accounts without a password change their second factor under the same rule as email-code accounts: the session must be less than 10 minutes old. Otherwise Evumi asks you to sign in again.
+
+## SSO only and break-glass
+
+`OIDC_ONLY=true` hides the password and email-code forms and makes the server refuse every password, email-code, registration and password-reset endpoint with `SSO_ONLY`, so the setting cannot be bypassed by calling the API. Existing sessions keep working.
+
+If the identity provider is down you can still get in. Evumi has no always-on backdoor account; instead anyone who can run commands on the server opens a short window for **one address**:
+
+```bash
+bun scripts/admin.ts sso-break-glass owner@example.com 15
+```
+
+For up to 60 minutes (default 15), that address can use the password or email-code sign-in that it normally has. Two-factor authentication still applies. Nothing else changes, and the window ends by itself. The alternative is to set `OIDC_ONLY=false` and restart.
+
+## Settings → Security
+
+**Account settings → Security** lists how an account can sign in: SSO, password, and email code when email is configured. With `OIDC_ONLY` the password section is hidden.
+
+## Limitations
+
+SSO is intentionally small. Not included, and good candidates for follow-up:
+
+- per-team SAML and per-team identity providers (SSO is one provider per installation);
+- domain verification, so a team can claim `@example.com` accounts;
+- SCIM or just-in-time role provisioning from provider groups; teams and roles are still managed in Evumi;
+- trusting the provider's MFA (`amr`/`acr`) instead of asking for an Evumi authenticator code;
+- single logout and back-channel logout: signing out of Evumi does not sign you out of the provider, and ending a provider session does not end an Evumi session;
+- re-trying discovery after startup without a restart;
+- confidential clients only. A public client without a secret and `private_key_jwt` authentication are not supported.
+
+This feature was exercised against a standards-compliant test provider, not against each vendor. Test your provider with a non-administrator account before turning on `OIDC_ONLY`.

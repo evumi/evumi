@@ -21,11 +21,13 @@ export type DeliveryEnvironment = {
   post(endpoint: string, body: string, callback: Callback): () => void;
   /** Fire-and-forget delivery that survives page unload (navigator.sendBeacon). */
   beacon?(endpoint: string, body: string): boolean;
+  /** UTF-8 byte length of serialized JSON. Defaults to Blob; React Native passes its own, since a Blob there is a native resource. */
+  size?(json: string): number;
 };
 
 export function createDelivery(env: DeliveryEnvironment) {
   const lanes = new Map<string, { send(payload: Payload, callback?: Callback): void; wake(): void; flush(): void }>();
-  const bytes = (value: unknown) => new Blob([JSON.stringify(value)]).size;
+  const bytes = (value: unknown) => { const json = JSON.stringify(value); return env.size ? env.size(json) : new Blob([json]).size; };
   function lane(endpoint: string, domain: unknown) {
     const key = 'evumi:delivery:v1:' + JSON.stringify([endpoint, domain]);
     const existing = lanes.get(key);

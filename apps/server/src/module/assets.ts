@@ -1,7 +1,7 @@
 import { Elysia } from "elysia";
 
 import {
-  trackerAsset,
+  trackerAssetFiles,
   trackerPackageFilename,
   trackerPackagePath,
 } from "@evumi/tracker-assets";
@@ -31,10 +31,12 @@ export function parseCustomScriptPath(raw: string | undefined): string | null {
 }
 
 async function serveTrackerScript(name: string) {
-  const path = trackerAsset(name);
-  if (!path || !(await Bun.file(path).exists()))
+  const files = (trackerAssetFiles(name) ?? []).map((path) => Bun.file(path));
+  if (!files.length || !(await Promise.all(files.map((file) => file.exists()))).every(Boolean))
     throw new HttpError(404, "Tracker asset not found");
-  return new Response(Bun.file(path), {
+  // A script with add-on flags (web-vitals) is its capture variant followed by each add-on.
+  const body = files.length === 1 ? files[0]! : (await Promise.all(files.map((file) => file.text()))).join("\n");
+  return new Response(body, {
     headers: {
       "content-type":
         name === "LICENSE" ? "text/plain" : "application/javascript",

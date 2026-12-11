@@ -3,7 +3,7 @@ import type { NativeMutation } from './native-mutations';
 import { repairDimensions } from "./dimension-repair";
 import { RuntimeCleanupError } from '@evumi/shared/runtime-cleanup';
 import { repairClock } from "./clock-repair";
-import { createBotTable, insertBots, botReport } from "./bots";
+import { createBotTable, insertBots, botReport, crawlReport } from "./bots";
 import type { BotCategory, BotReceipt, QueueBatch } from "@evumi/shared";
 import { dropEventsPrimaryKey, dropSessionsIndexes, eventsHavePrimaryKey, hasExpiredIngestBatches, INGEST_BATCH_RETENTION_MS, insertReceipts, pruneIngestBatches, sessionsHaveIndexes } from './ingest-batch';
 import { initializeStorage, type StorageOptions } from './storage';
@@ -16,6 +16,9 @@ import { CeStorage, createCeTables, validCeTarget, type CeTargetSpec } from './c
 import { readCePackageHeader, inspectCeRows, fileBytes, canonical } from '@evumi/imports/ce';
 import { funnelResult, exploreResult, type JourneyEvent } from "./funnels";
 import { queryRetention } from "./retention";
+import { queryWebVitals, queryWebVitalsBreakdown } from "./web-vitals";
+import { queryErrorIssue, queryErrors } from "./errors";
+import { validErrorFingerprint, validErrorsOptions, validWebVitalsBreakdown } from "@evumi/shared";
 import {
 	deleteSiteAnalytics,
 	pruneSiteRetention,
@@ -41,7 +44,7 @@ import { createHash } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { field, reportScope, bounceEligibility } from "./report-sql";
 import { createImportTables, ImportStorage } from "./import-storage";
-import { readBundle, validSpec, type ImportSpec, type SourceFile } from "@evumi/imports";
+import { readBundle, readUmamiBundle, validSpec, type ImportSpec, type SourceFile, type UmamiRange } from "@evumi/imports";
 import {
 	type GoalDefinition,
   validGoalDefinitions,
@@ -442,19 +445,31 @@ export class AnalyticsStore {
 		}, mutates ? "write" : "read", mutates ? teamId : undefined);
 	}
 	/** Internal owner-process API. Paths must come from the trusted import spool, never HTTP input. */
-	async stageImport(input: ImportSpec, sources: SourceFile[]) {
+	async stageImport(input: ImportSpec, sources: SourceFile[], options: { umami?: UmamiRange } = {}) {
 		const spec = validSpec(input);
 		if (this.importRunning) throw new HttpError(503, 'Another import is running');
 		this.importRunning = true;
 		let begun = false;
 		try {
-			await this.withImports(spec.teamId, s => s.begin(spec)); begun = true;
+			const manifest = await this.withImports(spec.teamId, s => s.begin(spec)); begun = true;
+			const append = async (chunk: Parameters<ImportStorage['append']>[2]) => { await this.withImports(spec.teamId, s => s.append(spec.siteId, spec.id, chunk)); };
+			let bundle: { files: Parameters<ImportStorage['finish']>[2][]; details?: Record<string, unknown> };
+			if (spec.source === 'umami') {
+				// A redelivered job for an import that already passed validation changes nothing.
+				if (manifest.state !== 'staging') return { ...manifest, id: spec.id, state: String(manifest.state), summary: JSON.parse(manifest.summary) };
+				// Umami events become daily rows only once the whole upload is read, so staging
+				// restarts from the beginning; work files stay on this process's own volume.
+				await this.withImports(spec.teamId, s => s.resetStaging(spec.siteId, spec.id));
+				bundle = await readUmamiBundle(sources, {
+					...options.umami, timezone: spec.timezone,
+					workDir: resolve(this.dir, 'import-work', createHash('sha256').update(spec.id).digest('hex').slice(0, 32)),
+					firstEventAt: (from, to) => this.withImports(spec.teamId, s => s.firstEventAt(spec.siteId, from, to), false),
+				}, append);
+			}
 			// Parsing runs outside the serial gate; ingestion and reports can run between bounded chunks.
-			const bundle = await readBundle(sources, async chunk => {
-				await this.withImports(spec.teamId, s => s.append(spec.siteId, spec.id, chunk));
-			});
+			else bundle = await readBundle(sources, append);
 			for (const file of bundle.files) await this.withImports(spec.teamId, s => s.finish(spec.siteId, spec.id, file));
-			return await this.withImports(spec.teamId, s => s.seal(spec.siteId, spec.id, bundle.files.map(f => f.filename)));
+			return await this.withImports(spec.teamId, s => s.seal(spec.siteId, spec.id, bundle.files.map(f => f.filename), bundle.details));
 		} catch (error) {
 			if (begun) await this.withImports(spec.teamId, s => s.fail(spec.siteId, spec.id, error instanceof HttpError ? error.message : 'Import processing failed')).catch(() => {});
 			throw error;
@@ -546,6 +561,13 @@ export class AnalyticsStore {
     return this.serial(async () => {
       const db = await this.catalog(q.teamId), timer = setTimeout(() => this.connection.interrupt(), 15000);
       try { return await botReport(this.connection, db, q, search, offset, limit, category); }
+      finally { clearTimeout(timer); }
+    }, "read");
+  }
+  async crawls(q: ReportRequest) {
+    return this.serial(async () => {
+      const db = await this.catalog(q.teamId), timer = setTimeout(() => this.connection.interrupt(), 15000);
+      try { return await crawlReport(this.connection, db, q); }
       finally { clearTimeout(timer); }
     }, "read");
   }
@@ -864,6 +886,45 @@ export class AnalyticsStore {
 			} finally {
 				clearTimeout(timer);
 			}
+		}, "read");
+	}
+	/** Web Vitals p75, distribution and samples; a trend when the request names an interval. */
+	async webVitals(q: ReportRequest) {
+		return this.serial(async () => {
+			const db = await this.catalog(q.teamId);
+			const timer = setTimeout(() => this.connection.interrupt(), 15000);
+			try { return await queryWebVitals(this.connection, db, q); }
+			finally { clearTimeout(timer); }
+		}, "read");
+	}
+	/** One Web Vitals metric ranked by a fixed dimension; options are validated before queueing. */
+	async webVitalsBreakdown(q: ReportRequest, input: Record<string, unknown>) {
+		const options = validWebVitalsBreakdown(input);
+		return this.serial(async () => {
+			const db = await this.catalog(q.teamId);
+			const timer = setTimeout(() => this.connection.interrupt(), 15000);
+			try { return await queryWebVitalsBreakdown(this.connection, db, q, options); }
+			finally { clearTimeout(timer); }
+		}, "read");
+	}
+	/** JavaScript error issues grouped by fingerprint; options are validated before queueing. */
+	async errors(q: ReportRequest, input: Record<string, unknown>) {
+		const options = validErrorsOptions(input);
+		return this.serial(async () => {
+			const db = await this.catalog(q.teamId);
+			const timer = setTimeout(() => this.connection.interrupt(), 15000);
+			try { return await queryErrors(this.connection, db, q, options); }
+			finally { clearTimeout(timer); }
+		}, "read");
+	}
+	/** One error issue: frames, breakdowns and recent occurrences. */
+	async errorIssue(q: ReportRequest, fingerprint: unknown) {
+		const print = validErrorFingerprint(fingerprint);
+		return this.serial(async () => {
+			const db = await this.catalog(q.teamId);
+			const timer = setTimeout(() => this.connection.interrupt(), 15000);
+			try { return await queryErrorIssue(this.connection, db, q, print); }
+			finally { clearTimeout(timer); }
 		}, "read");
 	}
 	async deleteSiteData(teamId: string, siteId: string) {

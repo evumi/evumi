@@ -19,7 +19,8 @@ function SignedInDirectory({me}:{me:Me}) {
   const [ready, setReady] = useState(false);
   useEffect(() => {
     const preference = directoryPreference(me.user.id);
-    const team = me.teams.find(t => t.id === search.team) || me.teams.find(t => t.id === preference.teamId) || me.teams[0];
+    // Without an explicit choice, prefer a team this account can open over one that still waits for two-factor authentication.
+    const team = me.teams.find(t => t.id === search.team) || me.teams.find(t => t.id === preference.teamId) || me.teams.find(t => !t.locked) || me.teams[0];
     if (team && (search.team || (!explicitExplore && !preference.explore))) void navigate({...teamSitesLocation(team), replace:true});
     else setReady(true);
   }, [me.user.id, me.teams, search.team, explicitExplore, navigate]);

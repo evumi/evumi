@@ -1,0 +1,115 @@
+---
+title: "Error tracking"
+description: "See which JavaScript errors visitors hit, how often, on which pages, browsers and releases, without a separate error-monitoring product."
+---
+
+The Errors report lists the JavaScript errors your visitors ran into, grouped into issues. Open it from a site's report menu, or at `/<domain>/errors`. It uses the dashboard's dates, filters and saved segments. It is deliberately lightweight: no source-map upload, no tracing and no separate alert system.
+
+Error reports are for members only. A public share page can never show them, whatever sections are public, because messages and stack frames can name internal pages and code.
+
+## What is sent
+
+Each reported error is one custom event named `JavaScript Error`, sent through the same delivery path as every other event (retries included, see the delivery guide). It is **non-interactive**, so it never creates a pageview and never turns a bounce into an engaged visit.
+
+| Property | Content |
+| --- | --- |
+| `fingerprint` | 16 hex characters computed in the browser. Errors with the same fingerprint are one issue |
+| `type` | The error name, such as `TypeError` (up to 80 characters) |
+| `message` | The message with private data removed, up to 300 characters |
+| `stack` | The top 5 frames as `function path:line:col`, up to 1200 bytes |
+| `origin` | Where the failing code came from: `own`, `third-party`, `inline`, `unknown` |
+| `source` | `manual`, `boundary`, `window`, `promise` or `native` |
+| `release` | Your release, if you set one (up to 100 characters) |
+
+All of this fits the collector's custom-property limits (30 properties, 300-byte keys, 2000-byte values), so no limit is raised. Nothing else leaves the browser: no URL with a query string, no page content, no request bodies, no cookies.
+
+**Removed before sending.** In messages and in your own extra properties: URL query strings and fragments, email addresses, bearer and JWT tokens, values after `token=`, `password:`, `secret`, `api_key` and similar, UUIDs, long opaque tokens and runs of six or more digits. File paths in frames lose their origin and query, and build hashes in file names (`app.3f9a2b1c.js`) collapse so a new deploy keeps its fingerprints.
+
+**Dropped as noise.** Frames from browser extensions are removed. An error whose top frame is an extension, a cross-origin `Script error.` (the browser hides the details) and ResizeObserver loop notices are not the site's issues. They are sent as a single bare event per kind and page load, and the report shows only how many page loads hit them, apart from the issues.
+
+### Fingerprint
+
+The fingerprint is a hash of the error type, the message with numbers, ids, quoted values and URLs collapsed, and the top three frames as function name, file path and `line:col`. So `Cannot read properties of undefined (reading 'price')` for two different orders is one issue, while the same message thrown from another line is another. Chrome, Firefox and Safari stack formats are read into the same frames, so one bug gives one fingerprint in all three, as long as the browsers agree on the position in your bundle.
+
+### Client-side limits
+
+Defaults, all configurable: at most **10** errors per page load, the same fingerprint once per **60 seconds**, sampling at **1** (everything). The report's occurrence numbers are what the tracker reported after these limits, not every time an error happened. A loop that throws a thousand times counts once a minute.
+
+## Turn it on
+
+### Hosted script
+
+In **Site settings → Installation → Tracking options**, select **JavaScript errors** and save. The script address gains a `js-errors` part:
+
+```html
+<script defer data-domain="example.com" data-release="2.3.1"
+  src="https://analytics.example.com/js/script.js-errors.js"></script>
+```
+
+`data-release` is optional, as are `data-error-sample-rate` (0 to 1) and `data-own-origins` (comma-separated origins of your static or CDN hosts, so their scripts count as your own). The visitor's own opt-out (`plausible_ignore`) and your site's exclusions apply, because errors go through the page's tracker.
+
+### SDK
+
+```ts
+import { createTracker } from '@evumi/tracker';
+
+export const analytics = createTracker({
+  domain: 'example.com',
+  apiHost: 'https://analytics.example.com',
+  errors: { auto: true, release: '2.3.1' },
+});
+
+try { risky(); } catch (error) {
+  void analytics.captureException(error, { props: { area: 'checkout' } });
+}
+```
+
+`errors.auto` reports uncaught errors and unhandled promise rejections. `captureException` always works, with or without it, and never throws. The other options are `maxPerPage`, `dedupeWindowMs`, `sampleRate`, `ownOrigins`, `ignoreErrors` (strings or patterns matched against the message) and `enabled` (a boolean or a function: your consent switch; errors are dropped while it is false). To install and uninstall the handlers yourself, use `captureErrors(tracker, options)` from `@evumi/tracker/errors`, which returns the cleanup function. Choose one of the two for the automatic handlers: each keeps its own limits.
+
+React error boundary:
+
+```tsx
+import { EvumiErrorBoundary } from '@evumi/tracker/react';
+
+<EvumiErrorBoundary fallback={<p>Something went wrong.</p>} props={{ area: 'cart' }}>
+  <Cart />
+</EvumiErrorBoundary>
+```
+
+It reports the render error once (source `boundary`) and shows `fallback`, which may be a function `(error, reset) => node`.
+
+### React Native
+
+```ts
+import { createMobileTracker, captureErrors } from '@evumi/tracker/react-native';
+
+export const analytics = createMobileTracker({ domain, apiHost, appVersion: '2.3.1', storage });
+captureErrors(analytics); // optional: React Native's global error handler
+```
+
+The release defaults to `appVersion`. `captureErrors` chains the previous handler, so the red box and your crash reporter still run, and returns an uninstall function. A fatal error is queued before the app exits; with `storage` set it is sent on the next launch. Native crashes are not JavaScript errors and are not covered. The consent switch `setEnabled(false)` applies.
+
+## Read the report
+
+- **Issues.** One row per fingerprint: type, the latest message, origin class and release, occurrences, affected visitors, first and last seen, and a 24-slice trend. Sort by occurrences, visitors, first seen or last seen. First and last seen are within the selected dates.
+- **Filters.** Search messages, narrow by release or script origin, and use the dashboard's filters for page, browser, OS, device and the rest.
+- **Issue detail.** The top frames of the latest occurrence, breakdowns by page, browser, OS, device and release, and the latest occurrences, each opening the visit's timeline.
+- **Noise.** The note under the totals counts page loads that hit filtered noise.
+
+Imported history has no errors. A goal or event filter selects other events, so no error matches it.
+
+## Visit duration and bounce rate
+
+Error events are non-interactive and are not pageviews, so bounce rate, pageviews and engagement are unchanged. They are ordinary events in one respect: like any event they move the visit's last activity to the moment they fire, and visit duration is measured to the last activity. A visit that bounced and then hit an error 20 seconds in shows a duration of 20 seconds instead of zero. They also appear under custom events and add to event totals.
+
+## Alert on errors
+
+There is no separate alert system. The notification `event` rule kind works on the `JavaScript Error` event: create an event rule whose filter is the event name `JavaScript Error` (`["is","event:name",["JavaScript Error"]]`), with a threshold such as "above 20 per hour". Filtering by a property such as `["is","event:props:release",["2.3.1"]]` narrows it to one release. See [notifications](/guides/notifications).
+
+## Dashboard API and MCP
+
+`POST /api/sites/{id}/reports/errors` returns the issue list and `POST /api/sites/{id}/reports/errors/issue` one issue by `fingerprint`; they follow the rules of the other [dashboard card APIs](/guides/dashboard-api), session only and never public. An AI client connected through [MCP](/guides/mcp) reads the same data with `query_errors` and `query_error_issue`.
+
+## Cost on your server
+
+Both reports read the selected dates of one site, filter the event name and group by the fingerprint property inside one query, so nothing is stored or indexed apart from the events themselves. On synthetic data a 28-day issue list over tens of thousands of errors answers in about 60 ms on one CPU thread.

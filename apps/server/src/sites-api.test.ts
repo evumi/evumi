@@ -645,3 +645,32 @@ test("Sites API annotations: management keys add, change and delete them; Stats 
     f.db.close();
   }
 });
+
+test("Sites API keys keep working when the team requires two-factor authentication and the issuer has not enrolled", async () => {
+  const f = fixture();
+  try {
+    // The requirement is a sign-in policy: the owner who issued the keys is refused in the console.
+    f.db.sqlite.query("UPDATE teams SET require_two_factor=1 WHERE id=?").run(f.team.id);
+    expect(() => f.db.site("owner", f.sites[0]!.id)).toThrow("requires two-factor authentication");
+    expect(() => createApiKey(f.db, "owner", f.team.id, { name: "refused" })).toThrow("requires two-factor authentication");
+    expect((await f.request("")).data.sites).toHaveLength(5);
+    expect((await f.request("", "POST", { domain: "machine.test" })).status).toBe(200);
+    const goal = await f.request("/goals", "PUT", { site_id: "site-0.test", goal_type: "event", event_name: "Signup" });
+    expect(goal.status).toBe(200);
+    expect((await f.request("/goals/" + goal.data.id, "DELETE", { site_id: "site-0.test" })).status).toBe(200);
+    expect((await f.request("/custom-props", "PUT", { site_id: "site-0.test", property: "plan" })).status).toBe(200);
+    expect((await f.request("/custom-props/plan", "DELETE", { site_id: "site-0.test" })).status).toBe(200);
+    const annotation = await f.request("/annotations", "POST", { site_id: "site-0.test", text: "Deploy" });
+    expect(annotation.status).toBe(200);
+    expect((await f.request("/annotations/" + annotation.data.id, "PUT", { site_id: "site-0.test", text: "Deploy 2" })).status).toBe(200);
+    expect((await f.request("/annotations/" + annotation.data.id, "DELETE", { site_id: "site-0.test" })).status).toBe(200);
+    expect((await f.request("/shared-links", "PUT", { site_id: "site-0.test", name: "Board" })).status).toBe(200);
+    expect((await f.request("/site-1.test", "PUT", { timezone: "Asia/Shanghai" })).status).toBe(200);
+    expect((await f.request("/site-2.test", "DELETE", {})).status).toBe(200);
+    // Role checks still bind the key: an issuer who is no longer an administrator loses it.
+    f.db.sqlite.query("UPDATE memberships SET role='viewer' WHERE team_id=? AND user_id='owner'").run(f.team.id);
+    expect((await f.request("")).status).toBe(401);
+  } finally {
+    f.db.close();
+  }
+});

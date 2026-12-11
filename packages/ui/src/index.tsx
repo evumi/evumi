@@ -114,6 +114,9 @@ export function TrendChart({
   renderMarkers,
   actions,
   onSelectDate,
+  formatValue,
+  yFloor,
+  showIsolated = false,
 }: {
 	data: TrendPoint[];
 	metric?: TrendMetric;
@@ -129,6 +132,12 @@ export function TrendChart({
   actions?: ReactNode;
   /** A point picked by click, tap, Enter or Space. */
   onSelectDate?: (date: string) => void;
+  /** Values with their own unit (for example milliseconds): axis ticks, tooltip and the data table. */
+  formatValue?: (value: number) => string;
+  /** Lowest upper bound of the value axis, for series far smaller than the default of 2. */
+  yFloor?: number;
+  /** Mark a value whose neighbours are both missing; a line alone cannot show a single point. */
+  showIsolated?: boolean;
 }) {
   const known = useMemo(() => new Set(data.map((d) => d.date)), [data]);
   const shown = useMemo(() => (markers ?? []).filter((m) => known.has(m.date)), [markers, known]);
@@ -157,14 +166,17 @@ export function TrendChart({
 	const definition = useMemo(
 		() => {
       const segments = trendLineSegments(data, currentHour);
+      const shown = (value: number | null | undefined) => value == null ? '—' : formatValue ? formatValue(value) : String(value);
+      const isolated = showIsolated && data.length > 1 ? data.filter((d, i) => d[metric] != null && data[i - 1]?.[metric] == null && data[i + 1]?.[metric] == null) : [];
 			return defineChart({
-        tooltip:{use:tooltip,className:'evumi-chart-tooltip',format:point=>{const d=point.datum as TrendPoint;return `${/^\d+$/.test(d.date)?new Date(Number(d.date)).toLocaleString((locale ?? getLocale()),{timeZone:timezone}):d.date} · ${metricLabel || metricLabels[metric]}: ${d[metric]===null?'—':d[metric]}${comparing?m.comparison_561354({}, { locale })+(d.comparison??'—'):''}`;}},
+        tooltip:{use:tooltip,className:'evumi-chart-tooltip',format:point=>{const d=point.datum as TrendPoint;return `${/^\d+$/.test(d.date)?new Date(Number(d.date)).toLocaleString((locale ?? getLocale()),{timeZone:timezone}):d.date} · ${metricLabel || metricLabels[metric]}: ${shown(d[metric])}${comparing?m.comparison_561354({}, { locale })+shown(d.comparison):''}`;}},
         ...(renderMarkers ? { margin: { top: markerBand + 8 } } : {}),
 				marks: [
           ...(data.length === 1 ? [
             dot(data, { x: "date", y: (d: TrendPoint) => d[metric] ?? NaN, r: 4, fill: "var(--views-1)" }),
             ...(comparing ? [dot(data, { x: "date", y: (d: TrendPoint) => d.comparison ?? NaN, r: 4, fill: "var(--muted-foreground)" })] : []),
           ] : []),
+          ...(isolated.length ? [dot(isolated, { x: "date", y: (d: TrendPoint) => d[metric] ?? NaN, r: 4, fill: "var(--views-1)" })] : []),
 					areaY(data, {
 						x: "date",
 						y: (d: TrendPoint) => d[metric] ?? NaN,
@@ -232,7 +244,7 @@ export function TrendChart({
 						},
 					},
 					y: {
-						scale: trendYScale(data, metric, comparing),
+						scale: trendYScale(data, metric, comparing, yFloor),
 						grid: { stroke: "var(--border)", strokeWidth: 1, strokeOpacity: 1 },
 						axis: {
 							line: false,
@@ -240,7 +252,9 @@ export function TrendChart({
 								count: trendTickCount,
 								size: 0,
 								format: (value: number) =>
-									metric === "bounceRate"
+									formatValue
+										? formatValue(value)
+										: metric === "bounceRate"
 										? `${value}%`
 										: metric === "visitDuration"
 											? `${Math.floor(value / 60)}:${String(Math.floor(value % 60)).padStart(2, "0")}`
@@ -255,7 +269,7 @@ export function TrendChart({
 				},
 			});
     },
-		[data, metric, metricLabel, timezone, interval, comparing, currentHour, locale, markerDates, !!renderMarkers],
+		[data, metric, metricLabel, timezone, interval, comparing, currentHour, locale, markerDates, !!renderMarkers, formatValue, yFloor, showIsolated],
 	);
 	return (
 		<div className="chart-frame min-w-0 px-2 pb-2 sm:px-5">
@@ -284,8 +298,8 @@ export function TrendChart({
           <caption>{metricLabel || metricLabels[metric]}{m.trend_timezone_e51cb7({}, { locale })} {timezone}</caption>
           <TableHeader><TableRow><TableHead>{m.date_70d0c1({}, { locale })}</TableHead><TableHead>{metricLabel || metricLabels[metric]}</TableHead>{comparing && <TableHead>{m.comparison_period_fce625({}, { locale })}</TableHead>}</TableRow></TableHeader>
           <TableBody>{data.map(point => <TableRow key={point.date}>
-            <TableCell>{trendDate(point.date, timezone)}</TableCell><TableCell>{point[metric] ?? "—"}</TableCell>
-            {comparing && <TableCell>{point.comparison ?? "—"}</TableCell>}
+            <TableCell>{trendDate(point.date, timezone)}</TableCell><TableCell>{point[metric] == null ? "—" : formatValue ? formatValue(point[metric]!) : point[metric]}</TableCell>
+            {comparing && <TableCell>{point.comparison == null ? "—" : formatValue ? formatValue(point.comparison) : point.comparison}</TableCell>}
           </TableRow>)}</TableBody>
         </Table>
       </div>

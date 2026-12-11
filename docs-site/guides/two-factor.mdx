@@ -1,9 +1,9 @@
 ---
 title: "Two-factor authentication"
-description: "Protect a console account with an authenticator app, backup codes, and an administrator reset for lost devices."
+description: "Protect a console account with an authenticator app, backup codes, and an administrator reset for lost devices, and require it for a whole team."
 ---
 
-Two-factor authentication (2FA) is optional for each console account. After you enable it, signing in needs your password or email code **and** a 6-digit code from an authenticator app such as 1Password, Google Authenticator, or Microsoft Authenticator. It protects the dashboard, team settings, invitations, and the OAuth consent pages for MCP clients and SDK hosts. Stats and Sites API keys are separate credentials and are not affected.
+Two-factor authentication (2FA) is optional for each console account unless a team you belong to [requires it](#requiring-two-factor-for-a-team). After you enable it, signing in needs your password or email code **and** a 6-digit code from an authenticator app such as 1Password, Google Authenticator, or Microsoft Authenticator. It protects the dashboard, team settings, invitations, and the OAuth consent pages for MCP clients and SDK hosts. Stats and Sites API keys are separate credentials and are not affected.
 
 ## Enable it
 
@@ -36,6 +36,27 @@ In **Account settings → Security** you can:
 - **Disable** 2FA. Signing in then needs only your password or email code, and trusted devices are forgotten.
 
 Both require the same confirmation as enabling: your password, or a sign-in within the last 10 minutes for accounts without a password. Because such a sign-in requires the email code and, while 2FA is on, the second factor, a stolen older session cannot change the account's 2FA.
+
+## Requiring two-factor for a team
+
+A team owner can require 2FA of every member in **Team settings → General → Sign-in security**. The owner must have enabled 2FA on their own account first, so the change cannot lock out the person making it. Administrators see the setting and which members have not enrolled, but only an owner can change it. The members table shows each member's 2FA status.
+
+While the requirement is on, a member who has not enabled 2FA:
+
+- still sees the team in the team switcher, marked with a lock, and is told to enable 2FA in **Account settings → Security**;
+- cannot open the team's sites, reports, settings, API key list, or members and invitations, and cannot use the MCP clients and SDK consent pages they authorized for that team's sites. These requests answer `403` with the code `two_factor_required`;
+- reads a **public** site of the team as any visitor does;
+- keeps their other teams, can leave the team, and can accept an invitation to it. The invitation page says that the team requires 2FA.
+
+Access returns as soon as the member enables 2FA; nothing has to be approved again. A member who disables 2FA later is refused again, and the disable dialog names the teams that require it.
+
+The requirement governs how people sign in. It does not suspend machine credentials:
+
+- **Stats and Sites API keys** keep working, including keys issued by a member who has not enrolled. Creating, listing and revoking keys happens in the console and is refused for that member. A key still stops working when its issuer loses the role it needs or leaves the team.
+- **Scheduled reports and alerts** keep being evaluated and delivered.
+- **Host platform integrations** approved for the team keep their grant; approving or changing one in the console requires 2FA.
+
+To turn the requirement off, an owner clears the same checkbox. If the only owner loses their authenticator, reset their 2FA as described below; they sign in, enable 2FA again, and regain the team. Enabling 2FA is never blocked by the requirement.
 
 ## Lost device and backup codes
 

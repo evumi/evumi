@@ -1,4 +1,4 @@
-import { breakdownCardPaths, type Site } from "@evumi/shared";
+import { breakdownCardPaths, errorIssueOrigins, errorSorts, webVitalCardPaths, webVitalNames, webVitalSorts, type Site } from "@evumi/shared";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { journeyQuery, reportFilters, reportOptions, requireReportRange } from "./mcp-query";
@@ -88,9 +88,41 @@ export function registerReportTools(server: McpServer, reports: ReportService, u
       includeImported: z.boolean().default(true),
     }, args => retention.query(principal, args.siteId, args, false));
   }
+  register("query_web_vitals", "Read Web Vitals field data from real visits only: p75, good / needs-improvement / poor counts and sample counts for LCP, INP, CLS, FCP and TTFB (milliseconds; CLS is unitless). p75 and rating are null below minSamples: say there is not enough data, never estimate. Set interval for a p75 trend. Safari and Firefox do not report every metric, and imported history has none. Rank one metric with the query_web_vitals_* tools.", {
+    ...cardRange,
+    interval: z.enum(["hour", "day", "month"]).optional(),
+    filters: reportFilters.optional(),
+  }, args => reports.webVitals(principal, args.siteId, args));
+  for (const [dimension, path] of Object.entries(webVitalCardPaths)) {
+    register("query_" + path.slice("/reports/".length).replaceAll(/[-/]/g, "_"), `Rank one Web Vitals metric by ${dimension} only: p75, rating counts and samples per row. Rows with fewer samples than minSamples have a null p75 and are listed last.`, {
+      ...cardRange,
+      filters: reportFilters.optional(),
+      metric: z.enum([...webVitalNames]).default("LCP"),
+      sort: z.enum([...webVitalSorts]).default("p75").describe("p75 desc lists the slowest first."),
+      direction: z.enum(["asc", "desc"]).default("desc"),
+      limit: z.number().int().min(1).max(100).default(25), offset: z.number().int().min(0).max(10000).default(0), search: z.string().max(200).default(""),
+    }, args => reports.webVitalsBreakdown(principal, args.siteId, args, dimension as keyof typeof webVitalCardPaths));
+  }
+  register("query_errors", "Read JavaScript errors visitors hit, grouped into issues by fingerprint: message, type, origin class (own, third-party, inline, unknown), latest release, occurrences, affected visitors, first and last seen in the range and a 24-slice trend, plus totals and a count of filtered noise (browser extensions, cross-origin \"Script error.\"), which is never an issue. Real visits only; imported history has none; empty unless the site enabled error tracking. Use query_error_issue with a fingerprint for frames and breakdowns.", {
+    ...cardRange,
+    filters: reportFilters.optional(),
+    sort: z.enum([...errorSorts]).default("occurrences"),
+    direction: z.enum(["asc", "desc"]).default("desc"),
+    limit: z.number().int().min(1).max(100).default(25), offset: z.number().int().min(0).max(10000).default(0), search: z.string().max(200).default(""),
+    release: z.string().max(400).default("").describe("Only errors of this release; empty for all."),
+    origin: z.enum(["", ...errorIssueOrigins] as [string, ...string[]]).default("").describe("Only errors from this script origin class; empty for all."),
+  }, args => reports.errors(principal, args.siteId, args));
+  register("query_error_issue", "Read one JavaScript error issue by the fingerprint query_errors returned: the top stack frames of the latest occurrence, breakdowns by page, browser, OS, device and release, the latest occurrences (each with a sessionId for query_session_timeline) and its trend.", {
+    ...cardRange,
+    fingerprint: z.string().regex(/^[0-9a-f]{16}$/),
+    filters: reportFilters.optional(),
+  }, args => reports.errorIssue(principal, args.siteId, args));
   register("query_bots", "Read retained bot traffic only. Search and pagination are supported; analytics filters do not apply.", {
     ...cardRange, search: z.string().max(200).optional(), limit: z.number().int().min(1).max(100).default(25), offset: z.number().int().min(0).max(10000).default(0),
   }, args => reports.bots(principal, args.siteId, args));
+  register("query_ai_crawlers", "Read AI crawler requests metered from the site's server-side request log (not visits, never counted in human metrics): requests over time by operator, bots with their purpose (training, search, assistant, other) and verified count, most-crawled pages and the HTTP status mix. Retained 30 days. Empty unless the site ships crawl records to POST /api/v1/crawls; say so rather than estimating. Analytics filters do not apply.", {
+    ...cardRange,
+  }, args => reports.crawls(principal, args.siteId, args));
   register("query_current_visitors", "Read only current visitors over the last five minutes with optional analytics filters. Returns observation time and boundaries; native events only.", {
     siteId: cardRange.siteId, filters: reportFilters.optional(),
   }, async args => {

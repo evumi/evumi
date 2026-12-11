@@ -1,0 +1,198 @@
+---
+title: "Payment revenue (Stripe)"
+description: "Record revenue from Stripe's signed webhooks and attribute it to the visit that started checkout."
+---
+
+Revenue sent with an event (`revenue` on a goal event, from the browser or the Server SDK) only covers what your own code reports. Payments finish on the provider's side: hosted checkout, subscription renewals, refunds. Connect Stripe and Evumi records those from Stripe's own signed webhooks, and ties each payment to the visit that started checkout, so the Sources, campaign, Goals and Funnels reports show revenue.
+
+No Stripe API key is involved. Evumi only receives webhooks and verifies their signature; it never calls Stripe.
+
+## Connect a site
+
+Team owners and administrators: **Site settings → Integrations → Stripe revenue**.
+
+1. **Create webhook URL.** Each site gets its own URL with a random 192-bit id: `https://<your-evumi>/api/payments/webhook/stripe/<id>`.
+2. In Stripe (**Workbench → Webhooks → Create an event destination**), add that URL as a **webhook endpoint** with the **Snapshot** payload format and exactly these event types:
+
+   | Event | Used for |
+   | --- | --- |
+   | `checkout.session.completed` | One-time payments and the first payment of a subscription |
+   | `checkout.session.async_payment_succeeded` | The same, for payment methods that confirm later (bank debits) |
+   | `invoice.paid` | Subscription renewals and other invoices |
+   | `refund.created`, `refund.updated`, `refund.failed` | Refunds, and refunds that later fail |
+
+3. Paste the endpoint's **signing secret** (`whsec_…`) and choose **Connect Stripe**.
+
+The secret is encrypted with the server's `TOKEN_ENCRYPTION_KEY` and never shown again; without that key the server refuses to store it. A Stripe API key (`sk_…`, `rk_…`) is rejected.
+
+**Rotating the secret.** Roll the secret in Stripe, then paste the new one under **Rotate secret**. The new secret verifies immediately; the previous one keeps verifying for 24 hours, so deliveries signed before the change are not lost. The URL does not change.
+
+**Disconnecting** deletes the secret and the URL stops resolving at once. Recorded revenue stays. Delete the endpoint in Stripe too.
+
+**Test mode.** Events from a Stripe sandbox or test mode (`livemode: false`) are acknowledged and ignored unless you turn on **Record test-mode events**. Recorded test events carry the property `payment_mode = test`.
+
+## What is recorded
+
+| Stripe event | Evumi event | Amount |
+| --- | --- | --- |
+| Checkout completed and paid, mode `payment` | `Payment` (`payment_kind = one_time`) | `amount_total` |
+| Checkout completed and paid, mode `subscription`; or `invoice.paid` with `billing_reason = subscription_create` | `Payment` (`payment_kind = subscription`), once | `amount_total` / `amount_paid` |
+| `invoice.paid` for a renewal, upgrade or usage threshold | `Renewal` (`payment_kind = renewal`) | `amount_paid` |
+| `invoice.paid` for any other invoice | `Payment` (`payment_kind = invoice`) | `amount_paid` |
+| Refund created | `Refund` (`payment_kind = refund`) | **negative** refund amount |
+| Refund failed or canceled after it was recorded | `Refund` (`payment_kind = refund_reversal`) | positive refund amount |
+
+- Every event also has the property `provider = stripe`. Create goals for `Payment`, `Renewal` and `Refund` to see them under Goals; revenue totals, sources and campaigns include them without a goal.
+- **Refunds are a separate event with a negative amount.** Revenue totals and revenue by source are therefore net of refunds, while a `Payment` goal keeps counting payments and gross revenue and a `Refund` goal shows what was returned. A refund is never subtracted from the original event.
+- Amounts are converted from Stripe's smallest currency unit: two decimals by default, none for zero-decimal currencies (JPY, KRW, …), three for BHD, JOD, KWD, OMR and TND. Each currency is reported separately; a reporting currency with fixed exchange rates (site settings) combines them as it does for any revenue.
+- The event time is the time Stripe created the event, also when the delivery arrives late.
+- A checkout that is complete but not paid yet, a free trial and a zero amount record nothing. Neither does any delivery while collection is paused for the site.
+- `payment_intent.succeeded`, `charge.succeeded`, `invoice.payment_succeeded` and every other event type are acknowledged and ignored. They report money the events above already report. **Payments made without Checkout or an invoice (a PaymentIntent you confirm yourself) are not recorded**; keep sending those with the [Server SDK](/guides/tracker).
+- These events do not depend on the site's **browser revenue** setting. If your pages also send revenue for the same purchases, turn that off or remove it, or revenue is counted twice.
+
+## Attribution without cookies
+
+A webhook comes from Stripe's servers, not from the visitor. To tie a payment to a visit, your code asks Evumi for an **attribution token** just before sending the visitor to Stripe, and passes it along. Stripe returns it in the webhook.
+
+The token is issued for whoever asks: Evumi computes the visitor exactly as it does for an event from that request (the site, the page's hostname, and the daily-salted hash of address and User-Agent, or the site's [anonymous browser ID](/guides/tracker) when the site uses it). It is encrypted and signed by the server, bound to the site, valid for 24 hours, and contains no IP address, User-Agent or browser ID: only that anonymous hash and the time.
+
+### Browser
+
+```ts
+import { withPaymentAttribution } from '@evumi/tracker'
+import { analytics } from './analytics' // your createTracker(...)
+
+const attribution = await analytics.paymentAttribution() // null when unavailable; never throws
+// { token, expiresAt, clientReferenceId, metadata: { evumi_attribution } }
+```
+
+**Stripe Checkout** (your server creates the session): send `attribution` with your own request and pass it on.
+
+```ts
+await stripe.checkout.sessions.create({
+  mode: 'payment',
+  line_items,
+  success_url,
+  client_reference_id: attribution?.clientReferenceId,
+  metadata: attribution?.metadata, // use this alone if client_reference_id holds your own id
+})
+```
+
+**Subscriptions:** also set it on the subscription, so the first invoice carries it whichever event arrives first.
+
+```ts
+await stripe.checkout.sessions.create({
+  mode: 'subscription',
+  line_items,
+  success_url,
+  client_reference_id: attribution?.clientReferenceId,
+  metadata: attribution?.metadata,
+  subscription_data: { metadata: attribution?.metadata },
+})
+```
+
+**Payment Links:** add the token as `client_reference_id`.
+
+```ts
+location.href = withPaymentAttribution('https://buy.stripe.com/…', attribution)
+```
+
+### Server SDK
+
+When only your server can ask, forward the visitor's own User-Agent and address, as for a server-side event:
+
+```ts
+import { createServerTracker } from '@evumi/tracker/server'
+
+const evumi = createServerTracker({ domain: 'example.com', apiHost: 'https://stats.example.com' })
+const attribution = await evumi.paymentAttribution({
+  userAgent: request.headers.get('user-agent') ?? '',
+  ip: clientIp,          // the visitor's address, not your server's
+  url: '/pricing',
+})
+```
+
+On a site that uses the anonymous browser ID, ask from the browser instead (or pass `browserId`): a token built from address and User-Agent names a different visitor than that site's events do.
+
+### How a payment is placed
+
+| The webhook has | Result |
+| --- | --- |
+| A valid token, and the visit is still active (30 minutes) | The payment joins that visit, like any event of it. No extra visit or visitor. |
+| A valid token, and the visit has ended (slow checkout, delayed payment method) | The payment is its own visit by the same visitor and **inherits the source, campaign, device and location** of the visit that started checkout. |
+| No token, but an earlier payment of the same subscription or charge had one (renewals, refunds) | The same, through what was stored for that subscription. Delivery outcome: *attributed through an earlier payment*. |
+| No token, an expired or foreign token, or a visit Evumi has no record of | **Unattributed**: counted in every total, under the source `Unattributed payment`, as its own visit by an anonymous visitor. |
+
+### Limits, stated plainly
+
+- **Unattributed payments still count as revenue, and each adds one visit and one visitor without pageviews** to the totals, because every event belongs to a visit. Expect this for Payment Links shared outside your site, invoices, and subscriptions that started before you connected Stripe. In the Channels report they appear under *Referral*; filter by the source `Unattributed payment` to separate them.
+- **Renewals** are attributed to the original visit only when the subscription's first payment carried a valid token while Stripe was connected. Evumi then stores, for a hash of the subscription id, the anonymous visitor hash and time of that visit. A renewal inherits that visit's acquisition as long as the visit is still in your data (a retention period that deletes it ends the attribution). Otherwise it is unattributed. Each renewal is its own visit.
+- **Refunds** inherit the visit of the refunded payment when that payment was a Checkout payment with a token. Refunds of subscription invoices are attributed only on Stripe API versions whose invoices still name the payment intent or charge; otherwise they are unattributed.
+- **Payment Links that sell subscriptions** carry the token only on the checkout session, not on the invoice. Stripe does not guarantee event order: if `invoice.paid` arrives before `checkout.session.completed`, the first payment is recorded unattributed (once), and later renewals are attributed. Sessions you create through the API avoid this by setting `subscription_data.metadata`.
+- A token names an anonymous visitor, not a person. In the cookieless mode two people behind one address with the same browser are one visitor, and a visitor whose address changed between the page and the token request is another one; this is the same limit as for events.
+- Attribution is first-touch within the visit that started checkout: the source that visit arrived with.
+- The Server SDK relies on the forwarding headers collection trusts. Behind `TRUSTED_PROXIES` or the Cloudflare gateway, a call from your own server is identified by your server's address, and the payment is unattributed. Ask from the browser there.
+
+## Security model
+
+- **Only Stripe can create revenue.** Every delivery must carry a `Stripe-Signature` whose `v1` HMAC-SHA256 of `<timestamp>.<raw body>` matches the site's signing secret and whose timestamp is within five minutes. The body is read once as bytes and verified before anything parses it; comparisons are constant-time. Knowing the webhook URL is not enough.
+- **A site's revenue cannot be written from another site.** The URL id and the signing secret are per site; a token is sealed with the site id and does not open for another site.
+- **A token cannot be forged or altered**, and nobody outside the server can read it. Someone who obtains a token can only attach that anonymous visit to a real payment that Stripe signs; they cannot create revenue or learn anything about the visitor. A token is only issued for the visitor who asks, so naming another visitor needs that visitor's address and User-Agent (or browser ID), exactly as forging one of their events would.
+- **Replays never count twice.** A provider event id is recorded once, and so is the payment behind it (a checkout session and its invoice are one payment). The revenue event's id and time depend only on the payment, so even a delivery repeated after a crash is stored once.
+- **Acknowledged means queued.** Stripe gets a `2xx` only after the revenue event is in the durable ingest queue. If the queue is unavailable the answer is `503` and Stripe retries (for up to three days in live mode).
+- Bodies above 512 KiB are refused, each endpoint accepts 600 deliveries a minute, guessing endpoint ids is limited per client, and a visitor can ask for 60 tokens a minute. Requests carrying a browser `Origin` are refused; the endpoint sets no CORS or credential headers and needs no session.
+- **What is stored:** the encrypted signing secret; hashes of event, payment, subscription and charge ids; the anonymous visitor hash and time of the visit that started a subscription or payment; per-day counts of delivery outcomes. The event itself holds the amount, currency and the properties above. No payload, customer, email, card detail, IP address or User-Agent is stored or logged.
+
+The settings page shows the last delivery and, for the last seven days, how many deliveries were recorded, ignored or rejected, and why. Stripe's own **Event deliveries** tab shows the HTTP status of each attempt.
+
+| Response | Meaning |
+| --- | --- |
+| `200` | Recorded, already recorded, or deliberately ignored |
+| `400` | Signature does not verify, is older than five minutes, or the body is not a supported event |
+| `404` | Unknown endpoint, or disconnected |
+| `413` / `429` | Body too large / too many requests (`Retry-After`) |
+| `503` | Event queue or signing secret unavailable; retried by Stripe |
+
+## Test it with the Stripe CLI
+
+Use a sandbox and a site you can afford to put test data in.
+
+1. Create the webhook URL in site settings and forward events to it. The CLI prints a signing secret:
+
+   ```bash
+   stripe login
+   # Stripe CLI 1.51.0 or later
+   stripe listen --all-snapshot --forward-to https://<your-evumi>/api/payments/webhook/stripe/<id>
+   # Ready! Your webhook signing secret is 'whsec_…'
+   ```
+
+2. Paste that secret, connect, and turn on **Record test-mode events**.
+3. Trigger payments:
+
+   ```bash
+   stripe trigger checkout.session.completed
+   stripe trigger invoice.paid
+   stripe trigger charge.refunded          # creates a refund; Stripe also emits refund.created for it
+   ```
+
+   The settings page should count them as *Recorded, unattributed*, and the site should show `Payment` and `Refund` events with revenue under the source `Unattributed payment` (select **Today**).
+4. Attribution: open your site in a browser, run `await analytics.paymentAttribution()` in the console, and pass the token to a triggered checkout:
+
+   ```bash
+   stripe trigger checkout.session.completed --add checkout_session:client_reference_id=<token>
+   ```
+
+   The delivery is counted as *Recorded, attributed to a visit*, and the revenue appears under the source of your browser visit.
+5. Replay: resend the same event and check that the count of *Already recorded* grows while revenue does not.
+
+   ```bash
+   stripe events resend <event_id> --webhook-endpoint=<endpoint_id>
+   ```
+
+6. Tamper: `curl -X POST <webhook URL> -d '{}'` must answer `400`, and the settings page counts a rejected signature.
+
+Turn **Record test-mode events** off again before going live, and replace the CLI secret with the secret of your real endpoint.
+
+## Other providers
+
+The webhook core (signature check, idempotency, attribution, delivery outcomes) is provider-neutral; Stripe is the first adapter. Paddle, Lemon Squeezy and Polar are planned as further adapters and are not available yet.

@@ -1,5 +1,5 @@
 import { Elysia } from "elysia";
-import { eventHeaders, isEventPath } from "../constants";
+import { eventHeaders, isEventPath, isPaymentAttributionPath, isPaymentWebhookPath } from "../constants";
 
 const managementMethods = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"];
 const managementHeaders = ["content-type", "authorization"];
@@ -55,6 +55,26 @@ export function corsPolicy(appUrl: string) {
         Object.assign(set.headers, eventHeaders);
         if (request.method === "OPTIONS")
           return new Response(null, { status: 204 });
+        return;
+      }
+      if (isPaymentAttributionPath(path)) {
+        // A site's own pages ask for a token, as they send events: any origin, never credentials.
+        if (
+          request.method === "OPTIONS" &&
+          !validPreflight(request, ["POST", "OPTIONS"], ["content-type"])
+        ) {
+          return new Response("Unsupported preflight", { status: 403 });
+        }
+        Object.assign(set.headers, eventHeaders);
+        if (request.method === "OPTIONS")
+          return new Response(null, { status: 204 });
+        return;
+      }
+      if (isPaymentWebhookPath(path)) {
+        // A provider's server calls this and proves itself with a signature. A browser has no
+        // business here: no CORS or credentials header is ever set, and an Origin is refused.
+        if (request.headers.has("origin") || request.method === "OPTIONS")
+          return new Response("Forbidden origin", { status: 403 });
         return;
       }
       if (!path.startsWith("/api/")) return;

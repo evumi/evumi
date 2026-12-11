@@ -20,14 +20,19 @@ const LazyFunnels = lazy(() => import("../features/reports/funnels").then((mod) 
 const LazyExplore = lazy(() => import("../features/reports/explore").then((mod) => ({ default: mod.Explore })));
 const LazyRetentionView = lazy(() => import("../features/reports/retention-view").then((mod) => ({ default: mod.RetentionView })));
 const LazyRetentionPage = lazy(() => import("../features/reports/retention-view").then((mod) => ({ default: mod.RetentionPage })));
+const LazyWebVitalsPage = lazy(() => import("../features/reports/web-vitals").then((mod) => ({ default: mod.WebVitalsPage })));
+const LazyErrorsPage = lazy(() => import("../features/reports/errors").then((mod) => ({ default: mod.ErrorsPage })));
 const detailTitles = {
   get pages() { return m.pages_452c7b(); },
   get events() { return m.events_c56020(); },
   get sessions() { return m.sessions_a63280(); },
   get realtime() { return m.realtime_c69ec2(); },
   get retention() { return m.retention_title(); },
+  get vitals() { return m.vitals_title(); },
+  get errors() { return m.errors_title(); },
   seo: "SEO",
 };
+import { Bug, Gauge } from "lucide-react";
 import { Button } from "@evumi/ui/components/button";
 import { Card, CardContent } from "@evumi/ui/components/card";
 import { Input } from "@evumi/ui/components/input";
@@ -101,7 +106,8 @@ import type {
   HistoryCoverage,
 } from "@evumi/shared";
 import type { Me } from "../lib/session";
-import { ApiError, api } from "../lib/api";
+import { ApiError, api, isTwoFactorRequired } from "../lib/api";
+import { TeamTwoFactorNotice } from "./account/team-two-factor";
 import { authClient } from "@evumi/auth/client";
 import {
   validDashboardFilters,
@@ -137,9 +143,10 @@ import { MetricChange } from "./reports/metric-change";
 import { DatePicker } from "../features/reports/date-picker";
 import { AppFrame, AuthError, useSignedInWorkspace } from "../components/app-frame";
 import { annotationListStart } from "../lib/annotations";
+import { AskControl } from "./ask/ask-panel";
 import { useAnnotations } from "./reports/annotations";
 
-export function SiteScreen({ view = "overview", section = "general", source = "csv" }: { view?: SiteView; section?: string; source?: "csv" | "ce" | "ga4" }) {
+export function SiteScreen({ view = "overview", section = "general", source = "csv" }: { view?: SiteView; section?: string; source?: "csv" | "umami" | "ce" | "ga4" }) {
   const { domain, publicSiteId } = useParams({ strict: false }) as { domain?: string; publicSiteId?: string };
   const accessKey = publicSiteId ? `share/${publicSiteId}` : domain!;
   const session = authClient.useSession();
@@ -151,7 +158,10 @@ export function SiteScreen({ view = "overview", section = "general", source = "c
   });
   const error = session.error || access.error;
   if (error) return <AppFrame>
-    {access.error instanceof ApiError && [401, 403, 404].includes(access.error.status)
+    {isTwoFactorRequired(access.error)
+      // The site's team requires two-factor authentication and this account has not enabled it.
+      ? <TeamTwoFactorNotice />
+      : access.error instanceof ApiError && [401, 403, 404].includes(access.error.status)
       ? <EmptyState title={m.site_not_found_or_access_67525f()} action={<Button asChild><Link to="/sites">{m.back_to_sites_bb182f()}</Link></Button>}>{m.private_sites_are_available_only_d917bf()}</EmptyState>
       : <ErrorState error={new Error(error.message || m.could_not_load_the_site_e2e104())} retry={() => { void session.refetch(); void access.refetch(); }} />}
   </AppFrame>;
@@ -197,7 +207,7 @@ function SignedInSiteScreen({
   site?: Site;
   view: SiteView;
   section: string;
-  source: "csv" | "ce" | "ga4";
+  source: "csv" | "umami" | "ce" | "ga4";
 }) {
   const workspace = useSignedInWorkspace(user);
   const unauthorized = isUnauthorizedError(workspace.error);
@@ -256,7 +266,7 @@ function PublicReportCache({ children }: { children: ReactNode }) {
   return <QueryClientProvider client={client}>{children}</QueryClientProvider>;
 }
 
-function SitePage({ me, loadingUser, onWorkspaceRetry, site, view, section, source }: { me: Me | null; loadingUser?: Me["user"] | null; onWorkspaceRetry?: () => void; site: Site; view: SiteView; section: string; source: "csv" | "ce" | "ga4" }) {
+function SitePage({ me, loadingUser, onWorkspaceRetry, site, view, section, source }: { me: Me | null; loadingUser?: Me["user"] | null; onWorkspaceRetry?: () => void; site: Site; view: SiteView; section: string; source: "csv" | "umami" | "ce" | "ga4" }) {
   const search = useSearch({ strict: false }) as SiteSearch;
   const navigate = useNavigate();
   const [segmentDialog, setSegmentDialog] = useState<SegmentDialogState | null>(null);
@@ -430,13 +440,14 @@ function SitePage({ me, loadingUser, onWorkspaceRetry, site, view, section, sour
                       ? "America/Los_Angeles"
                       : site.timezone
                   }
-                  allowComparison={view === "overview"}
+                  allowComparison={view === "overview" || view === "vitals"}
                   calendarOnly={view === "seo"}
                   onChange={(value) => {
                     void updateSearch({ ...search, ...value });
                   }}
                 />
               )}
+              {!site.publicAccess && <AskControl site={site} selection={search} filters={filters} />}
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Button variant="ghost" size="36" className="max-w-24 gap-1 px-1.5 min-[380px]:max-w-40 sm:max-w-none sm:gap-2 sm:px-2.5" aria-label={m.switch_report_currently_value_b668c5({p0: view === 'overview' ? m.overview_b1ce57() : view === 'bots' ? m.bot_traffic_a5e738() : detailTitles[view as keyof typeof detailTitles] || m.overview_b1ce57()})}>
@@ -453,6 +464,8 @@ function SitePage({ me, loadingUser, onWorkspaceRetry, site, view, section, sour
                     {key:'sessions', title:m.sessions_a63280(), icon:Users},
                     {key:'realtime', title:m.realtime_c69ec2(), icon:Radio},
                     {key:'retention', title:m.retention_title(), icon:CalendarDays},
+                    {key:'vitals', title:m.vitals_title(), icon:Gauge},
+                    {key:'errors', title:m.errors_title(), icon:Bug},
                     {key:'seo', title:'SEO', icon:Search},
                     {key:'bots', title:m.bot_traffic_a5e738(), icon:Bot},
                   ].filter(({key}) => canViewSection(site,key)).map(({key,title,icon:Icon}) => (
@@ -528,6 +541,20 @@ function SitePage({ me, loadingUser, onWorkspaceRetry, site, view, section, sour
                 filters={filters}
                 includeImported={search.includeImported !== false}
               />
+            </Suspense>
+          ) : view === "vitals" ? (
+            <Suspense fallback={<Skeleton className="h-96 w-full" />}>
+              <LazyWebVitalsPage
+                key={site.id}
+                site={site}
+                selection={search}
+                filters={filters}
+                onFilter={(dimension, value) => addFilter({ dimension, operator: "is", values: [value] })}
+              />
+            </Suspense>
+          ) : view === "errors" ? (
+            <Suspense fallback={<Skeleton className="h-96 w-full" />}>
+              <LazyErrorsPage key={site.id} site={site} selection={search} filters={filters} />
             </Suspense>
           ) : view === "realtime" ? (
             <Suspense fallback={<Skeleton className="h-[34rem] w-full" />}>

@@ -1,6 +1,6 @@
 import { parseJsonBody } from "../middleware/json-body";
 import { Elysia } from "elysia";
-import { breakdownCardPaths } from "@evumi/shared";
+import { breakdownCardPaths, webVitalCardPaths } from "@evumi/shared";
 import { authPlugin } from "../plugins/auth";
 import { ReportService } from "../services/reports";
 import { userPrincipal } from "../services/report-principal";
@@ -28,6 +28,11 @@ export function reportsModule({ auth, db, analytics }: ServerServices) {
     .post("/reports/funnel", ({ readerId, params, body, report }) => report.funnel(userPrincipal(readerId), params.id, body, true))
     .post("/reports/explore", ({ readerId, params, body, report }) => report.explore(userPrincipal(readerId), params.id, body, true))
     .post("/reports/bots", ({ readerId, params, body, report }) => report.bots(userPrincipal(readerId), params.id, body, true))
+    .post("/reports/bots/crawls", ({ readerId, params, body, report }) => report.crawls(userPrincipal(readerId), params.id, body, true))
+    .post("/reports/web-vitals", ({ readerId, params, body, report }) => report.webVitals(userPrincipal(readerId), params.id, body, true))
+    // Members and integration grants only: a public share page never reads error reports.
+    .post("/reports/errors", ({ readerId, params, body, report }) => report.errors(userPrincipal(readerId), params.id, body))
+    .post("/reports/errors/issue", ({ readerId, params, body, report }) => report.errorIssue(userPrincipal(readerId), params.id, body))
     .post("/reports/pages/details", ({ readerId, params, body, report }) => report.details(userPrincipal(readerId), params.id, body, "pages", true))
     .post("/reports/events/details", ({ readerId, params, body, report }) => report.details(userPrincipal(readerId), params.id, body, "events", true))
     .post("/reports/sessions/details", ({ readerId, params, body, report }) => report.details(userPrincipal(readerId), params.id, body, "sessions", true))
@@ -37,6 +42,10 @@ export function reportsModule({ auth, db, analytics }: ServerServices) {
   for (const dimension of Object.keys(breakdownCardPaths) as (keyof typeof breakdownCardPaths)[]) {
     app.post(breakdownCardPaths[dimension], ({ readerId, params, body, report }) =>
       report.breakdown(userPrincipal(readerId), params.id, body, dimension, true));
+  }
+  for (const dimension of Object.keys(webVitalCardPaths) as (keyof typeof webVitalCardPaths)[]) {
+    app.post(webVitalCardPaths[dimension], ({ readerId, params, body, report }) =>
+      report.webVitalsBreakdown(userPrincipal(readerId), params.id, body, dimension, true));
   }
   return app;
 }

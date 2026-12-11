@@ -1,7 +1,7 @@
 import { findDocMeta } from "../features/docs/manifest";
 
-const views = ["settings", "pages", "events", "sessions", "realtime", "retention", "seo", "bots"];
-const shareViews = ["pages", "events", "sessions", "realtime", "retention", "seo", "bots"];
+const views = ["settings", "pages", "events", "sessions", "realtime", "retention", "vitals", "errors", "seo", "bots"];
+const shareViews = ["pages", "events", "sessions", "realtime", "retention", "vitals", "seo", "bots"];
 const sections = ["general", "visibility", "people", "goals", "properties", "annotations", "integrations", "imports", "installation", "ai", "mcp", "countries", "ip", "pages", "hostnames", "danger"];
 const reservedRoots = new Set(["api", "oauth", "invitations", "share", "teams", "settings", "docs", "sites", "login", "register"]);
 const publicPaths = new Set(["/", "/docs", "/sites", "/login", "/register"]);
@@ -40,10 +40,12 @@ export function selfTrackingPath(pathname: string, legacyView = "overview") {
     return null;
   }
   if (reservedRoots.has(parts[0]!)) return null;
-  if (parts.length === 2 && (parts[1] === "sites" || parts[1] === "rollup")) return `/:teamSlug/${parts[1]}`;
+  if (parts.length === 2 && (parts[1] === "sites" || parts[1] === "rollup" || parts[1] === "boards")) return `/:teamSlug/${parts[1]}`;
+  // Board IDs stay in the browser, like team slugs.
+  if (parts.length === 3 && parts[1] === "boards") return "/:teamSlug/boards/:boardId";
   if (parts.length === 1) return `/:domain${views.includes(legacyView) ? "/" + legacyView : ""}`;
   if (parts.length === 2 && views.includes(parts[1] || "")) return `/:domain/${parts[1]}`;
-  if (parts[1] === "settings" && sections.includes(parts[2] || "") && (parts.length === 3 || (parts.length === 4 && parts[2] === "imports" && ["csv", "ce", "ga4"].includes(parts[3] || "")))) return `/:domain/settings/${parts[2]}${parts.length === 4 ? "/" + parts[3] : ""}`;
+  if (parts[1] === "settings" && sections.includes(parts[2] || "") && (parts.length === 3 || (parts.length === 4 && parts[2] === "imports" && ["csv", "umami", "ce", "ga4"].includes(parts[3] || "")))) return `/:domain/settings/${parts[2]}${parts.length === 4 ? "/" + parts[3] : ""}`;
   return null;
 }
 

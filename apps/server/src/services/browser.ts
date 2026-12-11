@@ -106,10 +106,20 @@ function hintedBrowser(headers?: Headers) {
   return candidates.find(m => !["Chrome", "Chromium"].includes(m.browser)) || candidates.find(m => m.browser === "Chrome") || candidates[0];
 }
 
+// A native app reporting through the mobile SDK or the documented Events API names itself:
+// `EvumiApp/<app version> (<device>; <OS> <version>; Mobile|Tablet)`. The token is the first
+// product, so a WebView that merely appends it elsewhere keeps its own classification. The
+// app's version is the client version, as a browser's is.
+const nativeAppToken = /^EvumiApp(?:\/([0-9A-Za-z][0-9A-Za-z._+-]{0,31}))?(?= \(|$)/;
+function nativeApp(ua: string) {
+  const match = ua.match(nativeAppToken);
+  return match ? { browser: "Mobile App", browserVersion: match[1] || "" } : undefined;
+}
+
 export function browserDimensions(userAgent: string, headers?: Headers) {
   // Request parsing already bounds event size; bound classifier work as well.
   const ua = userAgent.slice(0, 8192);
-  const identified = matchRules(ua, [["Electron", /\bElectron\/([\d.]+)/i]]) || matchRules(ua, apps);
+  const identified = matchRules(ua, [["Electron", /\bElectron\/([\d.]+)/i]]) || nativeApp(ua) || matchRules(ua, apps);
   if (identified) return identified;
   if (/\bEdgW\//i.test(ua) || /\bWebView\/[\d.]+/i.test(ua) && /\bEdge\//i.test(ua))
     return { browser: "Mobile App", browserVersion: "" };

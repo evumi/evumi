@@ -1,0 +1,110 @@
+---
+title: "Web Vitals"
+description: "See whether real visitors get good LCP, INP, CLS, FCP and TTFB, on which pages and devices, and whether it is improving."
+---
+
+The Web Vitals report shows how fast and stable your pages were for the people who actually visited them. Open it from a site's report menu, or at `/<domain>/vitals`. It uses the dashboard's dates, filters, saved segments and period comparison.
+
+| Metric | What it measures | Good up to | Poor above |
+| --- | --- | --- | --- |
+| LCP, Largest Contentful Paint | When the main content became visible | 2.5 s | 4 s |
+| INP, Interaction to Next Paint | How long the page took to respond to clicks, taps and keys | 200 ms | 500 ms |
+| CLS, Cumulative Layout Shift | How much the layout moved unexpectedly (no unit) | 0.1 | 0.25 |
+| FCP, First Contentful Paint | When anything first appeared | 1.8 s | 3 s |
+| TTFB, Time to First Byte | When the server's response started arriving | 800 ms | 1.8 s |
+
+LCP, INP and CLS are the Core Web Vitals. The thresholds are Google's. The tracker and the report use the same definition, so a sample is rated the same way where it is measured and where it is reported.
+
+## Turn on collection
+
+Web Vitals are not collected until you turn them on. Each page load sends up to five small events named `Web Vitals`, one per metric, when the visitor leaves or hides the page.
+
+These events are sent as non-interactive, so they never turn a bounce into an engaged visit. In every other respect they are ordinary custom events: they are listed under custom events, they add to event totals, and because they arrive when the page is hidden they move the visit's last activity to that moment. Expect the average visit duration to rise after you turn collection on, most visibly for single-page visits.
+
+### Hosted script
+
+In **Site settings → Installation → Tracking options**, select **Web Vitals** and save. The script address shown on that page gains a `web-vitals` part:
+
+```html
+<script defer data-domain="example.com"
+  src="https://analytics.example.com/js/script.web-vitals.js"></script>
+```
+
+Replace the script tag on your site with the new one. No other change is needed. The option combines with the other script options, for example `script.outbound-links.web-vitals.js`.
+
+### SDK
+
+Call `captureWebVitals` once, in the browser, after creating the tracker:
+
+```ts
+import { createTracker } from '@evumi/tracker';
+import { captureWebVitals } from '@evumi/tracker/vitals';
+
+const routePatterns = ['/products/:id', '/users/:id'];
+export const analytics = createTracker({
+  domain: 'example.com',
+  apiHost: 'https://analytics.example.com',
+  routePatterns,
+});
+
+captureWebVitals(analytics, { routePatterns });
+```
+
+Pass the same `routePatterns` as the tracker. The report then groups `/products/123` and `/products/456` as `/products/:id`, the way the Pages report does, and no visitor-specific path leaves the browser. Without patterns the real pathname is reported. `path` overrides the reported page, `metrics` limits which metrics are captured, and the function is a no-op during server rendering.
+
+The report reads events named `Web Vitals`. If you set `eventName`, the samples are still stored as custom events but they do not appear in this report.
+
+## Read the report
+
+- **p75.** Each value is the 75th percentile of the samples: three out of four measured visits were at least this good. This is the convention Google uses to assess Core Web Vitals. A p75 is rounded up to three significant digits, so it is exact below one second and at most 1% higher than the exact percentile above it.
+- **Ratings.** Next to each p75, the report shows what share of samples was good, needed improvement, or was poor. A page can have a good p75 while a tenth of its loads are poor.
+- **Samples.** The number of measurements behind each value is always shown.
+- **Trend.** Select a metric to see its p75 over the selected dates. **Compare** in the date menu adds the comparison period as a dashed line. The change shown next to each p75 compares it with the previous period; for these metrics a decrease is the improvement.
+- **Rankings.** The selected metric is listed by page, device, browser and country. Sort by p75 to find the slowest pages, or by samples to find the ones most visitors see. Select a row to filter the whole dashboard by it.
+
+A sample belongs to the page that was loaded. INP belongs to the page where the slowest interaction happened. A page filter in this report addresses that page.
+
+### Not enough data
+
+A percentile needs at least **20 samples**. With fewer, one or two slow visits would decide the number, so the report shows the sample count and **Not enough data** instead of a p75. The rule applies to every total, every point of the trend and every row of a ranking. In the trend, periods with too few samples are left blank. In a ranking, rows without a p75 are listed after the rows that have one.
+
+### What the numbers do not include
+
+- **Browsers.** Chromium-based browsers report all five metrics. Safari and Firefox do not report every metric, so a metric's samples come only from the browsers that can measure it. Compare browsers one metric at a time and check the sample counts.
+- **Imported history.** Imports from Plausible, Google Analytics, Umami or Plausible CE contain no Web Vitals. Only visits collected by Evumi are counted, from the day collection was turned on.
+- **Other filters.** A goal or event filter selects other events, so no sample can match it and the report is empty while it is applied.
+- **Unusable samples.** A value that is not a number, is negative, or is larger than one hour (100 for CLS) is ignored.
+
+## Public pages, API and MCP
+
+On a public site, Web Vitals is a separate section that is off until an administrator enables it under **Site settings → Public settings**. A ranking is public only if its own section is: pages for the page ranking, devices for devices and browsers, geography for countries. While page paths are hidden, pages can be neither ranked nor filtered.
+
+The dashboard uses one card endpoint for the totals and one per ranking. They follow the rules of the other [dashboard card APIs](/guides/dashboard-api) and are listed in the API reference:
+
+| Card | Endpoint after `/api/sites/{id}` |
+| --- | --- |
+| p75, ratings and samples for the five metrics; a p75 series when `interval` is set | `/reports/web-vitals` |
+| One `metric` ranked by page, device, browser or country | `/reports/web-vitals/pages`, `/reports/web-vitals/devices`, `/reports/web-vitals/browsers`, `/reports/web-vitals/countries` |
+
+A ranking takes `metric` (default `LCP`), `sort` (`p75` or `samples`), `direction`, `search`, `limit` and `offset`. The totals answer like this:
+
+```json
+{
+  "minSamples": 20,
+  "metrics": [
+    { "metric": "LCP", "samples": 1840, "p75": 2510, "rating": "needs-improvement", "good": 1361, "needsImprovement": 331, "poor": 148 },
+    { "metric": "INP", "samples": 12, "p75": null, "rating": null, "good": 11, "needsImprovement": 1, "poor": 0 }
+  ],
+  "series": [
+    { "date": "2026-03-01", "metrics": { "LCP": { "p75": 2480, "samples": 61 }, "INP": { "p75": null, "samples": 2 } } }
+  ]
+}
+```
+
+Times are milliseconds and CLS has no unit. `p75` and `rating` are `null` when there are fewer than `minSamples` samples; treat that as missing, never as zero.
+
+An AI client connected through [MCP](/guides/mcp) reads the same data with `query_web_vitals` (the totals, and a trend when `interval` is set) and with `query_web_vitals_pages`, `query_web_vitals_devices`, `query_web_vitals_browsers` and `query_web_vitals_countries` (one metric's ranking each).
+
+## Cost on your server
+
+The report reads the selected dates of one site and nothing else. It counts samples into fixed value ranges and takes the percentile from those counts, so its memory use does not grow with the number of samples. On a synthetic site with 2.8 million samples in 28 days, each request took 0.2 to 0.4 seconds on one CPU thread with DuckDB limited to 64 MB. Time grows with the number of samples in the selected dates, so a year of a busy site takes longer than a month.

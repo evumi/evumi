@@ -2,7 +2,8 @@ import { authorizePublicReport, publicReportData } from "./public-reports";
 import { grantSite, propertyKeys, segmentFilters, siteGoals, sitePreferences, type ControlDatabase } from "@evumi/db";
 import {
   BOT_CATEGORIES, HttpError, expandSegmentFilters, object, string, validateReport, validDimension, validBreakdownOrder,
-  type BotCategory, type ReportDimension, type Site,
+  validWebVitalsBreakdown, validErrorFingerprint, validErrorsOptions,
+  type BotCategory, type ReportDimension, type Site, type WebVitalDimension,
 } from "@evumi/shared";
 import type { AnalyticsClient } from "./analytics";
 import type { ReportPrincipal } from "./report-principal";
@@ -165,6 +166,39 @@ export class ReportService {
     return read("/explore", { ...scope, journey: input.journey });
   }
 
+  /** p75, distribution and samples for the five metrics; a p75 trend when the body names an interval. */
+  webVitals(principal: ReportPrincipal, siteId: string, body: unknown, allowPublic = false) {
+    const { scope, read } = this.prepare(principal, siteId, { ...object(body), report: "web-vitals" }, allowPublic);
+    return read("/web-vitals", scope);
+  }
+
+  /** One metric ranked by the dimension its route or tool fixes; the body cannot choose another. */
+  webVitalsBreakdown(principal: ReportPrincipal, siteId: string, body: unknown, dimension: WebVitalDimension, allowPublic = false) {
+    const input: Record<string, unknown> = { ...object(body), dimension, interval: undefined, report: "web-vitals-breakdown" };
+    const options = validWebVitalsBreakdown(input);
+    const { scope, read } = this.prepare(principal, siteId, input, allowPublic);
+    return read("/web-vitals/breakdown", { ...scope, options });
+  }
+
+  /**
+   * JavaScript error issues grouped by fingerprint. Never public: error messages and stacks can
+   * name internal pages and code, so a public share page cannot read it, whatever its settings.
+   */
+  errors(principal: ReportPrincipal, siteId: string, body: unknown) {
+    const input: Record<string, unknown> = { ...object(body), interval: undefined, report: "errors" };
+    const options = validErrorsOptions(input);
+    const { scope, read } = this.prepare(principal, siteId, input, false);
+    return read("/errors", { ...scope, options });
+  }
+
+  /** One error issue by fingerprint: frames, breakdowns and recent occurrences. */
+  errorIssue(principal: ReportPrincipal, siteId: string, body: unknown) {
+    const input: Record<string, unknown> = { ...object(body), interval: undefined, report: "error-issue" };
+    const fingerprint = validErrorFingerprint(input.fingerprint);
+    const { scope, read } = this.prepare(principal, siteId, input, false);
+    return read("/errors/issue", { ...scope, fingerprint });
+  }
+
   bots(principal: ReportPrincipal, siteId: string, body: unknown, allowPublic = false) {
     const input: Record<string, unknown> = { ...object(body), report: "bots" };
     const { scope, read } = this.prepare(principal, siteId, input, allowPublic);
@@ -184,6 +218,13 @@ export class ReportService {
       ...pageOptions(input, 25, 100, 200),
       ...(category !== undefined ? { category } : {}),
     });
+  }
+
+  /** AI crawler requests recorded from the site's server-side request log (POST /api/v1/crawls). */
+  crawls(principal: ReportPrincipal, siteId: string, body: unknown, allowPublic = false) {
+    const { scope, read } = this.prepare(principal, siteId, { ...object(body), report: "bot-crawls" }, allowPublic);
+    if (scope.filters?.length) throw new HttpError(400, "Crawler reports have no filters");
+    return read("/bots/crawls", scope);
   }
 
   /** Compatibility adapter. Dashboard and MCP callers use the named methods above. */

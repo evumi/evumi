@@ -35,6 +35,11 @@ export function aiBot(userAgent: string): PlausibleBot | null {
   const found = aiBotRules.find((b) => b.regex.test(userAgent));
   return found ? { name: found.name, category: "AI Crawler" } : null;
 }
+/** Operator and purpose of a curated AI crawler by the name `aiBot` reports. A table lookup: no regex runs. */
+export function aiCrawlerInfo(name: string): { operator: string; purpose: "training" | "search" | "assistant" | "other" } | null {
+  const found = aiBots.bots.find((b) => b.name === name);
+  return found ? { operator: found.vendor, purpose: found.purpose as "training" | "search" | "assistant" | "other" } : null;
+}
 /** The Plausible CE decision, extended with modern AI crawlers. An empty User-Agent is not a bot. */
 export function plausibleBot(userAgent: string): PlausibleBot | null {
   if (!userAgent) return null;
@@ -59,8 +64,10 @@ export type BotDecision = {
 /** Plausible + curated AI crawlers decide; isbot is evaluated only to expose where the two disagree. */
 export function classifyAgent(userAgent: string): BotDecision {
   const plausible = plausibleBot(userAgent);
-  // The previous Evumi rule: isbot, except bare Node/Undici runtime identifiers.
-  const legacy = !!userAgent && !/^(?:node(?:\.js)?|undici)(?:\/v?\d+(?:\.\d+)*)?$/i.test(userAgent) && isbot(userAgent);
+  // The previous Evumi rule: isbot, except bare Node/Undici runtime identifiers and OkHttp, the
+  // stock HTTP client of Android apps (React Native's fetch included): a native app that left
+  // the header unset is not a bot disagreement worth a diagnostic row per event.
+  const legacy = !!userAgent && !/^(?:(?:node(?:\.js)?|undici)(?:\/v?\d+(?:\.\d+)*)?|okhttp\/\d+(?:\.\d+)*(?:-[0-9A-Za-z.]+)?)$/i.test(userAgent) && isbot(userAgent);
   if (plausible)
     return { bot: true, detector: legacy ? "both" : "plausible", label: { bot: plausible.name.slice(0, 120), category: botCategory(plausible.category) } };
   if (legacy)

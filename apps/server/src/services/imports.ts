@@ -9,6 +9,7 @@ import {
   importDirectory,
   importLimits,
   parseFilename,
+  validUmamiRange,
   type SpoolManifest,
 } from "@evumi/imports";
 type Run = {
@@ -24,6 +25,9 @@ type Run = {
   created_at: number;
 };
 type Analytics = (path: string, payload: unknown) => Promise<any>;
+/** Uploaded sources. GA4 runs are created by the Google import and never uploaded here. */
+const uploadSources = ["plausible-csv", "umami"] as const;
+type UploadSource = (typeof uploadSources)[number];
 export class ImportService {
   private uploads = new Set<string>();
   private dispatching: Promise<void> | null = null;
@@ -58,7 +62,14 @@ export class ImportService {
       /[\x00-\x1f/\\]/.test(filename)
     )
       throw new HttpError(422, "Invalid import filename");
-    if (!/\.zip$/i.test(filename)) parseFilename(filename.replace(/\.gz$/, ""));
+    const source = (input.source ?? "plausible-csv") as UploadSource;
+    if (!uploadSources.includes(source))
+      throw new HttpError(422, "Unsupported import source");
+    // An Umami export has no naming rule; its columns are checked when it is read.
+    if (source === "umami") {
+      if (!/\.(?:csv|csv\.gz|zip)$/i.test(filename))
+        throw new HttpError(422, "Umami imports accept a .csv or .csv.gz export, or a .zip of .csv files");
+    } else if (!/\.zip$/i.test(filename)) parseFilename(filename.replace(/\.gz$/, ""));
     const bytes = Number(input.bytes),
       timezone = validTimezone(input.timezone ?? site.timezone);
     if (
@@ -85,7 +96,7 @@ export class ImportService {
         );
       this.db.sqlite
         .query(
-          "INSERT INTO import_runs(id,site_id,team_id,user_id,timezone,filename,bytes,state,created_at) VALUES (?,?,?,?,?,?,?,'uploading',?)",
+          "INSERT INTO import_runs(id,site_id,team_id,user_id,timezone,filename,bytes,state,created_at,source) VALUES (?,?,?,?,?,?,?,'uploading',?,?)",
         )
         .run(
           id,
@@ -96,12 +107,29 @@ export class ImportService {
           filename,
           bytes,
           Date.now(),
+          source,
         );
     })();
     return { id, state: "uploading" };
   }
+  /**
+   * The optional date range of an Umami upload travels with the upload request and is sealed
+   * into the spool manifest, together with the site's own domains (internal referrers).
+   */
+  private umamiOptions(site: { id: string; domain: string }, request: Request) {
+    const query = new URL(request.url).searchParams;
+    const hostnames = this.db.sqlite
+      .query<{ domain: string }, [string]>("SELECT domain FROM site_domains WHERE site_id=? ORDER BY domain LIMIT 20")
+      .all(site.id)
+      .map((row) => row.domain);
+    return validUmamiRange({
+      ...(query.get("startDate") ? { startDate: query.get("startDate") } : {}),
+      ...(query.get("endDate") ? { endDate: query.get("endDate") } : {}),
+      hostnames: [...new Set([site.domain, ...hostnames])].filter((name) => !name.includes("/")),
+    });
+  }
   async upload(userId: string, siteId: string, id: string, request: Request) {
-    this.authorize(userId, siteId, true);
+    const site = this.authorize(userId, siteId, true);
     const run = this.run(siteId, id);
     // A lost HTTP response must not make a durably accepted upload look failed on retry.
     // The run is immutable once queued; replay never replaces its stored source.
@@ -111,6 +139,9 @@ export class ImportService {
       throw new HttpError(409, "Import upload was removed");
     if (this.uploads.has(id) || this.uploads.size >= 2)
       throw new HttpError(409, "Another upload is in progress");
+    if (!uploadSources.includes(run.source as UploadSource))
+      throw new HttpError(409, "This import does not accept an upload");
+    const umami = run.source === "umami" ? this.umamiOptions(site, request) : undefined;
     if (!request.body) throw new HttpError(422, "Missing import file");
     if (
       request.headers.has("content-length") &&
@@ -155,11 +186,12 @@ export class ImportService {
           teamId: run.team_id,
           siteId,
           timezone: run.timezone,
-          source: "plausible-csv",
+          source: run.source,
         },
         filename: run.filename,
         bytes,
         sha256: hash.digest("hex"),
+        ...(umami ? { umami } : {}),
       };
       const content = JSON.stringify(manifest),
         manifestSha256 = createHash("sha256").update(content).digest("hex");
@@ -265,6 +297,7 @@ export class ImportService {
           const queueState = await this.ga4?.state(r.id);
           return {
             id: r.id,
+            source: r.source,
             filename: r.filename,
             timezone: r.timezone,
             bytes: r.bytes,
@@ -300,6 +333,7 @@ export class ImportService {
                   : r.state;
         return {
           id: r.id,
+          source: r.source,
           filename: r.filename,
           timezone: r.timezone,
           bytes: r.bytes,

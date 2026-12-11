@@ -1,0 +1,85 @@
+---
+title: "Ask (AI assistant)"
+description: "Ask questions about a site in plain language inside the dashboard, with your own AI provider key. Providers, environment variables, privacy and limits."
+---
+
+**Ask** answers questions about one site from inside its dashboard: "why did signups drop last week?", "top sources for /pricing in November versus October". The answer cites numbers, can show a small table or trend, and lists the queries it ran. It needs no external MCP client.
+
+Ask is off until you configure a provider, and it is bring-your-own-key: Evumi does not ship a model and does not proxy a hosted one.
+
+## Set it up
+
+1. Choose a provider and set its environment variables, then restart Evumi:
+
+   ```bash
+   # Anthropic
+   AI_PROVIDER=anthropic
+   AI_API_KEY=sk-ant-...
+   # AI_MODEL=claude-opus-5-5   # the default
+
+   # OpenAI, or any OpenAI-compatible endpoint (Azure OpenAI v1, Ollama, vLLM, ...)
+   AI_PROVIDER=openai-compatible
+   AI_BASE_URL=https://api.openai.com/v1
+   AI_API_KEY=sk-...
+   AI_MODEL=gpt-5
+   ```
+
+2. Check `/health/ready`. It reports `"ai": { "configured": true, "provider": "anthropic", "model": "claude-opus-5-5" }`, never the key.
+3. In **Team settings → General → AI assistant**, a team owner or administrator turns Ask on for the team. It is off by default for every team.
+
+Members of a team where Ask is on see an **Ask** button in the site dashboard header. In a team where it is off, only owners and administrators see the button, and it offers to turn the assistant on.
+
+### Environment variables
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `AI_PROVIDER` | none | `anthropic` or `openai-compatible`. Setting any `AI_*` variable without a valid provider stops startup with every problem listed. |
+| `AI_API_KEY` | none | Required for `anthropic`. Optional for local `openai-compatible` servers. |
+| `AI_MODEL` | `claude-opus-5-5` for `anthropic` | Required for `openai-compatible`. The model must support tool calling. |
+| `AI_BASE_URL` | `https://api.anthropic.com` for `anthropic` | Required for `openai-compatible`: the API root that serves `/chat/completions`, for example `https://api.openai.com/v1` or `http://localhost:11434/v1`. |
+| `AI_MAX_TOOL_CALLS` | `8` | Report queries the assistant may run for one answer (1 to 20). |
+| `AI_USER_DAILY_REQUESTS` | `100` | Questions per member per UTC day. `0` removes the cap. |
+| `AI_TIMEOUT_SECONDS` | `90` | Wall-clock limit for one answer (10 to 600). |
+
+## Privacy
+
+When someone asks a question, Evumi sends the **configured provider**:
+
+- the question and the earlier turns of that conversation,
+- the site's name, domain and timezone, the dashboard's date range, and the dashboard filters that are applied,
+- the aggregated report results the assistant requests while answering (counts, rankings, trends, funnel steps, and similar). Large results are truncated first.
+
+Evumi does not store IP addresses or user agents, so they cannot be sent. Ask does not receive per-visit records: session lists, session timelines and the realtime activity feed are not available to it. Event names, URL paths, referrers and property values are part of the aggregated results and are shown to the provider, so do not put personal data in them.
+
+Evumi stores no conversation. The thread lives in the browser tab and is gone when you close it. Server logs record only counts and latency for each question, never the question, the answer or tool results. Retention at the provider follows your agreement with that provider.
+
+Because of this, Ask is a per-team decision: owners and administrators opt a team in, and the settings page states what is sent. Public share pages, API keys, the Explore directory and embedded analytics never get Ask.
+
+## What it can see
+
+Ask reuses the read-only tools of the [MCP server](/guides/mcp) (queries, comparisons, breakdowns, goals, funnels, retention, Web Vitals, annotations, Search Console), running inside Evumi as the person asking and fixed to the site they are looking at. It cannot read another site, other members' boards, or anything the person could not already open in the dashboard: a guest sees only the sites they were granted, and a member of a team that [requires two-factor authentication](/guides/two-factor) is refused until they enable it. It cannot change settings or send notifications.
+
+Ask and MCP differ in who holds the session. With MCP, an external AI client holds an OAuth grant you approve. With Ask, you use your signed-in session in the dashboard, and the model runs at the provider you configured.
+
+## Limits
+
+- At most `AI_MAX_TOOL_CALLS` queries per answer. After that the assistant must answer with what it has.
+- Each query result is cut to 12,000 characters before the model sees it, with a note that it was truncated.
+- A request body is at most 64 KB; a question at most 4,000 characters; a conversation at most 20 messages.
+- At most 10 questions per minute and 2 at a time per member, plus the daily cap.
+- If you close the panel or the browser disconnects, the provider call and any report queries in flight are cancelled.
+- One answer is stopped after `AI_TIMEOUT_SECONDS`.
+
+## Examples
+
+- "Why did visitors drop last week?" The assistant compares the two periods, then looks at sources, pages, countries and devices, and checks annotations for a release or outage.
+- "Top sources for /pricing in November versus October." It filters to the page, runs both months and reports each period's dates.
+- "Which goal converts best from organic search?" It queries goals with a source filter and states the conversion definition it used.
+
+The answer states the period and the metric definitions it used. If a tool returns nothing or fails, it says so instead of estimating. Models can still misread data: check important numbers against the reports.
+
+## Provider notes
+
+- **Anthropic.** Requests use the Messages API with streaming and tool use. Keep the default model unless you have a reason, because the assistant makes several tool calls per answer.
+- **OpenAI-compatible.** Requests use streaming Chat Completions with function tools. For Azure OpenAI use the `/openai/v1` base URL. For Ollama and vLLM, choose a model that supports tool calling; models that do not will answer without querying data.
+- A provider that answers 401 or 403 is reported to members as a configuration problem; the provider's own message is never shown or logged.

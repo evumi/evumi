@@ -4,6 +4,7 @@ import { savePreferences, sitePreferences } from "./settings";
 import { createSegment } from "./segments";
 import { createAnnotation } from "./annotations";
 import { createApiKey } from "./api-keys";
+import { recordPaymentDelivery, recordPaymentEvent, rememberPaymentAttribution, savePaymentConnection } from "./payments";
 import {
   deleteSiteControl,
   getSiteRetentionDays,
@@ -142,6 +143,11 @@ describe("packages/db site-lifecycle", () => {
       db.sqlite
         .query("INSERT INTO site_share_links(id,site_id,name,slug,allow_embed,created_at,created_by) VALUES (?,?,?,?,0,?,?)")
         .run(`share-${site.id}`, site.id, "Investor link", `slug-${site.id}`, now, "owner-1");
+      // payment_connections, payment_events, payment_attributions, payment_deliveries
+      savePaymentConnection(db, { siteId: site.id, provider: "stripe", secrets: "sealed", secretHint: "…abcd", previousUntil: null, acceptTest: false, userId: "owner-1", rotated: false, now });
+      recordPaymentEvent(db, site.id, "stripe", `event-${site.id}`, `payment-${site.id}`, now);
+      rememberPaymentAttribution(db, site.id, "stripe", [`subscription-${site.id}`], { visitorIds: ["a".repeat(32)], at: now }, now);
+      recordPaymentDelivery(db, site.id, "stripe", "accepted_unattributed", now);
     }
 
     // Verify dynamically that EVERY table with a foreign key to `sites` has at least 1 row for siteA!

@@ -26,9 +26,14 @@ For repo use, see `skills/evumi-integration/SKILL.md` and its linked references.
 | `list_report_properties` / `query_property_values` | Property keys or values of one literal `property` key |
 | `query_pages_details` / `query_events_details` / `query_sessions_details` | One paginated detail table |
 | `query_session_timeline` / `query_explore` / `query_bots` | One timeline, journey expansion or bot table |
+| `query_ai_crawlers` | AI crawler requests from the server-side log: by operator over time, bots, pages, status mix (see [AI crawler traffic](/guides/ai-crawlers)) |
+| `query_errors` / `query_error_issue` | [JavaScript errors](/guides/error-tracking) grouped into issues by fingerprint (occurrences, visitors, first and last seen, trend, filtered-noise count), and one issue with its frames, breakdowns and recent occurrences |
+| `query_web_vitals` | [Web Vitals](/guides/web-vitals) from real visits: p75, ratings and sample counts for LCP, INP, CLS, FCP and TTFB, and a p75 trend when `interval` is set. `p75` is `null` below 20 samples |
+| `query_web_vitals_pages` / `query_web_vitals_devices` / `query_web_vitals_browsers` / `query_web_vitals_countries` | One Web Vitals `metric` ranked by that dimension, by `p75` or `samples` |
 | `list_goals` | Conversion goal IDs and definitions |
 | `list_segments` | Saved segments you can apply: the site's shared segments and your personal ones |
 | `list_annotations` | Chart annotations (releases, campaigns, outages) for a site, optionally within `[start, end)`, with the local time in the site timezone |
+| `list_boards`, `get_board` | [Boards](/guides/boards) you can see in the teams of the authorized sites, and one board's default dates and widgets. Only widgets for authorized sites are returned; a board holds no numbers, so query each widget with the report tools |
 | `list_funnels` / `query_funnel` | Saved definitions and filtered conversion results |
 | `query_current_visitors` / `query_realtime_overview` / `query_realtime_activity` | Independent current count, minute metrics/trend, or activity list |
 | `get_seo_status` / `query_seo_overview` | Connection status, or summary and daily trend |

@@ -1,6 +1,6 @@
 import { test, expect } from "bun:test";
 import { createHash } from "node:crypto";
-import { ControlDatabase, createAnnotation, createSegment } from "@evumi/db";
+import { ControlDatabase, createAnnotation, createBoard, createSegment } from "@evumi/db";
 import { createApp } from "./server";
 import type { ServerConfig } from "./types";
 import type { IngestQueue } from "@evumi/queue";
@@ -345,6 +345,9 @@ for (const network of [false, true]) test(`MCP discovery, OAuth PKCE, consent, s
         ["query_property_values", {property: "plan"}, "/breakdown", {dimension: "prop:plan"}],
         ["query_goals", {}, "/goals", {}],
         ["list_report_properties", {}, "/properties", {}],
+        ["query_web_vitals", { interval: "day", filters, dimension: "city" }, "/web-vitals", { interval: "day", filters }],
+        ["query_errors", { filters, release: "1.2.0", interval: "day", sort: "lastSeen", report: "breakdown" }, "/errors", { filters, options: { sort: "lastSeen", direction: "desc", limit: 25, offset: 0, search: "", release: "1.2.0", origin: "" } }],
+        ["query_error_issue", { fingerprint: "0123456789abcdef", filters }, "/errors/issue", { filters, fingerprint: "0123456789abcdef" }],
       ];
       for (const [name, args, path, body] of cases) {
         const count = f.analyticsRequests.length;
@@ -352,6 +355,19 @@ for (const network of [false, true]) test(`MCP discovery, OAuth PKCE, consent, s
         expect(f.analyticsRequests).toHaveLength(count + 1);
         expect(f.analyticsRequests.at(-1)).toMatchObject({path, body: {siteId:f.site.id, teamId:f.site.teamId, ...body}});
       }
+      // Each ranking tool fixes its dimension and runs one bounded query with validated options.
+      const beforeVitals = f.analyticsRequests.length;
+      expect((await invoke("query_web_vitals_pages", { ...range, metric: "INP", dimension: "city" })).isError).toBeUndefined();
+      expect(f.analyticsRequests.slice(beforeVitals).map(request => request.path)).toEqual(["/web-vitals/breakdown"]);
+      expect(f.analyticsRequests.at(-1)!.body).toMatchObject({ siteId: f.site.id, teamId: f.site.teamId, options: { dimension: "page", metric: "INP", sort: "p75", direction: "desc", limit: 25, offset: 0, search: "" } });
+      for (const name of ["query_web_vitals_devices", "query_web_vitals_browsers", "query_web_vitals_countries"]) expect(toolNames).toContain(name);
+      expect((await invoke("query_web_vitals_pages", { ...range, metric: "FID" })).isError).toBe(true);
+      expect((await invoke("query_error_issue", { ...range, fingerprint: "0000000000000000" })).isError).toBe(true);
+      expect((await invoke("query_error_issue", { ...range, fingerprint: "x'; DROP" })).isError).toBe(true);
+      expect((await invoke("query_errors", { siteId: f.other.id, start: range.start, end: range.end })).isError).toBe(true);
+      expect((await invoke("query_web_vitals", { siteId: f.other.id, start: range.start, end: range.end })).isError).toBe(true);
+      expect((await invoke("query_web_vitals_countries", { siteId: f.other.id, start: range.start, end: range.end })).isError).toBe(true);
+      expect(f.analyticsRequests).toHaveLength(beforeVitals + 1);
       const funnel = f.db.saveFunnel(f.owner.id, f.site.id, { name: "Signup", definition: { mode: "sequential", counting: "sessions", windowMinutes: 0, steps: ["Start", "Done"].map(value => ({ name: value, kind: "event", value, match: "exact" })) } });
       expect((await invoke("query_funnel", { ...range, funnelId: funnel.id, filters })).isError).toBeUndefined();
       expect(f.analyticsRequests.at(-1)).toMatchObject({ path: "/funnel", body: { definition: funnel.definition, filters, includeImported: false } });
@@ -368,6 +384,18 @@ for (const network of [false, true]) test(`MCP discovery, OAuth PKCE, consent, s
       expect(listed).toEqual({ timezone: f.site.timezone, hasMore: false, annotations: [{ id: release.id, timestamp: release.timestamp, localTime: new Intl.DateTimeFormat("sv-SE", { timeZone: f.site.timezone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(release.timestamp), text: "Release 3.0", source: "console", createdBy: expect.any(String) }] });
       expect(JSON.parse((await invoke("list_annotations", { siteId: f.site.id })).content[0].text).annotations).toHaveLength(2);
       expect((await invoke("list_annotations", { siteId: f.other.id })).isError).toBe(true);
+      // Boards: layouts only, and of a board only the widgets of sites this connection was granted.
+      const board = createBoard(f.db, f.owner.id, f.site.teamId, { name: "Growth", visibility: "team", definition: { widgets: [
+        { id: "a", kind: "metric", w: 3, h: "s", siteId: f.site.id, metric: "visitors" },
+        { id: "b", kind: "metric", w: 3, h: "s", siteId: f.other.id, metric: "visitors" },
+        { id: "n", kind: "note", w: 6, h: "s", text: "Launch week" },
+      ] } });
+      expect(JSON.parse((await invoke("list_boards", {})).content[0].text)).toEqual([{ id: board.id, teamId: f.site.teamId, name: "Growth", visibility: "team", widgetCount: 3, updatedAt: board.updatedAt }]);
+      const readBoard = JSON.parse((await invoke("get_board", { boardId: board.id })).content[0].text);
+      expect(readBoard).toMatchObject({ id: board.id, name: "Growth", visibility: "team", range: { period: "28d" }, omittedWidgets: 1 });
+      expect(readBoard.widgets.map((widget: { id: string }) => widget.id)).toEqual(["a", "n"]);
+      expect(JSON.stringify(readBoard)).not.toContain(f.other.id);
+      expect((await invoke("get_board", { boardId: "missing" })).isError).toBe(true);
       expect(f.analyticsRequests).toHaveLength(before);
       expect((await invoke("query_overview", { ...range, filters: [...filters, { dimension: "segment", operator: "is", values: [segment.id] }] })).isError).toBeUndefined();
       expect(f.analyticsRequests.at(-1)).toMatchObject({ path: "/overview-card", body: { filters: [...filters, ...segmentFilters] } });
@@ -616,6 +644,13 @@ for(const modern of [false,true])test(`MCP notification setup and web round trip
       const secretPatch=provider.provider==='telegram'?{token:'456:rotated_secret'}:provider.provider==='feishu'?{signingSecret:'rotated_secret'}:provider.provider==='bark'?{deviceKey:'rotated_secret'}:{bearerToken:'rotated_secret'};
       const rotated=await read('rotate_notification_credential',{teamId:f.team.id,id:channel.credentialId,version:1,parameters:secretPatch});expect(rotated.version).toBe(2);
       const rule=await read('create_notification_rule',{teamId:f.team.id,idempotencyKey:'rule-'+channel.id,name:'Daily summary',config:{kind:'daily',siteIds:[f.site.id],channelIds:[channel.id]}});
+      const anomaly=await read('create_notification_rule',{teamId:f.team.id,idempotencyKey:'anomaly-'+channel.id,name:'Traffic anomaly',config:{kind:'anomaly',siteIds:[f.site.id],channelIds:[channel.id],anomalyGranularity:'day',anomalyDirection:'drop',anomalySensitivity:'high',recovery:true}});
+      expect(anomaly.config).toMatchObject({kind:'anomaly',metric:'visitors',anomalyGranularity:'day',anomalyDirection:'drop',anomalySensitivity:'high',consecutive:1});
+      expect((await read('get_notification_rule',{teamId:f.team.id,id:anomaly.id})).config.kind).toBe('anomaly');
+      expect((await read('list_notification_rules',{teamId:f.team.id})).rows.some((r:any)=>r.id===anomaly.id)).toBe(true);
+      const tuned=await read('update_notification_rule',{teamId:f.team.id,id:anomaly.id,version:anomaly.version,config:{...anomaly.config,anomalySensitivity:'low'}});expect(tuned.config.anomalySensitivity).toBe('low');
+      expect((await invoke('create_notification_rule',{teamId:f.team.id,idempotencyKey:'anomaly-other-'+channel.id,name:'Other site',config:{kind:'anomaly',siteIds:[f.other.id],channelIds:[channel.id]}})).isError).toBe(true);
+      expect((await invoke('create_notification_rule',{teamId:f.team.id,idempotencyKey:'anomaly-bad-'+channel.id,name:'Bad',config:{kind:'anomaly',siteIds:[f.site.id],channelIds:[channel.id],anomalySensitivity:'extreme'}})).isError).toBe(true);
       const preview=await read('preview_notification',{teamId:f.team.id,ruleId:rule.id});expect(preview.message.text).toContain('12');
       // This fixture never starts a provider worker. Tests exercise durable intent, not a live external send.
       const sent=await read('send_notification_report',{teamId:f.team.id,previewId:preview.id,idempotencyKey:'send-'+rule.id});expect(sent.status).toBe('queued');

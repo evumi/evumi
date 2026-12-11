@@ -16,11 +16,11 @@ export function siteReportLocation(site: Site, view = "overview") {
     : { to: "/$domain/$view" as const, params: { domain: key, view } };
 }
 
-export const reportViews = ["pages", "events", "sessions", "realtime", "retention", "bots", "seo"] as const;
+export const reportViews = ["pages", "events", "sessions", "realtime", "retention", "vitals", "errors", "bots", "seo"] as const;
 export type SiteView = "overview" | "settings" | typeof reportViews[number];
 export const settingSections: readonly string[] = ["general", "visibility", "people", "goals", "properties", "annotations", "integrations", "imports", "installation", "ai", "mcp", "countries", "ip", "pages", "hostnames", "danger"] as const;
 
-export function importLocation(domain: string, source: "csv" | "ce" | "ga4") {
+export function importLocation(domain: string, source: "csv" | "umami" | "ce" | "ga4") {
   return source === "csv"
     ? { to: "/$domain/settings/$section" as const, params: { domain, section: "imports" }, search: {} }
     : { to: "/$domain/settings/imports/$source" as const, params: { domain, source }, search: {} };
@@ -46,7 +46,7 @@ export function canonicalSiteLocation(pathname: string, search: SiteSearch) {
     section = segments[2] || "general";
     source = segments[3] || "csv";
     if (!settingSections.includes(section as typeof settingSections[number]) || segments.length > 4 ||
-      (segments.length === 4 && (section !== "imports" || !["csv", "ce", "ga4"].includes(source)))) return null;
+      (segments.length === 4 && (section !== "imports" || !["csv", "umami", "ce", "ga4"].includes(source)))) return null;
   } else if (segments.length === 2 && reportViews.includes(segments[1] as typeof reportViews[number])) {
     view = segments[1] as SiteView;
   } else return null;

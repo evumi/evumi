@@ -1,0 +1,127 @@
+---
+title: "AI crawler traffic"
+description: "Measure which AI crawlers read which pages from your server logs, apart from human visits."
+---
+
+AI crawlers such as GPTBot, ClaudeBot, PerplexityBot and Bytespider fetch your pages without running JavaScript. They never reach the tracker, so no tracker-based report can see them. Evumi measures them from the other side: your server, CDN or edge sends its request records to Evumi, and Evumi counts the ones that come from AI crawlers.
+
+Crawler numbers are kept apart from people. They never appear in visitors, pageviews, sources or any other human metric, and a request from a crawler is never turned into a visit. The report sits at the end of **More → Bot traffic**, next to the visitors who came from AI assistants in the same period, so you can compare what AI systems read with what they send back.
+
+## Set up
+
+1. Under **Account → API keys**, create a key of type **Crawler ingest**. It can write crawl records for the sites you choose and nothing else: it cannot read analytics, change sites or use any other API, and every other endpoint rejects it. Keep it on your server or edge, never in a browser or an app.
+2. Pick one way to send records.
+3. Open **More → Bot traffic**. Records appear within a minute or two, and are kept for 30 days.
+
+Because the key is a machine credential, it keeps working when its issuer has not signed in with the two-factor method your team requires. It stops working when the issuer loses editor access, or when the key is revoked or expires.
+
+### Node, Bun and edge runtimes
+
+`createCrawlReporter` in the server SDK queues records, sends them in batches and retries a failed batch with the same batch id. It only queues requests whose User-Agent looks like an AI crawler, so human traffic costs nothing.
+
+```ts
+import { createCrawlReporter } from '@evumi/tracker/server';
+
+const crawls = createCrawlReporter({
+  domain: 'example.com',
+  apiHost: 'https://analytics.example.com',
+  apiKey: process.env.EVUMI_CRAWL_KEY!,
+});
+
+// Express, Fastify or any Node server: record when the response is done.
+app.use((req, res, next) => {
+  res.on('finish', () => crawls.record({
+    path: req.originalUrl,
+    status: res.statusCode,
+    bytes: Number(res.getHeader('content-length')) || undefined,
+    userAgent: req.get('user-agent') ?? '',
+    ip: req.ip,
+  }));
+  next();
+});
+```
+
+`record` never throws and never waits for the network. Call `await crawls.close()` on shutdown. On an edge runtime, set `flushIntervalMs: 0` and call `ctx.waitUntil(crawls.flush())` yourself.
+
+A framework middleware that runs before routing, such as Next.js middleware, cannot see the final status code. Use your host's access log (below) or a Cloudflare Worker instead of guessing a status.
+
+### Cloudflare Worker in front of your site
+
+`deploy/cloudflare-crawl-meter` is a Worker for a route on your own zone. It serves each request unchanged, reports AI crawler requests in batches from `waitUntil`, and uses Cloudflare's client address for verification. Copy `wrangler.example.jsonc`, set `EVUMI_API_HOST` and `EVUMI_SITE`, run `wrangler secret put EVUMI_CRAWL_KEY`, and deploy. It is separate from `deploy/cloudflare-gateway`, which sits in front of Evumi itself and never sees your site's traffic.
+
+### nginx, Apache and Caddy logs
+
+`deploy/crawl-log-shipper/ship.ts` reads access-log lines on standard input and understands the nginx and Apache combined format and Caddy's JSON access log:
+
+```bash
+tail -F /var/log/nginx/access.log | \
+  EVUMI_SITE=example.com \
+  EVUMI_API_HOST=https://analytics.example.com \
+  EVUMI_CRAWL_KEY=evumi_… \
+  bun deploy/crawl-log-shipper/ship.ts
+```
+
+Run it under systemd or a container so it restarts. Lines are not printed or stored, and only AI crawler requests leave the host. For Caddy, enable `log { format json }` for the site. For nginx, the default `combined` format is enough.
+
+### The API directly
+
+```bash
+curl -X POST https://analytics.example.com/api/v1/crawls \
+  -H "Authorization: Bearer $EVUMI_CRAWL_KEY" -H "Content-Type: application/json" \
+  -d '{
+    "batch_id": "2026-12-11T10:00:00Z-web-1",
+    "site_id": "example.com",
+    "records": [{
+      "timestamp": "2026-12-11T10:00:00Z",
+      "path": "/pricing?ref=x",
+      "status": 200,
+      "bytes": 5120,
+      "user_agent": "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; GPTBot/1.2; +https://openai.com/gptbot)",
+      "ip": "20.125.66.80"
+    }]
+  }'
+```
+
+The answer is `202` with `received`, `accepted` and `ignored` counts. Limits:
+
+- Up to 250 records and 512 KiB per request; a User-Agent over 1,024 characters is ignored.
+- The key's usual 600 requests per hour apply, shared with the key's other uses. Batch rather than sending one request per crawl.
+- `timestamp` is epoch milliseconds or an ISO string, no older than 30 days and no more than five minutes ahead.
+- `batch_id` is yours, 8 to 100 characters. Resending a batch with the same id is safe: each record's identity is derived from the batch id and its position, so a retry never counts twice. Use a new id for a new batch.
+- A `503` with `Retry-After` means Evumi's bot buffer is busy or paused. Retry the same batch later. Crawler records have lower priority than visits by design, so they are the first thing shed under load.
+
+## What Evumi does with a record
+
+**Classification.** Each User-Agent is matched against the same curated AI crawler rules that label bots running the tracker, in the same isolated, time-limited process. Everything else is ignored: humans, ordinary browsers, search engines such as Googlebot, and unknown robots. This endpoint never creates a human visit. Each crawler carries its operator (OpenAI, Anthropic, Perplexity, and so on) and a purpose:
+
+| Purpose | Meaning | Examples |
+| --- | --- | --- |
+| Training | Collects pages to train models | GPTBot, ClaudeBot, Google-Extended, Bytespider, CCBot |
+| Search | Builds an AI search index | OAI-SearchBot, Claude-SearchBot, PerplexityBot |
+| Assistant | Fetches a page because a person asked an assistant | ChatGPT-User, Claude-User, Perplexity-User |
+| Other | Mixed or undocumented use | Amazonbot, Diffbot |
+
+**Verification.** A User-Agent is only a claim, and anyone can write "GPTBot" in a header. When you send the client `ip`, Evumi checks it, in memory, against the address ranges the operator publishes for that crawler. A match counts as **verified**; everything else, including crawlers whose operator publishes no ranges (Anthropic does not, at the time of writing), counts as **claimed**. The bundled ranges are a snapshot from `apps/server/src/data/crawler-ip-ranges.json`, which records its sources and date:
+
+| Crawler | Source |
+| --- | --- |
+| GPTBot, OAI-SearchBot, ChatGPT-User | `https://openai.com/gptbot.json`, `searchbot.json`, `chatgpt-user.json` |
+| PerplexityBot, Perplexity-User | `https://www.perplexity.com/perplexitybot.json`, `perplexity-user.json` |
+| CCBot | `https://index.commoncrawl.org/ccbot.json` |
+
+Operators change these lists. To refresh the snapshot, download the files above and rebuild the JSON with the same shape (a `prefixes` array per crawler) before upgrading. Evumi never fetches them at run time. Send the address the connection actually came from, for example Cloudflare's `CF-Connecting-IP`, not a header the client can set.
+
+**What is stored.** Per request: time, the site's hostname, the path without query string or fragment, the HTTP status, the byte count if you sent one, the crawler's name, operator and purpose, and whether it was verified. Never stored, queued or logged: the client address, the User-Agent string, the query string, referrers, cookies or headers. The address and User-Agent are used while the request is handled and discarded.
+
+## Read the report
+
+- **Crawler requests, verified, and AI-assistant visitors** for the period. Verified is the share that came from the operator's published ranges. The visitors figure is the human *AI Assistants* channel, shown for comparison only.
+- **Requests over time**, stacked by operator (the five busiest, the rest together). Ranges up to three days use hours; longer ranges use days in the site's time zone.
+- **Response status**, by class. A pile of 404s or 5xx for a crawler is a page it cannot read.
+- **Crawlers** with operator, purpose, requests and verified share, and **most crawled pages** with how many different crawlers read each.
+
+A site's public report shows this section only when it already shares **Bot traffic**, and path hiding applies to it. The numbers are as complete as the logs you send: a site that sends nothing shows an empty report, which does not mean no crawler visited.
+
+## Ask an AI client
+
+The MCP tool `query_ai_crawlers` returns the same report for an authorized site and range. It is read-only and, like the dashboard, retains 30 days.

@@ -4,9 +4,9 @@ import type { TrendMetric, TrendPoint } from "./index";
 
 export const trendTickCount = 5;
 
-export function trendYScale(data: TrendPoint[], metric: TrendMetric, comparing: boolean) {
+export function trendYScale(data: TrendPoint[], metric: TrendMetric, comparing: boolean, floor?: number) {
   const maximum = Math.max(
-    metric === "bounceRate" ? 100 : 2,
+    floor ?? (metric === "bounceRate" ? 100 : 2),
     ...data.map(point => Math.max(point[metric] ?? 0, comparing ? point.comparison ?? 0 : 0) * (data.length === 1 ? 1.05 : 1)),
   );
   // Use the same tick count as the axis so its upper tick covers the peak.

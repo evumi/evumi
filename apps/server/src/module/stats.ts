@@ -57,7 +57,8 @@ export function statsModule({ db, analytics }: ServerServices) {
       // expand within the key's scope before Stats validation.
       const raw = object(body),
         site = apiKeySite(db, access, raw.site_id),
-        query = validStatsQuery(expandStatsSegments(db, access.userId, site, raw)),
+        // The key's issuer need not have signed in with a second factor; see asMachine.
+        query = validStatsQuery(db.asMachine(() => expandStatsSegments(db, access.userId, site, raw))),
         prefs = sitePreferences(db, site.id);
       return analytics("/stats/query", {
         teamId: site.teamId,

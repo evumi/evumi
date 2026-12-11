@@ -237,6 +237,12 @@ export async function deleteSiteAnalytics(
            WHERE NOT EXISTS (SELECT 1 FROM ${db}.bot_events b WHERE b.id = d.id)`,
         );
       }
+      if (tables.has("bot_event_crawls")) {
+        await connection.run(
+          `DELETE FROM ${db}.bot_event_crawls d
+           WHERE NOT EXISTS (SELECT 1 FROM ${db}.bot_events b WHERE b.id = d.id)`,
+        );
+      }
     }
 
     // Plausible / GA4 import manifests and child tables
@@ -465,6 +471,12 @@ export async function pruneSiteRetention(
         if (tables.has("bot_event_detectors")) {
           await connection.run(
             `DELETE FROM ${db}.bot_event_detectors d
+             WHERE NOT EXISTS (SELECT 1 FROM ${db}.bot_events b WHERE b.id = d.id)`,
+          );
+        }
+        if (tables.has("bot_event_crawls")) {
+          await connection.run(
+            `DELETE FROM ${db}.bot_event_crawls d
              WHERE NOT EXISTS (SELECT 1 FROM ${db}.bot_events b WHERE b.id = d.id)`,
           );
         }

@@ -11,7 +11,7 @@ npm install @evumi/tracker
 # bun add @evumi/tracker
 ```
 
-React / Next.js / TanStack / Vue / Electron 共用此包的不同入口。GitHub Packages 镜像继续发布；使用 npm 时删除 `.npmrc` 中旧的 `@evumi:registry=https://npm.pkg.github.com`，或仅将该 scope 改为 `https://registry.npmjs.org`，保留其他配置。可用 `@evumi/tracker@<version>` 固定版本；站点设置仍提供当前实例 `.tgz` 下载作为备用。
+React / Next.js / TanStack / Vue / Electron 共用此包的不同入口，移动应用使用 React Native / Expo 入口。GitHub Packages 镜像继续发布；使用 npm 时删除 `.npmrc` 中旧的 `@evumi:registry=https://npm.pkg.github.com`，或仅将该 scope 改为 `https://registry.npmjs.org`，保留其他配置。可用 `@evumi/tracker@<version>` 固定版本；站点设置仍提供当前实例 `.tgz` 下载作为备用。
 
 `domain` 是在 Evumi 中创建的被统计站点，`apiHost` 是你的 Evumi 实例 origin（如 `https://stats.example.com`，也支持端口）。SDK 自动追加 `/api/event`，不要在 `apiHost` 中填路径、查询参数或凭据。所有框架和 Electron 共用此配置，支持自部署。生产使用 HTTPS，并在 CSP `connect-src` 允许该地址；浏览器代码不需要 npm 或 Evumi 管理密钥。
 
@@ -151,6 +151,48 @@ app.mount('#app')
 ```
 
 导航成功后读取最深层匹配记录的 `path`，初始路由就绪后补发首次浏览；取消/失败导航不统计。组件内 `useEvumi()` 可发送事件。也可以手动调用 `installVueRouter(analytics, router)`，返回取消订阅函数。应用卸载会移除路由监听；上游 engagement 监听器按页面生命周期保留。
+
+## React Native / Expo
+
+```ts
+// src/analytics.ts
+import AsyncStorage from '@react-native-async-storage/async-storage'
+import { createMobileTracker } from '@evumi/tracker/react-native'
+
+export const analytics = createMobileTracker({
+  domain: 'app.example.com', // 先在 Evumi 中创建该站点
+  apiHost: 'https://stats.example.com',
+  appVersion: '2.3.1',
+  storage: AsyncStorage,
+  // identity: 'install', // 站点需同时开启「浏览器匿名 ID」
+})
+```
+
+屏幕统计方式三选一：
+
+```tsx
+// Expo Router，在 app/_layout.tsx 中：/orders/981 显示为 /orders/:id
+useExpoRouterScreens(analytics, usePathname(), useSegments())
+
+// React Navigation：按路由名称上报，不发送路由参数
+const screens = trackReactNavigation(analytics, navigationRef)
+<NavigationContainer ref={navigationRef} onReady={screens.onReady} onStateChange={screens.onStateChange} />
+
+// 其他路由
+void analytics.trackScreen('/orders/981', { routeTemplate: '/orders/:id' })
+void analytics.track('Purchase', { revenue: { amount: '49.90', currency: 'USD' } })
+```
+
+该入口不加载浏览器追踪脚本。屏幕以 `app://<站点域名>/<屏幕路径>` 的 pageview 发送，User-Agent 为 `EvumiApp/<appVersion> (iPhone; iOS 17.4; Mobile)`，在报表中显示为 **Mobile App**，并带应用版本、系统和手机/平板。不读取设备型号、广告标识符，也不申请定位权限。
+
+- **身份。** 无 Cookie 识别在手机切换网络后会变化。`identity: 'install'` 在 `storage` 中为每次安装保存一个随机 UUID，站点也需开启「浏览器匿名 ID」；没有 storage 时保持无 Cookie 模式。
+- **用户同意。** 以 `enabled: false` 创建，同意后 `await analytics.setEnabled(true)`。关闭时丢弃缓冲事件并删除已保存的 ID。
+- **停留时长。** 通过 `AppState` 统计屏幕停留；离开 30 分钟以上回到前台时，当前屏幕会再次上报。
+- **投递。** 与浏览器相同的重试规则：事件回执 ID、64 条 / 256 KB / 五分钟，并通过 `storage` 持久化，下次启动可继续投递。离线超过五分钟的事件会丢失。`analytics.flush()` 立即重试。
+
+`appVersion`、`hostname`、`routePatterns`、`includeSearchParams`、`deviceType`、`userAgent`、`randomUUID`、`fetch`、`onError` 均为可选。Hermes 没有 `crypto.randomUUID`，需要密码学随机源时传入 `expo-crypto` 的 `randomUUID`。Swift、Kotlin、Flutter 应用直接发送同样的请求，格式见[移动端指南](https://github.com/evumi/evumi/blob/main/docs-site/guides/mobile.mdx)。
+
+本仓库未在真机或模拟器上运行该入口：它由注入 React Native API 的单元测试，以及把事件发往采集端的测试覆盖。
 
 ## 包边界和参考
 

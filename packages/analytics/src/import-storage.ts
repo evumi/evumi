@@ -127,7 +127,27 @@ export class ImportStorage {
       await this.connection.run(`UPDATE ${this.db}.import_files SET sha256=?,summary=? WHERE import_id=? AND filename=?`, [file.sha256,JSON.stringify(file),id,file.filename]);
     });
   }
-  async seal(siteId: string, id: string, expectedFiles: string[]) {
+  /**
+   * Discards the rows a converted source (Umami) staged before it failed or was interrupted.
+   * Its daily rows depend on the whole upload, so a retry stages again from the start instead
+   * of resuming chunk by chunk. Only an import still being staged can be reset.
+   */
+  async resetStaging(siteId: string, id: string) {
+    const manifest = await this.manifest(siteId,id);
+    if (manifest.state !== 'staging') throw new HttpError(409, 'Import is not writable');
+    await this.transaction(async () => {
+      for (const table of Object.keys(schemas)) await this.connection.run(`DELETE FROM ${this.db}.${table} WHERE import_id=?`, [id]);
+      for (const table of ['import_chunks','import_files']) await this.connection.run(`DELETE FROM ${this.db}.${table} WHERE import_id=?`, [id]);
+    });
+  }
+  /** The earliest stored event of the site in [from, to): where already collected data begins. */
+  async firstEventAt(siteId: string, from: number, to: number) {
+    if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from >= to) throw new HttpError(422, 'Invalid import range');
+    const first = (await this.rows(`SELECT min(received_at) first_at FROM ${this.db}.events WHERE site_id=? AND received_at>=? AND received_at<?`, [siteId,BigInt(from),BigInt(to)]))[0]?.first_at;
+    return first == null ? null : Number(first);
+  }
+  /** `details` describes how a converted source was read; it is shown with the preview. */
+  async seal(siteId: string, id: string, expectedFiles: string[], details?: Record<string, unknown>) {
     const manifest = await this.manifest(siteId,id);
     if (!['staging','ready','published'].includes(manifest.state)) throw new HttpError(409, 'Import is not ready to validate');
     const files = await this.rows(`SELECT * FROM ${this.db}.import_files WHERE import_id=? ORDER BY filename`, [id]);
@@ -136,7 +156,8 @@ export class ImportStorage {
     if (bytes > 2*1024*1024*1024) throw new HttpError(413, 'Import exceeds byte limit');
     const sha256 = fingerprint(files.map(f=>[f.filename,f.sha256]));
     if (manifest.sha256 && manifest.sha256 !== sha256) throw new HttpError(409, 'Import package changed');
-    const summary = { files: files.map(f=>JSON.parse(f.summary)), bytes, rows: files.reduce((n,f)=>n+Number(f.row_count),0), supportsEventSequences: false };
+    const previous = manifest.summary ? JSON.parse(manifest.summary).details : undefined;
+    const summary = { files: files.map(f=>JSON.parse(f.summary)), bytes, rows: files.reduce((n,f)=>n+Number(f.row_count),0), supportsEventSequences: false, ...(details ?? previous ? { details: details ?? previous } : {}) };
     if (manifest.state !== 'published') await this.connection.run(`UPDATE ${this.db}.import_manifests SET state='ready',sha256=?,summary=?,error=NULL WHERE id=?`, [sha256,JSON.stringify(summary),id]);
     return { ...(await this.manifest(siteId,id)), id, state: manifest.state === 'published' ? 'published' : 'ready', summary };
   }

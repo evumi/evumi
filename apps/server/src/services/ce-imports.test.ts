@@ -846,3 +846,15 @@ test("legacy goal application stays rollbackable and condition edits are detecte
   saveGoal(s.db, "owner", s.site.id, g.after, g.targetId);
   expect((await s.call("rollback")).application!.state).toBe("rolled-back");
 });
+
+test("applying a CE script configuration keeps options CE does not have, such as Web Vitals", async () => {
+  const s = await stagedConfiguration();
+  savePreferences(s.db, "owner", s.site.id, { trackerFeatures: ["tagged-events", "web-vitals"] });
+  const { preview: p } = await s.call("preview");
+  expect(p!.items.find((i) => i.key === "trackerFeatures")).toMatchObject({
+    state: "update",
+    after: ["file-downloads", "outbound-links", "web-vitals"],
+  });
+  await s.call("apply", { token: p!.token, keys: ["trackerFeatures"] });
+  expect(sitePreferences(s.db, s.site.id).trackerFeatures).toEqual(["file-downloads", "outbound-links", "web-vitals"]);
+});

@@ -1,4 +1,9 @@
 import { resolveEventEndpoint, type Properties } from "./core.js";
+import { paymentAttributionEndpoint, requestPaymentAttribution, type PaymentAttribution } from "./payments.js";
+export { withPaymentAttribution } from "./payments.js";
+export type { PaymentAttribution } from "./payments.js";
+export { createCrawlReporter, looksLikeAiCrawler } from "./crawls.js";
+export type { CrawlRecord, CrawlReporter, CrawlReporterOptions } from "./crawls.js";
 
 export interface ServerTrackerOptions {
   domain: string;
@@ -31,9 +36,26 @@ export type ServerTrackResult = {
   error?: Error;
 };
 
+export interface ServerPaymentAttributionOptions {
+  /** The visitor's User-Agent header, exactly as their browser sent it to your server. */
+  userAgent: string;
+  /** The visitor's IP address. Without it the token names your server, and the payment stays unattributed. */
+  ip?: string;
+  /** The page the visitor is on: absolute HTTP(S) URL or root-relative path. Defaults to the site root. */
+  url?: string;
+  /** The anonymous browser ID, on sites that use it (read it in the browser and send it along). */
+  browserId?: string;
+}
+
 export interface ServerTracker {
   track(eventName: string, options: ServerEventOptions): Promise<ServerTrackResult>;
   pageview(options: ServerEventOptions): Promise<ServerTrackResult>;
+  /**
+   * What to pass to your payment provider when your server creates the checkout (Stripe:
+   * `client_reference_id` and `metadata`), for the visitor whose request you are handling.
+   * Resolves null when unavailable; never throws.
+   */
+  paymentAttribution(options: ServerPaymentAttributionOptions): Promise<PaymentAttribution | null>;
 }
 
 const HEADER_UNSAFE = /[\r\n\x00]/;
@@ -60,7 +82,7 @@ export function createServerTracker(options: ServerTrackerOptions): ServerTracke
   if (!domain || /[\s/,@?#]/.test(domain)) {
     throw new Error("A single site domain is required");
   }
-  const { endpoint } = resolveEventEndpoint(options.apiHost, options.endpoint);
+  const { endpoint, hostOrigin, basePath } = resolveEventEndpoint(options.apiHost, options.endpoint);
   const timeoutMs = options.timeoutMs ?? 5000;
   if (typeof timeoutMs !== "number" || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
     throw new Error("timeoutMs must be a positive number");
@@ -150,5 +172,20 @@ export function createServerTracker(options: ServerTrackerOptions): ServerTracke
   return {
     track: (eventName, eventOptions) => send(eventName, eventOptions),
     pageview: (eventOptions) => send("pageview", eventOptions),
+    async paymentAttribution(attributionOptions) {
+      try {
+        const userAgent = attributionOptions.userAgent?.trim() ?? "";
+        const ip = attributionOptions.ip?.trim();
+        if (!userAgent || HEADER_UNSAFE.test(userAgent) || (ip && HEADER_UNSAFE.test(ip))) return null;
+        return await requestPaymentAttribution({
+          endpoint: paymentAttributionEndpoint(hostOrigin, basePath), domain,
+          url: normalizeEventUrl(attributionOptions.url || "/", domain), browserId: attributionOptions.browserId,
+          headers: { "user-agent": userAgent, ...(ip ? { "x-forwarded-for": ip } : {}) },
+          fetch: options.fetch, timeoutMs,
+        });
+      } catch {
+        return null;
+      }
+    },
   };
 }

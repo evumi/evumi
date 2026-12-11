@@ -6,8 +6,10 @@ import { mcp } from "@better-auth/mcp";
 import { APIError, createAuthEndpoint } from "better-auth/api";
 import { getOAuthProviderApi } from "@better-auth/oauth-provider";
 import { z } from "zod";
+import { OIDC_PROVIDER_ID, oidcConfigFromEnv, type OidcConfig } from "@evumi/shared/oidc";
+import { oidcAccountHooks, oidcPlugin, oidcValidateUserInfo } from "./oidc";
 import { organizationPlugin } from "./organization";
-import { organizationReadGuard } from "./organization-guard";
+import { organizationGuard } from "./organization-guard";
 import { assertTwoFactorPluginOrder, twoFactorPlugin, twoFactorRateLimits } from "./two-factor";
 import { defaultTeamName } from './default-team-name';
 import { SDK_SCOPES, sdkRegistrationPlugin, sdkResourceIdentifier } from "./sdk-oauth";
@@ -19,6 +21,8 @@ export {
 } from "@better-auth/oauth-provider";
 export { SDK_SCOPES, sdkResourceIdentifier } from "./sdk-oauth";
 export { TWO_FACTOR_REAUTH_REQUIRED, TWO_FACTOR_REAUTH_WINDOW_MS } from "./two-factor";
+export { TEAM_TWO_FACTOR_REQUIRED } from "./organization-guard";
+export { SSO_ONLY, SSO_ERROR_CODES, ssoBreakGlassIdentifier } from "./oidc";
 export const MCP_SCOPES = ["analytics:read", "offline_access", ...notificationScopes];
 const MCP_REFRESH_TOKEN_TTL = 30 * 86400;
 const SDK_REFRESH_TOKEN_TTL = 90 * 86400;
@@ -49,8 +53,13 @@ export function createAuth(
     sendOtp?: OtpSender | null; sendInvitation?: InvitationSender | null;
     /** Tells an account owner their first factor was used before a second-factor lockout; null disables it. */
     sendTwoFactorLockout?: TwoFactorLockoutSender | null;
+    /** OpenID Connect single sign-on; undefined reads OIDC_* from the environment, null disables it. */
+    oidc?: OidcConfig | null;
+    /** Discovery retry tuning for the OIDC provider (tests). */
+    oidcDiscovery?: { attempts?: number; attemptTimeoutMs?: number; retryDelayMs?: number };
   },
 ) {
+  const oidc = opts.oidc === undefined ? oidcConfigFromEnv({ ALLOW_SIGNUP: opts.allowSignup ? "true" : "false", ...process.env }) : opts.oidc;
   const mail = authEmailConfig();
   const deliverOtp = opts.sendOtp === null ? undefined : opts.sendOtp || (mail ? resendOtpSender(mail) : undefined);
   const sendOtp: OtpSender | undefined = deliverOtp && limitEmailDelivery(db, (message: Parameters<OtpSender>[0]) => deliverOtp({ ...message,
@@ -104,12 +113,16 @@ export function createAuth(
     },
     // Enrolled hosts are trusted only where a client authenticates, never for redirects, CSRF or
     // client registration, so dynamically registered clients cannot point jwks_uri at them.
+    // Failures of the OIDC redirect flow (state, nonce, a refused account) land on the sign-in page.
+    onAPIError: { errorURL: new URL("/login", opts.appUrl).href },
+    ...(oidc ? { user: { validateUserInfo: oidcValidateUserInfo(db, oidc) } } : {}),
     trustedOrigins: async (request?: Request) =>
       request && CLIENT_AUTH_PATHS.has(new URL(request.url).pathname)
         ? [opts.appUrl, ...enrolledHostOrigins(db)]
         : [opts.appUrl],
-    hooks: { before: organizationReadGuard(db) },
+    hooks: { before: organizationGuard(db) },
     databaseHooks: {
+      ...(oidc ? { account: oidcAccountHooks() } : {}),
       // The address is resolved for rate limiting only; never persist it.
       session: {
         create: { before: async (session) => ({ data: { ...session, ipAddress: null } }) },
@@ -151,6 +164,8 @@ export function createAuth(
       // session cookie, so the second-factor challenge must withdraw that session first.
       // Asserted below, so a reordering fails at startup.
       twoFactorPlugin(db, opts.appUrl, { sendLockout: sendTwoFactorLockout }),
+      // After two-factor, so its challenge withdraws the new session before this redirects the callback.
+      ...(oidc ? [oidcPlugin(db, oidc, opts.appUrl, opts.oidcDiscovery)] : []),
       mcp(oauthOptions),
       sdkRegistrationPlugin(opts.appUrl, db, MCP_SCOPES),
       {
@@ -182,5 +197,11 @@ export function createAuth(
     } });
   };
   assertTwoFactorPluginOrder(auth.options.plugins);
-  return auth;
+  /** Single sign-on state for the sign-in page and /health/ready; never contains the client secret. */
+  const sso = {
+    config: oidc,
+    /** False while discovery has not produced a usable provider. */
+    ready: async () => !!oidc && (await auth.$context).socialProviders.some(provider => provider.id === OIDC_PROVIDER_ID),
+  };
+  return Object.assign(auth, { sso });
 }

@@ -5,6 +5,7 @@ import {
   integrationGrantsForTeam,
   revokeIntegrationGrant,
   setIntegrationGrantSites,
+  twoFactorRequiredError,
   upsertIntegrationGrant,
 } from "@evumi/db";
 import { SDK_SCOPES, sdkResourceIdentifier, verifyOAuthQueryParams } from "@evumi/auth/server";
@@ -63,6 +64,7 @@ export class SdkGrantService {
   private managedTeam(userId: string, teamId: string) {
     const membership = this.services.db.teams(userId).find((team) => team.id === teamId);
     if (!membership) throw new HttpError(404, "Team not found");
+    if (membership.locked) throw twoFactorRequiredError();
     if (!managerRoles.includes(membership.role)) throw new HttpError(403, "Owner or admin role required");
     return membership;
   }
@@ -99,7 +101,7 @@ export class SdkGrantService {
   private managedTeams(userId: string) {
     const { db } = this.services;
     return db
-      .teams(userId)
+      .accessibleTeams(userId)
       .filter((team) => managerRoles.includes(team.role))
       .map((team) => ({ team, sites: db.sites(userId, team.id) }));
   }

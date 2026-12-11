@@ -15,6 +15,7 @@ import { Route as LoginRouteImport } from './routes/login'
 import { Route as RegisterRouteImport } from './routes/register'
 import { Route as SitesRouteImport } from './routes/sites'
 import { Route as DomainViewRouteImport } from './routes/$domain_.$view'
+import { Route as TeamSlugBoardsRouteImport } from './routes/$teamSlug.boards'
 import { Route as TeamSlugRollupRouteImport } from './routes/$teamSlug.rollup'
 import { Route as TeamSlugSitesRouteImport } from './routes/$teamSlug.sites'
 import { Route as DocsIndexRouteImport } from './routes/docs.index'
@@ -28,6 +29,7 @@ import { Route as SettingsSecurityRouteImport } from './routes/settings.security
 import { Route as SharePublicSiteIdRouteImport } from './routes/share.$publicSiteId'
 import { Route as SitesNewRouteImport } from './routes/sites.new'
 import { Route as DomainSettingsSectionRouteImport } from './routes/$domain_.settings.$section'
+import { Route as TeamSlugBoardsBoardIdRouteImport } from './routes/$teamSlug.boards_.$boardId'
 import { Route as SettingsAdminIndexRouteImport } from './routes/settings.admin.index'
 import { Route as SettingsAdminSectionRouteImport } from './routes/settings.admin.$section'
 import { Route as SharePublicSiteIdViewRouteImport } from './routes/share.$publicSiteId_.$view'
@@ -64,6 +66,11 @@ const SitesRoute = SitesRouteImport.update({
 const DomainViewRoute = DomainViewRouteImport.update({
   id: '/$domain_/$view',
   path: '/$domain/$view',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const TeamSlugBoardsRoute = TeamSlugBoardsRouteImport.update({
+  id: '/$teamSlug/boards',
+  path: '/$teamSlug/boards',
   getParentRoute: () => rootRouteImport,
 } as any)
 const TeamSlugRollupRoute = TeamSlugRollupRouteImport.update({
@@ -131,6 +138,11 @@ const DomainSettingsSectionRoute = DomainSettingsSectionRouteImport.update({
   path: '/$domain/settings/$section',
   getParentRoute: () => rootRouteImport,
 } as any)
+const TeamSlugBoardsBoardIdRoute = TeamSlugBoardsBoardIdRouteImport.update({
+  id: '/$teamSlug/boards_/$boardId',
+  path: '/$teamSlug/boards/$boardId',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const SettingsAdminIndexRoute = SettingsAdminIndexRouteImport.update({
   id: '/',
   path: '/',
@@ -177,6 +189,7 @@ export interface FileRoutesByFullPath {
   '/register': typeof RegisterRoute
   '/sites': typeof SitesRouteWithChildren
   '/$domain/$view': typeof DomainViewRoute
+  '/$teamSlug/boards': typeof TeamSlugBoardsRoute
   '/$teamSlug/rollup': typeof TeamSlugRollupRoute
   '/$teamSlug/sites': typeof TeamSlugSitesRoute
   '/docs/$': typeof DocsSplatRoute
@@ -190,6 +203,7 @@ export interface FileRoutesByFullPath {
   '/sites/new': typeof SitesNewRoute
   '/docs/': typeof DocsIndexRoute
   '/$domain/settings/$section': typeof DomainSettingsSectionRoute
+  '/$teamSlug/boards/$boardId': typeof TeamSlugBoardsBoardIdRoute
   '/settings/admin/$section': typeof SettingsAdminSectionRoute
   '/share/$publicSiteId/$view': typeof SharePublicSiteIdViewRoute
   '/teams/$teamId/settings': typeof TeamsTeamIdSettingsRouteWithChildren
@@ -205,6 +219,7 @@ export interface FileRoutesByTo {
   '/register': typeof RegisterRoute
   '/sites': typeof SitesRouteWithChildren
   '/$domain/$view': typeof DomainViewRoute
+  '/$teamSlug/boards': typeof TeamSlugBoardsRoute
   '/$teamSlug/rollup': typeof TeamSlugRollupRoute
   '/$teamSlug/sites': typeof TeamSlugSitesRoute
   '/docs/$': typeof DocsSplatRoute
@@ -217,6 +232,7 @@ export interface FileRoutesByTo {
   '/sites/new': typeof SitesNewRoute
   '/docs': typeof DocsIndexRoute
   '/$domain/settings/$section': typeof DomainSettingsSectionRoute
+  '/$teamSlug/boards/$boardId': typeof TeamSlugBoardsBoardIdRoute
   '/settings/admin/$section': typeof SettingsAdminSectionRoute
   '/share/$publicSiteId/$view': typeof SharePublicSiteIdViewRoute
   '/settings/admin': typeof SettingsAdminIndexRoute
@@ -232,6 +248,7 @@ export interface FileRoutesById {
   '/register': typeof RegisterRoute
   '/sites': typeof SitesRouteWithChildren
   '/$domain_/$view': typeof DomainViewRoute
+  '/$teamSlug/boards': typeof TeamSlugBoardsRoute
   '/$teamSlug/rollup': typeof TeamSlugRollupRoute
   '/$teamSlug/sites': typeof TeamSlugSitesRoute
   '/docs/$': typeof DocsSplatRoute
@@ -245,6 +262,7 @@ export interface FileRoutesById {
   '/sites/new': typeof SitesNewRoute
   '/docs/': typeof DocsIndexRoute
   '/$domain_/settings/$section': typeof DomainSettingsSectionRoute
+  '/$teamSlug/boards_/$boardId': typeof TeamSlugBoardsBoardIdRoute
   '/settings/admin/$section': typeof SettingsAdminSectionRoute
   '/share/$publicSiteId_/$view': typeof SharePublicSiteIdViewRoute
   '/teams/$teamId/settings': typeof TeamsTeamIdSettingsRouteWithChildren
@@ -262,6 +280,7 @@ export interface FileRouteTypes {
     | '/register'
     | '/sites'
     | '/$domain/$view'
+    | '/$teamSlug/boards'
     | '/$teamSlug/rollup'
     | '/$teamSlug/sites'
     | '/docs/$'
@@ -275,6 +294,7 @@ export interface FileRouteTypes {
     | '/sites/new'
     | '/docs/'
     | '/$domain/settings/$section'
+    | '/$teamSlug/boards/$boardId'
     | '/settings/admin/$section'
     | '/share/$publicSiteId/$view'
     | '/teams/$teamId/settings'
@@ -290,6 +310,7 @@ export interface FileRouteTypes {
     | '/register'
     | '/sites'
     | '/$domain/$view'
+    | '/$teamSlug/boards'
     | '/$teamSlug/rollup'
     | '/$teamSlug/sites'
     | '/docs/$'
@@ -302,6 +323,7 @@ export interface FileRouteTypes {
     | '/sites/new'
     | '/docs'
     | '/$domain/settings/$section'
+    | '/$teamSlug/boards/$boardId'
     | '/settings/admin/$section'
     | '/share/$publicSiteId/$view'
     | '/settings/admin'
@@ -316,6 +338,7 @@ export interface FileRouteTypes {
     | '/register'
     | '/sites'
     | '/$domain_/$view'
+    | '/$teamSlug/boards'
     | '/$teamSlug/rollup'
     | '/$teamSlug/sites'
     | '/docs/$'
@@ -329,6 +352,7 @@ export interface FileRouteTypes {
     | '/sites/new'
     | '/docs/'
     | '/$domain_/settings/$section'
+    | '/$teamSlug/boards_/$boardId'
     | '/settings/admin/$section'
     | '/share/$publicSiteId_/$view'
     | '/teams/$teamId/settings'
@@ -345,6 +369,7 @@ export interface RootRouteChildren {
   RegisterRoute: typeof RegisterRoute
   SitesRoute: typeof SitesRouteWithChildren
   DomainViewRoute: typeof DomainViewRoute
+  TeamSlugBoardsRoute: typeof TeamSlugBoardsRoute
   TeamSlugRollupRoute: typeof TeamSlugRollupRoute
   TeamSlugSitesRoute: typeof TeamSlugSitesRoute
   DocsSplatRoute: typeof DocsSplatRoute
@@ -357,6 +382,7 @@ export interface RootRouteChildren {
   SharePublicSiteIdRoute: typeof SharePublicSiteIdRoute
   DocsIndexRoute: typeof DocsIndexRoute
   DomainSettingsSectionRoute: typeof DomainSettingsSectionRoute
+  TeamSlugBoardsBoardIdRoute: typeof TeamSlugBoardsBoardIdRoute
   SharePublicSiteIdViewRoute: typeof SharePublicSiteIdViewRoute
   TeamsTeamIdSettingsRoute: typeof TeamsTeamIdSettingsRouteWithChildren
   DomainSettingsImportsSourceRoute: typeof DomainSettingsImportsSourceRoute
@@ -404,6 +430,13 @@ declare module '@tanstack/react-router' {
       path: '/$domain/$view'
       fullPath: '/$domain/$view'
       preLoaderRoute: typeof DomainViewRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/$teamSlug/boards': {
+      id: '/$teamSlug/boards'
+      path: '/$teamSlug/boards'
+      fullPath: '/$teamSlug/boards'
+      preLoaderRoute: typeof TeamSlugBoardsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/$teamSlug/rollup': {
@@ -495,6 +528,13 @@ declare module '@tanstack/react-router' {
       path: '/$domain/settings/$section'
       fullPath: '/$domain/settings/$section'
       preLoaderRoute: typeof DomainSettingsSectionRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/$teamSlug/boards_/$boardId': {
+      id: '/$teamSlug/boards_/$boardId'
+      path: '/$teamSlug/boards/$boardId'
+      fullPath: '/$teamSlug/boards/$boardId'
+      preLoaderRoute: typeof TeamSlugBoardsBoardIdRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/settings/admin/': {
@@ -593,6 +633,7 @@ const rootRouteChildren: RootRouteChildren = {
   RegisterRoute: RegisterRoute,
   SitesRoute: SitesRouteWithChildren,
   DomainViewRoute: DomainViewRoute,
+  TeamSlugBoardsRoute: TeamSlugBoardsRoute,
   TeamSlugRollupRoute: TeamSlugRollupRoute,
   TeamSlugSitesRoute: TeamSlugSitesRoute,
   DocsSplatRoute: DocsSplatRoute,
@@ -605,6 +646,7 @@ const rootRouteChildren: RootRouteChildren = {
   SharePublicSiteIdRoute: SharePublicSiteIdRoute,
   DocsIndexRoute: DocsIndexRoute,
   DomainSettingsSectionRoute: DomainSettingsSectionRoute,
+  TeamSlugBoardsBoardIdRoute: TeamSlugBoardsBoardIdRoute,
   SharePublicSiteIdViewRoute: SharePublicSiteIdViewRoute,
   TeamsTeamIdSettingsRoute: TeamsTeamIdSettingsRouteWithChildren,
   DomainSettingsImportsSourceRoute: DomainSettingsImportsSourceRoute,
