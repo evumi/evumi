@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.4.0] - 2026-12-11
 
 ### Added
 - **Boards (custom dashboards)**: Team-scoped pages of widgets under `/:teamSlug/boards` — number, trend, breakdown, funnel, retention, current visitors and plain-text notes — each showing an existing report of one of the team's sites under a shared date range and comparison. Boards are personal or shared with the team; owners, admins and editors manage shared boards, every member may keep personal ones. A widget renders only when its reader can open the site; other sites appear as "no access" or "source removed" without their names. Boards can be duplicated, and saving is conflict-safe (`version`, 409 on a stale save). Limits: 30 widgets per board, 100 shared boards per team, 20 personal boards per member. MCP adds read-only `list_boards` and `get_board`.
@@ -22,7 +22,8 @@
 - A bare OkHttp User-Agent (an Android app that left the header unset) is no longer listed as an `isbot only` row under Bot traffic.
 
 ### Upgrade
-- Upgrade **both** `app` and `analytics` images together: control-plane migrations add `teams.require_two_factor` (default off), the `boards` table, payment connections, `api_keys.crawl_ingest` and the per-team AI assistant setting; the analytics process gains the Umami staging path, payment attribution, Web Vitals queries and the crawl side table.
+- Upgrade **both** `app` and `analytics` images together: control-plane migrations add `teams.require_two_factor` (default off), the `boards` table, payment connections, `api_keys.crawl_ingest`, the per-team AI assistant setting and the OIDC single-link unique index; the analytics process gains the Umami staging path, payment attribution, Web Vitals queries and the crawl side table.
+- Align application and `@evumi/tracker` artifacts at `0.4.0`.
 
 ## [0.3.2] - 2026-12-08
 

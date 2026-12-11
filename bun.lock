@@ -212,7 +212,7 @@
     },
     "packages/tracker": {
       "name": "@evumi/tracker",
-      "version": "0.3.2",
+      "version": "0.4.0",
       "devDependencies": {
         "@tanstack/react-router": "1.170.41",
         "esbuild": "0.25.12",
