@@ -6,6 +6,11 @@ services:
     cpuset: "0"
     mem_limit: 256m
     memswap_limit: 256m
+    environment:
+      INGEST_MAX_RECEIVING: 256
+      INGEST_MAX_PENDING: 256
+      INGEST_BATCH_MAX_EVENTS: 64
+      INGEST_BATCH_MAX_BYTES: 65536
   analytics:
     command: [bun, --smol, run, apps/analytics/src/index.ts]
     cpus: 0.70
@@ -16,7 +21,13 @@ services:
       DUCKDB_MEMORY_LIMIT: 128MB
       DUCKDB_THREADS: 1
       DUCKDB_MAX_ATTACHED: 4
+      DUCKDB_CHECKPOINT_THRESHOLD: 16MB
       INGEST_ACTIVE_WORKERS: 2
+      INGEST_COALESCE_MAX_EVENTS: 2048
+      INGEST_COALESCE_MAX_BATCHES: 32
+      INGEST_COALESCE_MAX_BYTES: 2097152
+      INGEST_DEDUP_CACHE_MB: 2
+      INGEST_SESSION_CACHE_MAX: 10000
   redis:
     cpus: 0.10
     cpuset: "0"

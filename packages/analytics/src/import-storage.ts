@@ -47,7 +47,7 @@ export async function createImportTables(connection: DuckDBConnection, db: strin
 
 /** All calls must run under AnalyticsStore's serial gate and its single connection. */
 export class ImportStorage {
-  constructor(private connection: DuckDBConnection, private db: string, private beforeCheckpoint?: () => void) {}
+  constructor(private connection: DuckDBConnection, private db: string, private beforeCheckpoint?: () => void, private readDb = db) {}
   private async rows(sql: string, values: DuckDBValue[] = []): Promise<Row[]> {
     return (await this.connection.runAndReadAll(sql, values)).getRowObjectsJson() as Row[];
   }
@@ -143,7 +143,7 @@ export class ImportStorage {
   /** The earliest stored event of the site in [from, to): where already collected data begins. */
   async firstEventAt(siteId: string, from: number, to: number) {
     if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from >= to) throw new HttpError(422, 'Invalid import range');
-    const first = (await this.rows(`SELECT min(received_at) first_at FROM ${this.db}.events WHERE site_id=? AND received_at>=? AND received_at<?`, [siteId,BigInt(from),BigInt(to)]))[0]?.first_at;
+    const first = (await this.rows(`SELECT min(received_at) first_at FROM ${this.readDb}.events WHERE site_id=? AND received_at>=? AND received_at<?`, [siteId,BigInt(from),BigInt(to)]))[0]?.first_at;
     return first == null ? null : Number(first);
   }
   /** `details` describes how a converted source was read; it is shown with the preview. */
@@ -173,7 +173,7 @@ export class ImportStorage {
     const bounds=(await this.rows(`SELECT epoch_ms(timezone(?,CAST(? AS TIMESTAMP))) a,epoch_ms(timezone(?,CAST(? AS TIMESTAMP)+INTERVAL '1 day')) b`,[timezone,start,timezone,end]))[0]!;
     const conflicts:Array<{reason:string;dataset?:string;importId?:string}>=[];
     if(Number(bounds.b)>Date.now())conflicts.push({reason:'unfinished_calendar_day'});
-    if((await this.rows(`SELECT id FROM ${this.db}.events WHERE site_id=? AND received_at>=? AND received_at<? LIMIT 1`,[siteId,BigInt(bounds.a),BigInt(bounds.b)])).length)conflicts.push({reason:'native_event_coverage'});
+    if((await this.rows(`SELECT id FROM ${this.readDb}.events WHERE site_id=? AND received_at>=? AND received_at<? LIMIT 1`,[siteId,BigInt(bounds.a),BigInt(bounds.b)])).length)conflicts.push({reason:'native_event_coverage'});
     for(const table of new Set(input.datasets.map(dataset))){const overlap=await this.rows(`SELECT import_id FROM ${this.db}.source_coverage WHERE site_id=? AND (dataset=? OR dataset='ce-raw') AND start_at<? AND end_at>? LIMIT 20`,[siteId,table,BigInt(bounds.b),BigInt(bounds.a)]);conflicts.push(...overlap.map(r=>({reason:'published_coverage',dataset:table,importId:r.import_id})));}
     return {start:Number(bounds.a),end:Number(bounds.b),conflicts,canImport:conflicts.length===0};
   }
@@ -199,7 +199,7 @@ export class ImportStorage {
       if (ranges.slice(0,index).some(r=>r.dataset===range.dataset && Number(r.start_at)<Number(range.end_at) && Number(r.end_at)>Number(range.start_at))) conflicts.push({ filename: range.filename, reason: 'overlapping_package_files' });
       const overlaps = await this.rows(`SELECT import_id FROM ${this.db}.source_coverage WHERE site_id=? AND (dataset=? OR dataset='ce-raw') AND start_at<? AND end_at>? AND import_id!=? LIMIT 20`, [siteId,range.dataset,BigInt(range.end_at),BigInt(range.start_at),id]);
       for (const overlap of overlaps) conflicts.push({ filename: range.filename, reason: 'published_coverage', importId: overlap.import_id });
-      const native = await this.rows(`SELECT id FROM ${this.db}.events WHERE site_id=? AND received_at>=? AND received_at<? ${preserveSequences ? "AND source_id IS DISTINCT FROM 'native'" : ''} LIMIT 1`, [siteId,BigInt(range.start_at),BigInt(range.end_at)]);
+      const native = await this.rows(`SELECT id FROM ${this.readDb}.events WHERE site_id=? AND received_at>=? AND received_at<? ${preserveSequences ? "AND source_id IS DISTINCT FROM 'native'" : ''} LIMIT 1`, [siteId,BigInt(range.start_at),BigInt(range.end_at)]);
       if (native.length) conflicts.push({ filename: range.filename, reason: 'native_event_coverage' });
     }
     return { id, state: manifest.state, timezone: manifest.timezone, source: manifest.source, sha256: manifest.sha256, summary: JSON.parse(manifest.summary), nativePolicy: preserveSequences ? 'preserve-sequences' : 'reject-overlap', ranges, conflicts, canPublish: !conflicts.length };

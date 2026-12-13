@@ -48,6 +48,13 @@ function assertDbIdentifier(db: string): string {
   return db;
 }
 
+function assertReadDbIdentifier(db: string): string {
+  if (!/^[a-zA-Z_][a-zA-Z0-9_]*(\.tiered)?$/.test(db)) {
+    throw new HttpError(400, "Invalid analytics catalog identifier");
+  }
+  return db;
+}
+
 function assertSiteId(siteId: string): string {
   return string(siteId, "siteId", 200);
 }
@@ -80,12 +87,13 @@ async function existingTables(
   connection: DuckDBConnection,
   db: string,
 ): Promise<Set<string>> {
+  const baseDb = db.endsWith(".tiered") ? db.slice(0, -".tiered".length) : db;
   const rows = await queryRows(
     connection,
     `SELECT table_name FROM duckdb_tables()
      WHERE (database_name = ? AND schema_name = 'main')
         OR (schema_name = ? AND database_name = current_database())`,
-    [db, db],
+    [baseDb, baseDb],
   );
   return new Set(rows.map((r) => String(r.table_name)));
 }
@@ -521,7 +529,7 @@ export async function exportPlausibleCsvTables(
   siteId: string,
   range: { start: number; end: number; timezone: string },
 ): Promise<SitePlausibleExportResult> {
-  assertDbIdentifier(db);
+  assertReadDbIdentifier(db);
   assertSiteId(siteId);
   assertRange(range);
   const timezone = validTimezone(range.timezone);
@@ -912,7 +920,7 @@ export async function exportRawEvents(
   limit = DEFAULT_RAW_EXPORT_LIMIT,
   hiddenProperties?: string[],
 ): Promise<SiteRawEventsExportResult> {
-  assertDbIdentifier(db);
+  assertReadDbIdentifier(db);
   assertSiteId(siteId);
   assertRange(range);
   if (format !== "csv" && format !== "ndjson") {
@@ -1058,7 +1066,7 @@ export async function exportFullBreakdownCsv(
   req: ReportRequest,
   options: FullBreakdownExportOptions,
 ): Promise<SiteFullBreakdownExportResult> {
-  assertDbIdentifier(db);
+  assertReadDbIdentifier(db);
   const dimension = validDimension(options.dimension);
   if (dimension === "goal") {
     throw new HttpError(400, "Goals are filters, not a breakdown dimension");

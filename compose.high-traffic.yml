@@ -1,0 +1,58 @@
+# High-traffic deployment override (50M–500M events/day, 30k–100k peak QPS).
+# Apply after compose.yml:
+#   docker compose -f compose.yml -f compose.high-traffic.yml --profile local-redis up -d
+#
+# Scale stateless `app` intake replicas behind a reverse proxy (or EVUMI_OWNERSHIP=redis
+# with DUCKDB_STORAGE=s3) while keeping `analytics` as the single DuckDB writer.
+services:
+  app:
+    cpus: 4.0
+    mem_limit: 2g
+    environment:
+      INTAKE_DIAGNOSTICS: "false"
+      INGEST_MAX_RECEIVING: ${INGEST_MAX_RECEIVING:-8192}
+      INGEST_MAX_PENDING: ${INGEST_MAX_PENDING:-16384}
+      INGEST_BATCH_MAX_EVENTS: ${INGEST_BATCH_MAX_EVENTS:-1024}
+      INGEST_BATCH_MAX_BYTES: ${INGEST_BATCH_MAX_BYTES:-1048576}
+      INGEST_FLUSH_MS: ${INGEST_FLUSH_MS:-25}
+      INGEST_QUEUE_CAPACITY: ${INGEST_QUEUE_CAPACITY:-20000}
+      INGEST_TEAM_PARTITIONS: ${INGEST_TEAM_PARTITIONS:-4}
+      INGEST_MAX_LANES: ${INGEST_MAX_LANES:-128}
+  analytics:
+    # Omit --smol on high-memory hosts so Bun's GC does not thrash at 16–32 GiB scale.
+    command: ["bun", "run", "apps/analytics/src/index.ts"]
+    cpus: 8.0
+    mem_limit: 16g
+    environment:
+      DUCKDB_MEMORY_LIMIT: ${DUCKDB_MEMORY_LIMIT:-10GB}
+      DUCKDB_THREADS: ${DUCKDB_THREADS:-8}
+      DUCKDB_MAX_ATTACHED: ${DUCKDB_MAX_ATTACHED:-16}
+      DUCKDB_CHECKPOINT_THRESHOLD: ${DUCKDB_CHECKPOINT_THRESHOLD:-512MB}
+      DUCKDB_MAX_TEMP_SIZE: ${DUCKDB_MAX_TEMP_SIZE:-32GB}
+      ANALYTICS_MAX_PENDING: ${ANALYTICS_MAX_PENDING:-512}
+      INGEST_ACTIVE_WORKERS: ${INGEST_ACTIVE_WORKERS:-8}
+      INGEST_COALESCE_MAX_EVENTS: ${INGEST_COALESCE_MAX_EVENTS:-32768}
+      INGEST_COALESCE_MAX_BATCHES: ${INGEST_COALESCE_MAX_BATCHES:-64}
+      INGEST_COALESCE_MAX_BYTES: ${INGEST_COALESCE_MAX_BYTES:-33554432}
+      INGEST_DEDUP_CACHE_MB: ${INGEST_DEDUP_CACHE_MB:-64}
+      INGEST_SESSION_CACHE_MAX: ${INGEST_SESSION_CACHE_MAX:-500000}
+      DUCKDB_COLD_ARCHIVE_DAYS: ${DUCKDB_COLD_ARCHIVE_DAYS:-3}
+  redis:
+    cpus: 2.0
+    mem_limit: 4g
+    command:
+      [
+        redis-server,
+        --appendonly,
+        "yes",
+        --appendfsync,
+        everysec,
+        --no-appendfsync-on-rewrite,
+        "yes",
+        --save,
+        "",
+        --maxmemory,
+        3gb,
+        --maxmemory-policy,
+        noeviction,
+      ]

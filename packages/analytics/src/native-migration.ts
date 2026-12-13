@@ -233,6 +233,7 @@ export class NativeMigration {
       await reader.run('BEGIN');
       const names=(await rows(reader,`SELECT table_name FROM information_schema.tables WHERE table_catalog=? AND table_schema='main' AND table_type='BASE TABLE' ORDER BY table_name`,[db]))
         .map(r=>r.table_name as string).filter(n=>!n.startsWith('evumi_migration_'));
+      if(names.includes('cold_partitions'))fail('Team has cold Parquet partitions; native table-only migration does not transfer cold Parquet files');
       if(names.some(n=>!tables.has(n)))fail('Unsupported source table; migration must preserve every native table');
       const manifest:NativeManifest={version:1,migrationId:id,teamId:team,cutoff,tables:[],plans:[]};
       for(const name of names) {

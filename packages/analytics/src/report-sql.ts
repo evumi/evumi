@@ -211,7 +211,7 @@ export function reportScope(
 		? ""
 		: requireSession
 			? ` JOIN ${db}.sessions s ON e.session_id=s.id`
-			: ` LEFT JOIN ${db}.sessions s ON e.session_id=s.id AND e.session_id!='' AND s.site_id=? AND s.last_at>=? AND s.started_at<?`;
+			: ` LEFT JOIN ${db}.sessions s ON e.session_id=s.id AND s.id!='' AND s.site_id=? AND s.last_at>=? AND s.started_at<?`;
 	const sessionWhere = !withSessions
 		? ""
 		: requireSession

@@ -154,7 +154,7 @@ export class StatsQueryEngine {
   }
   private from(needSessions:boolean,needMeta:boolean){
     const requireEntryExit=this.q.dimensions.some(d=>d==='visit:entry_page'||d==='visit:exit_page'||d==='visit:entry_page_hostname'||d==='visit:exit_page_hostname');
-    return `FROM eligible e${needSessions?" LEFT JOIN site_sessions s ON s.id=e.session_id AND e.session_id!=''":''}${needMeta?(requireEntryExit?" JOIN session_meta sm ON sm.session_id=e.session_id":" LEFT JOIN session_meta sm ON sm.session_id=e.session_id AND e.session_id!=''"):''}`;
+    return `FROM eligible e${needSessions?" LEFT JOIN site_sessions s ON s.id=e.session_id AND s.id!=''":''}${needMeta?(requireEntryExit?" JOIN session_meta sm ON sm.session_id=e.session_id":" LEFT JOIN session_meta sm ON sm.session_id=e.session_id AND sm.session_id!=''"):''}`;
   }
   private groups():SQL{const exprs=this.q.dimensions.map(d=>this.expr(d));return {sql:exprs.map((x,i)=>`${x.sql} d${i}`).join(','),values:exprs.flatMap(x=>x.values)};}
   private goalJoin():SQL{

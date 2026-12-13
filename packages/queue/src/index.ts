@@ -1,11 +1,97 @@
 import { DelayedError, Queue, UnrecoverableError, Worker } from 'bullmq';
 import IORedis from 'ioredis';
 import { HttpError, type Receipt, type QueueEvent, type QueueBatch } from '@evumi/shared';
-import { appendOrdered, commitHead, orderKeys, turn } from './order';
+import { appendOrdered, commitHead, commitHeads, orderKeys, peekCoalesce, turn } from './order';
 import { outage } from './outage';
 export { ImportQueue, importWorker, type ImportJob, type ImportSpoolHooks } from './imports';
 export const queueName = 'mizu-ingest-v1';
-export type Options = { flushMs?: number; maxBatchBytes?: number; maxPending?: number; removeCompleted?: boolean; beforeAppend?: (batchCount?: number) => Promise<void>; afterAppend?: (batchCount: number, committed: boolean) => void; name?: string; attempts?: number; retryDelay?: number; capacity?: number; lockDuration?: number; stalledInterval?: number; maxStalledCount?: number };
+export type Options = {
+  flushMs?: number;
+  maxBatchEvents?: number;
+  maxBatchBytes?: number;
+  maxPending?: number;
+  coalesceMaxEvents?: number;
+  coalesceMaxBatches?: number;
+  coalesceMaxBytes?: number;
+  removeCompleted?: boolean;
+  beforeAppend?: (batchCount?: number) => Promise<void>;
+  afterAppend?: (batchCount: number, committed: boolean) => void;
+  name?: string;
+  attempts?: number;
+  retryDelay?: number;
+  capacity?: number;
+  lockDuration?: number;
+  stalledInterval?: number;
+  maxStalledCount?: number;
+};
+export type WorkerOptions<T extends QueueEvent = Receipt> = Options & {
+  consumeMany?: (batches: QueueBatch<NoInfer<T>>[]) => Promise<unknown>;
+};
+
+function estimateStringJsonBytes(value: string): number {
+  const len = value.length;
+  if (len === 0) return 2;
+  let bytes = 2;
+  for (let i = 0; i < len; i++) {
+    const c = value.charCodeAt(i);
+    if (c < 0x20) {
+      bytes += 6; // \u00XX
+    } else if (c === 0x22 || c === 0x5c) {
+      bytes += 2; // \" or \\
+    } else if (c < 0x80) {
+      bytes += 1;
+    } else if (c < 0x800) {
+      bytes += 2;
+    } else if (c >= 0xd800 && c <= 0xdbff && i + 1 < len) {
+      bytes += 4;
+      i++;
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
+}
+
+/** Zero-allocation conservative JSON byte-length estimator (eliminates per-event JSON.stringify before BullMQ). */
+export function estimateEventBytes(value: unknown, depth = 0): number {
+  if (value === null || value === undefined) return 4;
+  switch (typeof value) {
+    case 'string':
+      return estimateStringJsonBytes(value);
+    case 'number':
+      return 16;
+    case 'boolean':
+      return 5;
+    case 'object': {
+      if (depth > 4) return 256;
+      if (Array.isArray(value)) {
+        let total = 2;
+        for (let i = 0; i < value.length; i++) total += estimateEventBytes(value[i], depth + 1) + 1;
+        return total;
+      }
+      let total = 2;
+      const obj = value as Record<string, unknown>;
+      for (const k in obj) {
+        if (!Object.prototype.hasOwnProperty.call(obj, k)) continue;
+        const v = obj[k];
+        if (v !== undefined) total += estimateStringJsonBytes(k) + 2 + estimateEventBytes(v, depth + 1);
+      }
+      return total;
+    }
+    default:
+      return 16;
+  }
+}
+
+const isOutOfMemoryError = (error: unknown): boolean =>
+  error instanceof Error && /Out of Memory Error:/i.test(error.message);
+
+function isTransientStorageError(error: unknown): boolean {
+  return (
+    (error instanceof HttpError && error.status === 503) ||
+    (error instanceof Error && /^(IO|HTTP|Connection|Out of Memory) Error:/i.test(error.message))
+  );
+}
 export function redis(url: string, worker = false) {
   return new IORedis(url, { maxRetriesPerRequest: worker ? null : 1, enableOfflineQueue: worker, connectTimeout: 5000 });
 }
@@ -50,12 +136,21 @@ if head then
   end
 end
 return { redis.call('ZCARD', KEYS[2]), redis.call('HEXISTS', KEYS[3], 'paused'), present }`;
-export function orderedWorker<T extends QueueEvent = Receipt>(url: string, consume: (batch: QueueBatch<NoInfer<T>>) => Promise<unknown>, options: Options = {}) {
+export function orderedWorker<T extends QueueEvent = Receipt>(url: string, consume: (batch: QueueBatch<NoInfer<T>>) => Promise<unknown>, options: WorkerOptions<T> = {}) {
   const connection = redis(url, true);
   connection.on('error', () => {});
   const queue = new Queue<QueueBatch<T>>(options.name || queueName, { connection });
   queue.on('error', () => {});
+  // Tracks successor IDs already durably committed via multi-batch coalescing so BullMQ's
+  // follow-up job handoffs return { duplicate: true } without an extra Redis RTT.
+  const recentlyCommitted = new Set<string>();
+  const coalesceMaxEvents = options.coalesceMaxEvents ?? 16384;
+  const coalesceMaxBatches = options.coalesceMaxBatches ?? 64;
+  const coalesceMaxBytes = options.coalesceMaxBytes ?? 16 * 1024 * 1024;
   const worker = new Worker<QueueBatch<T>>(options.name || queueName, async (job, token) => {
+    if (job.id && recentlyCommitted.delete(job.id)) {
+      return { duplicate: true };
+    }
     if (!job.data?.id || !job.data.teamId || !Array.isArray(job.data.events)) {
       await connection.hset(queue.toKey('meta'), 'evumiIntakeBlocked', '1');
       await queue.pause();
@@ -73,20 +168,65 @@ export function orderedWorker<T extends QueueEvent = Receipt>(url: string, consu
       await job.moveToDelayed(Date.now() + (options.retryDelay || 1000), token);
       throw new DelayedError();
     }
+    // Consumer-side batch coalescing: when consumeMany is provided, coalesce consecutive
+    // FIFO successors for the same team into a single DuckDB transaction + atomic commitHeads.
+    const batches: QueueBatch<T>[] = [job.data];
+    if (options.consumeMany && coalesceMaxBatches > 1 && job.data.events.length < coalesceMaxEvents) {
+      const headBytes = estimateEventBytes(job.data);
+      const remainingBytes = coalesceMaxBytes - headBytes;
+      const extra = remainingBytes > 0
+        ? await peekCoalesce(queue, connection, job.id!, coalesceMaxBatches - 1, remainingBytes)
+        : [];
+      let totalEvents = job.data.events.length;
+      for (const item of extra) {
+        let parsed: QueueBatch<T>;
+        try { parsed = JSON.parse(item.rawData) as QueueBatch<T>; }
+        catch { break; }
+        if (
+          !parsed?.id ||
+          parsed.id !== item.id ||
+          parsed.teamId !== job.data.teamId ||
+          !Array.isArray(parsed.events)
+        ) break;
+        if (totalEvents + parsed.events.length > coalesceMaxEvents) break;
+        batches.push(parsed);
+        totalEvents += parsed.events.length;
+      }
+    }
     let result: unknown;
-    try { result = await consume(job.data); }
-    catch (error) {
+    let committedIds: string[] = [job.id!];
+    try {
+      if (batches.length > 1 && options.consumeMany) {
+        try {
+          result = await options.consumeMany(batches);
+          committedIds = batches.map(b => b.id);
+        } catch (error) {
+          if (isTransientStorageError(error) && !isOutOfMemoryError(error)) throw error;
+          // Non-transient error or coalesced OOM: fall back to the head batch alone so a
+          // poison successor or oversized coalesced group never blocks healthy predecessors.
+          result = await consume(job.data);
+          committedIds = [job.id!];
+        }
+      } else {
+        result = await consume(job.data);
+      }
+    } catch (error) {
       // Storage outages must not exhaust the poison-batch retry budget. Keep the
       // durable head and back off; intake continues while Redis has capacity.
-      if (error instanceof HttpError && error.status === 503 ||
-          error instanceof Error && /^(IO|HTTP|Connection|Out of Memory) Error:/i.test(error.message)) {
+      if (isTransientStorageError(error)) {
         const delay = Math.min(30000, (options.retryDelay || 1000) * 2 ** Math.min(job.attemptsStarted - 1, 5));
         await job.moveToDelayed(Date.now() + delay, token);
         throw new DelayedError();
       }
       throw error;
     }
-    await commitHead(queue, connection, job.id!);
+    await commitHeads(queue, connection, committedIds);
+    if (committedIds.length > 1) {
+      for (let i = 1; i < committedIds.length; i++) {
+        if (recentlyCommitted.size >= 4096) recentlyCommitted.delete(recentlyCommitted.values().next().value!);
+        recentlyCommitted.add(committedIds[i]!);
+      }
+    }
     return result;
   }, { connection, concurrency: 1,
     // Multi-node only: a worker that lost its node mid-batch stalls once, and failing after a single
@@ -140,6 +280,7 @@ export class OrderedIngestQueue<T extends QueueEvent = Receipt> {
   private connection: IORedis;
   private pending: Pending<T>[] = [];
   private count = 0;
+  private queuedCount = 0;
   private timer?: ReturnType<typeof setTimeout>;
   private flushing: Promise<void> | null = null;
   private closed = false;
@@ -151,12 +292,15 @@ export class OrderedIngestQueue<T extends QueueEvent = Receipt> {
   enqueue(events: T[]): Promise<void> {
     if (!events.length) return Promise.resolve();
     const maxPending = this.options.maxPending || 256;
+    const maxBatchEvents = this.options.maxBatchEvents || 64;
+    const flushThreshold = Math.min(maxBatchEvents, maxPending);
     if (this.closed || this.count + events.length > maxPending) return Promise.reject(new HttpError(503, 'Event queue is busy'));
     this.count += events.length;
+    this.queuedCount += events.length;
     const result = new Promise<void>((resolve, reject) => this.pending.push({ events, resolve, reject }));
     // A short bounded acknowledgement window produces useful columnar batches even
     // when traffic is spread across several team queues. Bursts flush immediately.
-    if (this.pending.reduce((n, p) => n + p.events.length, 0) >= 64 && !this.flushing) void this.flush();
+    if (this.queuedCount >= flushThreshold && !this.flushing) void this.flush();
     else if (!this.timer && !this.flushing) this.timer = setTimeout(() => { void this.flush(); }, this.options.flushMs || 100);
     return result;
   }
@@ -165,18 +309,28 @@ export class OrderedIngestQueue<T extends QueueEvent = Receipt> {
     clearTimeout(this.timer); this.timer = undefined;
     const pending = this.pending.splice(0);
     if (!pending.length) return Promise.resolve();
+    const flushedCount = this.queuedCount;
+    this.queuedCount = 0;
+    const maxPending = this.options.maxPending || 256;
+    const maxBatchEvents = this.options.maxBatchEvents || 64;
+    const flushThreshold = Math.min(maxBatchEvents, maxPending);
+    const maxBatchBytes = this.options.maxBatchBytes || 64000;
     this.flushing = (async () => {
       try {
         const batches: QueueBatch<T>[] = [];
         const current = new Map<string, { batch: QueueBatch<T>; bytes: number }>();
-        for (const e of pending.flatMap(p => p.events)) {
-          const bytes = Buffer.byteLength(JSON.stringify(e));
-          let group = current.get(e.teamId);
-          if (!group || group.batch.events.length >= 64 || group.bytes + bytes > (this.options.maxBatchBytes || 64000)) {
-            const batch = { id: crypto.randomUUID(), teamId: e.teamId, events: [] as T[] };
-            batches.push(batch); group = { batch, bytes: 0 }; current.set(e.teamId, group);
+        for (let i = 0; i < pending.length; i++) {
+          const evs = pending[i]!.events;
+          for (let j = 0; j < evs.length; j++) {
+            const e = evs[j]!;
+            const bytes = estimateEventBytes(e);
+            let group = current.get(e.teamId);
+            if (!group || group.batch.events.length >= maxBatchEvents || group.bytes + bytes > maxBatchBytes) {
+              const batch = { id: crypto.randomUUID(), teamId: e.teamId, events: [] as T[] };
+              batches.push(batch); group = { batch, bytes: 0 }; current.set(e.teamId, group);
+            }
+            group.batch.events.push(e); group.bytes += bytes;
           }
-          group.batch.events.push(e); group.bytes += bytes;
         }
         await this.options.beforeAppend?.(batches.length);
         let appended = false;
@@ -186,12 +340,16 @@ export class OrderedIngestQueue<T extends QueueEvent = Receipt> {
         } finally {
           this.options.afterAppend?.(batches.length, appended);
         }
-        pending.forEach(p => p.resolve());
+        for (let i = 0; i < pending.length; i++) pending[i]!.resolve();
       } catch {
-        pending.forEach(p => p.reject(new HttpError(503, 'Event queue unavailable; retry later')));
+        const busy = new HttpError(503, 'Event queue unavailable; retry later');
+        for (let i = 0; i < pending.length; i++) pending[i]!.reject(busy);
       } finally {
-        this.count -= pending.reduce((n, p) => n + p.events.length, 0); this.flushing = null;
-        if (this.pending.length) this.timer = setTimeout(() => { void this.flush(); }, 0);
+        this.count -= flushedCount; this.flushing = null;
+        if (this.pending.length && !this.closed) {
+          if (this.queuedCount >= flushThreshold) queueMicrotask(() => { void this.flush(); });
+          else this.timer = setTimeout(() => { void this.flush(); }, 0);
+        }
       }
     })();
     return this.flushing;
@@ -242,9 +400,15 @@ export class OrderedIngestQueue<T extends QueueEvent = Receipt> {
     return { retried };
   }
   async close() {
-    this.closed = true; clearTimeout(this.timer);
-    if (this.flushing) await this.flushing;
-    if (this.pending.length) await this.flush();
+    this.closed = true;
+    while (this.flushing || this.pending.length) {
+      clearTimeout(this.timer);
+      this.timer = undefined;
+      if (this.flushing) await this.flushing;
+      if (this.pending.length) await this.flush();
+    }
+    clearTimeout(this.timer);
+    this.timer = undefined;
     await this.queue.close();
     if (this.connection.status === 'ready') await this.connection.quit();
     else this.connection.disconnect();

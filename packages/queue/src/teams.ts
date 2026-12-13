@@ -10,6 +10,7 @@ import {
   redis,
   queueName,
   type Options,
+  type WorkerOptions,
 } from "./index";
 
 type TeamOptions = Options & {
@@ -17,10 +18,13 @@ type TeamOptions = Options & {
   legacyName?: string;
   partitions?: number;
   maxWorkers?: number;
+  maxLanes?: number;
   pollMs?: number;
   quantumMs?: number;
   idleTtlMs?: number;
 };
+type TeamWorkerOptions<T extends QueueEvent = Receipt> = TeamOptions &
+  Pick<WorkerOptions<T>, "consumeMany">;
 const namespace = "evumi-ingest-v2";
 const digest = (value: string) =>
   createHash("sha256").update(value).digest("hex");
@@ -31,10 +35,11 @@ export const teamQueueName = (
 ) => `${prefix}-${digest(teamId)}-${partition}`;
 export const teamPartition = (siteId: string, count: number) =>
   parseInt(digest(siteId).slice(0, 8), 16) % count;
-function integer(value: unknown, fallback: number, max: number) {
-  const number = Number(value ?? fallback);
-  if (!Number.isInteger(number) || number < 1 || number > max)
-    throw new Error(`Expected integer between 1 and ${max}`);
+function integer(value: unknown, fallback: number, max: number, min = 1) {
+  const raw = value === "" ? undefined : value;
+  const number = Number(raw ?? fallback);
+  if (!Number.isInteger(number) || number < min || number > max)
+    throw new Error(`Expected integer between ${min} and ${max}`);
   return number;
 }
 
@@ -56,6 +61,8 @@ export class IngestQueue<T extends QueueEvent = Receipt> {
   private fanouts = new Set<Promise<void>>();
   private prefix: string;
   private partitions: number;
+  private maxLanes: number;
+  private laneOptions: Options;
   constructor(
     private url: string,
     private options: TeamOptions = {},
@@ -64,10 +71,41 @@ export class IngestQueue<T extends QueueEvent = Receipt> {
     this.partitions = integer(
       options.partitions ?? process.env.INGEST_TEAM_PARTITIONS,
       1,
-      16,
+      64,
     );
-    this.legacy = new OrderedIngestQueue<T>(url, {
+    this.maxLanes = integer(
+      options.maxLanes ?? process.env.INGEST_MAX_LANES,
+      32,
+      512,
+      4,
+    );
+    const isCustomNamespace = Boolean(options.namespace && options.namespace !== namespace);
+    const defaultRemoveCompleted =
+      options.removeCompleted ??
+      (!isCustomNamespace && !options.name
+        ? process.env.INGEST_REMOVE_COMPLETED !== "false"
+        : false);
+    // Human team queues default to 128 events/batch (< default INGEST_MAX_RECEIVING=256 so bursts
+    // still flush immediately) and scale up via env; completed jobs are pruned to prevent Redis OOM.
+    this.laneOptions = {
       ...options,
+      removeCompleted: defaultRemoveCompleted,
+      flushMs: options.flushMs ?? (isCustomNamespace ? 100 : integer(process.env.INGEST_FLUSH_MS, 100, 5000)),
+      maxBatchEvents:
+        options.maxBatchEvents ??
+        (isCustomNamespace || options.name ? 64 : integer(process.env.INGEST_BATCH_MAX_EVENTS, 128, 4096)),
+      maxBatchBytes:
+        options.maxBatchBytes ??
+        (isCustomNamespace || options.name ? 64000 : integer(process.env.INGEST_BATCH_MAX_BYTES, 262144, 8 * 1024 * 1024, 4096)),
+      maxPending:
+        options.maxPending ??
+        (isCustomNamespace || options.name ? 256 : integer(process.env.INGEST_MAX_PENDING, 2048, 65536, 64)),
+      capacity:
+        options.capacity ??
+        (isCustomNamespace ? 2000 : integer(process.env.INGEST_QUEUE_CAPACITY, 2000, 100000)),
+    };
+    this.legacy = new OrderedIngestQueue<T>(url, {
+      ...this.laneOptions,
       name: options.name || options.legacyName || queueName,
     });
     this.connection = redis(url);
@@ -103,7 +141,7 @@ export class IngestQueue<T extends QueueEvent = Receipt> {
       const key = `${this.prefix}:partitions`;
       await this.connection.hsetnx(key, teamId, this.partitions);
       count = Number(await this.connection.hget(key, teamId));
-      integer(count, 1, 16);
+      integer(count, 1, 64);
       if (this.routes.size >= 256)
         this.routes.delete(this.routes.keys().next().value!);
       this.routes.set(teamId, count);
@@ -115,14 +153,14 @@ export class IngestQueue<T extends QueueEvent = Receipt> {
       if (this.closed) throw new HttpError(503, "Event queue is closed");
       let lane = this.lanes.get(name);
       if (!lane) {
-        if (this.lanes.size >= 32) {
+        if (this.lanes.size >= this.maxLanes) {
           const idle = [...this.lanes].find(([, item]) => !item.users);
           if (!idle) throw new HttpError(503, "Event producer is busy");
           this.lanes.delete(idle[0]);
           await idle[1].queue.close();
         }
         lane = {
-          queue: new OrderedIngestQueue<T>(this.url, { ...this.options, name }),
+          queue: new OrderedIngestQueue<T>(this.url, { ...this.laneOptions, name }),
           users: 0,
         };
         this.lanes.set(name, lane);
@@ -208,7 +246,7 @@ export class IngestQueue<T extends QueueEvent = Receipt> {
               type: "exponential",
               delay: this.options.retryDelay || 1000,
             },
-            removeOnComplete: this.options.removeCompleted ? true : { age: 3600, count: 1000 },
+            removeOnComplete: this.laneOptions.removeCompleted ? true : { age: 3600, count: 1000 },
             removeOnFail: false,
           },
         }),
@@ -225,7 +263,7 @@ export class IngestQueue<T extends QueueEvent = Receipt> {
           await appendAcrossQueues(
             connection,
             targets,
-            this.options.capacity || 2000,
+            this.laneOptions.capacity || 2000,
           );
           appended = true;
         } finally {
@@ -413,20 +451,33 @@ export function selectWorkerEvictions(
 export function ingestWorker<T extends QueueEvent = Receipt>(
   url: string,
   consume: (batch: QueueBatch<NoInfer<T>>) => Promise<unknown>,
-  options: TeamOptions = {},
+  options: TeamWorkerOptions<T> = {},
 ) {
-  if (options.name) return orderedWorker<T>(url, consume, options);
-  const prefix = options.namespace || namespace;
+  const isCustomNamespace = Boolean(options.namespace && options.namespace !== namespace);
+  const workerOpts: TeamWorkerOptions<T> = {
+    ...options,
+    coalesceMaxEvents:
+      options.coalesceMaxEvents ??
+      (isCustomNamespace ? 64 : integer(process.env.INGEST_COALESCE_MAX_EVENTS, 16384, 65536, 64)),
+    coalesceMaxBatches:
+      options.coalesceMaxBatches ??
+      (isCustomNamespace ? 1 : integer(process.env.INGEST_COALESCE_MAX_BATCHES, 64, 256, 1)),
+    coalesceMaxBytes:
+      options.coalesceMaxBytes ??
+      (isCustomNamespace ? 65536 : integer(process.env.INGEST_COALESCE_MAX_BYTES, 16 * 1024 * 1024, 64 * 1024 * 1024, 65536)),
+  };
+  if (workerOpts.name) return orderedWorker<T>(url, consume, workerOpts);
+  const prefix = workerOpts.namespace || namespace;
   const max = integer(
-    options.maxWorkers ?? process.env.INGEST_ACTIVE_WORKERS,
+    workerOpts.maxWorkers ?? process.env.INGEST_ACTIVE_WORKERS,
     4,
-    16,
+    64,
   );
   const connection = redis(url, true);
   connection.on("error", () => {});
   const legacy = orderedWorker<T>(url, consume, {
-    ...options,
-    name: options.legacyName || queueName,
+    ...workerOpts,
+    name: workerOpts.legacyName || queueName,
   });
   const active = new Map<
     string,
@@ -442,7 +493,10 @@ export function ingestWorker<T extends QueueEvent = Receipt>(
     for (const name of names)
       pipeline
         .llen(`bull:${name}:ingest-order`)
-        .hget(`bull:${name}:meta`, "paused");
+        .hget(`bull:${name}:meta`, "paused")
+        .llen(`bull:${name}:wait`)
+        .zcard(`bull:${name}:delayed`)
+        .llen(`bull:${name}:active`);
     const states = await pipeline.exec();
     if (states?.some(([error]) => error))
       throw new Error("Queue discovery failed");
@@ -454,20 +508,27 @@ export function ingestWorker<T extends QueueEvent = Receipt>(
       const name = names[i]!;
       if (!name.startsWith(`${prefix}-`) || !/^[a-zA-Z0-9-]+$/.test(name))
         continue;
-      const pending = Number(states![i * 2]![1]),
-        paused = !!states![i * 2 + 1]![1];
+      const base = i * 5;
+      const pending = Number(states![base]![1]),
+        paused = !!states![base + 1]![1],
+        wait = Number(states![base + 2]![1]),
+        delayed = Number(states![base + 3]![1]),
+        activeCount = Number(states![base + 4]![1]);
+      // Keep a team active/schedulable while coalesced BullMQ jobs still sit in wait/delayed/active
+      // so they are always popped and completed rather than stranded after commitHeads.
+      const hasWork = pending > 0 || wait > 0 || delayed > 0 || activeCount > 0;
       const existing = active.get(name);
       if (existing) {
-        if (paused || (!pending && now - existing.busyAt > idleTtlMs)) {
+        if (paused || (!hasWork && now - existing.busyAt > idleTtlMs)) {
           await existing.owner.close();
           active.delete(name);
-        } else if (pending) {
+        } else if (hasWork) {
           existing.busyAt = now;
         } else {
           idleActive.push(name);
         }
       }
-      if (pending && !paused && !active.has(name)) ready.push(name);
+      if (hasWork && !paused && !active.has(name)) ready.push(name);
     }
     // Inspect old/idle entries in bounded pages, including active workers on every pass.
     if (discovered.length)
@@ -504,7 +565,21 @@ export function ingestWorker<T extends QueueEvent = Receipt>(
             throw new Error("Ingestion team route mismatch");
           return consume(batch);
         },
-        { ...options, name },
+        {
+          ...workerOpts,
+          name,
+          ...(workerOpts.consumeMany
+            ? {
+                consumeMany: (batches) => {
+                  for (const batch of batches) {
+                    if (!name.startsWith(`${prefix}-${digest(batch.teamId)}-`))
+                      throw new Error("Ingestion team route mismatch");
+                  }
+                  return workerOpts.consumeMany!(batches);
+                },
+              }
+            : {}),
+        },
       );
       active.set(name, { owner, since: startedAt, busyAt: startedAt });
     }

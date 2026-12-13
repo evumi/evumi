@@ -52,11 +52,38 @@ export function createAnalyticsRuntime(
       return migrationRequest(request, store, cfg.internalSecret, migrationSecret);
     },
     async open(holds: () => boolean = () => true) {
+const envInt = (name: string, fallback: number, min: number, max: number): number => {
+  const raw = process.env[name];
+  if (raw === undefined || raw === '') return fallback;
+  if (!/^\d+$/.test(raw)) throw new Error(`${name} must be an integer between ${min} and ${max}`);
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value < min || value > max) {
+    throw new Error(`${name} must be an integer between ${min} and ${max}`);
+  }
+  return value;
+};
+const optionalEnvInt = (name: string, min: number, max: number): number | undefined => {
+  const raw = process.env[name];
+  if (raw === undefined || raw === '') return undefined;
+  return envInt(name, min, min, max);
+};
+const maxPending = optionalEnvInt('ANALYTICS_MAX_PENDING', 16, 4096);
+const dedupCacheMb = optionalEnvInt('INGEST_DEDUP_CACHE_MB', 1, 256);
+const sessionCacheMax = optionalEnvInt('INGEST_SESSION_CACHE_MAX', 100, 5_000_000);
+const coldArchiveDays = optionalEnvInt('DUCKDB_COLD_ARCHIVE_DAYS', 1, 3650);
 store = await AnalyticsStore.open(cfg.dataDir, {
   storage: storageFromEnv(),
   ...(migrationMode ? {migration:{mode:migrationMode as "source"|"receiver",...migrationLimits}} : {}),
   extensionDirectory: process.env.DUCKDB_EXTENSION_DIRECTORY,
-  memoryLimit: process.env.DUCKDB_MEMORY_LIMIT || '256MB', threads: Number(process.env.DUCKDB_THREADS || 1), maxAttached: Number(process.env.DUCKDB_MAX_ATTACHED || 4),
+  memoryLimit: process.env.DUCKDB_MEMORY_LIMIT || '256MB',
+  threads: envInt('DUCKDB_THREADS', 1, 1, 128),
+  maxAttached: envInt('DUCKDB_MAX_ATTACHED', 4, 1, 64),
+  ...(process.env.DUCKDB_CHECKPOINT_THRESHOLD ? { checkpointThreshold: process.env.DUCKDB_CHECKPOINT_THRESHOLD } : {}),
+  ...(process.env.DUCKDB_MAX_TEMP_SIZE ? { maxTempDirectorySize: process.env.DUCKDB_MAX_TEMP_SIZE } : {}),
+  ...(maxPending !== undefined ? { maxPending } : {}),
+  ...(dedupCacheMb !== undefined ? { dedupCacheBytes: dedupCacheMb * 1024 * 1024 } : {}),
+  ...(sessionCacheMax !== undefined ? { sessionCacheMax } : {}),
+  ...(coldArchiveDays !== undefined ? { coldArchiveDays } : {}),
 });
 // Consumers write; a lease lost while the store opened must not start them.
 if (!holds()) throw new Error('Lease lost while opening');
@@ -65,7 +92,9 @@ if (migrationMode !== 'receiver') {
   await rm(join(cfg.dataDir, 'import-work'), { recursive: true, force: true }).catch(() => {});
 }
 if (migrationMode !== 'receiver' && options.startConsumers !== false) {
-consumer = ingestWorker<Receipt>(cfg.redisUrl, batch => store.ingest(batch));
+consumer = ingestWorker<Receipt>(cfg.redisUrl, batch => store.ingest(batch), {
+  consumeMany: batches => store.ingestMany(batches),
+});
 humanQueue = new IngestQueue(cfg.redisUrl);
 bots = botWorker(cfg.redisUrl, batch => store.ingestBots(batch), async () => (await humanQueue!.pendingCount()) > 0);
 // Only multi-node mode: a single node keeps its spools on its volume as before.
@@ -122,6 +151,41 @@ app = new Elysia({ aot: false })
     const days=validRetentionDays(v.retentionDays);
     if(days===null)throw new HttpError(400,'retentionDays must be a positive number to prune');
     return store.pruneSiteRetention(string(v.teamId,'teamId',200),string(v.siteId,'siteId',200),days,typeof v.now==='number'?v.now:undefined);
+  })
+  .post('/lifecycle/archive-cold',({body})=>{
+    const v=object(body);
+    const intParam=(raw:unknown,name:string,min:number,max:number)=>{
+      if(typeof raw!=='number'||!Number.isInteger(raw)||raw<min||raw>max)
+        throw new HttpError(400,`${name} must be an integer between ${min} and ${max}`);
+      return raw;
+    };
+    const hotRetentionDays=v.hotRetentionDays===undefined?undefined:intParam(v.hotRetentionDays,'hotRetentionDays',1,3650);
+    const maxDaysPerRun=v.maxDaysPerRun===undefined?undefined:intParam(v.maxDaysPerRun,'maxDaysPerRun',1,90);
+    let now:number|undefined;
+    if(v.now!==undefined){
+      if(typeof v.now!=='number'||!Number.isSafeInteger(v.now)||v.now<0||v.now>8_640_000_000_000_000)
+        throw new HttpError(400,'now must be a valid epoch millisecond integer');
+      now=v.now;
+    }
+    return store.archiveColdDays(string(v.teamId,'teamId',200),{
+      ...(hotRetentionDays===undefined?{}:{hotRetentionDays}),
+      ...(now===undefined?{}:{now}),
+      ...(maxDaysPerRun===undefined?{}:{maxDaysPerRun}),
+    });
+  })
+  .post('/lifecycle/compact-cold',({body})=>{
+    const v=object(body);
+    let maxPartitionsPerRun=8;
+    if(v.maxPartitionsPerRun!==undefined){
+      if(typeof v.maxPartitionsPerRun!=='number'||!Number.isInteger(v.maxPartitionsPerRun)||v.maxPartitionsPerRun<1||v.maxPartitionsPerRun>64)
+        throw new HttpError(400,'maxPartitionsPerRun must be an integer between 1 and 64');
+      maxPartitionsPerRun=v.maxPartitionsPerRun;
+    }
+    return store.compactColdPartitions(string(v.teamId,'teamId',200),maxPartitionsPerRun);
+  })
+  .post('/lifecycle/cold-stats',({body})=>{
+    const v=object(body);
+    return store.coldTierStats(string(v.teamId,'teamId',200));
   })
   .post('/lifecycle/export-plausible',({body})=>{
     const v=object(body);

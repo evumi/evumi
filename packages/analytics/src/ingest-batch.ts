@@ -1,7 +1,8 @@
-import type { DuckDBConnection, DuckDBValue } from "@duckdb/node-api";
+import { decimalValue, type DuckDBAppender, type DuckDBConnection, type DuckDBValue } from "@duckdb/node-api";
 import { DELIVERY_QUEUE_LIMIT_MS, ERROR_EVENT_NAME, UNATTRIBUTED_PAYMENT_SOURCE, WEB_VITALS_EVENT_NAME, type Receipt } from "@evumi/shared";
 
 import { checkpointCatalog } from "./checkpoint";
+import { visitorKey, type AppenderTablePlan, type ColumnSpec, type TeamIngestCache } from "./ingest-cache";
 import type { NativeMutation } from "./native-mutations";
 import { SESSION_WINDOW_MS, excludeNonTrafficSQL } from "./report-sql";
 type Row = Record<string, any>;
@@ -113,6 +114,226 @@ function validOrigin(origin: Receipt["origin"]): string[] | null {
   return ids.length ? ids : null;
 }
 export const INGEST_BATCH_RETENTION_MS = 30 * 86_400_000;
+
+const EVENTS_STANDARD_COLUMNS = [
+  "id", "site_id", "received_at", "sequence", "visitor_id", "session_id", "name",
+  "hostname", "pathname", "props", "interactive", "referrer", "source",
+  "utm_source", "utm_medium", "utm_campaign", "utm_content", "utm_term",
+  "browser", "os", "device", "country", "scroll_depth", "engagement_time",
+  "revenue_amount", "revenue_currency", "order_quality", "source_id", "import_id",
+  "region", "city", "latitude", "longitude", "region_code",
+  "interactive_known", "browser_version", "os_version", "region2",
+  "city_geoname_id", "acquisition_channel", "revenue_reporting_amount", "revenue_reporting_currency",
+] as const;
+
+const SESSIONS_STANDARD_COLUMNS = [
+  "id", "site_id", "visitor_id", "latest_visitor_id",
+  "started_at", "last_at", "last_behavior_at",
+  "pageviews", "events", "is_bounce",
+  "entry_page", "exit_page", "source",
+  "import_id", "attribution",
+] as const;
+
+const MAX_DECIMAL_18_3 = 999_999_999_999_999_999n;
+
+/** Exact decimal(18,3) string/number parser to scaled bigint without float drift. */
+function parseDecimal18_3(raw: string | number): bigint {
+  if (typeof raw === "number" && !Number.isFinite(raw)) {
+    throw new Error(`Invalid DECIMAL(18,3) value: ${raw}`);
+  }
+  const s = typeof raw === "number" ? raw.toFixed(3) : String(raw).trim();
+  const neg = s.startsWith("-");
+  const clean = neg || s.startsWith("+") ? s.slice(1) : s;
+  const dot = clean.indexOf(".");
+  if (dot >= 0 && clean.indexOf(".", dot + 1) >= 0) {
+    throw new Error(`Invalid DECIMAL(18,3) value: ${s}`);
+  }
+  const intRaw = dot < 0 ? clean : clean.slice(0, dot);
+  const fracRaw = dot < 0 ? "" : clean.slice(dot + 1);
+  if ((!intRaw && !fracRaw) || (intRaw && !/^\d+$/.test(intRaw)) || (fracRaw && !/^\d+$/.test(fracRaw))) {
+    throw new Error(`Invalid DECIMAL(18,3) value: ${s}`);
+  }
+  const intPart = intRaw || "0";
+  const frac3 = (fracRaw + "000").slice(0, 3);
+  let scaled = BigInt(intPart) * 1000n + BigInt(frac3);
+  if (fracRaw.length > 3 && fracRaw.charCodeAt(3) >= 53) scaled += 1n;
+  if (scaled > MAX_DECIMAL_18_3) {
+    throw new Error(`DECIMAL(18,3) value out of range: ${s}`);
+  }
+  return neg ? -scaled : scaled;
+}
+
+function appendStringOrNull(app: DuckDBAppender, v: unknown) {
+  if (v === null || v === undefined) app.appendNull();
+  else app.appendVarchar(typeof v === "string" ? v : String(v));
+}
+
+function appendJsonOrNull(app: DuckDBAppender, v: unknown) {
+  if (v === null || v === undefined) app.appendNull();
+  else app.appendVarchar(typeof v === "string" ? v : JSON.stringify(v));
+}
+
+function appendBigIntOrNull(app: DuckDBAppender, v: unknown) {
+  if (v === null || v === undefined) app.appendNull();
+  else app.appendBigInt(typeof v === "bigint" ? v : BigInt(v as string | number));
+}
+
+function appendGenericValue(app: DuckDBAppender, col: ColumnSpec, row: Row) {
+  if (!(col.name in row)) {
+    if (col.hasDefault) app.appendDefault();
+    else app.appendNull();
+    return;
+  }
+  const v = row[col.name];
+  if (v === null || v === undefined) {
+    app.appendNull();
+    return;
+  }
+  const t = col.dataType;
+  if (t === "VARCHAR") app.appendVarchar(typeof v === "string" ? v : String(v));
+  else if (t === "JSON") app.appendVarchar(typeof v === "string" ? v : JSON.stringify(v));
+  else if (t === "BIGINT") app.appendBigInt(typeof v === "bigint" ? v : BigInt(v));
+  else if (t === "INTEGER") app.appendInteger(Number(v));
+  else if (t === "UINTEGER") app.appendUInteger(Number(v));
+  else if (t === "DOUBLE") app.appendDouble(Number(v));
+  else if (t === "BOOLEAN") app.appendBoolean(Boolean(v));
+  else if (t === "DECIMAL(18,3)") app.appendDecimal(decimalValue(parseDecimal18_3(v), 18, 3));
+  else app.appendVarchar(String(v));
+}
+
+async function resolveTablePlan(
+  connection: DuckDBConnection,
+  db: string,
+  table: string,
+  cache?: Map<string, AppenderTablePlan>,
+): Promise<AppenderTablePlan | null> {
+  const cacheKey = `${db}.${table}`;
+  const cached = cache?.get(cacheKey);
+  if (cached) return cached;
+  let cols = (
+    await connection.runAndReadAll(
+      `SELECT column_name, data_type, column_default, is_nullable FROM duckdb_columns()
+       WHERE database_name=? AND schema_name='main' AND table_name=? ORDER BY column_index`,
+      [db, table],
+    )
+  ).getRowObjectsJson() as Row[];
+  let catalog: string | null = db;
+  let schema: string | null = "main";
+  if (!cols.length) {
+    cols = (
+      await connection.runAndReadAll(
+        `SELECT column_name, data_type, column_default, is_nullable FROM duckdb_columns()
+         WHERE schema_name=? AND database_name=current_database() AND table_name=? ORDER BY column_index`,
+        [db, table],
+      )
+    ).getRowObjectsJson() as Row[];
+    if (!cols.length) return null;
+    catalog = null;
+    schema = db;
+  }
+  const columns: ColumnSpec[] = cols.map((c) => ({
+    name: String(c.column_name),
+    dataType: String(c.data_type).toUpperCase(),
+    hasDefault: c.column_default !== null && c.column_default !== undefined,
+    nullable: Boolean(c.is_nullable),
+  }));
+  const matches = (expected: readonly string[]) =>
+    columns.length === expected.length && columns.every((c, i) => c.name === expected[i]);
+  const fastKind =
+    table === "events" && matches(EVENTS_STANDARD_COLUMNS)
+      ? "events_v1"
+      : table === "sessions" && matches(SESSIONS_STANDARD_COLUMNS)
+        ? "sessions_v1"
+        : "generic";
+  const plan: AppenderTablePlan = { catalog, schema, columns, fastKind };
+  cache?.set(cacheKey, plan);
+  return plan;
+}
+
+function appendEventRowFast(app: DuckDBAppender, r: Row) {
+  appendStringOrNull(app, r.id);
+  appendStringOrNull(app, r.site_id);
+  appendBigIntOrNull(app, r.received_at);
+  appendBigIntOrNull(app, r.sequence);
+  appendStringOrNull(app, r.visitor_id);
+  appendStringOrNull(app, r.session_id);
+  appendStringOrNull(app, r.name);
+  appendStringOrNull(app, r.hostname);
+  appendStringOrNull(app, r.pathname);
+  appendJsonOrNull(app, r.props);
+  if (r.interactive === null || r.interactive === undefined) app.appendNull();
+  else app.appendBoolean(Boolean(r.interactive));
+  appendStringOrNull(app, r.referrer);
+  appendStringOrNull(app, r.source);
+  appendStringOrNull(app, r.utm_source);
+  appendStringOrNull(app, r.utm_medium);
+  appendStringOrNull(app, r.utm_campaign);
+  appendStringOrNull(app, r.utm_content);
+  appendStringOrNull(app, r.utm_term);
+  appendStringOrNull(app, r.browser);
+  appendStringOrNull(app, r.os);
+  appendStringOrNull(app, r.device);
+  appendStringOrNull(app, r.country);
+  if (r.scroll_depth === null || r.scroll_depth === undefined) app.appendNull();
+  else app.appendInteger(Number(r.scroll_depth));
+  appendBigIntOrNull(app, r.engagement_time);
+  if (r.revenue_amount === null || r.revenue_amount === undefined) app.appendNull();
+  else app.appendDecimal(decimalValue(parseDecimal18_3(r.revenue_amount), 18, 3));
+  appendStringOrNull(app, r.revenue_currency);
+  // order_quality, source_id, import_id
+  app.appendDefault();
+  app.appendDefault();
+  app.appendNull();
+  // region, city, latitude, longitude, region_code
+  appendStringOrNull(app, r.region ?? "");
+  appendStringOrNull(app, r.city ?? "");
+  if (r.latitude === null || r.latitude === undefined) app.appendNull();
+  else app.appendDouble(Number(r.latitude));
+  if (r.longitude === null || r.longitude === undefined) app.appendNull();
+  else app.appendDouble(Number(r.longitude));
+  appendStringOrNull(app, r.region_code ?? "");
+  // interactive_known, browser_version, os_version, region2, city_geoname_id, acquisition_channel, revenue_reporting_*
+  app.appendDefault();
+  appendStringOrNull(app, r.browser_version ?? "");
+  appendStringOrNull(app, r.os_version ?? "");
+  app.appendDefault();
+  if (r.city_geoname_id === null || r.city_geoname_id === undefined) app.appendNull();
+  else app.appendUInteger(Number(r.city_geoname_id));
+  app.appendNull();
+  app.appendNull();
+  app.appendNull();
+  app.endRow();
+}
+
+function appendSessionRowFast(app: DuckDBAppender, r: Row) {
+  appendStringOrNull(app, r.id);
+  appendStringOrNull(app, r.site_id);
+  appendStringOrNull(app, r.visitor_id);
+  appendStringOrNull(app, r.latest_visitor_id);
+  appendBigIntOrNull(app, r.started_at);
+  appendBigIntOrNull(app, r.last_at);
+  appendBigIntOrNull(app, r.last_behavior_at);
+  appendBigIntOrNull(app, r.pageviews);
+  appendBigIntOrNull(app, r.events);
+  if (r.is_bounce === null || r.is_bounce === undefined) app.appendNull();
+  else app.appendBoolean(Boolean(r.is_bounce));
+  appendStringOrNull(app, r.entry_page);
+  appendStringOrNull(app, r.exit_page);
+  appendStringOrNull(app, r.source);
+  // import_id
+  app.appendNull();
+  // attribution (JSON)
+  appendJsonOrNull(app, r.attribution);
+  app.endRow();
+}
+
+/** Builds an IN predicate using inline `?` placeholders for small lists or JSON unnest for large lists. */
+function inListSQL(values: readonly string[]): { sql: string; args: DuckDBValue[] } {
+  if (values.length <= 64) {
+    return { sql: `(${values.map(() => "?").join(",")})`, args: [...values] };
+  }
+  return { sql: `(SELECT unnest(from_json(?, '["VARCHAR"]')))`, args: [JSON.stringify(values)] };
+}
 
 /**
  * Events once had a VARCHAR primary key. Its ART index grows with every event,
@@ -238,8 +459,41 @@ export async function writeNativeRows(
   types: Record<string, string>,
   data: Row[],
   upsert = false,
+  tablePlans?: Map<string, AppenderTablePlan>,
 ) {
   if (!data.length) return;
+  if (!upsert && typeof connection.createAppender === "function") {
+    const plan = await resolveTablePlan(connection, db, table, tablePlans);
+    if (plan) {
+      const app = await connection.createAppender(table, plan.schema, plan.catalog);
+      try {
+        if (plan.fastKind === "events_v1") {
+          for (let i = 0; i < data.length; i++) appendEventRowFast(app, data[i]!);
+        } else if (plan.fastKind === "sessions_v1") {
+          for (let i = 0; i < data.length; i++) appendSessionRowFast(app, data[i]!);
+        } else {
+          const cols = plan.columns;
+          for (let i = 0; i < data.length; i++) {
+            const r = data[i]!;
+            for (let c = 0; c < cols.length; c++) appendGenericValue(app, cols[c]!, r);
+            app.endRow();
+          }
+        }
+        app.flushSync();
+      } catch (err) {
+        // Clear any partially built row so closeSync() never attempts to flush invalid data.
+        try {
+          if (typeof (app as any).clear === "function") (app as any).clear();
+        } catch {}
+        throw err;
+      } finally {
+        try {
+          app.closeSync();
+        } catch {}
+      }
+      return;
+    }
+  }
   const columns = Object.keys(types);
   await connection.run(
     `INSERT INTO ${db}.${table} (${columns.join(",")}) ${jsonRows}${
@@ -254,163 +508,436 @@ export async function writeNativeRows(
   );
 }
 
-/** The caller holds the owner transaction. No per-event database round trips or persistent session cache. */
+export type InsertReceiptsOptions = {
+  cache?: TeamIngestCache;
+  /** Optional Appender schema cache when dedup/session hot caches are bypassed (e.g. multi-batch migration capture). */
+  tablePlans?: Map<string, AppenderTablePlan>;
+  /** Table/view for historical payment origin lookups (defaults to `${db}.sessions`; Phase 2 uses `${db}.tiered.sessions`). */
+  sessionsOriginSource?: string;
+  /** Table/view for legacy attribution & cold-overlapping dedup fallback (defaults to `${db}.events`; Phase 2 uses `${db}.tiered.events`). */
+  eventsOriginSource?: string;
+  /** Latest timestamp archived into cold Parquet events (prevents cache from skipping cold-window dedup). */
+  maxColdEventTs?: number;
+  /** Latest timestamp archived into cold Parquet sessions (prevents origin cache from skipping cold sessions). */
+  maxColdSessionTs?: number;
+};
+
+export type InsertReceiptsResult = {
+  written: number;
+  /** Call ONLY after DuckDB COMMIT succeeds to publish new receipts and sessions into hot caches. */
+  commitCache: () => void;
+};
+
+/** The caller holds the owner transaction. Backwards-compatible wrapper returning written row count. */
 export async function insertReceipts(
   connection: DuckDBConnection,
   db: string,
   input: Receipt[],
   mutations?: NativeMutation[],
+  options?: InsertReceiptsOptions,
 ): Promise<number> {
-  if (!input.length) return 0;
+  const res = await insertReceiptsWithCache(connection, db, input, mutations, options);
+  res.commitCache();
+  return res.written;
+}
+
+/**
+ * The caller holds the owner transaction.
+ * Uses DuckDBAppender vectorized writes, tiered O(1) receipt dedup & active session caches,
+ * and batched origin/repair SQL (zero N+1 queries). Call `commitCache()` ONLY after COMMIT.
+ */
+export async function insertReceiptsWithCache(
+  connection: DuckDBConnection,
+  db: string,
+  input: Receipt[],
+  mutations?: NativeMutation[],
+  options?: InsertReceiptsOptions,
+): Promise<InsertReceiptsResult> {
+  if (!input.length) return { written: 0, commitCache: () => {} };
+  const cache = options?.cache;
+  const tablePlans = options?.tablePlans ?? cache?.tablePlans;
+  const sessionsOriginTable = options?.sessionsOriginSource ?? `${db}.sessions`;
+  const eventsOriginTable = options?.eventsOriginSource ?? `${db}.events`;
+  const maxColdEventTs = options?.maxColdEventTs ?? -Infinity;
+  const maxColdSessionTs = options?.maxColdSessionTs ?? -Infinity;
   const rows = async (sql: string, values: DuckDBValue[] = []) =>
     (await connection.runAndReadAll(sql, values)).getRowObjectsJson() as Row[];
-  // Queue replays are stopped by ingest_batches. A repeated receipt id can only
-  // come from a tracker re-delivery, whose receivedAt stays within receiptWindow
-  // of the original, so only that window is probed. Row groups are
-  // time-ordered, so zone maps skip the rest and no id index is needed.
-  const inputTimes = input.map((e) => e.receivedAt);
-  const existing = new Set(
-    (
-      await rows(
-        `SELECT id FROM ${db}.events WHERE received_at>=? AND received_at<=? AND id IN (${input.map(() => "?").join(",")})`,
-        [
-          BigInt(Math.min(...inputTimes) - receiptWindow),
-          BigInt(Math.max(...inputTimes) + receiptWindow),
-          ...input.map((e) => e.id),
-        ],
-      )
-    ).map((r) => r.id),
-  );
-  const events = input.filter((e) => {
-    if (existing.has(e.id)) return false;
-    existing.add(e.id);
-    return true;
-  });
-  if (!events.length) return 0;
-  const visitors = [
-    ...new Set(events.flatMap((e) => [e.visitorId, e.previousVisitorId, ...(e.followingVisitorId ? [e.followingVisitorId] : [])])),
-  ];
-  const sites = [...new Set(events.map((e) => e.siteId))];
-  const times = events.map((e) => e.receivedAt);
-  // Time-bounded scan lets DuckDB min/max zone maps skip historical session row
-  // groups without maintaining an in-memory ART index on latest_visitor_id.
-  const candidates = await rows(
-    `SELECT * FROM ${db}.sessions
-      WHERE last_at>=? AND started_at<=?
-        AND site_id IN (${sites.map(() => "?").join(",")})
-        AND latest_visitor_id IN (${visitors.map(() => "?").join(",")})`,
-    [
-      BigInt(Math.min(...times) - SESSION_WINDOW_MS),
-      BigInt(Math.max(...times) + SESSION_WINDOW_MS),
-      ...sites,
-      ...visitors,
-    ],
-  );
-  const legacy = candidates.filter((s) => !s.attribution);
-  if (legacy.length) {
-    const legacyMin = Math.min(...legacy.map((s) => Number(s.started_at)));
-    const legacyMax = Math.max(...legacy.map((s) => Number(s.last_at)));
+
+  // 1. In-batch deduplication + tiered hot dedup filter (O(1) fast path, exact DuckDB verification on hits/cold window).
+  const seenInBatch = new Set<string>();
+  const uniqueInput: Receipt[] = [];
+  let minInputTs = Infinity;
+  let maxInputTs = -Infinity;
+  for (let i = 0; i < input.length; i++) {
+    const e = input[i]!;
+    if (seenInBatch.has(e.id)) continue;
+    seenInBatch.add(e.id);
+    uniqueInput.push(e);
+    if (e.receivedAt < minInputTs) minInputTs = e.receivedAt;
+    if (e.receivedAt > maxInputTs) maxInputTs = e.receivedAt;
+  }
+
+  let events: Receipt[];
+  if (cache?.dedup) {
+    await cache.dedup.ensureHydrated(connection, db, minInputTs, receiptWindow, maxColdEventTs);
+    const needDbVerify: Receipt[] = [];
+    for (let i = 0; i < uniqueInput.length; i++) {
+      const e = uniqueInput[i]!;
+      if (!cache.dedup.isDefinitelyAbsent(e.id, e.receivedAt, receiptWindow)) {
+        needDbVerify.push(e);
+      }
+    }
+    if (!needDbVerify.length) {
+      events = uniqueInput;
+    } else {
+      let verifyMin = needDbVerify[0]!.receivedAt;
+      let verifyMax = verifyMin;
+      const verifyIds: string[] = new Array(needDbVerify.length);
+      for (let i = 0; i < needDbVerify.length; i++) {
+        const e = needDbVerify[i]!;
+        verifyIds[i] = e.id;
+        if (e.receivedAt < verifyMin) verifyMin = e.receivedAt;
+        if (e.receivedAt > verifyMax) verifyMax = e.receivedAt;
+      }
+      const inClause = inListSQL(verifyIds);
+      const dedupTable = verifyMin - receiptWindow <= maxColdEventTs ? eventsOriginTable : `${db}.events`;
+      const foundRows = await rows(
+        `SELECT id, received_at FROM ${dedupTable} WHERE received_at>=? AND received_at<=? AND id IN ${inClause.sql}`,
+        [BigInt(verifyMin - receiptWindow), BigInt(verifyMax + receiptWindow), ...inClause.args],
+      );
+      if (!foundRows.length) {
+        events = uniqueInput;
+      } else {
+        const foundTimes = new Map<string, number[]>();
+        for (let i = 0; i < foundRows.length; i++) {
+          const r = foundRows[i]!;
+          const id = String(r.id);
+          const list = foundTimes.get(id);
+          const ts = Number(r.received_at);
+          if (list) list.push(ts);
+          else foundTimes.set(id, [ts]);
+        }
+        events = uniqueInput.filter((e) => {
+          const times = foundTimes.get(e.id);
+          if (!times) return true;
+          for (let i = 0; i < times.length; i++) {
+            if (Math.abs(times[i]! - e.receivedAt) <= receiptWindow) return false;
+          }
+          return true;
+        });
+      }
+    }
+  } else {
+    const ids = uniqueInput.map((e) => e.id);
+    const inClause = inListSQL(ids);
+    const foundRows = await rows(
+      `SELECT id, received_at FROM ${db}.events WHERE received_at>=? AND received_at<=? AND id IN ${inClause.sql}`,
+      [BigInt(minInputTs - receiptWindow), BigInt(maxInputTs + receiptWindow), ...inClause.args],
+    );
+    if (!foundRows.length) {
+      events = uniqueInput;
+    } else {
+      const foundTimes = new Map<string, number[]>();
+      for (let i = 0; i < foundRows.length; i++) {
+        const r = foundRows[i]!;
+        const id = String(r.id);
+        const list = foundTimes.get(id);
+        const ts = Number(r.received_at);
+        if (list) list.push(ts);
+        else foundTimes.set(id, [ts]);
+      }
+      events = uniqueInput.filter((e) => {
+        const times = foundTimes.get(e.id);
+        if (!times) return true;
+        for (let i = 0; i < times.length; i++) {
+          if (Math.abs(times[i]! - e.receivedAt) <= receiptWindow) return false;
+        }
+        return true;
+      });
+    }
+  }
+  if (!events.length) return { written: 0, commitCache: () => {} };
+
+  // 2. Collect unique visitors, sites, and time bounds in a single linear pass.
+  const visitorSet = new Set<string>();
+  const siteSet = new Set<string>();
+  let minTime = events[0]!.receivedAt;
+  let maxTime = minTime;
+  for (let i = 0; i < events.length; i++) {
+    const e = events[i]!;
+    visitorSet.add(e.visitorId);
+    visitorSet.add(e.previousVisitorId);
+    if (e.followingVisitorId) visitorSet.add(e.followingVisitorId);
+    siteSet.add(e.siteId);
+    if (e.receivedAt < minTime) minTime = e.receivedAt;
+    if (e.receivedAt > maxTime) maxTime = e.receivedAt;
+  }
+  const visitors = [...visitorSet];
+  const sites = [...siteSet];
+
+  const resolveLegacyAttribution = async (legacy: Row[]) => {
+    if (!legacy.length) return;
+    let legacyMin = Number(legacy[0]!.started_at);
+    let legacyMax = Number(legacy[0]!.last_at);
+    const byId = new Map<string, Row>();
+    for (let i = 0; i < legacy.length; i++) {
+      const s = legacy[i]!;
+      byId.set(s.id, s);
+      const st = Number(s.started_at);
+      const lt = Number(s.last_at);
+      if (st < legacyMin) legacyMin = st;
+      if (lt > legacyMax) legacyMax = lt;
+    }
     const firsts = await rows(
       `SELECT session_id,${attributionColumns.join(",")} FROM ${db}.events
       WHERE received_at>=? AND received_at<=? AND session_id IN (SELECT unnest(from_json(?, '["VARCHAR"]')))
       QUALIFY row_number() OVER(PARTITION BY session_id ORDER BY received_at,sequence,id)=1`,
-      [BigInt(legacyMin), BigInt(legacyMax), JSON.stringify(legacy.map((s) => s.id))],
+      [BigInt(legacyMin), BigInt(legacyMax), JSON.stringify([...byId.keys()])],
     );
-    for (const first of firsts)
-      legacy.find((s) => s.id === first.session_id)!.attribution =
-        Object.fromEntries(
-          attributionKeys.map((key, i) => [
-            key,
-            first[attributionColumns[i]!] ?? null,
-          ]),
-        );
-  }
-  const lookup = new Map<string, Row[]>();
-  const key = (site: string, visitor: string) =>
-    JSON.stringify([site, visitor]);
-  function add(session: Row) {
-    const k = key(session.site_id, session.latest_visitor_id),
-      group = lookup.get(k) || [];
-    group.push(session);
-    lookup.set(k, group);
-  }
-  const originalSessions = new Map<string, { startedAt: number; lastAt: number }>();
-  for (const session of candidates) {
-    for (const field of [
-      "started_at",
-      "last_at",
-      "last_behavior_at",
-      "pageviews",
-      "events",
-    ])
-      session[field] = Number(session[field]);
-    originalSessions.set(session.id, { startedAt: session.started_at, lastAt: session.last_at });
-    if (typeof session.attribution === "string")
-      session.attribution = JSON.parse(session.attribution);
-    add(session);
-  }
-  // A payment webhook names the visit that started checkout (anonymous hashes and when they were
-  // observed). That visit has usually ended by the time the provider reports the payment, so it is
-  // found by its own time: one narrow, time-bounded scan per payment, no index.
-  const origins = new Map<string, Row>();
-  for (const e of events) {
-    const ids = validOrigin(e.origin);
-    if (!ids) continue;
-    const marks = ids.map(() => "?").join(",");
-    const found = (
-      await rows(
-        `SELECT id,source,attribution,started_at,last_at FROM ${db}.sessions
-          WHERE last_at>=? AND started_at<=? AND site_id=?
-            AND (latest_visitor_id IN (${marks}) OR visitor_id IN (${marks}))
-          ORDER BY started_at DESC LIMIT 1`,
-        [BigInt(e.origin!.at - SESSION_WINDOW_MS), BigInt(e.origin!.at + originSkew), e.siteId, ...ids, ...ids],
-      )
-    )[0];
-    if (!found) continue;
-    if (typeof found.attribution === "string") found.attribution = JSON.parse(found.attribution);
-    if (!found.attribution) {
-      const first = (
-        await rows(
-          `SELECT ${attributionColumns.join(",")} FROM ${db}.events
-            WHERE site_id=? AND session_id=? AND received_at>=? AND received_at<=? AND ${excludeNonTrafficSQL()}
-            ORDER BY received_at,sequence,id LIMIT 1`,
-          [e.siteId, found.id, BigInt(Number(found.started_at)), BigInt(Number(found.last_at))],
-        )
-      )[0];
-      if (first) {
-        found.attribution = Object.fromEntries(
-          attributionKeys.map((k, i) => [k, first[attributionColumns[i]!] ?? null]),
+    for (const first of firsts) {
+      const target = byId.get(first.session_id);
+      if (target) {
+        target.attribution = Object.fromEntries(
+          attributionKeys.map((key, i) => [key, first[attributionColumns[i]!] ?? null]),
         );
       }
     }
-    origins.set(e.id, found);
+  };
+
+  // 3. Active Session lookup: O(1) RAM hit when ActiveSessionCache covers the 30-min window, exact DB fallback otherwise.
+  let candidates: Row[];
+  let dbFallbackSessions: Row[] = [];
+  if (cache?.sessions) {
+    await cache.sessions.ensureHydrated(connection, db, minTime, SESSION_WINDOW_MS, resolveLegacyAttribution, maxColdSessionTs);
+    if (cache.sessions.coversWindow(minTime, SESSION_WINDOW_MS)) {
+      candidates = cache.sessions.getCandidates(sites, visitors);
+    } else {
+      cache.sessions.dbFallbacks++;
+      const siteIn = inListSQL(sites);
+      const visitorIn = inListSQL(visitors);
+      candidates = await rows(
+        `SELECT * FROM ${db}.sessions
+          WHERE last_at>=? AND started_at<=?
+            AND site_id IN ${siteIn.sql}
+            AND latest_visitor_id IN ${visitorIn.sql}`,
+        [
+          BigInt(minTime - SESSION_WINDOW_MS),
+          BigInt(maxTime + SESSION_WINDOW_MS),
+          ...siteIn.args,
+          ...visitorIn.args,
+        ],
+      );
+      const legacy = candidates.filter((s) => !s.attribution);
+      if (legacy.length) await resolveLegacyAttribution(legacy);
+      dbFallbackSessions = candidates;
+    }
+  } else {
+    const siteIn = inListSQL(sites);
+    const visitorIn = inListSQL(visitors);
+    candidates = await rows(
+      `SELECT * FROM ${db}.sessions
+        WHERE last_at>=? AND started_at<=?
+          AND site_id IN ${siteIn.sql}
+          AND latest_visitor_id IN ${visitorIn.sql}`,
+      [
+        BigInt(minTime - SESSION_WINDOW_MS),
+        BigInt(maxTime + SESSION_WINDOW_MS),
+        ...siteIn.args,
+        ...visitorIn.args,
+      ],
+    );
+    const legacy = candidates.filter((s) => !s.attribution);
+    if (legacy.length) await resolveLegacyAttribution(legacy);
   }
+
+  const lookup = new Map<string, Row[]>();
+  function add(session: Row) {
+    const k = visitorKey(session.site_id, session.latest_visitor_id);
+    const group = lookup.get(k);
+    if (group) group.push(session);
+    else lookup.set(k, [session]);
+  }
+  const originalSessions = new Map<string, { startedAt: number; lastAt: number }>();
+  for (let i = 0; i < candidates.length; i++) {
+    const session = candidates[i]!;
+    session.started_at = Number(session.started_at);
+    session.last_at = Number(session.last_at);
+    session.last_behavior_at = Number(session.last_behavior_at);
+    session.pageviews = Number(session.pageviews);
+    session.events = Number(session.events);
+    originalSessions.set(session.id, { startedAt: session.started_at, lastAt: session.last_at });
+    if (typeof session.attribution === "string") {
+      session.attribution = JSON.parse(session.attribution);
+    }
+    add(session);
+  }
+
+  // 4. Batched payment webhook origin lookup (eliminates N+1 per-payment DuckDB queries).
+  const origins = new Map<string, Row>();
+  const originRequests: Array<{ event: Receipt; ids: string[] }> = [];
+  for (let i = 0; i < events.length; i++) {
+    const e = events[i]!;
+    const ids = validOrigin(e.origin);
+    if (!ids) continue;
+    if (cache?.sessions) {
+      const cached = cache.sessions.findOriginInCache(e.siteId, ids, e.origin!.at, SESSION_WINDOW_MS, originSkew, maxColdSessionTs);
+      if (cached.definitive) {
+        if (cached.session) origins.set(e.id, cached.session);
+        continue;
+      }
+    }
+    originRequests.push({ event: e, ids });
+  }
+  if (originRequests.length) {
+    const origSiteSet = new Set<string>();
+    const origVisitorSet = new Set<string>();
+    let minOrigAt = Infinity;
+    let maxOrigAt = -Infinity;
+    for (let i = 0; i < originRequests.length; i++) {
+      const req = originRequests[i]!;
+      origSiteSet.add(req.event.siteId);
+      for (const vid of req.ids) origVisitorSet.add(vid);
+      const at = req.event.origin!.at;
+      if (at < minOrigAt) minOrigAt = at;
+      if (at > maxOrigAt) maxOrigAt = at;
+    }
+    const origSites = [...origSiteSet];
+    const origVisitors = [...origVisitorSet];
+    const origSiteIn = inListSQL(origSites);
+    const origVisIn1 = inListSQL(origVisitors);
+    const origVisIn2 = inListSQL(origVisitors);
+    const foundOrigins = await rows(
+      `SELECT id,site_id,visitor_id,latest_visitor_id,source,attribution,started_at,last_at FROM ${sessionsOriginTable}
+        WHERE last_at>=? AND started_at<=?
+          AND site_id IN ${origSiteIn.sql}
+          AND (latest_visitor_id IN ${origVisIn1.sql} OR visitor_id IN ${origVisIn2.sql})`,
+      [
+        BigInt(minOrigAt - SESSION_WINDOW_MS),
+        BigInt(maxOrigAt + originSkew),
+        ...origSiteIn.args,
+        ...origVisIn1.args,
+        ...origVisIn2.args,
+      ],
+    );
+    // Index candidate origin sessions by (site_id, visitor_id) & (site_id, latest_visitor_id) for O(1) matching.
+    const originIndex = new Map<string, Row[]>();
+    const indexOrigin = (k: string, row: Row) => {
+      const list = originIndex.get(k);
+      if (list) list.push(row);
+      else originIndex.set(k, [row]);
+    };
+    for (let i = 0; i < foundOrigins.length; i++) {
+      const f = foundOrigins[i]!;
+      f.started_at = Number(f.started_at);
+      f.last_at = Number(f.last_at);
+      if (typeof f.attribution === "string") f.attribution = JSON.parse(f.attribution);
+      indexOrigin(visitorKey(f.site_id, f.latest_visitor_id), f);
+      if (f.visitor_id !== f.latest_visitor_id) {
+        indexOrigin(visitorKey(f.site_id, f.visitor_id), f);
+      }
+    }
+    const legacyOrigins = new Map<string, Row>();
+    for (let i = 0; i < originRequests.length; i++) {
+      const { event: e, ids } = originRequests[i]!;
+      const at = e.origin!.at;
+      let best: Row | undefined;
+      for (const vid of ids) {
+        const list = originIndex.get(visitorKey(e.siteId, vid));
+        if (!list) continue;
+        for (let j = 0; j < list.length; j++) {
+          const s = list[j]!;
+          if (
+            s.last_at >= at - SESSION_WINDOW_MS &&
+            s.started_at <= at + originSkew &&
+            (!best || s.started_at > best.started_at)
+          ) {
+            best = s;
+          }
+        }
+      }
+      if (!best) continue;
+      if (!best.attribution) legacyOrigins.set(best.id, best);
+      origins.set(e.id, best);
+    }
+    if (legacyOrigins.size) {
+      const legacyList = [...legacyOrigins.values()];
+      let legMin = legacyList[0]!.started_at;
+      let legMax = legacyList[0]!.last_at;
+      const legSites = new Set<string>();
+      for (const s of legacyList) {
+        legSites.add(s.site_id);
+        if (s.started_at < legMin) legMin = s.started_at;
+        if (s.last_at > legMax) legMax = s.last_at;
+      }
+      const legSiteIn = inListSQL([...legSites]);
+      const legIdIn = inListSQL([...legacyOrigins.keys()]);
+      const firsts = await rows(
+        `SELECT session_id,${attributionColumns.join(",")} FROM ${eventsOriginTable}
+          WHERE site_id IN ${legSiteIn.sql}
+            AND session_id IN ${legIdIn.sql}
+            AND received_at>=? AND received_at<=? AND ${excludeNonTrafficSQL()}
+          QUALIFY row_number() OVER(PARTITION BY session_id ORDER BY received_at,sequence,id)=1`,
+        [...legSiteIn.args, ...legIdIn.args, BigInt(legMin), BigInt(legMax)],
+      );
+      for (const first of firsts) {
+        const target = legacyOrigins.get(first.session_id);
+        if (target) {
+          target.attribution = Object.fromEntries(
+            attributionKeys.map((k, i) => [k, first[attributionColumns[i]!] ?? null]),
+          );
+        }
+      }
+    }
+  }
+
   // Sessions touched by this batch are newer than the stored rows, so they are preferred.
   const originOf = (e: Receipt): Row | undefined => {
     const ids = validOrigin(e.origin);
     if (!ids) return undefined;
     let best: Row | undefined;
     for (const id of ids)
-      for (const s of lookup.get(key(e.siteId, id)) || [])
+      for (const s of lookup.get(visitorKey(e.siteId, id)) || [])
         if (s.last_at >= e.origin!.at - SESSION_WINDOW_MS && s.started_at <= e.origin!.at + originSkew && (!best || s.started_at > best.started_at)) best = s;
     return best ?? origins.get(e.id);
   };
   const repair = new Set<string>();
   const attributionChanged = new Set<string>();
+  const mergedDeletedIds: string[] = [];
   const dirty = new Map<string, Row>(),
     inserted: Row[] = [];
   for (let e of events) {
     const isDiagnostic = e.name === ERROR_EVENT_NAME || e.name === WEB_VITALS_EVENT_NAME;
-    const matches = [
-      ...(lookup.get(key(e.siteId, e.visitorId)) || []),
-      ...(e.followingVisitorId ? lookup.get(key(e.siteId, e.followingVisitorId)) || [] : []),
-      ...(e.previousVisitorId === e.visitorId
-        ? []
-        : lookup.get(key(e.siteId, e.previousVisitorId)) || []),
-    ];
-    const overlapping = [...new Set(matches)].filter(s =>
-      s.last_at >= e.receivedAt - SESSION_WINDOW_MS && s.started_at <= e.receivedAt + (e.name === "engagement" || isDiagnostic ? 0 : SESSION_WINDOW_MS),
-    ).sort((a, b) => a.started_at - b.started_at);
+    const m1 = lookup.get(visitorKey(e.siteId, e.visitorId));
+    const m2 = e.followingVisitorId ? lookup.get(visitorKey(e.siteId, e.followingVisitorId)) : undefined;
+    const m3 = e.previousVisitorId === e.visitorId ? undefined : lookup.get(visitorKey(e.siteId, e.previousVisitorId));
+    const windowUpper = e.receivedAt + (e.name === "engagement" || isDiagnostic ? 0 : SESSION_WINDOW_MS);
+    const windowLower = e.receivedAt - SESSION_WINDOW_MS;
+    let overlapping: Row[];
+    if (!m2 && !m3) {
+      if (!m1 || !m1.length) {
+        overlapping = [];
+      } else if (m1.length === 1) {
+        const s = m1[0]!;
+        overlapping = s.last_at >= windowLower && s.started_at <= windowUpper ? [s] : [];
+      } else {
+        overlapping = m1
+          .filter((s) => s.last_at >= windowLower && s.started_at <= windowUpper)
+          .sort((a, b) => a.started_at - b.started_at);
+      }
+    } else {
+      const seenMatch = new Set<Row>();
+      overlapping = [];
+      for (const list of [m1, m2, m3]) {
+        if (!list) continue;
+        for (let i = 0; i < list.length; i++) {
+          const s = list[i]!;
+          if (seenMatch.has(s)) continue;
+          seenMatch.add(s);
+          if (s.last_at >= windowLower && s.started_at <= windowUpper) overlapping.push(s);
+        }
+      }
+      if (overlapping.length > 1) overlapping.sort((a, b) => a.started_at - b.started_at);
+    }
     let session = overlapping[0];
     if (e.name === "engagement" && !session) continue;
     if (isDiagnostic) {
@@ -516,6 +1043,7 @@ export async function insertReceipts(
     for (const other of overlapping.slice(1)) {
       repair.add(session!.id);
       attributionChanged.add(session!.id);
+      mergedDeletedIds.push(other.id);
       const otherOrig = originalSessions.get(other.id);
       if (otherOrig) {
         mutations?.push({ kind: "merge-session", into: session!.id, from: other.id, site: e.siteId });
@@ -533,9 +1061,15 @@ export async function insertReceipts(
       dirty.delete(other.id);
       repair.delete(other.id);
       attributionChanged.delete(other.id);
-      for (const [k, group] of lookup) lookup.set(k, group.filter(s => s !== other));
+      const otherKey = visitorKey(other.site_id, other.latest_visitor_id);
+      const otherGroup = lookup.get(otherKey);
+      if (otherGroup) {
+        const filtered = otherGroup.filter((s) => s !== other);
+        if (filtered.length) lookup.set(otherKey, filtered);
+        else lookup.delete(otherKey);
+      }
       if (other.last_behavior_at > session!.last_behavior_at && session!.latest_visitor_id !== other.latest_visitor_id) {
-        const oldKey = key(session!.site_id, session!.latest_visitor_id);
+        const oldKey = visitorKey(session!.site_id, session!.latest_visitor_id);
         lookup.set(oldKey, (lookup.get(oldKey) || []).filter(s => s !== session));
         session!.latest_visitor_id = other.latest_visitor_id;
         add(session!);
@@ -582,7 +1116,7 @@ export async function insertReceipts(
       session.last_at = Math.max(session.last_at, e.receivedAt);
       if (e.name !== "engagement") {
         if (e.receivedAt >= session.last_behavior_at && session.latest_visitor_id !== e.visitorId) {
-          const oldKey = key(session.site_id, session.latest_visitor_id);
+          const oldKey = visitorKey(session.site_id, session.latest_visitor_id);
           lookup.set(
             oldKey,
             (lookup.get(oldKey) || []).filter((s) => s !== session),
@@ -644,13 +1178,19 @@ export async function insertReceipts(
       os_version: a.osVersion || "",
     });
   }
-  await writeNativeRows(connection, db, "events", eventTypes, inserted);
-  if (inserted.length) mutations?.push({ kind: "events", rows: inserted });
+  await writeNativeRows(connection, db, "events", eventTypes, inserted, false, tablePlans);
+  if (inserted.length && mutations) {
+    // Chunk native migration mutations to <=128 rows for full wire-protocol compatibility with older receivers.
+    for (let off = 0; off < inserted.length; off += 128) {
+      mutations.push({ kind: "events", rows: inserted.slice(off, off + 128) });
+    }
+  }
   // Reconcile only affected late sessions. Ordinary in-order batches keep the
-  // bulk fast path. Raw IP/UA are never needed to repair chronology.
-  for (const id of repair) {
-    const session = dirty.get(id);
-    if (!session) continue;
+  // bulk fast path; multiple late sessions in a coalesced batch are reconciled in ONE batched SQL query.
+  const repairList = [...repair].map((id) => dirty.get(id)).filter((s): s is Row => Boolean(s));
+  if (repairList.length === 1) {
+    const session = repairList[0]!;
+    const id = session.id;
     const orig = originalSessions.get(id);
     const minStartedAt = BigInt(Math.min(session.started_at, orig?.startedAt ?? session.started_at));
     const maxLastAt = BigInt(Math.max(session.last_at, orig?.lastAt ?? session.last_at));
@@ -676,25 +1216,121 @@ export async function insertReceipts(
         );
       }
     }
+  } else if (repairList.length > 1) {
+    let globalMinStart = Infinity;
+    let globalMaxLast = -Infinity;
+    const repairIds: string[] = [];
+    const repairSites = new Set<string>();
+    const repairById = new Map<string, Row>();
+    for (const session of repairList) {
+      const orig = originalSessions.get(session.id);
+      const sMin = Math.min(session.started_at, orig?.startedAt ?? session.started_at);
+      const sMax = Math.max(session.last_at, orig?.lastAt ?? session.last_at);
+      if (sMin < globalMinStart) globalMinStart = sMin;
+      if (sMax > globalMaxLast) globalMaxLast = sMax;
+      repairIds.push(session.id);
+      repairSites.add(session.site_id);
+      repairById.set(session.id, session);
+    }
+    const idIn = inListSQL(repairIds);
+    const siteIn = inListSQL([...repairSites]);
+    const pageRows = await rows(
+      `SELECT session_id, site_id, first(pathname ORDER BY received_at,sequence,id) AS entry_page, last(pathname ORDER BY received_at,sequence,id) AS exit_page
+       FROM ${db}.events
+       WHERE received_at>=? AND received_at<=? AND name='pageview' AND site_id IN ${siteIn.sql} AND session_id IN ${idIn.sql}
+       GROUP BY session_id, site_id`,
+      [BigInt(globalMinStart), BigInt(globalMaxLast), ...siteIn.args, ...idIn.args],
+    );
+    const pageMap = new Map<string, Row>();
+    for (const p of pageRows) pageMap.set(`${p.site_id}\0${p.session_id}`, p);
+    for (const session of repairList) {
+      const found = pageMap.get(`${session.site_id}\0${session.id}`);
+      session.entry_page = found?.entry_page || "";
+      session.exit_page = found?.exit_page || "";
+    }
+    const attrSessions = repairList.filter((s) => attributionChanged.has(s.id));
+    if (attrSessions.length) {
+      const bounds = attrSessions.map((session) => {
+        const orig = originalSessions.get(session.id);
+        return {
+          session_id: session.id,
+          site_id: session.site_id,
+          min_start: Math.min(session.started_at, orig?.startedAt ?? session.started_at),
+          max_last: Math.max(session.last_at, orig?.lastAt ?? session.last_at),
+        };
+      });
+      const firsts = await rows(
+        `WITH bounds AS (
+           SELECT unnest(from_json(?, '[{"session_id":"VARCHAR","site_id":"VARCHAR","min_start":"BIGINT","max_last":"BIGINT"}]')) AS b
+         )
+         SELECT e.session_id, e.site_id, e.visitor_id, e.source, ${attributionColumns.map((c) => `e.${c}`).join(",")}
+         FROM ${db}.events e
+         JOIN bounds ON e.session_id = bounds.b.session_id AND e.site_id = bounds.b.site_id
+         WHERE e.received_at>=? AND e.received_at<=?
+           AND e.received_at>=bounds.b.min_start AND e.received_at<=bounds.b.max_last
+           AND ${excludeNonTrafficSQL("e")}
+         QUALIFY row_number() OVER(PARTITION BY e.session_id, e.site_id ORDER BY e.received_at,e.sequence,e.id)=1`,
+        [JSON.stringify(bounds), BigInt(globalMinStart), BigInt(globalMaxLast)],
+      );
+      for (const first of firsts) {
+        const session = repairById.get(first.session_id);
+        if (!session || session.site_id !== first.site_id) continue;
+        const orig = originalSessions.get(session.id);
+        const minStartedAt = BigInt(Math.min(session.started_at, orig?.startedAt ?? session.started_at));
+        const maxLastAt = BigInt(Math.max(session.last_at, orig?.lastAt ?? session.last_at));
+        session.visitor_id = first.visitor_id;
+        session.source = first.source;
+        session.attribution = Object.fromEntries(attributionKeys.map((k, i) => [k, first[attributionColumns[i]!] ?? null]));
+        mutations?.push({ kind: "attribution", session: session.id, source: first.source, values: attributionColumns.map(c => first[c] ?? null) });
+        await connection.run(
+          `UPDATE ${db}.events SET source=?,${attributionColumns.map(c => `${c}=?`).join(",")} WHERE session_id=? AND site_id=? AND received_at>=? AND received_at<=?`,
+          [first.source, ...attributionColumns.map(c => first[c] ?? null), session.id, session.site_id, minStartedAt - BigInt(SESSION_WINDOW_MS), maxLastAt + BigInt(SESSION_WINDOW_MS)],
+        );
+      }
+    }
   }
-  // Index-free transactional upsert: delete existing dirty session rows using their
-  // pre-update last_at bound so zone maps prune history, then bulk-insert updated rows.
-  const existingDirtyIds = [...dirty.keys()].filter((id) => originalSessions.has(id));
+  // Index-free transactional upsert: delete ONLY pre-existing dirty session rows using tight
+  // pre-update [minOriginalLastAt, maxOriginalLastAt] bounds so zone maps prune history on both ends.
+  const existingDirtyIds: string[] = [];
+  let minOriginalLastAt = Infinity;
+  let maxOriginalLastAt = -Infinity;
+  for (const id of dirty.keys()) {
+    const orig = originalSessions.get(id);
+    if (!orig) continue;
+    existingDirtyIds.push(id);
+    if (orig.lastAt < minOriginalLastAt) minOriginalLastAt = orig.lastAt;
+    if (orig.lastAt > maxOriginalLastAt) maxOriginalLastAt = orig.lastAt;
+  }
   if (existingDirtyIds.length) {
-    const minOriginalLastAt = Math.min(...existingDirtyIds.map((id) => originalSessions.get(id)!.lastAt));
+    const delIn = inListSQL(existingDirtyIds);
     await connection.run(
-      `DELETE FROM ${db}.sessions WHERE last_at>=? AND id IN (${existingDirtyIds.map(() => "?").join(",")})`,
-      [BigInt(minOriginalLastAt), ...existingDirtyIds],
+      `DELETE FROM ${db}.sessions WHERE last_at>=? AND last_at<=? AND id IN ${delIn.sql}`,
+      [BigInt(minOriginalLastAt), BigInt(maxOriginalLastAt), ...delIn.args],
     );
   }
+  const dirtyRows = [...dirty.values()];
   await writeNativeRows(
     connection,
     db,
     "sessions",
     sessionTypes,
-    [...dirty.values()],
+    dirtyRows,
     false,
+    tablePlans,
   );
-  if (dirty.size) mutations?.push({ kind: "sessions", rows: [...dirty.values()].map(row => Object.fromEntries(Object.keys(sessionTypes).map(key => [key, row[key]]))) });
-  return inserted.length;
+  if (dirtyRows.length && mutations) {
+    const projected = dirtyRows.map(row => Object.fromEntries(Object.keys(sessionTypes).map(key => [key, row[key]])));
+    for (let off = 0; off < projected.length; off += 128) {
+      mutations.push({ kind: "sessions", rows: projected.slice(off, off + 128) });
+    }
+  }
+  return {
+    written: inserted.length,
+    commitCache: () => {
+      if (!cache) return;
+      cache.dedup.recordCommitted(inserted as Array<{ id: string; received_at: number }>);
+      if (dbFallbackSessions.length) cache.sessions.seedFromDb(dbFallbackSessions, SESSION_WINDOW_MS);
+      cache.sessions.applyCommitted(dirtyRows, mergedDeletedIds, maxTime, SESSION_WINDOW_MS);
+    },
+  };
 }
