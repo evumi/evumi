@@ -220,6 +220,32 @@ app = new Elysia({ aot: false })
   .post('/details', ({body})=>store.details(validateReport(body),object(body).options as Parameters<AnalyticsStore['details']>[1]))
   .post('/session-timeline', ({body})=>store.sessionTimeline(validateReport(body),string(object(body).sessionId,'sessionId',200)))
   .post('/summary', ({ body }) => store.summary(validateReport(body)))
+  .post('/summaries', ({ body }) => {
+    const v = object(body);
+    if (!Array.isArray(v.siteIds)) throw new HttpError(400, 'siteIds must be an array');
+    return store.batchSummaries(
+      string(v.teamId, 'teamId', 200),
+      v.siteIds as string[],
+      v.end === undefined ? Date.now() : Number(v.end),
+    );
+  })
+  .post('/team-rollup', ({ body }) => {
+    const v = object(body);
+    if (!Array.isArray(v.siteIds)) throw new HttpError(400, 'siteIds must be an array');
+    if (v.includeImported !== undefined && typeof v.includeImported !== 'boolean') {
+      throw new HttpError(400, 'Invalid includeImported');
+    }
+    if (typeof v.interval !== 'string') throw new HttpError(400, 'Invalid interval');
+    return store.teamRollup({
+      teamId: string(v.teamId, 'teamId', 200),
+      siteIds: v.siteIds as string[],
+      start: Number(v.start),
+      end: Number(v.end),
+      interval: v.interval as 'minute' | 'hour' | 'day' | 'month',
+      timezone: string(v.timezone ?? 'UTC', 'timezone', 100),
+      includeImported: v.includeImported !== false,
+    });
+  })
   .post('/ce-imports/configuration',({body})=>{const s=importScope(body);return store.ceConfiguration(s.teamId,s.siteId,s.id);})
   .post('/ce-imports/list',({body})=>{const s=importScope(body);return store.listCeImports(s.teamId,s.siteId);})
   .post('/ce-imports/preview',({body})=>{const s=importScope(body);return store.previewCeImport(s.teamId,s.siteId,s.id);})
@@ -234,12 +260,26 @@ app = new Elysia({ aot: false })
 ;
 
     },
-    fetch(request: Request) {
+    async fetch(request: Request) {
       if (new URL(request.url).pathname === '/migration') return migrationMode
         ? migrationRequest(request,store,cfg.internalSecret,migrationSecret)
         : new Response('Not found',{status:404});
       // A client that disconnects or times out removes its queued report, or interrupts it.
-      return store.withSignal(request.signal, () => app.handle(request));
+      const timing = { waitMs: 0, execMs: 0 };
+      const response = await store.withSignal(request.signal, () => app.handle(request), timing);
+      if (timing.execMs > 0 || timing.waitMs > 0) {
+        const headers = new Headers(response.headers);
+        headers.append(
+          'server-timing',
+          `duckdb-wait;dur=${timing.waitMs.toFixed(1)}, duckdb;dur=${timing.execMs.toFixed(1)}`,
+        );
+        return new Response(response.body, {
+          status: response.status,
+          statusText: response.statusText,
+          headers,
+        });
+      }
+      return response;
     },
     async close() {
       // Wait for committed work before releasing the persistent owner catalog.

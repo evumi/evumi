@@ -657,8 +657,11 @@ function GeneralForm({
         "PUT",
       ),
     onSuccess: async (updated) => {
-      await client.invalidateQueries({ queryKey: ["workspace"] });
-      await client.invalidateQueries({ queryKey: ["site-settings", site.id] });
+      await Promise.all([
+        client.invalidateQueries({ queryKey: ["workspace"] }),
+        client.invalidateQueries({ queryKey: ["site-access"] }),
+        client.invalidateQueries({ queryKey: ["site-settings", site.id] }),
+      ]);
       onSiteChanged(updated);
     },
   });

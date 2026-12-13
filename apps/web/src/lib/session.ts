@@ -17,6 +17,7 @@ export function useWorkspace(userId: string) {
 	return useQuery({
 		queryKey: ["workspace", userId],
 		queryFn: () => api<Omit<Me, "user">>("/api/workspace"),
+		staleTime: 60_000,
 		retry: false,
 	});
 }

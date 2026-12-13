@@ -5,7 +5,7 @@ import { RuntimeCleanupError } from '@evumi/shared/runtime-cleanup';
 import { repairClock } from "./clock-repair";
 import { createBotTable, insertBots, botReport, crawlReport } from "./bots";
 import type { BotCategory, BotReceipt, QueueBatch } from "@evumi/shared";
-import { dropEventsPrimaryKey, dropSessionsIndexes, eventsHavePrimaryKey, hasExpiredIngestBatches, INGEST_BATCH_RETENTION_MS, insertReceiptsWithCache, pruneIngestBatches, sessionsHaveIndexes } from './ingest-batch';
+import { dropEventsPrimaryKey, dropSessionsIndexes, eventsHavePrimaryKey, hasExpiredIngestBatches, INGEST_BATCH_RETENTION_MS, insertReceiptsWithCache, pruneIngestBatches, sessionsHaveIndexes, type CommittedSiteFact } from './ingest-batch';
 import { createTeamIngestCache, type TeamIngestCache } from './ingest-cache';
 import {
 	archiveColdDays as archiveColdDaysImpl,
@@ -26,7 +26,7 @@ export { storageFromEnv, installObjectStorage } from './storage';
 export { migrationLimitsFromEnv } from './native-migration';
 import { StatsQueryEngine } from './stats-query';
 import { validStatsQuery, statsRange, statsV1Plan, formatStatsV1, type StatsV1Endpoint, type StatsQuery } from '@evumi/shared';
-import { HistoryReports, type SharedTotals } from './history-reports';
+import { HistoryReports, type SharedTotals, type SiteReadFacts } from './history-reports';
 import { CeStorage, createCeTables, validCeTarget, type CeTargetSpec } from './ce-storage';
 import { readCePackageHeader, inspectCeRows, fileBytes, canonical } from '@evumi/imports/ce';
 import { funnelResult, exploreResult, type JourneyEvent } from "./funnels";
@@ -57,7 +57,7 @@ import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { SESSION_WINDOW_MS, field, reportScope, bounceEligibility, excludeDiagnosticSQL, excludeNonTrafficSQL } from "./report-sql";
+import { SESSION_WINDOW_MS, field, reportScope, bounceEligibility, excludeDiagnosticSQL, excludeNonTrafficSQL, NON_TRAFFIC_EVENT_NAMES, localTimestampSQL } from "./report-sql";
 import { createImportTables, ImportStorage } from "./import-storage";
 import { readBundle, readUmamiBundle, validSpec, type ImportSpec, type SourceFile, type UmamiRange } from "@evumi/imports";
 import {
@@ -74,6 +74,9 @@ import {
 	type OverviewMetrics,
 	type Receipt,
 	type ReportRequest,
+	type SiteSummary,
+	hourBuckets,
+	validTimezone,
 } from "@evumi/shared";
 
 const quote = (value: string) => `'${value.replaceAll("'", "''")}'`;
@@ -81,7 +84,10 @@ const teamAlias = (id: string) =>
 	`t_${createHash("sha256").update(id).digest("hex")}`;
 type Row = Record<string, any>;
 type Lane = "light" | "read" | "write" | "background";
-type Job = { kind: Lane; team?: string; queuedAt: number; signal?: AbortSignal; abort?: () => void; interrupted?: boolean; run: () => Promise<unknown>; resolve: (value: unknown) => void; reject: (error: unknown) => void };
+export type RequestTiming = { waitMs: number; execMs: number };
+type Job = { kind: Lane; team?: string; queuedAt: number; signal?: AbortSignal; timing?: RequestTiming; abort?: () => void; interrupted?: boolean; run: () => Promise<unknown>; resolve: (value: unknown) => void; reject: (error: unknown) => void };
+const NON_TRAFFIC_SET = new Set<string>(NON_TRAFFIC_EVENT_NAMES);
+const MAX_SITE_FACTS_PER_TEAM = 256;
 const INGEST_BATCH_PRUNE_INTERVAL_MS = 86_400_000;
 const COLD_ARCHIVE_CHECK_INTERVAL_MS = 6 * 3_600_000;
 const MAX_SINGLE_BATCH_EVENTS = 4_096;
@@ -100,11 +106,12 @@ export class AnalyticsStore {
 	private lanes: Record<Lane, Job[]> = { light: [], read: [], write: [], background: [] };
 	private running?: Job;
 	private idle: (() => void)[] = [];
-	private request = new AsyncLocalStorage<{ signal?: AbortSignal }>();
+	private request = new AsyncLocalStorage<{ signal?: AbortSignal; timing?: RequestTiming }>();
 	private aging = { write: 1000, background: 10000 };
 	private writesByTeam = new Map<string, number>();
 	private globalWrites = 0;
 	private totalsCache = new Map<string, ReturnType<SharedTotals>>();
+	private siteFacts = new Map<string, Map<string, SiteReadFacts>>();
 	private totalHits = 0;
 	private cancelled = 0;
 	private interrupted = 0;
@@ -232,6 +239,82 @@ export class AnalyticsStore {
 	}
 	private invalidateTeamCache(db: string) {
 		this.teamCaches.delete(db);
+		this.siteFacts.delete(db);
+	}
+	private getTeamSiteFactsMap(db: string): Map<string, SiteReadFacts> {
+		let map = this.siteFacts.get(db);
+		if (!map) {
+			map = new Map();
+			this.siteFacts.set(db, map);
+		}
+		return map;
+	}
+	private setSiteFactsEntry(db: string, siteId: string, facts: SiteReadFacts) {
+		const map = this.getTeamSiteFactsMap(db);
+		map.delete(siteId);
+		map.set(siteId, facts);
+		while (map.size > MAX_SITE_FACTS_PER_TEAM) {
+			map.delete(map.keys().next().value!);
+		}
+	}
+	private peekSiteFactsEntry(db: string, siteId: string): SiteReadFacts | undefined {
+		const map = this.siteFacts.get(db);
+		const entry = map?.get(siteId);
+		if (entry && map) {
+			map.delete(siteId);
+			map.set(siteId, entry);
+		}
+		return entry;
+	}
+	private async getSiteFactsEntry(db: string, siteId: string): Promise<SiteReadFacts> {
+		const cached = this.peekSiteFactsEntry(db, siteId);
+		if (cached) return { ...cached };
+		const fullReadDb = this.readScope(db);
+		const row = (await this.rows(
+			`SELECT
+				min(received_at) FILTER(WHERE ${excludeNonTrafficSQL()}) first_all,
+				max(received_at) FILTER(WHERE ${excludeNonTrafficSQL()}) last_all,
+				min(received_at) FILTER(WHERE source_id='native' AND ${excludeNonTrafficSQL()}) first_native,
+				max(received_at) FILTER(WHERE source_id='native' AND ${excludeNonTrafficSQL()}) last_native,
+				EXISTS(SELECT 1 FROM ${fullReadDb}.events WHERE site_id=? AND (revenue_amount IS NOT NULL OR revenue_reporting_amount IS NOT NULL) LIMIT 1) has_revenue
+			FROM ${fullReadDb}.events WHERE site_id=?`,
+			[siteId, siteId],
+		))[0];
+		const toNum = (v: unknown): number | null => {
+			if (v == null) return null;
+			const n = Number(v);
+			return Number.isFinite(n) && Math.abs(n) <= Number.MAX_SAFE_INTEGER ? n : null;
+		};
+		const facts: SiteReadFacts = {
+			firstAllAt: toNum(row?.first_all),
+			lastAllAt: toNum(row?.last_all),
+			firstNativeAt: toNum(row?.first_native),
+			lastNativeAt: toNum(row?.last_native),
+			hasRevenue: Boolean(row?.has_revenue),
+		};
+		this.setSiteFactsEntry(db, siteId, facts);
+		return { ...facts };
+	}
+	private applyIngestedSiteFacts(db: string, committed: readonly CommittedSiteFact[]) {
+		const map = this.siteFacts.get(db);
+		if (!map || !map.size || !committed.length) return;
+		for (let i = 0; i < committed.length; i++) {
+			const e = committed[i]!;
+			const facts = map.get(e.siteId);
+			if (!facts) continue;
+			if (!NON_TRAFFIC_SET.has(e.name)) {
+				const ts = e.receivedAt;
+				if (facts.firstAllAt === null || ts < facts.firstAllAt) facts.firstAllAt = ts;
+				if (facts.lastAllAt === null || ts > facts.lastAllAt) facts.lastAllAt = ts;
+				if (facts.firstNativeAt === null || ts < facts.firstNativeAt) facts.firstNativeAt = ts;
+				if (facts.lastNativeAt === null || ts > facts.lastNativeAt) facts.lastNativeAt = ts;
+			}
+			if (e.hasRevenue) facts.hasRevenue = true;
+		}
+	}
+	/** Detach AsyncLocalStorage so fire-and-forget maintenance never inherits an HTTP request's signal or Server-Timing. */
+	private scheduleBackground(operation: () => Promise<void>, teamId?: string): Promise<void> {
+		return this.request.run({}, () => this.serial(operation, "background", teamId));
 	}
 	/**
 	 * Resolves the read catalog/schema for queries over `[rangeStart, ...)`:
@@ -253,7 +336,7 @@ export class AnalyticsStore {
 		if (this.pendingCompactions.has(alias)) return;
 		this.pendingCompactions.add(alias);
 		let shouldContinue = false;
-		this.serial(async () => {
+		this.scheduleBackground(async () => {
 			if (this.closed) return;
 			const db = await this.catalog(teamId);
 			if (this.nativeMigration) {
@@ -269,7 +352,7 @@ export class AnalyticsStore {
 				this.coldMeta.set(db, await rebuildTieredViews(this.connection, db, this.dir).catch(() => this.coldMeta.get(db) ?? { hasColdEvents: false, hasColdSessions: false, maxColdEventTs: -Infinity, maxColdSessionTs: -Infinity, pendingCompactions: 0 }));
 				throw err;
 			}
-		}, "background", teamId)
+		}, teamId)
 			.catch((error) => console.warn(`Cold compaction failed for ${alias}: ${error instanceof Error ? error.message : String(error)}`))
 			.finally(() => {
 				this.pendingCompactions.delete(alias);
@@ -277,7 +360,7 @@ export class AnalyticsStore {
 			});
 	}
 	private queueColdArchive(alias: string, teamId: string, hotRetentionDays: number) {
-		this.serial(async () => {
+		this.scheduleBackground(async () => {
 			if (this.closed) return;
 			const db = await this.catalog(teamId);
 			if (this.nativeMigration) {
@@ -299,13 +382,13 @@ export class AnalyticsStore {
 				this.invalidateTeamCache(db);
 				throw err;
 			}
-		}, "background", teamId).catch((error) =>
+		}, teamId).catch((error) =>
 			console.warn(`Cold archive failed for ${alias}: ${error instanceof Error ? error.message : String(error)}`),
 		);
 	}
 	/** Run report work for one HTTP request; an aborted request leaves the queue or interrupts its query. */
-	withSignal<T>(signal: AbortSignal | undefined, operation: () => Promise<T>): Promise<T> {
-		return this.request.run({ signal }, operation);
+	withSignal<T>(signal: AbortSignal | undefined, operation: () => Promise<T>, timing?: RequestTiming): Promise<T> {
+		return this.request.run({ signal, timing }, operation);
 	}
 	/**
 	 * Still one connection and one operation at a time. Constant-size reads (health,
@@ -316,12 +399,14 @@ export class AnalyticsStore {
 	private serial<T>(operation: () => Promise<T>, kind: Lane = "write", teamId?: string): Promise<T> {
 		if (this.closed) return Promise.reject(new HttpError(503, "Analytics store is closed"));
 		if (this.pending >= this.maxPending) return Promise.reject(new HttpError(503, "Analytics is busy"));
-		const signal = kind === "read" || kind === "light" ? this.request.getStore()?.signal : undefined;
+		const store = this.request.getStore();
+		const signal = kind === "read" || kind === "light" ? store?.signal : undefined;
+		const timing = store?.timing;
 		if (signal?.aborted) { this.cancelled++; return Promise.reject(new HttpError(499, "Analytics request cancelled")); }
 		this.pending++;
 		const team = teamId ? teamAlias(teamId) : undefined;
 		return new Promise<T>((resolve, reject) => {
-			const job: Job = { kind, team, queuedAt: performance.now(), signal, run: operation as () => Promise<unknown>, resolve: resolve as (v: unknown) => void, reject };
+			const job: Job = { kind, team, queuedAt: performance.now(), signal, timing, run: operation as () => Promise<unknown>, resolve: resolve as (v: unknown) => void, reject };
 			if (signal) {
 				job.abort = () => {
 					if (this.running === job) { job.interrupted = true; this.interrupted++; this.connection.interrupt(); return; }
@@ -348,10 +433,13 @@ export class AnalyticsStore {
 		const job = this.next();
 		if (!job) return this.settle();
 		this.running = job;
+		const startedAt = performance.now();
+		if (job.timing) job.timing.waitMs += Math.max(0, startedAt - job.queuedAt);
 		void (async () => {
 			try { job.resolve(await job.run()); }
 			catch (error) { job.reject(job.interrupted ? new HttpError(499, "Analytics request cancelled") : error); }
 			finally {
+				if (job.timing) job.timing.execMs += Math.max(0, performance.now() - startedAt);
 				if (job.abort) job.signal!.removeEventListener("abort", job.abort);
 				if (job.kind === "write" || job.kind === "background") {
 					if (job.team) {
@@ -369,6 +457,7 @@ export class AnalyticsStore {
 					} else {
 						this.globalWrites++;
 						this.totalsCache.clear();
+						this.siteFacts.clear();
 						for (const cache of this.teamCaches.values()) cache.coverage.invalidate();
 					}
 				}
@@ -386,10 +475,13 @@ export class AnalyticsStore {
 	 * only reused while no write or migration operation for that team has completed since
 	 * it was computed, so writes to another team never evict this team's totals.
 	 */
+	private totalsScopedKey(db: string, key: string): string {
+		const writes = this.writesByTeam.get(db) ?? 0;
+		return `${db}:${this.globalWrites}:${writes}:${key}`;
+	}
 	private sharedTotalsFor(db: string): SharedTotals {
 		return (key, compute) => {
-			const writes = this.writesByTeam.get(db) ?? 0;
-			const scoped = `${db}:${this.globalWrites}:${writes}:${key}`;
+			const scoped = this.totalsScopedKey(db, key);
 			let entry = this.totalsCache.get(scoped);
 			if (entry) { this.totalsCache.delete(scoped); this.totalsCache.set(scoped, entry); this.totalHits++; }
 			else {
@@ -404,7 +496,29 @@ export class AnalyticsStore {
 		};
 	}
 	private reports(db: string, q: ReportRequest, readDb = db) {
-		return new HistoryReports(this.connection, readDb, q, { totals: this.sharedTotalsFor(db) });
+		return new HistoryReports(this.connection, readDb, q, {
+			totals: this.sharedTotalsFor(db),
+			peekTotals: (key) => {
+				const scoped = this.totalsScopedKey(db, key);
+				const entry = this.totalsCache.get(scoped);
+				if (!entry) return undefined;
+				this.totalsCache.delete(scoped);
+				this.totalsCache.set(scoped, entry);
+				this.totalHits++;
+				return entry.then(value => structuredClone(value));
+			},
+			putTotals: (key, value) => {
+				const scoped = this.totalsScopedKey(db, key);
+				const entry = Promise.resolve(structuredClone(value));
+				this.totalsCache.delete(scoped);
+				this.totalsCache.set(scoped, entry);
+				while (this.totalsCache.size > 32) {
+					this.totalsCache.delete(this.totalsCache.keys().next().value!);
+				}
+			},
+			getSiteFacts: () => this.getSiteFactsEntry(db, q.siteId),
+			peekSiteFacts: () => this.peekSiteFactsEntry(db, q.siteId),
+		});
 	}
 	private async rows(sql: string, values: DuckDBValue[] = []): Promise<Row[]> {
 		const reader = await this.connection.runAndReadAll(sql, values);
@@ -421,7 +535,7 @@ export class AnalyticsStore {
 		if (this.keyRebuilds.has(alias)) return;
 		this.keyRebuilds.add(alias);
 		this.pendingKeyRebuilds.delete(alias);
-		this.serial(async () => {
+		this.scheduleBackground(async () => {
 			if (this.closed) return;
 			const db = await this.catalog(teamId);
 			if (this.nativeMigration) {
@@ -433,7 +547,7 @@ export class AnalyticsStore {
 				this.teamCaches.get(db)?.tablePlans.clear();
 				console.info(`Rebuilt events without primary key for ${db}: ${copied} rows in ${Math.round(performance.now() - started)} ms`);
 			}
-		}, "background", teamId).catch(error => {
+		}, teamId).catch(error => {
 			if (error instanceof HttpError && error.status === 503 && !this.closed) {
 				this.keyRebuilds.delete(alias);
 				this.pendingKeyRebuilds.add(alias);
@@ -449,7 +563,7 @@ export class AnalyticsStore {
 		if (this.sessionRebuilds.has(alias)) return;
 		this.sessionRebuilds.add(alias);
 		this.pendingSessionRebuilds.delete(alias);
-		this.serial(async () => {
+		this.scheduleBackground(async () => {
 			if (this.closed) return;
 			const db = await this.catalog(teamId);
 			if (this.nativeMigration) {
@@ -461,7 +575,7 @@ export class AnalyticsStore {
 				this.teamCaches.get(db)?.tablePlans.clear();
 				console.info(`Rebuilt sessions without indexes for ${db}: ${copied} rows in ${Math.round(performance.now() - started)} ms`);
 			}
-		}, "background", teamId).catch(error => {
+		}, teamId).catch(error => {
 			if (error instanceof HttpError && error.status === 503 && !this.closed) {
 				this.sessionRebuilds.delete(alias);
 				this.pendingSessionRebuilds.add(alias);
@@ -470,7 +584,7 @@ export class AnalyticsStore {
 		});
 	}
 	private queueIngestBatchPrune(alias: string, teamId: string) {
-		this.serial(async () => {
+		this.scheduleBackground(async () => {
 			if (this.closed) return;
 			const db = await this.catalog(teamId);
 			if (this.nativeMigration) {
@@ -479,7 +593,7 @@ export class AnalyticsStore {
 			}
 			const removed = await pruneIngestBatches(this.connection, db);
 			if (removed > 0) console.info(`Pruned ${removed} expired ingest_batches rows for ${db}`);
-		}, "background", teamId).catch(error =>
+		}, teamId).catch(error =>
 			console.warn(`Ingest batch prune failed for ${alias}: ${error instanceof Error ? error.message : String(error)}`));
 	}
 	private async catalog(teamId: string): Promise<string> {
@@ -610,8 +724,8 @@ export class AnalyticsStore {
 	ceConfiguration(teamId: string, siteId: string, id: string) { return this.withCe(teamId, s => s.configuration(siteId, id), false); }
 	listCeImports(teamId: string, siteId: string) { return this.withCe(teamId, s => s.list(siteId), false); }
 	previewCeImport(teamId: string, siteId: string, id: string) { return this.withCe(teamId, s => s.preview(siteId, id), false); }
-	publishCeImport(teamId: string, siteId: string, id: string) { return this.withCe(teamId, async s => { const res = await s.publish(siteId, id); this.invalidateTeamCache(teamAlias(teamId)); return res; }); }
-	revokeCeImport(teamId: string, siteId: string, id: string) { return this.withCe(teamId, async s => { const res = await s.revoke(siteId, id); this.invalidateTeamCache(teamAlias(teamId)); return res; }); }
+	publishCeImport(teamId: string, siteId: string, id: string) { return this.withCe(teamId, async s => { try { return await s.publish(siteId, id); } finally { this.invalidateTeamCache(teamAlias(teamId)); } }); }
+	revokeCeImport(teamId: string, siteId: string, id: string) { return this.withCe(teamId, async s => { try { return await s.revoke(siteId, id); } finally { this.invalidateTeamCache(teamAlias(teamId)); } }); }
 	private async withImports<T>(teamId: string, operation: (store: ImportStorage) => Promise<T>, mutates = true): Promise<T> {
 		if (typeof teamId !== 'string' || !teamId || teamId.length > 200) throw new HttpError(422, 'Invalid import team');
 		return this.serial(async () => {
@@ -654,8 +768,8 @@ export class AnalyticsStore {
 	}
 	checkImportCoverage(teamId:string,siteId:string,input:Parameters<ImportStorage['checkCoverage']>[1]) { return this.withImports(teamId,s=>s.checkCoverage(siteId,input), false); }
 	previewImport(teamId: string, siteId: string, id: string, options?: Parameters<ImportStorage['preview']>[2]) { return this.withImports(teamId, s => s.preview(siteId,id,options), false); }
-	publishImport(teamId: string, siteId: string, id: string, options?: Parameters<ImportStorage['publish']>[2]) { return this.withImports(teamId, async s => { const res = await s.publish(siteId,id,options); this.teamCaches.get(teamAlias(teamId))?.coverage.invalidate(); return res; }); }
-	revokeImport(teamId: string, siteId: string, id: string) { return this.withImports(teamId, async s => { const res = await s.revoke(siteId,id); this.teamCaches.get(teamAlias(teamId))?.coverage.invalidate(); return res; }); }
+	publishImport(teamId: string, siteId: string, id: string, options?: Parameters<ImportStorage['publish']>[2]) { return this.withImports(teamId, async s => { try { return await s.publish(siteId,id,options); } finally { const alias = teamAlias(teamId); this.teamCaches.get(alias)?.coverage.invalidate(); this.siteFacts.get(alias)?.delete(siteId); } }); }
+	revokeImport(teamId: string, siteId: string, id: string) { return this.withImports(teamId, async s => { try { return await s.revoke(siteId,id); } finally { const alias = teamAlias(teamId); this.teamCaches.get(alias)?.coverage.invalidate(); this.siteFacts.get(alias)?.delete(siteId); } }); }
 	listImports(teamId: string, siteId: string) { return this.withImports(teamId, s => s.list(siteId), false); }
 	importedReport(teamId: string, siteId: string, input: Parameters<ImportStorage['report']>[1]) { return this.withImports(teamId, s => s.report(siteId,input), false); }
 	async ingest(
@@ -781,6 +895,7 @@ export class AnalyticsStore {
 						: kept;
 					const res = await insertReceiptsWithCache(this.connection, db, events, mutations, receiptOpts);
 					commitCallbacks.push(res.commitCache);
+					commitCallbacks.push(() => this.applyIngestedSiteFacts(db, res.committedFacts));
 					written = res.written;
 					if (freshBatches.length === 1) {
 						await this.connection.run(
@@ -882,7 +997,7 @@ export class AnalyticsStore {
 
   async overviewCard(q: ReportRequest): Promise<OverviewCard> {
     return this.serial(async () => {
-      const db = await this.catalog(q.teamId), readDb = this.readScope(db);
+      const db = await this.catalog(q.teamId), readDb = this.readScope(db, q.start);
       const timer = setTimeout(() => this.connection.interrupt(), 15000);
       try { return await this.reports(db, q, readDb).overviewCard(); }
       finally { clearTimeout(timer); }
@@ -912,7 +1027,7 @@ export class AnalyticsStore {
 
 	async overview(q: ReportRequest): Promise<Overview> {
     return this.serial(async () => {
-      const db = await this.catalog(q.teamId), readDb = this.readScope(db);
+      const db = await this.catalog(q.teamId), readDb = this.readScope(db, q.start);
       const timer = setTimeout(() => this.connection.interrupt(), 15000);
       try { return await this.reports(db, q, readDb).overview(); }
       finally { clearTimeout(timer); }
@@ -975,15 +1090,28 @@ export class AnalyticsStore {
           const column = kind === 'pages' ? 'e.pathname' : 'e.name';
           const condition = kind === 'pages' ? "e.name='pageview'" : "e.name!='pageview'";
           const bounce=bounceEligibility(q,kind==='pages'?'page':undefined);
-          rows = await this.rows(`WITH filtered AS (SELECT ${column} AS name,e.visitor_id,e.session_id,e.name event_name,s.is_bounce,${bounce.sql} bounce_eligible,(s.last_behavior_at-s.started_at)/1000.0 duration ${from} AND ${condition} AND contains(lower(${column}),lower(?))),
+          const searchClause = search ? ` AND contains(lower(${column}),lower(?))` : '';
+          rows = await this.rows(`WITH filtered AS MATERIALIZED (SELECT ${column} AS name,e.visitor_id,e.session_id,e.name event_name,s.is_bounce,${bounce.sql} bounce_eligible,(s.last_behavior_at-s.started_at)/1000.0 duration ${from} AND ${condition}${searchClause}),
           counts AS (SELECT name,${kind==='pages'?"count(DISTINCT visitor_id) FILTER(WHERE session_id!='')":'count(DISTINCT visitor_id)'} visitors,count(DISTINCT session_id) FILTER(WHERE session_id!='') visits,count(*) events,count(*) FILTER(WHERE event_name='pageview') pageviews FROM filtered GROUP BY name),
           sessions AS (SELECT name,avg(CASE WHEN is_bounce THEN 100 ELSE 0 END) FILTER(WHERE session_id!='' AND bounce_eligible) "bounceRate",avg(duration) FILTER(WHERE session_id!='') duration FROM (SELECT DISTINCT name,session_id,is_bounce,duration,bounce_eligible FROM filtered) GROUP BY name)
-          SELECT c.name AS id,c.*,coalesce(s."bounceRate",0) "bounceRate",s.duration,count(*) OVER() total FROM counts c JOIN sessions s USING(name) ORDER BY "${sort}" ${direction},c.name LIMIT ? OFFSET ?`, [...bounce.values,...values,search,limit+1,offset]);
+          SELECT c.name AS id,c.*,coalesce(s."bounceRate",0) "bounceRate",s.duration,count(*) OVER() total FROM counts c JOIN sessions s USING(name) ORDER BY "${sort}" ${direction},c.name LIMIT ? OFFSET ?`, [...bounce.values,...values,...(search ? [search] : []),limit+1,offset]);
           // One bounded aggregate for the displayed rows, not one query per sparkline.
           if (rows.length) {
+            const pageNames = rows.slice(0, limit).map(r => r.name);
+            const bucketMs = Math.max(1, Math.ceil((q.end - q.start) / 28));
             const trendScope = reportScope(q, db, false, false, false);
-            const trends = await this.rows(`SELECT ${column} AS name,floor((e.received_at-?)/?) AS date,count(*) AS value ${trendScope.from} AND ${condition} AND ${column} IN (${rows.slice(0,limit).map(()=>'?').join(',')}) GROUP BY 1,2 ORDER BY 2`, [q.start,Math.max(1,Math.ceil((q.end-q.start)/28)),...trendScope.values,...rows.slice(0,limit).map(r=>r.name)]);
-            for (const row of rows) row.trend=Array.from({length:28},(_,index)=>({date:String(q.start+index*Math.ceil((q.end-q.start)/28)),value:Number(trends.find(t=>t.name===row.name&&Number(t.date)===index)?.value||0)}));
+            const trends = await this.rows(`SELECT ${column} AS name,floor((e.received_at-?)/?)::INTEGER AS date,count(*) AS value ${trendScope.from} AND ${condition} AND ${column} IN (${pageNames.map(()=>'?').join(',')}) GROUP BY 1,2`, [q.start,bucketMs,...trendScope.values,...pageNames]);
+            const byName = new Map<string, Map<number, number>>();
+            for (const t of trends) {
+              const name = String(t.name);
+              let inner = byName.get(name);
+              if (!inner) { inner = new Map(); byName.set(name, inner); }
+              inner.set(Number(t.date), Number(t.value));
+            }
+            for (const row of rows) {
+              const inner = byName.get(String(row.name));
+              row.trend = Array.from({length:28},(_,index)=>({date:String(q.start+index*bucketMs),value:inner?.get(index)||0}));
+            }
           }
         }
         return { hasMore: rows.length > limit, total: Number(rows[0]?.total || 0), rows: rows.slice(0,limit).map(({total,...r})=>({...r,visitors:Number(r.visitors),visits:Number(r.visits),pageviews:Number(r.pageviews),events:Number(r.events),startedAt:r.startedAt == null ? undefined : Number(r.startedAt),duration:r.duration == null ? null : Number(r.duration),bounceRate:r.bounceRate == null ? null : Number(r.bounceRate)})) as import('@evumi/shared').DetailRow[] };
@@ -1013,6 +1141,7 @@ export class AnalyticsStore {
 		definitions: GoalDefinition[],
 	): Promise<GoalReport[]> {
     definitions = validGoalDefinitions(definitions);
+    if (!definitions.length && !q.filters?.some((f) => f.dimension === "goal")) return [];
     return this.serial(async () => {
       const db = await this.catalog(q.teamId), readDb = this.readScope(db, q.start);
       const timer = setTimeout(() => this.connection.interrupt(), 15000);
@@ -1228,9 +1357,13 @@ export class AnalyticsStore {
 		return this.serial(async () => {
 			const db = await this.catalog(teamId);
 			await this.nativeMigration?.fence(db);
-			const hot = await deleteSiteAnalytics(this.connection, db, siteId);
-			// Invalidate RAM caches immediately after hot rows are deleted so a later cold error cannot leave stale RAM state.
-			this.invalidateTeamCache(db);
+			let hot: Awaited<ReturnType<typeof deleteSiteAnalytics>>;
+			try {
+				hot = await deleteSiteAnalytics(this.connection, db, siteId);
+			} finally {
+				// Always invalidate RAM caches even if post-COMMIT checkpointCatalog throws.
+				this.invalidateTeamCache(db);
+			}
 			try {
 				const cold = await deleteSiteFromColdPartitions(this.connection, db, this.dir, this.storageOptions, siteId);
 				this.coldMeta.set(db, cold.meta);
@@ -1253,8 +1386,13 @@ export class AnalyticsStore {
 		return this.serial(async () => {
 			const db = await this.catalog(teamId);
 			await this.nativeMigration?.fence(db);
-			const hot = await pruneSiteRetention(this.connection, db, siteId, retentionDays, now);
-			this.invalidateTeamCache(db);
+			let hot: Awaited<ReturnType<typeof pruneSiteRetention>>;
+			try {
+				hot = await pruneSiteRetention(this.connection, db, siteId, retentionDays, now);
+			} finally {
+				// Always invalidate RAM caches even if post-COMMIT checkpointCatalog throws.
+				this.invalidateTeamCache(db);
+			}
 			try {
 				const cold = await pruneColdPartitionsForRetention(
 					this.connection,
@@ -1401,43 +1539,339 @@ export class AnalyticsStore {
 			sharedTotals: this.totalHits,
 		}), "light");
 	}
-	async summary(q: ReportRequest) {
+	async summary(q: ReportRequest): Promise<SiteSummary> {
+		const res = await this.batchSummaries(q.teamId, [q.siteId], q.end);
+		return res[q.siteId]!;
+	}
+	/**
+	 * Computes 24h visitor summary + 25 hourly sparkline buckets for up to 50 sites
+	 * in the same team using ONE DuckDB scan instead of 2N sequential queries.
+	 */
+	async batchSummaries(teamId: string, siteIds: string[], end = Date.now()): Promise<Record<string, SiteSummary>> {
+		if (typeof teamId !== "string" || !teamId || teamId.length > 200) throw new HttpError(400, "Invalid teamId");
+		if (!Array.isArray(siteIds) || siteIds.length > 50) throw new HttpError(400, "Invalid siteIds");
+		const uniqueIds = [...new Set(siteIds.filter((s) => typeof s === "string" && s.trim().length > 0 && s.trim() === s && s.length <= 200))];
+		if (uniqueIds.length !== new Set(siteIds).size) throw new HttpError(400, "Invalid siteId");
+		if (!Number.isSafeInteger(end) || end <= 0) throw new HttpError(400, "Invalid end");
+		const start = end - 86_400_000;
+		const startHour = Math.floor(start / 3_600_000);
+		if (!uniqueIds.length) return {};
 		return this.serial(async () => {
-			const baseDb = await this.catalog(q.teamId),
-				end = q.end,
-				start = end - 86400000,
-				db = this.readScope(baseDb, start - 86400000);
+			const baseDb = await this.catalog(teamId);
+			const db = this.readScope(baseDb, start - 86_400_000);
 			const timer = setTimeout(() => this.connection.interrupt(), 15000);
 			try {
-				const counts = (
-					await this.rows(
-						`SELECT count(DISTINCT visitor_id) FILTER(WHERE received_at>=?) AS visitors,count(DISTINCT visitor_id) FILTER(WHERE received_at<?) AS previous_visitors,count(DISTINCT visitor_id) FILTER(WHERE received_at>=?) AS current_visitors FROM ${db}.events WHERE site_id=? AND received_at>=? AND received_at<? AND session_id!='' AND ${excludeNonTrafficSQL()}`,
-						[
-							BigInt(start),
-							BigInt(start),
-							BigInt(end - 300000),
-							q.siteId,
-							BigInt(start - 86400000),
-							BigInt(end),
-						],
+				const inClause = uniqueIds.length === 1 ? "= ?" : `IN (${uniqueIds.map(() => "?").join(",")})`;
+				const rows = await this.rows(
+					`WITH scoped AS (
+						SELECT site_id, visitor_id, received_at
+						FROM ${db}.events
+						WHERE site_id ${inClause} AND received_at>=? AND received_at<? AND session_id!='' AND ${excludeNonTrafficSQL()}
+					),
+					counts AS (
+						SELECT site_id,
+							count(DISTINCT visitor_id) FILTER(WHERE received_at>=?) AS visitors,
+							count(DISTINCT visitor_id) FILTER(WHERE received_at<?) AS previous_visitors,
+							count(DISTINCT visitor_id) FILTER(WHERE received_at>=?) AS current_visitors
+						FROM scoped GROUP BY site_id
+					),
+					hours AS (
+						SELECT site_id, floor(received_at/3600000)::BIGINT AS hour_bucket, count(DISTINCT visitor_id) AS visitors
+						FROM scoped WHERE received_at>=? GROUP BY site_id, 2
 					)
-				)[0]!;
-				const hours = await this.rows(
-					`SELECT floor(received_at/3600000) AS hour,count(DISTINCT visitor_id) AS visitors FROM ${db}.events WHERE site_id=? AND received_at>=? AND received_at<? AND session_id!='' AND ${excludeNonTrafficSQL()} GROUP BY 1`,
-					[q.siteId, BigInt(start), BigInt(end)],
+					SELECT 'c' kind, site_id, NULL::BIGINT AS hour_bucket, visitors, previous_visitors, current_visitors FROM counts
+					UNION ALL
+					SELECT 'h' kind, site_id, hour_bucket, visitors, NULL::BIGINT, NULL::BIGINT FROM hours`,
+					[
+						...uniqueIds,
+						BigInt(start - 86_400_000),
+						BigInt(end),
+						BigInt(start),
+						BigInt(start),
+						BigInt(end - 300_000),
+						BigInt(start),
+					],
 				);
-				const countsByHour = new Map(
-					hours.map((h) => [Number(h.hour), Number(h.visitors)]),
-				);
-				return {
-					visitors: Number(counts.visitors),
-					previousVisitors: Number(counts.previous_visitors),
-					currentVisitors: Number(counts.current_visitors),
-					hours: Array.from({ length: 25 }, (_, i) => {
-						const hour = Math.floor(start / 3600000) + i;
-						return { hour: String(hour), visitors: countsByHour.get(hour) || 0 };
-					}),
-				};
+				const countBySite = new Map<string, { visitors: number; previousVisitors: number; currentVisitors: number }>();
+				const hoursBySite = new Map<string, Map<number, number>>();
+				for (const r of rows) {
+					const sid = String(r.site_id);
+					if (r.kind === "c") {
+						countBySite.set(sid, {
+							visitors: Number(r.visitors || 0),
+							previousVisitors: Number(r.previous_visitors || 0),
+							currentVisitors: Number(r.current_visitors || 0),
+						});
+					} else {
+						let hm = hoursBySite.get(sid);
+						if (!hm) { hm = new Map(); hoursBySite.set(sid, hm); }
+						hm.set(Number(r.hour_bucket), Number(r.visitors || 0));
+					}
+				}
+				const out: Record<string, SiteSummary> = {};
+				for (const sid of uniqueIds) {
+					const c = countBySite.get(sid) ?? { visitors: 0, previousVisitors: 0, currentVisitors: 0 };
+					const hm = hoursBySite.get(sid);
+					out[sid] = {
+						visitors: c.visitors,
+						previousVisitors: c.previousVisitors,
+						currentVisitors: c.currentVisitors,
+						hours: Array.from({ length: 25 }, (_, i) => {
+							const hour = startHour + i;
+							return { hour: String(hour), visitors: hm?.get(hour) || 0 };
+						}),
+					};
+				}
+				return out;
+			} finally { clearTimeout(timer); }
+		}, "read");
+	}
+	/**
+	 * Computes OverviewCards for up to 50 sites in one team: all native-only sites
+	 * execute in ONE batched DuckDB scan (`GROUP BY site_id` + `GROUP BY site_id, bucket`),
+	 * while sites with overlapping published imports fall back individually to HistoryReports.
+	 */
+	async teamRollup(input: {
+		teamId: string;
+		siteIds: string[];
+		start: number;
+		end: number;
+		interval: "minute" | "hour" | "day" | "month";
+		timezone: string;
+		includeImported: boolean;
+	}): Promise<{ cards: Record<string, OverviewCard | null>; errors: Record<string, string> }> {
+		const { teamId, siteIds, start, end, interval, includeImported } = input;
+		if (typeof teamId !== "string" || !teamId.trim() || teamId.length > 200) throw new HttpError(400, "Invalid teamId");
+		if (!Array.isArray(siteIds) || siteIds.length > 50) throw new HttpError(400, "Invalid siteIds");
+		const uniqueIds = [...new Set(siteIds.filter((s) => typeof s === "string" && s.trim().length > 0 && s.trim() === s && s.length <= 200))];
+		if (uniqueIds.length !== new Set(siteIds).size) throw new HttpError(400, "Invalid siteId");
+		if (
+			!Number.isSafeInteger(start) ||
+			!Number.isSafeInteger(end) ||
+			start < 0 ||
+			end <= start ||
+			end - start > 100 * 366 * 86_400_000
+		) {
+			throw new HttpError(400, "Date range must be a positive interval of at most 100 years");
+		}
+		if (!["minute", "hour", "day", "month"].includes(interval)) throw new HttpError(400, "Invalid interval");
+		const unit =
+			interval === "minute"
+				? 60_000
+				: interval === "hour"
+					? 3_600_000
+					: interval === "month"
+						? 28 * 86_400_000
+						: 86_400_000;
+		if ((end - start) / unit > 5000) {
+			throw new HttpError(422, "Choose a coarser chart interval for this date range");
+		}
+		const timezone = validTimezone(input.timezone);
+		if (!uniqueIds.length) return { cards: {}, errors: {} };
+		return this.serial(async () => {
+			const db = await this.catalog(teamId);
+			const readDb = this.readScope(db, start);
+			const fullReadDb = this.readScope(db);
+			let timedOut = false;
+			const timer = setTimeout(() => { timedOut = true; this.connection.interrupt(); }, 15000);
+			try {
+				// Identify sites that have published imports (for exact HistoryReports merge & firstEvent).
+				const inClause = uniqueIds.length === 1 ? "= ?" : `IN (${uniqueIds.map(() => "?").join(",")})`;
+				const importedSites = new Set<string>();
+				if (includeImported) {
+					const impRows = await this.rows(
+						`SELECT DISTINCT m.site_id FROM ${db}.import_manifests m JOIN ${db}.import_files f ON f.import_id=m.id WHERE m.site_id ${inClause} AND m.state='published'`,
+						uniqueIds,
+					);
+					for (const r of impRows) importedSites.add(String(r.site_id));
+				}
+				const nativeIds = uniqueIds.filter((id) => !importedSites.has(id));
+				const cards: Record<string, OverviewCard | null> = {};
+				const errors: Record<string, string> = {};
+				if (nativeIds.length) {
+					try {
+						const natIn = nativeIds.length === 1 ? "= ?" : `IN (${nativeIds.map(() => "?").join(",")})`;
+						// Warm missing siteFacts for native sites in ONE batched scan (0 SQL if already warm).
+						const uncachedIds = nativeIds.filter((id) => !this.peekSiteFactsEntry(db, id));
+						if (uncachedIds.length) {
+							const uncIn = uncachedIds.length === 1 ? "= ?" : `IN (${uncachedIds.map(() => "?").join(",")})`;
+							const boundRows = await this.rows(
+								`SELECT site_id,
+									min(received_at) FILTER(WHERE ${excludeNonTrafficSQL()}) first_all,
+									max(received_at) FILTER(WHERE ${excludeNonTrafficSQL()}) last_all,
+									min(received_at) FILTER(WHERE source_id='native' AND ${excludeNonTrafficSQL()}) first_native,
+									max(received_at) FILTER(WHERE source_id='native' AND ${excludeNonTrafficSQL()}) last_native,
+									bool_or(revenue_amount IS NOT NULL OR revenue_reporting_amount IS NOT NULL) has_revenue
+								FROM ${fullReadDb}.events WHERE site_id ${uncIn} GROUP BY site_id`,
+								uncachedIds,
+							);
+							const byId = new Map(boundRows.map((r) => [String(r.site_id), r]));
+							const toNum = (v: unknown): number | null => {
+								if (v == null) return null;
+								const n = Number(v);
+								return Number.isFinite(n) && Math.abs(n) <= Number.MAX_SAFE_INTEGER ? n : null;
+							};
+							for (const sid of uncachedIds) {
+								const r = byId.get(sid);
+								this.setSiteFactsEntry(db, sid, {
+									firstAllAt: toNum(r?.first_all),
+									lastAllAt: toNum(r?.last_all),
+									firstNativeAt: toNum(r?.first_native),
+									lastNativeAt: toNum(r?.last_native),
+									hasRevenue: Boolean(r?.has_revenue),
+								});
+							}
+						}
+						// Single batched DuckDB scan for totals + time series across all native-only sites.
+						const hourly = interval === "hour";
+						const sessionStart = BigInt(start - SESSION_WINDOW_MS);
+						const sessionEnd = BigInt(end + SESSION_WINDOW_MS);
+						const asofJoin = hourly ? ` ASOF JOIN (SELECT unnest(from_json(?, '["BIGINT"]')) AS at) hb ON e.received_at>=hb.at` : "";
+						const bucket =
+							interval === "minute"
+								? `CAST(CAST(floor(e.received_at/60000)*60000 AS BIGINT) AS VARCHAR)`
+								: hourly
+									? `CAST(hb.at AS VARCHAR)`
+									: `strftime(${localTimestampSQL("e.received_at", start, end, timezone)},'${interval === "month" ? "%Y-%m-01" : "%Y-%m-%d"}')`;
+						const nativeOnlyClause = includeImported ? "" : " AND e.source_id='native'";
+						const params: DuckDBValue[] = [
+							...nativeIds,
+							sessionStart,
+							sessionEnd,
+							...(hourly ? [JSON.stringify(hourBuckets(start, end, timezone))] : []),
+							...nativeIds,
+							BigInt(start),
+							BigInt(end),
+						];
+						const rows = await this.rows(
+							`WITH filtered AS (
+								SELECT e.site_id, ${bucket} group_key, e.visitor_id, e.session_id, e.name,
+									s.is_bounce, (s.last_behavior_at - s.started_at)/1000.0 duration
+								FROM ${readDb}.events e
+								LEFT JOIN ${readDb}.sessions s ON e.session_id=s.id AND s.id!='' AND s.site_id=e.site_id AND s.site_id ${natIn} AND s.last_at>=? AND s.started_at<?${asofJoin}
+								WHERE e.site_id ${natIn} AND e.received_at>=? AND e.received_at<? AND (e.session_id='' OR s.id IS NOT NULL) AND ${excludeNonTrafficSQL("e")}${nativeOnlyClause}
+							),
+							tot_counts AS (
+								SELECT site_id,
+									count(DISTINCT visitor_id) FILTER(WHERE session_id!='')::HUGEINT visitors,
+									count(DISTINCT session_id) FILTER(WHERE session_id!='')::HUGEINT visits,
+									count(*) FILTER(WHERE name='pageview')::HUGEINT pageviews,
+									count(*)::HUGEINT events
+								FROM filtered GROUP BY site_id
+							),
+							tot_sessions AS (
+								SELECT site_id,
+									count(*) FILTER(WHERE session_id!='' AND is_bounce)::HUGEINT bounces,
+									coalesce(sum(duration) FILTER(WHERE session_id!=''), 0.0) duration,
+									count(*) FILTER(WHERE session_id!='')::HUGEINT bounce_visits
+								FROM (SELECT DISTINCT site_id, session_id, is_bounce, duration FROM filtered) GROUP BY site_id
+							),
+							ser_filtered AS (SELECT * FROM filtered WHERE session_id!=''),
+							ser_counts AS (
+								SELECT site_id, group_key,
+									count(DISTINCT visitor_id)::HUGEINT visitors,
+									count(DISTINCT session_id)::HUGEINT visits,
+									count(*) FILTER(WHERE name='pageview')::HUGEINT pageviews,
+									count(*)::HUGEINT events
+								FROM ser_filtered GROUP BY site_id, group_key
+							),
+							ser_sessions AS (
+								SELECT site_id, group_key,
+									count(*) FILTER(WHERE is_bounce)::HUGEINT bounces,
+									coalesce(sum(duration), 0.0) duration,
+									count(*)::HUGEINT bounce_visits
+								FROM (SELECT DISTINCT site_id, group_key, session_id, is_bounce, duration FROM ser_filtered) GROUP BY site_id, group_key
+							)
+							SELECT '__total__' AS row_kind, tc.site_id, NULL::VARCHAR AS group_key,
+								tc.visitors::VARCHAR visitors, tc.visits::VARCHAR visits, tc.pageviews::VARCHAR pageviews, tc.events::VARCHAR events,
+								ts.bounces::VARCHAR bounces, ts.duration::VARCHAR duration, ts.bounce_visits::VARCHAR bounce_visits
+							FROM tot_counts tc JOIN tot_sessions ts USING (site_id)
+							UNION ALL
+							SELECT 'series' AS row_kind, sc.site_id, sc.group_key,
+								sc.visitors::VARCHAR visitors, sc.visits::VARCHAR visits, sc.pageviews::VARCHAR pageviews, sc.events::VARCHAR events,
+								ss.bounces::VARCHAR bounces, ss.duration::VARCHAR duration, ss.bounce_visits::VARCHAR bounce_visits
+							FROM ser_counts sc JOIN ser_sessions ss ON sc.site_id=ss.site_id AND sc.group_key IS NOT DISTINCT FROM ss.group_key
+							ORDER BY row_kind ASC, site_id ASC, group_key ASC`,
+							params,
+						);
+						const totalsBySite = new Map<string, Row>();
+						const seriesBySite = new Map<string, Row[]>();
+						for (const r of rows) {
+							const sid = String(r.site_id);
+							if (r.row_kind === "__total__") totalsBySite.set(sid, r);
+							else {
+								let arr = seriesBySite.get(sid);
+								if (!arr) { arr = []; seriesBySite.set(sid, arr); }
+								arr.push(r);
+							}
+						}
+						for (const sid of nativeIds) {
+							const tot = totalsBySite.get(sid);
+							const visitors = tot ? Number(tot.visitors || 0) : 0;
+							const visits = tot ? Number(tot.visits || 0) : 0;
+							const pageviews = tot ? Number(tot.pageviews || 0) : 0;
+							const events = tot ? Number(tot.events || 0) : 0;
+							const bounces = tot ? Number(tot.bounces || 0) : 0;
+							const bounceVisits = tot ? Number(tot.bounce_visits || 0) : 0;
+							const duration = tot ? Number(tot.duration || 0) : 0;
+							const facts = this.peekSiteFactsEntry(db, sid);
+							const firstEvent = facts ? (includeImported ? facts.firstAllAt : facts.firstNativeAt) : null;
+							const watermark = facts ? (includeImported ? facts.lastAllAt : facts.lastNativeAt) : null;
+							const series = (seriesBySite.get(sid) || []).map((r) => {
+								const sv = Number(r.visitors || 0), svis = Number(r.visits || 0), spv = Number(r.pageviews || 0);
+								const sb = Number(r.bounces || 0), sbv = Number(r.bounce_visits || 0), sd = Number(r.duration || 0);
+								return {
+									date: String(r.group_key),
+									visitors: sv,
+									visits: svis,
+									pageviews: spv,
+									viewsPerVisit: svis ? spv / svis : null,
+									bounceRate: sbv ? (100 * sb) / sbv : 0,
+									visitDuration: svis ? sd / svis : null,
+								};
+							});
+							cards[sid] = {
+								visitors,
+								visits,
+								pageviews,
+								events,
+								bounceRate: bounceVisits ? (100 * bounces) / bounceVisits : 0,
+								visitDuration: visits ? duration / visits : null,
+								rawOnly: true,
+								history: { included: [], excluded: [], unavailableMetrics: [], dailyAggregates: false, groupedVisitors: false },
+								series,
+								firstEvent,
+								watermark,
+							};
+						}
+					} catch (err) {
+						if (this.request.getStore()?.signal?.aborted) throw err;
+						const msg = timedOut ? "Query timed out" : err instanceof Error ? err.message : "Query failed";
+						for (const sid of nativeIds) {
+							cards[sid] = null;
+							errors[sid] = msg;
+						}
+					}
+				}
+				for (const sid of importedSites) {
+					if (this.request.getStore()?.signal?.aborted) {
+						throw new HttpError(499, "Analytics request cancelled");
+					}
+					if (timedOut) {
+						cards[sid] = null;
+						errors[sid] = "Query timed out";
+						continue;
+					}
+					try {
+						const q: ReportRequest = { teamId, siteId: sid, start, end, interval, timezone, includeImported };
+						cards[sid] = await this.reports(db, q, readDb).overviewCard();
+					} catch (err) {
+						if (this.request.getStore()?.signal?.aborted) throw err;
+						cards[sid] = null;
+						errors[sid] = timedOut ? "Query timed out" : err instanceof Error ? err.message : "Query failed";
+					}
+				}
+				return { cards, errors };
 			} finally { clearTimeout(timer); }
 		}, "read");
 	}

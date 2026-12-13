@@ -50,7 +50,9 @@
               "guides/ask",
               "guides/notifications",
               "guides/google",
+              "guides/imports",
               "guides/payments",
+              "guides/performance",
               "guides/deployment"
             ]
           },

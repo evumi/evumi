@@ -522,8 +522,16 @@ export type InsertReceiptsOptions = {
   maxColdSessionTs?: number;
 };
 
+export type CommittedSiteFact = {
+  siteId: string;
+  name: string;
+  receivedAt: number;
+  hasRevenue: boolean;
+};
+
 export type InsertReceiptsResult = {
   written: number;
+  committedFacts: CommittedSiteFact[];
   /** Call ONLY after DuckDB COMMIT succeeds to publish new receipts and sessions into hot caches. */
   commitCache: () => void;
 };
@@ -553,7 +561,7 @@ export async function insertReceiptsWithCache(
   mutations?: NativeMutation[],
   options?: InsertReceiptsOptions,
 ): Promise<InsertReceiptsResult> {
-  if (!input.length) return { written: 0, commitCache: () => {} };
+  if (!input.length) return { written: 0, committedFacts: [], commitCache: () => {} };
   const cache = options?.cache;
   const tablePlans = options?.tablePlans ?? cache?.tablePlans;
   const sessionsOriginTable = options?.sessionsOriginSource ?? `${db}.sessions`;
@@ -656,7 +664,7 @@ export async function insertReceiptsWithCache(
       });
     }
   }
-  if (!events.length) return { written: 0, commitCache: () => {} };
+  if (!events.length) return { written: 0, committedFacts: [], commitCache: () => {} };
 
   // 2. Collect unique visitors, sites, and time bounds in a single linear pass.
   const visitorSet = new Set<string>();
@@ -1324,8 +1332,15 @@ export async function insertReceiptsWithCache(
       mutations.push({ kind: "sessions", rows: projected.slice(off, off + 128) });
     }
   }
+  const committedFacts: CommittedSiteFact[] = inserted.map((row) => ({
+    siteId: String(row.site_id),
+    name: String(row.name),
+    receivedAt: Number(row.received_at),
+    hasRevenue: row.revenue_amount != null || row.revenue_reporting_amount != null,
+  }));
   return {
     written: inserted.length,
+    committedFacts,
     commitCache: () => {
       if (!cache) return;
       cache.dedup.recordCommitted(inserted as Array<{ id: string; received_at: number }>);

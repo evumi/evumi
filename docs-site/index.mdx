@@ -3,16 +3,22 @@ title: "Evumi documentation"
 description: "Collect website and application events, query analytics, and run Evumi on your server."
 ---
 
-Evumi separates its control plane, durable event queues, and team analytics databases. The browser tracker sends events to your Evumi instance; your backend and AI clients can query the resulting reports.
+Evumi is a self-hosted, Plausible-compatible web and application analytics platform. It separates its SQLite control plane, durable Redis/BullMQ event queues, and single-writer DuckDB team databases so collection stays resilient and interactive reports stay fast at scale.
 
-The [hosted Evumi service](https://evumi.dev/sites) helps site owners understand visitors, page views, events, and acquisition sources. Optional, read-only Google integrations let you display Search Console performance and import GA4 history into a site's reports. You choose which account and property to authorize.
+The [hosted Evumi service](https://evumi.dev/sites) provides realtime and historical analytics, conversion goals, revenue attribution, funnels, cohort retention, Web Vitals, JavaScript error tracking, custom boards, AI crawler metering, and an optional in-app AI assistant.
+
+## Start here
 
 - [Make your first API request](/guides/quickstart): Create a scoped API key and query today's visitors.
-- [Browse the API](/guides/queries): The reference is generated from the same specification served by Evumi.
-- [Connect an AI client](/guides/mcp): Use browser OAuth and choose which sites a client may read.
-- [Deploy Evumi](/guides/deployment): Docker, Redis, local DuckDB, private R2 backups, and Resend.
+- [Install the Tracker SDK](/guides/tracker) or [Mobile SDK](/guides/mobile): Collect web, React, Next.js, Vue, Electron, and React Native / Expo events.
+- [Query dates, dimensions, and filters](/guides/queries): Use the Stats v2/v1 APIs, saved segments, cohort retention, and revenue metrics.
+- [Build custom Boards](/guides/boards): Combine metrics, trends, rankings, funnels, and retention widgets across a team's sites.
+- [Track Web Vitals](/guides/web-vitals), [JavaScript errors](/guides/error-tracking), and [AI crawlers](/guides/ai-crawlers): Monitor performance, client issues, and verified crawler traffic alongside visitors.
+- [Import historical data](/guides/imports) and [attribute Stripe revenue](/guides/payments): Bring in Plausible, Umami, GA4, or Plausible CE history and measure checkout revenue without cookies.
+- [Connect MCP clients](/guides/mcp), [configure Ask](/guides/ask), and [set up team notifications](/guides/notifications): Query analytics from AI clients and deliver scheduled reports or anomaly alerts.
+- [Deploy Evumi](/guides/deployment) and read [Performance, scaling & benchmarks](/guides/performance): Docker Compose profiles from 1C1G hosts to 50M–500M events/day with cold Zstd Parquet tiering.
 
-The documented API is a supported subset of the Plausible Stats and Sites APIs. Unsupported endpoints do not silently perform an action. Revenue metrics currently return `null`.
+The documented API is a supported subset of the Plausible Stats and Sites APIs plus Evumi's dashboard, crawler, and payment extensions. Unsupported endpoints return explicit errors instead of silently ignoring parameters.
 
 ## Privacy and terms
 

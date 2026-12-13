@@ -7,7 +7,7 @@ import * as m from "@evumi/i18n/messages";
 import { AuthGate, AppFrame } from "../components/app-frame";
 import { SiteDirectory } from "../features/sites/site-directory";
 import { TeamTwoFactorNotice } from "../features/account/team-two-factor";
-import { api } from "../lib/api";
+import { api, isTwoFactorRequired } from "../lib/api";
 import type { Me } from "../lib/session";
 import { directoryPreference, rememberDirectory, teamSitesLocation } from "../lib/team-sites";
 import { noIndexHead } from "../lib/route-meta";
@@ -18,19 +18,23 @@ export const Route = createFileRoute("/$teamSlug/sites")({
 });
 function TeamSites({me}:{me:Me}) {
   const {teamSlug} = Route.useParams(), navigate = useNavigate();
+  const directTeam = me.teams.find(t => t.slug === teamSlug);
   const query = useQuery({
     queryKey: ["team-route", me.user.id, teamSlug],
     queryFn: () => api<{id:string;slug:string}>(`/api/teams/by-slug/${encodeURIComponent(teamSlug)}`),
+    staleTime: 60_000,
     retry:false,
   });
-  const team = me.teams.find(t => t.id === query.data?.id);
+  const team = me.teams.find(t => t.id === query.data?.id) ?? directTeam;
+  const resolvedSlug = query.data?.slug ?? directTeam?.slug;
   useEffect(() => {
-    if (!team || !query.data) return;
+    if (!team || !resolvedSlug) return;
     rememberDirectory(me.user.id, team.id, !!directoryPreference(me.user.id).explore);
-    if (query.data.slug !== teamSlug) void navigate({...teamSitesLocation(query.data), replace:true});
-  }, [me.user.id, team?.id, query.data?.slug, teamSlug, navigate]);
+    if (resolvedSlug !== teamSlug) void navigate({...teamSitesLocation({ slug: resolvedSlug }), replace:true});
+  }, [me.user.id, team?.id, resolvedSlug, teamSlug, navigate]);
+  if (isTwoFactorRequired(query.error)) return <AppFrame me={me} teamId={team?.id}><TeamTwoFactorNotice teamName={team?.name}/></AppFrame>;
   if (query.error) return <AppFrame me={me}><ErrorState error={query.error} retry={() => void query.refetch()}/></AppFrame>;
-  if (query.isPending) return <AppFrame me={me}><Skeleton className="h-48"/></AppFrame>;
+  if (!directTeam && query.isPending) return <AppFrame me={me}><Skeleton className="h-48"/></AppFrame>;
   if (!team) return <AppFrame me={me}><ErrorState error={new Error(m.could_not_load_your_account_0af80a())} retry={() => window.location.reload()}/></AppFrame>;
   // The team requires two-factor authentication and this account has not enabled it.
   if (team.locked) return <AppFrame me={me} teamId={team.id}><TeamTwoFactorNotice teamName={team.name}/></AppFrame>;

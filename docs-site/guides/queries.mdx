@@ -42,7 +42,13 @@ Stored dashboard filters are translated so a segment counts the same visitors as
 }
 ```
 
-Conversion metrics need a goal constraint; page engagement metrics need a page constraint. Unsupported combinations return `400`, not misleading zeroes. Revenue metrics are currently unavailable (`null`).
+Conversion metrics need a goal constraint; page engagement metrics need a page constraint. Unsupported combinations return `400`, not misleading zeroes.
+
+## Revenue, channels, and retention
+
+- **Revenue metrics**: Currency-aware conversion goals, client-side revenue (when enabled in site settings), and [Stripe webhook revenue](/guides/payments) are aggregated with exact decimal arithmetic (`total_revenue`, `average_revenue`). Configure a site reporting currency and exchange rates to convert multi-currency totals consistently; mixed currencies without conversion are never summed blindly.
+- **Acquisition channels**: Channel breakdowns classify traffic into `Direct`, `Organic Search`, `Organic Social`, `AI Assistants`, `Paid Search`, `Paid Social`, `Email`, `Display`, and `Referral`.
+- **Cohort retention**: Dashboard and MCP callers can query day, week, or month retention matrices via `POST /api/sites/{id}/reports/retention` with configurable entry and return events (any visit, pageview, specific path, custom event, or saved goal).
 
 ## Pagination and totals
 
@@ -52,24 +58,7 @@ Unique visitors in separate rows, dates, or dimensions **cannot generally be add
 
 ## Imported history
 
-`include.imports` defaults to `false`. Imported aggregates cannot recreate individual events, arbitrary filter combinations, or funnels. Check response metadata for unsupported dimensions and incomplete coverage. Historical summary replacement windows can take precedence over live totals while retaining raw events for funnels.
-
-### Importing from Umami
-
-**Site settings → Imports → Umami** accepts the event export of one Umami website: a `.csv`, a `.csv.gz`, or a `.zip` of `.csv` files with one row per pageview or custom event. The upload is validated, previewed, published, and can be removed again, like a Plausible import.
-
-- **Umami Cloud:** Settings → Data → Export. Upload the downloaded `.csv.gz`.
-- **Self-hosted (PostgreSQL):** export the website's events joined with their sessions. Replace `<WEBSITE-ID>`:
-
-```sh
-psql "$UMAMI_DATABASE_URL" -c "\copy (SELECT e.website_id, e.session_id, e.visit_id, e.hostname, s.browser, s.os, s.device, s.country, s.region, s.city, e.url_path, e.url_query, e.utm_source, e.utm_medium, e.utm_campaign, e.utm_content, e.utm_term, e.referrer_path, e.referrer_domain, e.event_type, e.event_name, to_char(e.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS') AS created_at FROM website_event e JOIN session s ON s.session_id = e.session_id WHERE e.website_id = '<WEBSITE-ID>' ORDER BY e.created_at) TO STDOUT WITH (FORMAT csv, HEADER true)" | gzip > umami-events.csv.gz
-```
-
-Only `session_id`, `created_at`, `event_type`, and `url_path` are required; drop columns your Umami version lacks. The repository's `docs/umami-imports.md` has the MySQL query and the full field mapping. The dashboard's download button (`download.zip`) holds totals for a period, not daily data, and cannot be imported.
-
-Events are reduced to daily totals in the timezone you choose: visitors (Umami sessions), visits, bounces, and visit time follow Umami's definitions. Sources, pages, entry and exit pages, countries, cities, devices, browsers, systems, and custom event counts are imported. Custom event properties, revenue, page titles, and browser versions are not; regions keep Umami's codes such as `US-CA`.
-
-The import never includes the current day and ends the day before the site's first collected event in the exported period, so it cannot overlap live data. The preview shows the resulting date range and how many rows were left out.
+`include.imports` defaults to `false`. Imported aggregates cannot recreate individual events, arbitrary filter combinations, or funnels. Check response metadata for unsupported dimensions and incomplete coverage. Historical summary replacement windows can take precedence over live totals while retaining raw events for funnels. See [Importing historical data](/guides/imports) for Plausible CSV/ZIP, Umami, GA4, and Plausible CE import instructions.
 
 ## Realtime
 

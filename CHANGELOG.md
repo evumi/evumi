@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.4.2] - 2026-12-13
+
+### Added
+- **End-to-end query timing diagnostics (`Server-Timing`)**: `apps/analytics` now measures queue wait (`duckdb-wait`) and execution (`duckdb`) times via `AsyncLocalStorage` (detached from background maintenance jobs), and `apps/server` allowlists and forwards `Server-Timing: analytics;dur=..., duckdb-wait;dur=..., duckdb;dur=...` on report, retention, rollup, and summary endpoints.
+- **Batched multi-site analytics endpoints**: Added internal `POST /summaries` (`AnalyticsStore.batchSummaries`) and `POST /team-rollup` (`AnalyticsStore.teamRollup`) routes that execute up to 50 native sites in a single DuckDB scan while preserving per-site partial-failure isolation (`partial: true`) across native and imported sites.
+- **Expanded documentation and embedded benchmark report**: Added `/docs/guides/performance` (with embedded 2× Retina v0.4 benchmark visual `/images/benchmarks-v0.4.png`, Before/After metrics, deployment profile tuning table, and hot/cold Parquet tiering reference) and `/docs/guides/imports` (Plausible, Umami, GA4, CE, `source_coverage`, and exports), and updated `index`, `queries`, `deployment`, and `notifications` guides for v0.3–v0.4 features.
+
+### Changed
+- **Page-switching responsiveness & zero-jank UI**:
+  - Replaced 29-step millisecond binary searches and per-call `Intl.DateTimeFormat` allocations in `apps/web/src/lib/report-range.ts` and `annotations.ts` with cached formatters and an O(1) `zoneOffset` fast path (falling back to exact day-bounded search within ±6 h of DST transitions to preserve v0.4.1 repeated/skipped wall-time behavior across all IANA zones), eliminating 250–346 ms main-thread long tasks and URL-transition delays during route switches.
+  - Replaced per-dot `d3.geoOrthographic()` calls inside `GlobeMap`'s 60 fps animation loop with direct 3D orthographic projection over precomputed unit vectors and 8-band alpha batching (pausing when `document.hidden`), eliminating 50–156 ms frame freezes on `/realtime`.
+  - Parallelized deterministic overview comparison requests (`/reports/metrics` / `/reports/overview`) at `t=0` alongside primary overview queries, isolated `useIsFetching` into `<AnalyticsRefreshButton>` to eliminate cascading full-tree re-renders, enabled `defaultPreload: "intent"`, added report-view chunk preloading, seeded signed-in site switches from cached workspace state while revalidating access/2FA safely, kept instant `directTeam` rendering with background slug/membership revalidation, switched `DetailPage` to retain previous snapshots with `onReportResume`, and converted `/docs` navigation and internal Markdown guide links to client-side SPA links.
+- **DuckDB & SQLite report query speedups**:
+  - Fused native-only `overviewCard` totals and time series into a single DuckDB scan (`nativeFusedOverview`) that also populates `totalsCache` for parallel breakdown cards.
+  - Added bounded per-team `siteFacts` LRU caching (`firstAllAt`, `lastAllAt`, `firstNativeAt`, `lastNativeAt`, `hasRevenue`) updated post-`COMMIT` from committed receipts only, skipping revenue CTEs and extra page-revenue scans on non-revenue sites and using `readScope(db, q.start)` across `overviewCard`/`overview`/`teamRollup` so hot ranges bypass cold Parquet partitions and share `totalsCache`.
+  - Omitted `import_native_precedence` anti-joins when no published import overlaps the query window, short-circuited empty `goals([])` before DuckDB locking, eliminated empty-search `contains()` scans and O(N×M) trend lookup in `details()`, fused `db.reportSite()` into a single SQLite query, and cached `Intl.DateTimeFormat` in `statsDate()`.
+
+### Upgrade
+- Upgrade **both** `app` and `analytics` images together so `app` can call the batched `/summaries` and `/team-rollup` endpoints on `analytics`. No control-plane SQLite or DuckDB schema changes; existing `0.4.1` data volumes continue working in place.
+- Align application and `@evumi/tracker` artifacts at `0.4.2`.
+
 ## [0.4.1] - 2026-12-13
 
 ### Added

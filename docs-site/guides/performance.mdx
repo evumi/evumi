@@ -1,0 +1,98 @@
+---
+title: "Performance, scaling & benchmarks"
+description: "High-scale DuckDB ingestion, benchmark results, high-traffic deployment tuning, and hot/cold Zstd Parquet tiering."
+---
+
+Evumi keeps a compact architecture — **Bun, Elysia, SQLite, Redis/BullMQ, and a single-writer DuckDB analytics process** — without introducing ClickHouse or PostgreSQL. Starting in `v0.4.1`, the ingestion and storage pipeline is engineered for **50M–500M events/day (30k–100k peak QPS, 1B–10B+ monthly rows)** while preserving 100% unsampled collection, exact receipt deduplication, `source_coverage` import precedence, single-writer lease/handoff safety, and zero raw IP or User-Agent storage.
+
+![Evumi v0.4 high-scale ingestion and storage benchmarks](/images/benchmarks-v0.4.png)
+
+## Benchmark summary
+
+Measured in an isolated local benchmark environment (Apple M4 Max 16c / 48 GB, Bun 1.4.3, DuckDB 1.5.6, Redis 7.4.6) using the checked-in scale harness. All numbers represent full unsampled event ingestion with session attribution, exact receipt deduplication, and zero data loss.
+
+| Scenario | Before (v0.4.0 baseline) | After (v0.4.1+) | Improvement |
+| --- | --- | --- | --- |
+| **1M-row DuckDB ingestion** | 6,069 ev/s (273k in 45s, 97.0 B/ev) | **87,353 ev/s** (11.45s, tx P95 195.8 ms, 45.4 B/ev) | **14.4×** |
+| **10M-row steady-state write** | 1,010 ev/s (per-batch window scans) | **77,899 ev/s** (O(1) hot caches, tx P50 191.8 ms) | **77.1×** |
+| **10M-row write + live reports** | 8 ev/s · reports timed out (>15s) | **40,546 ev/s** · 0 timeouts (report P50 237 ms / P95 559 ms) | **5,068×** |
+| **`/api/event` single-replica ingress (512 conc.)** | 63 QPS · 99.99% HTTP 503 | **25,860 QPS** · 0% 503 · P99 102.6 ms | **410×** |
+| **`/api/event` 6 replicas → 1 Redis 7** | — | **101,236 QPS** · 0% 503 · P99 88.6 ms (exact 85 ms drain) | **100k+ QPS** |
+| **Hot `.duckdb` + Cold Zstd Parquet** | Single mutable DB · full-table `DELETE` | **6.0 B/ev** · 7.5M rows archived in 4.04s · 1M pruned in 411 ms | **16× smaller** |
+
+Reproduce these benchmarks against an isolated local Redis instance and temporary data directory:
+
+```bash
+bun run scripts/benchmark.ts scale
+```
+
+## How the ingestion and query pipeline works
+
+### 1. Consumer-side FIFO batch coalescing
+
+Earlier versions committed one DuckDB transaction per 64-event BullMQ job, producing heavy WAL write amplification and fragmented micro-RowGroups. In `v0.4.1+`, `apps/analytics` peeks and coalesces contiguous same-team FIFO batches into a single DuckDB transaction (up to **16,384–32,768 events/tx**) using atomic Lua ledger scripts (`evumiPeekCoalesceV1` / `evumiCommitHeadsV1`). If a coalesced transaction encounters a malformed successor or memory-limit error, the worker automatically falls back to head-only processing so poison batches stay isolated without stalling healthy events.
+
+### 2. Native `DuckDBAppender` vectorized writes
+
+Direct column-wise `DuckDBAppender` writes replace `JSON.stringify` + `from_json` + `unnest` on the hot ingestion path, removing large JavaScript string allocations and DuckDB JSON parsing from every batch.
+
+### 3. O(1) single-writer hot caches
+
+Because `apps/analytics` is the single writer for each team catalog (protected by `handoff-v1` or `lease-v1`), it maintains three bounded, post-`COMMIT` in-memory caches per attached team:
+
+- **Time-sliced Exact/Bloom receipt deduplication (`ReceiptDedupCache`)**: Covers the recent delivery window (`±2 × DELIVERY_QUEUE_LIMIT_MS`) in bounded memory (`INGEST_DEDUP_CACHE_MB`), falling back to exact DuckDB SQL only on positive filter matches or pre-restart cold windows (zero false positives and zero false negatives).
+- **30-minute active session LRU (`ActiveSessionCache`)**: Keeps active sessions and midnight-rotated visitor origin mappings warm in RAM, merging repeated updates within a coalesced transaction before flushing once and eliminating per-batch `sessions` window scans.
+- **Import coverage cache (`CoverageCache`)**: Skips `source_coverage` and `import_native_precedence` SQL when a team has no published historical imports.
+
+Payment webhook origin lookups and out-of-order multi-session attribution repairs are also batched into single SQL statements instead of per-event N+1 queries.
+
+### 4. `HASH_JOIN` report queries and dashboard read optimizations
+
+- Rewrote `LEFT JOIN` session predicates in report SQL so DuckDB consistently plans `HASH_JOIN` instead of `BLOCKWISE_NL_JOIN` on multi-million-row tables.
+- In `v0.4.2`, dashboard reads add per-site cached event bounds and revenue presence hints (avoiding repeated all-time `min`/`max` scans and unused revenue CTEs on non-revenue sites), fused single-scan native overview totals + time series, zero-query short-circuiting for empty goal lists, and single-scan batched `/summaries` and `/team-rollup` team queries.
+- Report responses emit standard `Server-Timing` headers (`analytics`, `duckdb-wait`, `duckdb`) so operators can distinguish browser rendering, network RTT, queue wait, and DuckDB execution time directly in DevTools.
+
+## Deployment profiles and tuning
+
+Evumi ships separate Docker Compose overlays so small single-node hosts and high-traffic clusters do not share the same defaults:
+
+- **Minimal 1 vCPU / 1 GiB host (`compose.1c1g.yml`)**: Keeps `DUCKDB_MEMORY_LIMIT=128MB`, `DUCKDB_THREADS=1`, strict `--appendfsync always`, and conservative queue caps.
+- **High-traffic profile (`compose.high-traffic.yml`)**: Designed for 50M–500M events/day and 30k–100k peak QPS. Uses Redis `--appendfsync everysec`, larger producer batches (`1,024` events / `1 MiB` per job), higher intake concurrency, `32,768`-row consumer coalescing, `10 GB` / `8` threads for DuckDB, and automatic 3-day cold Parquet archiving:
+
+```bash
+docker compose -f compose.yml -f compose.high-traffic.yml --profile local-redis up -d
+```
+
+### Key tuning environment variables
+
+| Variable | Service | Default | High-traffic (`compose.high-traffic.yml`) | Purpose |
+| --- | --- | --- | --- | --- |
+| `INGEST_MAX_RECEIVING` | `app` | `256` | `8192` | Max concurrent `/api/event` bodies being accepted |
+| `INGEST_MAX_PENDING` | `app` | `2048` | `16384` | Max buffered events per app replica before HTTP 503 backpressure |
+| `INGEST_BATCH_MAX_EVENTS` | `app` | `128` | `1024` | Max events packed into one BullMQ job |
+| `INGEST_BATCH_MAX_BYTES` | `app` | `262144` | `1048576` | Max serialized byte budget per BullMQ job |
+| `INGEST_TEAM_PARTITIONS` | `app` | `1` | `4` | Per-team queue partitions for parallel ingress buffering |
+| `DUCKDB_MEMORY_LIMIT` | `analytics` | `256MB` (`128MB` in `compose.yml`) | `10GB` | Global DuckDB memory budget across attached team catalogs |
+| `DUCKDB_THREADS` | `analytics` | `1` | `8` | DuckDB worker threads |
+| `DUCKDB_CHECKPOINT_THRESHOLD` | `analytics` | DuckDB default | `512MB` | WAL threshold before checkpointing |
+| `INGEST_COALESCE_MAX_EVENTS` | `analytics` | `16384` | `32768` | Max events coalesced into a single DuckDB transaction |
+| `INGEST_DEDUP_CACHE_MB` | `analytics` | `4` | `64` | Per-team receipt deduplication filter memory budget (MiB) |
+| `INGEST_SESSION_CACHE_MAX` | `analytics` | `50000` | `500000` | Max active sessions cached per team |
+| `DUCKDB_COLD_ARCHIVE_DAYS` | `analytics` | unset (off) | `3` | Automatically archive completed UTC days older than N days to cold Parquet |
+
+## Hot `.duckdb` + Cold Zstd Parquet tiering
+
+For multi-billion-row teams, keeping all historical rows inside a single mutable `.duckdb` file increases checkpoint, backup, retention-pruning, and site-deletion overhead. Setting `DUCKDB_COLD_ARCHIVE_DAYS` (for example `3` or `7`) enables opt-in two-tier storage:
+
+- **Hot tier (`.duckdb`)**: Holds recent mutable days for live ingestion, active sessions, and out-of-order repairs.
+- **Cold tier (sorted Zstd Parquet)**: Completed UTC days older than `DUCKDB_COLD_ARCHIVE_DAYS` are exported in `(site_id, received_at, sequence, id)` order with Zstd level 3 compression and 122,880-row RowGroups (~**6 B/event** on realistic web traffic). Partitions are stored under `$ANALYTICS_DATA_DIR/cold/` (`/data/analytics/cold/` in Compose) on local volumes or `s3://<bucket>/<prefix>/cold/` when `DUCKDB_STORAGE=s3`.
+- **Transparent queries with O(1) hot bypass**: When cold partitions exist, `apps/analytics` exposes `${db}.tiered.events` and `${db}.tiered.sessions` union views (`union_by_name=true` for schema evolution). Recent reports ("Today", "Last 24 hours", "Realtime") whose range starts strictly after the newest cold timestamp bypass the views completely and read only the hot `.duckdb` tables.
+- **O(1) retention pruning and RowGroup-pruned site deletion**: Expiring a single-site cold day drops its catalog record and unlinks the Parquet file in O(1) without scanning rows. Deleting a site skips unaffected partitions using catalog and Parquet RowGroup `min/max` statistics, hides deleted rows from shared multi-site partitions immediately, and rewrites tombstoned files asynchronously in the background lane.
+
+Operators can also inspect or trigger cold-tier maintenance directly via the authenticated internal analytics endpoints (`Authorization: Bearer $INTERNAL_API_SECRET`):
+
+- `POST /lifecycle/cold-stats` — returns hot vs. cold row counts, partition counts, bytes on disk/S3, and pending compactions for a team.
+- `POST /lifecycle/archive-cold` — archives completed UTC days older than `hotRetentionDays` (crash-safe two-phase export + atomic DuckDB transaction).
+- `POST /lifecycle/compact-cold` — physically rewrites tombstoned shared Parquet partitions after site deletions.
+
+See `docs/rfc-hot-cold-parquet-tiering.md` in the repository for the full crash-safety protocol and schema details.

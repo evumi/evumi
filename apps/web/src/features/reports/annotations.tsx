@@ -29,7 +29,7 @@ export function useAnnotations(site: Site, start?: number, enabled = true) {
 		queryFn: ({ signal }) => api<AnnotationList>(`/api/sites/${site.id}/annotations?limit=1000${start === undefined ? "" : `&start=${start}`}`, undefined, undefined, signal),
 		enabled: enabled && annotationsAvailable(site),
 		placeholderData: keepPreviousData,
-		staleTime: 30_000,
+		staleTime: 60_000,
 	});
 }
 

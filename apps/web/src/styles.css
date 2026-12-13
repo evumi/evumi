@@ -121,6 +121,9 @@
 .docs-prose th,.docs-prose td { text-align: left; vertical-align: top; border-bottom: 1px solid var(--border); padding: 12px; }
 .docs-prose th { background: var(--muted-surface); font-weight: 500; }
 .docs-prose blockquote { border-left: 2px solid var(--primary); padding: 2px 20px; background: var(--muted-surface); border-radius: 0 6px 6px 0; }
+.docs-figure { display: block; margin: 24px 0; }
+.docs-image { display: block; width: 100%; height: auto; border-radius: 6px; border: 1px solid var(--border); }
+.docs-figcaption { display: block; margin-top: 8px; font-size: 12px; line-height: 1.5; color: var(--muted-foreground); }
 .docs-mobile-toggle { display: none; }
 @media(max-width:1199px) { .docs-layout { grid-template-columns: 208px minmax(0,1fr); gap: 32px; } .docs-toc { display: none; } }
 @media(max-width:767px) { .docs-shell { padding: 0 16px; } .docs-header { min-height: 64px; gap: 12px; } .docs-header>span { display: none; } .docs-layout { display:block; padding-top:16px; } .docs-sidebar { position:static; max-height:none; margin-bottom:28px; } .docs-mobile-toggle { display:flex; width:100%; justify-content:start; } .docs-navigation { display:none; padding-top:16px; } .docs-navigation.is-open { display:block; } .docs-nav-link { min-height:44px; display:flex; align-items:center; } .docs-main h1 { font-size:26px; } }

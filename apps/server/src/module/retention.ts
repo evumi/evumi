@@ -2,6 +2,7 @@ import { Elysia } from "elysia";
 import { parseJsonBody } from "../middleware/json-body";
 import { authPlugin } from "../plugins/auth";
 import type { ServerServices } from "../services";
+import { attachServerTiming } from "../services/analytics";
 import { userPrincipal } from "../services/report-principal";
 import {
 	canViewPublicRetention,
@@ -39,7 +40,11 @@ export function retentionModule(
 		.use(authPlugin(auth))
 		.guard({ optionalAuth: true })
 		.onParse(parseJsonBody)
-		.derive(({ request }) => ({ retention: retention.forRequest(request.signal) }))
+		.derive(({ request, set }) => ({
+			retention: retention.forRequest(request.signal, (timing) =>
+				attachServerTiming(set.headers, timing),
+			),
+		}))
 		.post("/reports/retention", ({ readerId, params, body, retention: svc }) =>
 			svc.query(userPrincipal(readerId), params.id, body, allowPublic),
 		);

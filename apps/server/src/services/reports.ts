@@ -5,7 +5,7 @@ import {
   validWebVitalsBreakdown, validErrorFingerprint, validErrorsOptions,
   type BotCategory, type ReportDimension, type Site, type WebVitalDimension,
 } from "@evumi/shared";
-import type { AnalyticsClient } from "./analytics";
+import type { AnalyticsClient, AnalyticsTiming } from "./analytics";
 import type { ReportPrincipal } from "./report-principal";
 
 type DetailKind = "pages" | "events" | "sessions" | "realtime";
@@ -29,12 +29,16 @@ function pageOptions(input: Record<string, unknown>, defaultLimit: number, maxLi
 export class ReportService {
   constructor(private db: ControlDatabase, private analytics: AnalyticsClient) {}
 
-  /** Bind one HTTP request's signal, so a closed tab or superseded card stops its analytics query. */
-  forRequest(signal: AbortSignal | undefined): ReportService {
-    if (!signal) return this;
+  /** Bind one HTTP request's signal and optional timing collector, so a closed tab stops its query. */
+  forRequest(signal: AbortSignal | undefined, onTiming?: (timing: AnalyticsTiming) => void): ReportService {
+    if (!signal && !onTiming) return this;
     const analytics = this.analytics;
     return new ReportService(this.db, ((path, payload, options = {}) =>
-      analytics(path, payload, { ...options, signal: options.signal ? AbortSignal.any([options.signal, signal]) : signal })) as AnalyticsClient);
+      analytics(path, payload, {
+        ...options,
+        ...(signal ? { signal: options.signal ? AbortSignal.any([options.signal, signal]) : signal } : {}),
+        ...(onTiming ? { onTiming } : {}),
+      })) as AnalyticsClient);
   }
 
   private siteFor(principal: ReportPrincipal, siteId: string, allowPublic: boolean): Site {

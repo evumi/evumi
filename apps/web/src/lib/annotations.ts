@@ -3,10 +3,19 @@ import { calendarDate, dayStart, monthShift, shiftDate } from "./report-range";
 
 type Interval = "minute" | "hour" | "day" | "month";
 
+const annotationFormatters = new Map<string, Intl.DateTimeFormat>();
 const parts = (at: number, timezone: string) => {
-	const values = new Intl.DateTimeFormat("en", {
-		timeZone: timezone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
-	}).formatToParts(at);
+	let fmt = annotationFormatters.get(timezone);
+	if (!fmt) {
+		fmt = new Intl.DateTimeFormat("en", {
+			timeZone: timezone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+		});
+		if (annotationFormatters.size >= 64) {
+			annotationFormatters.delete(annotationFormatters.keys().next().value!);
+		}
+		annotationFormatters.set(timezone, fmt);
+	}
+	const values = fmt.formatToParts(at);
 	const part = (type: string) => values.find((p) => p.type === type)!.value;
 	return { year: part("year"), month: part("month"), day: part("day"), hour: part("hour"), minute: part("minute") };
 };

@@ -59,8 +59,11 @@ export function SiteDetails({
       setName(result.site.name || result.site.domain);
       setDomain(result.site.domain);
       setPrefs(result.preferences);
-      await client.invalidateQueries({ queryKey: ["workspace"] });
-      await client.invalidateQueries({ queryKey: ["site-settings", site.id] });
+      await Promise.all([
+        client.invalidateQueries({ queryKey: ["workspace"] }),
+        client.invalidateQueries({ queryKey: ["site-access"] }),
+        client.invalidateQueries({ queryKey: ["site-settings", site.id] }),
+      ]);
       onSiteChanged(result.site);
     },
   });

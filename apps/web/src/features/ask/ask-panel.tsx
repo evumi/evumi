@@ -65,7 +65,7 @@ function toolLabel(name: string): string {
 
 /** The header button and its side panel. Rendered for signed-in members of a site, never on public share pages. */
 export function AskControl({ site, selection, filters }: { site: Site; selection: DateSelection; filters: DashboardFilter[] }) {
-  const status = useQuery({ queryKey: askStatusKey(site.id), queryFn: ({ signal }) => api<AskStatus>(`/api/sites/${site.id}/ask`, undefined, "GET", signal), retry: false, staleTime: 60000 });
+  const status = useQuery({ queryKey: askStatusKey(site.id), queryFn: ({ signal }) => api<AskStatus>(`/api/sites/${site.id}/ask`, undefined, "GET", signal), retry: false, staleTime: 5 * 60_000 });
   const [open, setOpen] = useState(false);
   const data = status.data;
   // Not configured: nothing to offer. Turned off for the team: only someone who can turn it on sees the button.

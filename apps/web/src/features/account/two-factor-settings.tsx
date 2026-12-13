@@ -77,7 +77,10 @@ export function TwoFactorSettings({ me }: { me: Me }) {
 function TwoFactorDialog({ action, email, hasPassword, recent, requiringTeams, onClose }: { action: Action; email: string; hasPassword: boolean; recent: boolean; requiringTeams: { id: string; name: string }[]; onClose: () => void }) {
   const client = useQueryClient();
   // Enabling or disabling changes which teams a two-factor requirement lets this account into.
-  const refreshTeams = () => client.invalidateQueries({ queryKey: ["workspace"] });
+  const refreshTeams = () => Promise.all([
+    client.invalidateQueries({ queryKey: ["workspace"] }),
+    client.invalidateQueries({ queryKey: ["site-access"] }),
+  ]);
   const [step, setStep] = useState<Step>(hasPassword || recent ? "identify" : "reauth");
   const [password, setPassword] = useState(""), [code, setCode] = useState("");
   const [totpURI, setTotpURI] = useState(""), [codes, setCodes] = useState<string[]>([]);

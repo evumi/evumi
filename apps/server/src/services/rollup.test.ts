@@ -31,32 +31,33 @@ function fixture() {
 }
 
 describe("RollupService.batchSummaries", () => {
-  test("queries authorized sites with bounded concurrency (<=4) and excludes unauthorized sites", async () => {
+  test("queries authorized sites in one batched /summaries call and excludes unauthorized sites", async () => {
     const f = fixture();
     try {
-      let inFlight = 0;
-      let maxInFlight = 0;
+      let calls = 0;
       const queried: string[] = [];
       const service = new RollupService(f.db, async (path, payload) => {
-        expect(path).toBe("/summary");
-        const { siteId } = payload as { siteId: string };
-        queried.push(siteId);
-        inFlight++;
-        maxInFlight = Math.max(maxInFlight, inFlight);
-        await new Promise((r) => setTimeout(r, 15));
-        inFlight--;
-        return {
-          visitors: 10,
-          previousVisitors: 5,
-          currentVisitors: 1,
-          hours: [{ hour: "2026-12-07T00:00", visitors: 10 }],
-        } satisfies SiteSummary;
+        expect(path).toBe("/summaries");
+        calls++;
+        const { teamId, siteIds } = payload as { teamId: string; siteIds: string[] };
+        expect(teamId).toBe(f.team.id);
+        queried.push(...siteIds);
+        const out: Record<string, SiteSummary> = {};
+        for (const id of siteIds) {
+          out[id] = {
+            visitors: 10,
+            previousVisitors: 5,
+            currentVisitors: 1,
+            hours: [{ hour: "2026-12-07T00:00", visitors: 10 }],
+          };
+        }
+        return out;
       });
 
       const res = await service.batchSummaries("owner", f.team.id, {
         siteIds: [...f.sites.map((s) => s.id), f.otherSite.id],
       });
-      expect(maxInFlight).toBeLessThanOrEqual(4);
+      expect(calls).toBe(1);
       expect(queried).toHaveLength(6);
       expect(queried).not.toContain(f.otherSite.id);
       expect(res.summaries[f.sites[0]!.id]?.visitors).toBe(10);
@@ -156,10 +157,14 @@ describe("RollupService.teamRollup", () => {
         ],
       ]);
 
+      let rollupCalls = 0;
       const service = new RollupService(f.db, async (path, payload) => {
-        expect(path).toBe("/overview-card");
-        const { siteId } = payload as { siteId: string };
-        return cards.get(siteId)!;
+        expect(path).toBe("/team-rollup");
+        rollupCalls++;
+        const { siteIds } = payload as { siteIds: string[] };
+        const out: Record<string, OverviewCard> = {};
+        for (const id of siteIds) out[id] = cards.get(id)!;
+        return out;
       });
 
       const result = await service.teamRollup("owner", f.team.id, {
@@ -168,6 +173,7 @@ describe("RollupService.teamRollup", () => {
         interval: "day",
         siteIds: [f.sites[0]!.id, f.sites[1]!.id],
       });
+      expect(rollupCalls).toBe(1);
 
       expect(result.visitorsDeduplicated).toBe(false);
       expect(result.summedVisitors).toBe(350);
@@ -217,18 +223,26 @@ describe("RollupService.teamRollup", () => {
   test("rejects unauthorized siteIds and enforces guest grants", async () => {
     const f = fixture();
     try {
-      const service = new RollupService(f.db, async () => ({
-        visitors: 1,
-        visits: 1,
-        pageviews: 1,
-        events: 1,
-        bounceRate: 0,
-        visitDuration: 10,
-        rawOnly: true,
-        firstEvent: null,
-        watermark: null,
-        series: [],
-      }));
+      const service = new RollupService(f.db, async (path, payload) => {
+        expect(path).toBe("/team-rollup");
+        const { siteIds } = payload as { siteIds: string[] };
+        const out: Record<string, OverviewCard> = {};
+        for (const id of siteIds) {
+          out[id] = {
+            visitors: 1,
+            visits: 1,
+            pageviews: 1,
+            events: 1,
+            bounceRate: 0,
+            visitDuration: 10,
+            rawOnly: true,
+            firstEvent: null,
+            watermark: null,
+            series: [],
+          };
+        }
+        return out;
+      });
 
       // Guest requesting ungranted site is rejected with 404
       await expect(
@@ -247,6 +261,74 @@ describe("RollupService.teamRollup", () => {
       expect(guestRollup.siteCount).toBe(1);
       expect(guestRollup.sites[0]?.siteId).toBe(f.sites[0]!.id);
       expect(guestRollup.firstEvent).toBeNull();
+    } finally {
+      f.db.close();
+    }
+  });
+
+  test("preserves partial results for healthy sites when another site fails and throws 502 on total failure", async () => {
+    const f = fixture();
+    try {
+      const partialService = new RollupService(f.db, async (path) => {
+        expect(path).toBe("/team-rollup");
+        return {
+          cards: {
+            [f.sites[0]!.id]: {
+              visitors: 42,
+              visits: 50,
+              pageviews: 100,
+              events: 110,
+              bounceRate: 25,
+              visitDuration: 60,
+              rawOnly: true,
+              firstEvent: Date.UTC(2026, 10, 1),
+              watermark: Date.UTC(2026, 11, 2),
+              series: [
+                {
+                  date: "2026-12-01",
+                  visitors: 42,
+                  visits: 50,
+                  pageviews: 100,
+                  viewsPerVisit: 2,
+                  bounceRate: 25,
+                  visitDuration: 60,
+                },
+              ],
+            },
+            [f.sites[1]!.id]: null,
+          },
+          errors: {
+            [f.sites[1]!.id]: "Imported partition unreadable",
+          },
+        };
+      });
+
+      const res = await partialService.teamRollup("owner", f.team.id, {
+        start: Date.UTC(2026, 11, 1),
+        end: Date.UTC(2026, 11, 2),
+        interval: "day",
+        siteIds: [f.sites[0]!.id, f.sites[1]!.id],
+      });
+      expect(res.partial).toBe(true);
+      expect(res.summedVisitors).toBe(42);
+      expect(res.pageviews).toBe(100);
+      expect(res.sites.find((s) => s.siteId === f.sites[0]!.id)?.visitors).toBe(42);
+      expect(res.sites.find((s) => s.siteId === f.sites[1]!.id)?.error).toBe(
+        "Imported partition unreadable",
+      );
+
+      // Total failure from backend surfaces as 502
+      const failingService = new RollupService(f.db, async () => {
+        throw new Error("Analytics service is unavailable");
+      });
+      await expect(
+        failingService.teamRollup("owner", f.team.id, {
+          start: Date.UTC(2026, 11, 1),
+          end: Date.UTC(2026, 11, 2),
+          interval: "day",
+          siteIds: [f.sites[0]!.id],
+        }),
+      ).rejects.toMatchObject({ status: 502 });
     } finally {
       f.db.close();
     }

@@ -23,7 +23,7 @@ import {
 	type RetentionReport,
 	type ValidatedRetentionRequest,
 } from "../../../../packages/shared/src/retention-cohorts";
-import type { AnalyticsClient } from "./analytics";
+import type { AnalyticsClient, AnalyticsTiming } from "./analytics";
 import { publicReportData } from "./public-reports";
 import type { ReportPrincipal } from "./report-principal";
 
@@ -109,7 +109,7 @@ function siteFor(
 }
 
 export type RetentionService = {
-	forRequest(signal: AbortSignal | undefined): RetentionService;
+	forRequest(signal: AbortSignal | undefined, onTiming?: (timing: AnalyticsTiming) => void): RetentionService;
 	query(
 		principal: ReportPrincipal,
 		siteId: string,
@@ -120,14 +120,15 @@ export type RetentionService = {
 
 export function createRetentionService({ db, analytics }: RetentionServiceDeps): RetentionService {
 	const service: RetentionService = {
-		forRequest(signal: AbortSignal | undefined): RetentionService {
-			if (!signal) return service;
+		forRequest(signal: AbortSignal | undefined, onTiming?: (timing: AnalyticsTiming) => void): RetentionService {
+			if (!signal && !onTiming) return service;
 			return createRetentionService({
 				db,
 				analytics: ((path, payload, options = {}) =>
 					analytics(path, payload, {
 						...options,
-						signal: options.signal ? AbortSignal.any([options.signal, signal]) : signal,
+						...(signal ? { signal: options.signal ? AbortSignal.any([options.signal, signal]) : signal } : {}),
+						...(onTiming ? { onTiming } : {}),
 					})) as AnalyticsClient,
 			});
 		},

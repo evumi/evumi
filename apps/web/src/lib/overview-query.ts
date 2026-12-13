@@ -54,6 +54,59 @@ export function overviewCurrentQueryOptions(
   };
 }
 
+/** Deterministic comparison range before overview returns (undefined for "all" / "realtime"). */
+export function eagerComparisonRange(
+  scope: ReportScope,
+  selection: DateSelection,
+): TimeRange | undefined {
+  if (selection.period === "all" || selection.period === "realtime") return undefined;
+  return metricComparisonRange(
+    selection,
+    { start: scope.start, end: scope.end, interval: scope.interval ?? "day" },
+    scope.site.timezone,
+    scope.refreshAt,
+  );
+}
+
+/** Raw HTTP query for comparison metrics/overview; shared by eager parallel prefetch and snapshot pairing. */
+export function overviewComparisonRawQueryOptions(
+  scope: ReportScope,
+  selection: DateSelection,
+  compare: TimeRange | undefined,
+  enabled = true,
+  request: ComparisonRequest = requestComparison,
+) {
+  const path = `/api/sites/${scope.site.id}/reports/${selection.comparison ? "overview" : "metrics"}`;
+  const body = compare
+    ? reportBody({
+        ...scope,
+        ...compare,
+        // /reports/metrics returns totals only (no series), so omitting interval lets
+        // eager prefetch share the cache even if overview returns a coarser seriesInterval.
+        interval: selection.comparison ? compare.interval : undefined,
+      })
+    : undefined;
+  return {
+    queryKey: [
+      "overview-comparison-raw",
+      scope.site.teamId,
+      scope.site.id,
+      path,
+      body ? hashKey([body]) : null,
+      scope.refreshAt ?? null,
+    ] as const,
+    staleTime: 15_000,
+    retry: false,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    enabled: enabled && !!compare && !!body,
+    queryFn: ({ signal }: { signal?: AbortSignal } = {}) => {
+      if (!body) throw new Error("No overview comparison range");
+      return request(path, body, signal);
+    },
+  };
+}
+
 /** Comparison work never gates the current card or borrows a different cutoff's result. */
 export function overviewComparisonQueryOptions(
   scope: ReportScope,
@@ -61,8 +114,9 @@ export function overviewComparisonQueryOptions(
   current: OverviewCurrentData | undefined,
   enabled = true,
   request: ComparisonRequest = requestComparison,
+  client?: QueryClient,
 ) {
-  const comparison = current && metricComparisonRange(selection, current.range, scope.site.timezone);
+  const comparison = current && metricComparisonRange(selection, current.range, scope.site.timezone, scope.refreshAt);
   return {
     queryKey: ["overview-comparison", scope.site.teamId, scope.site.id, current?.identity ?? null, current?.snapshot ?? null] as const,
     // Current data owns refresh/focus/reconnect. A new successful response always
@@ -81,10 +135,29 @@ export function overviewComparisonQueryOptions(
       if (!current || !comparison) throw new Error("No overview comparison range");
       let compare = { ...comparison, interval: current.range.interval };
       try {
-        const previous = await request(`/api/sites/${scope.site.id}/reports/${selection.comparison ? "overview" : "metrics"}`, reportBody({ ...scope, ...compare }), signal);
+        let previous: OverviewMetrics | OverviewCard;
+        if (client) {
+          if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+          const rawOpts = overviewComparisonRawQueryOptions(scope, selection, compare, true, request);
+          const onAbort = () => { void client.cancelQueries({ queryKey: rawOpts.queryKey }); };
+          signal?.addEventListener("abort", onAbort, { once: true });
+          try {
+            previous = await client.fetchQuery<OverviewMetrics | OverviewCard>(rawOpts);
+          } finally {
+            signal?.removeEventListener("abort", onAbort);
+          }
+          if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+        } else {
+          previous = await request(
+            `/api/sites/${scope.site.id}/reports/${selection.comparison ? "overview" : "metrics"}`,
+            reportBody({ ...scope, ...compare, interval: selection.comparison ? compare.interval : undefined }),
+            signal,
+          );
+        }
         let alignedCurrent: OverviewCard | undefined;
         let range: TimeRange | undefined;
-        if ("seriesInterval" in previous && previous.seriesInterval) compare = { ...compare, interval: previous.seriesInterval };
+        const seriesInterval = "seriesInterval" in previous ? (previous as OverviewCard).seriesInterval : undefined;
+        if (seriesInterval) compare = { ...compare, interval: seriesInterval };
         // Only two visible curves need matching buckets. Default metric deltas
         // must not requery or coarsen an otherwise valid current hourly curve.
         if (selection.comparison && compare.interval !== current.range.interval) {

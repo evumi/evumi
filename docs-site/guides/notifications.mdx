@@ -15,6 +15,8 @@ a schedule. The Agents and MCP section shows team grants and can revoke them.
 | Provider | Required | Optional |
 | --- | --- | --- |
 | Telegram (TG) | Bot token, numeric chat ID or public `@channel` | HTTPS server override (defaults to `https://api.telegram.org`), positive topic/thread ID |
+| Slack | Incoming webhook URL at `https://hooks.slack.com/services/...` | — |
+| Discord | Webhook URL at `https://discord.com/api/webhooks/...` | — |
 | Feishu | Custom bot webhook at `https://open.feishu.cn/open-apis/bot/v2/hook/...` | Signing secret |
 | Bark | Device key | HTTPS server override (defaults to `https://api.day.app`), group |
 | Webhook | Public HTTPS endpoint, Standard Webhooks signing key | Bearer credential |
@@ -89,10 +91,11 @@ its notification service extension may not have run.
 ## Rules, previews and schedules
 
 - Daily summaries cover the previous completed calendar day in each site's
-  timezone. Weekly summaries cover the previous seven completed days. Each site
+  timezone. Weekly summaries cover the previous seven completed days, and
+  monthly summaries cover the previous completed calendar month. Each site
   has its own values, comparisons and top sources/pages; unique visitors are
   never summed as deduplicated people across sites.
-- Daily and weekly reports use the three layouts from the standalone design
+- Daily, weekly, and monthly reports use the three layouts from the standalone design
   preview: **Overview** pairs a lead metric with a line chart and supporting
   metrics below; **Trend summary** puts the larger line chart first, followed by
   metrics and source/page rankings; **Multiple sites** shows each site's identity,

@@ -5,12 +5,14 @@ export function metricComparisonRange(
   selection: DateSelection,
   range: TimeRange,
   timezone: string,
+  now?: number,
 ) {
   if (selection.period === "realtime" || (selection.period === "all" && !selection.comparison)) return;
   return comparisonRange(
     { ...selection, comparison: selection.comparison ?? "previous_period" },
     range,
     timezone,
+    now,
   );
 }
 

@@ -7,7 +7,7 @@ import * as m from "@evumi/i18n/messages";
 import { AuthGate, AppFrame } from "../components/app-frame";
 import { TeamRollupPage } from "../features/sites/rollup-page";
 import { TeamTwoFactorNotice } from "../features/account/team-two-factor";
-import { api } from "../lib/api";
+import { api, isTwoFactorRequired } from "../lib/api";
 import type { Me } from "../lib/session";
 import { noIndexHead } from "../lib/route-meta";
 
@@ -21,27 +21,37 @@ export const Route = createFileRoute("/$teamSlug/rollup")({
 function TeamRollupRoute({ me }: { me: Me }) {
   const { teamSlug } = Route.useParams();
   const navigate = useNavigate();
+  const directTeam = me.teams.find((t) => t.slug === teamSlug);
   const query = useQuery({
     queryKey: ["team-route", me.user.id, teamSlug],
     queryFn: () =>
       api<{ id: string; slug: string }>(
         `/api/teams/by-slug/${encodeURIComponent(teamSlug)}`,
       ),
+    staleTime: 60_000,
     retry: false,
   });
-  const team = me.teams.find((t) => t.id === query.data?.id);
+  const team = me.teams.find((t) => t.id === query.data?.id) ?? directTeam;
+  const resolvedSlug = query.data?.slug ?? directTeam?.slug;
   useEffect(() => {
-    if (!team || !query.data) return;
-    if (query.data.slug !== teamSlug) {
+    if (!team || !resolvedSlug) return;
+    if (resolvedSlug !== teamSlug) {
       void navigate({
         to: "/$teamSlug/rollup",
-        params: { teamSlug: query.data.slug },
+        params: { teamSlug: resolvedSlug },
         search: {},
         replace: true,
       });
     }
-  }, [team?.id, query.data?.slug, teamSlug, navigate]);
+  }, [team?.id, resolvedSlug, teamSlug, navigate]);
 
+  if (isTwoFactorRequired(query.error)) {
+    return (
+      <AppFrame me={me} teamId={team?.id}>
+        <TeamTwoFactorNotice teamName={team?.name} />
+      </AppFrame>
+    );
+  }
   if (query.error) {
     return (
       <AppFrame me={me}>
@@ -49,7 +59,7 @@ function TeamRollupRoute({ me }: { me: Me }) {
       </AppFrame>
     );
   }
-  if (query.isPending) {
+  if (!directTeam && query.isPending) {
     return (
       <AppFrame me={me}>
         <Skeleton className="h-48" />

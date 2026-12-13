@@ -66,7 +66,19 @@ export function validStatsQuery(input:unknown):StatsQuery {
   return {site_id,metrics,date_range:range as StatsQuery['date_range'],dimensions,filters,order_by:order as StatsQuery['order_by'],include,pagination:{limit,offset}};
 }
 const day=86400000;
-export function statsDate(at:number,timezone:string){const p=new Intl.DateTimeFormat('en-CA',{timeZone:timezone,year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(at);return ['year','month','day'].map(k=>p.find(x=>x.type===k)!.value).join('-');}
+const statsDateFormatters = new Map<string, Intl.DateTimeFormat>();
+export function statsDate(at:number,timezone:string){
+  let fmt = statsDateFormatters.get(timezone);
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat('en-CA',{timeZone:timezone,year:'numeric',month:'2-digit',day:'2-digit'});
+    if (statsDateFormatters.size >= 64) statsDateFormatters.delete(statsDateFormatters.keys().next().value!);
+    statsDateFormatters.set(timezone, fmt);
+  }
+  const s = fmt.format(at);
+  if (s.length === 10 && s[4] === '-' && s[7] === '-') return s;
+  const p = fmt.formatToParts(at);
+  return ['year','month','day'].map(k=>p.find(x=>x.type===k)!.value).join('-');
+}
 export const shiftStatsDate=(date:string,days:number)=>new Date(Date.parse(date+'T12:00:00Z')+days*day).toISOString().slice(0,10);
 export function statsDayStart(date:string,timezone:string){
   const stamp=Date.parse(date+'T00:00:00Z');if(!/^\d{4}-\d{2}-\d{2}$/.test(date)||!Number.isFinite(stamp)||new Date(stamp).toISOString().slice(0,10)!==date)throw new HttpError(400,'Invalid date_range date');
