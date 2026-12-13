@@ -38,7 +38,7 @@ export function validateMutations(input: unknown): NativeMutation[] {
         if (!id(m.session) || typeof m.source !== 'string' || !Array.isArray(m.values) || m.values.length !== attributionColumns.length
           || m.values.some(x => x !== null && !['string','number','boolean'].includes(typeof x))) bad();
         break;
-      case 'batch': if (!id(m.id) || !integer(m.at) || !integer(m.written) || m.written > 128) bad(); break;
+      case 'batch': if (!id(m.id) || !integer(m.at) || !integer(m.written) || m.written > 65536) bad(); break;
       case 'bots':
         if (!integer(m.cutoff)) bad();
         validRows(m.rows, botTypes); validRows(m.detectors, {id:'VARCHAR',detector:'VARCHAR'}); validRows(m.crawls ?? [], crawlTypes); break;

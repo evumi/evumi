@@ -106,7 +106,15 @@ if (action === "stop") {
   );
   process.exit(0);
 }
-if (action !== "run") throw new Error("Use setup, run or stop");
+if (action === "scale") {
+  const child = Bun.spawn([process.execPath, "run", resolve(root, "scripts/benchmark-scale.ts"), ...process.argv.slice(3)], {
+    cwd: root,
+    stdout: "inherit",
+    stderr: "inherit",
+  });
+  process.exit(await child.exited);
+}
+if (action !== "run") throw new Error("Use setup, run, scale or stop");
 for (let i = 0; i < 60; i++) {
   if (
     await Promise.all(

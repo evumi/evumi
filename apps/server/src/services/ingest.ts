@@ -93,10 +93,21 @@ export function createIngestService({
   const geoHeaders = parseGeoHeaderSources(process.env.GEO_HEADERS);
   const trustedProxies = trustedProxiesFromEnv();
   const trafficFilter = createTrafficFilter(process.env.BOT_IP_BLOCKLIST_PATH);
+  const rawMaxReceiving = process.env.INGEST_MAX_RECEIVING;
+  let maxReceiving = 256;
+  if (rawMaxReceiving !== undefined && rawMaxReceiving !== "") {
+    if (!/^\d+$/.test(rawMaxReceiving)) {
+      throw new Error("INGEST_MAX_RECEIVING must be an integer between 16 and 65536");
+    }
+    maxReceiving = Number(rawMaxReceiving);
+    if (!Number.isSafeInteger(maxReceiving) || maxReceiving < 16 || maxReceiving > 65536) {
+      throw new Error("INGEST_MAX_RECEIVING must be an integer between 16 and 65536");
+    }
+  }
   let receiving = 0;
   return async (request: Request) => {
     // Bound concurrent parsing/enqueue promises, independently of database throughput.
-    if (receiving >= 256)
+    if (receiving >= maxReceiving)
       throw new HttpError(503, "Event intake is busy; retry later");
     receiving++;
     try {

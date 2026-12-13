@@ -5,8 +5,8 @@ import { join } from 'node:path';
 import { UnrecoverableError, Worker } from 'bullmq';
 import { AnalyticsStore } from '../../analytics/src/index';
 import type { Receipt } from '@evumi/shared';
-import { IngestQueue, ingestWorker, redis } from './index';
-import { commitHead, orderKeys } from './order';
+import { estimateEventBytes, IngestQueue, ingestWorker, redis } from './index';
+import { commitHead, commitHeads, orderKeys, peekCoalesce } from './order';
 
 // Point this at a dedicated disposable Redis instance. Never flush a shared database.
 const url = (process.env.EVUMI_QUEUE_TEST_REDIS || process.env.MIZU_QUEUE_TEST_REDIS);
@@ -45,8 +45,12 @@ function fixture(options: { attempts?: number; retryDelay?: number; capacity?: n
 async function database(dir: string) {
   const db = await AnalyticsStore.open(dir); cleanup.push(() => db.close()); return db;
 }
-function consumer(name: string, consume: Parameters<typeof ingestWorker<Receipt>>[1]) {
-  const worker = ingestWorker(url!, consume, { name, retryDelay: 50, lockDuration: 1000, stalledInterval: 1000 });
+function consumer(
+  name: string,
+  consume: Parameters<typeof ingestWorker<Receipt>>[1],
+  extra: Parameters<typeof ingestWorker<Receipt>>[2] = {},
+) {
+  const worker = ingestWorker(url!, consume, { name, retryDelay: 50, lockDuration: 1000, stalledInterval: 1000, ...extra });
   cleanup.push(() => worker.close()); return worker;
 }
 async function verifySession(db: AnalyticsStore) {
@@ -221,3 +225,158 @@ integration('temporary storage failures retry past the normal budget and keep ac
   expect(order).toEqual([1,2,3]);
   await verifySession(db);
 }, 20000);
+
+integration('consumer batch coalescing merges contiguous FIFO batches atomically and isolates poison successors', async () => {
+  const { queue, name, dir } = fixture({ attempts: 1 });
+  const db = await database(dir);
+  // Enqueue 6 distinct ordered batches while consumer is offline.
+  for (let i = 1; i <= 6; i++) await queue.enqueue([receipt(i)]);
+  expect((await queue.status()).pending).toBe(6);
+
+  const coalescedSizes: number[] = [];
+  consumer(
+    name,
+    async (batch) => db.ingest(batch),
+    {
+      coalesceMaxEvents: 64,
+      coalesceMaxBatches: 16,
+      consumeMany: async (batches) => {
+        coalescedSizes.push(batches.length);
+        return db.ingestMany(batches);
+      },
+    },
+  );
+  await eventually(async () => (await queue.status()).pending === 0 && (await queue.queue.getJobCounts('completed')).completed === 6);
+  // All 6 batches coalesced into a single DuckDB transaction!
+  expect(coalescedSizes).toEqual([6]);
+  expect(await db.overview(q)).toMatchObject({ visitors: 1, visits: 1, pageviews: 6 });
+
+  // Poison successor isolation: enqueue 3 batches where batch #2 is poison -> #1 commits, #2 fails & pauses, #3 stays buffered!
+  const { queue: q2, name: n2, dir: d2 } = fixture({ attempts: 1 });
+  const db2 = await database(d2);
+  await q2.enqueue([receipt(1)]);
+  await q2.enqueue([{ ...receipt(2), hostname: null as unknown as string }]);
+  await q2.enqueue([receipt(3)]);
+  let poisonFixed = false;
+  const w2 = consumer(
+    n2,
+    async (batch) => {
+      if (poisonFixed && batch.events[0]!.hostname === null) {
+        return db2.ingest({ ...batch, events: [{ ...batch.events[0]!, hostname: 'fixed.test' }] });
+      }
+      return db2.ingest(batch);
+    },
+    {
+      coalesceMaxEvents: 64,
+      coalesceMaxBatches: 16,
+      consumeMany: async (batches) => {
+        const sanitized = poisonFixed
+          ? batches.map((b) => ({
+              ...b,
+              events: b.events.map((e) => (e.hostname === null ? { ...e, hostname: 'fixed.test' } : e)),
+            }))
+          : batches;
+        return db2.ingestMany(sanitized);
+      },
+    },
+  );
+  await eventually(async () => (await q2.status()).paused);
+  // Healthy batch #1 committed via head fallback; poison batch #2 is head in failed state; #3 buffered!
+  expect((await q2.status()).pending).toBe(2);
+  expect((await q2.status()).headState).toBe('failed');
+  expect(await db2.overview(q)).toMatchObject({ pageviews: 1 });
+
+  poisonFixed = true;
+  await q2.retryFailed();
+  await eventually(async () => (await q2.status()).pending === 0);
+  expect(await db2.overview(q)).toMatchObject({ pageviews: 3 });
+  await w2.close(); cleanup.pop();
+}, 20000);
+
+test('estimateEventBytes conservatively bounds UTF-8 multi-byte keys and JSON control-char escapes', () => {
+  const tricky = {
+    teamId: 't1',
+    siteId: 's1',
+    props: {
+      '中文属性键名称测试': '控制字符\x01\x02\x03"quotes"\\backslash\\',
+      nested: { deep: '日本語テスト文字列' },
+    },
+  };
+  const actual = Buffer.byteLength(JSON.stringify(tricky));
+  expect(estimateEventBytes(tricky)).toBeGreaterThanOrEqual(actual);
+});
+
+integration('review regressions: commitHeads idempotency, defa skip, OOM head fallback, multi-team wait drain', async () => {
+  // 1. H1 (commitHeads multi-batch idempotency) + C2 (peekCoalesce skips defa) + M3c (maxBytes enforced on first successor)
+  const { queue, name } = fixture({ attempts: 1 });
+  for (let i = 1; i <= 4; i++) await queue.enqueue([receipt(i)]);
+  const conn = redis(url!, true);
+  cleanup.push(async () => { await conn.quit(); });
+  const ids = await conn.lrange(orderKeys(queue.queue).pending, 0, -1);
+  expect(ids).toHaveLength(4);
+
+  // Byte budget too small for first successor must return [] (M3c)
+  expect(await peekCoalesce(queue.queue, conn, ids[0]!, 3, 10)).toEqual([]);
+
+  // Mark job #3 with BullMQ `defa` (stalled exhaustion) -> peekCoalesce stops BEFORE #3 (C2)
+  await conn.hset(queue.queue.toKey(ids[2]!), 'defa', 'job stalled more than allowable limit');
+  const peeked = await peekCoalesce(queue.queue, conn, ids[0]!, 3, 10_000_000);
+  expect(peeked.map((p) => p.id)).toEqual([ids[1]!]);
+
+  // Multi-batch commitHeads is idempotent on replay AND clears `defa` (H1 + C2)
+  await commitHeads(queue.queue, conn, [ids[0]!, ids[1]!]);
+  await expect(commitHeads(queue.queue, conn, [ids[0]!, ids[1]!])).resolves.toBeUndefined();
+  // Prefix already committed ([ids[1]]) + fresh successor ([ids[2]]) commits cleanly & strips `defa`!
+  await expect(commitHeads(queue.queue, conn, [ids[1]!, ids[2]!])).resolves.toBeUndefined();
+  expect(await conn.hexists(queue.queue.toKey(ids[2]!), 'defa')).toBe(0);
+
+  // 2. H5: Coalesced Out of Memory Error falls back to single head batch instead of livelocking
+  const { queue: qOom, name: nOom, dir: dOom } = fixture({ attempts: 1 });
+  const dbOom = await database(dOom);
+  for (let i = 1; i <= 4; i++) await qOom.enqueue([receipt(i)]);
+  let oomHits = 0;
+  consumer(
+    nOom,
+    async (batch) => dbOom.ingest(batch),
+    {
+      coalesceMaxEvents: 64,
+      coalesceMaxBatches: 16,
+      consumeMany: async () => {
+        oomHits++;
+        throw new Error('Out of Memory Error: failed to allocate block');
+      },
+    },
+  );
+  await eventually(async () => (await qOom.status()).pending === 0);
+  expect(oomHits).toBeGreaterThanOrEqual(1);
+  expect(await dbOom.overview(q)).toMatchObject({ pageviews: 4 });
+
+  // 3. C1: Multi-team ingestWorker drains coalesced wait/delayed jobs cleanly instead of stranding them when ingest-order hits 0
+  const ns = `evumi-c1-${crypto.randomUUID().slice(0, 8)}`;
+  const teamQ = new IngestQueue(url!, { namespace: ns, flushMs: 5, maxBatchEvents: 1 });
+  cleanup.push(async () => { await teamQ.close(); });
+  for (let i = 1; i <= 4; i++) {
+    await teamQ.enqueue([{ ...receipt(i), teamId: 'team-alpha', siteId: 'site-a' }]);
+    await teamQ.enqueue([{ ...receipt(i), teamId: 'team-beta', siteId: 'site-b' }]);
+  }
+  const teamSeen: string[] = [];
+  const tw = ingestWorker(
+    url!,
+    async (batch) => { teamSeen.push(...batch.events.map((e) => `${batch.teamId}:${e.sequence}`)); },
+    {
+      namespace: ns,
+      maxWorkers: 1,
+      quantumMs: 50,
+      coalesceMaxBatches: 16,
+      consumeMany: async (batches) => {
+        for (const b of batches) teamSeen.push(...b.events.map((e) => `${b.teamId}:${e.sequence}`));
+      },
+    },
+  );
+  cleanup.push(async () => { await tw.close(); });
+  await eventually(async () => {
+    const st = await teamQ.status();
+    return st.pending === 0 && st.wait === 0 && st.delayed === 0 && st.active === 0;
+  }, 15000);
+  expect(teamSeen).toHaveLength(8);
+}, 25000);

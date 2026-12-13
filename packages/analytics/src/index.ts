@@ -5,7 +5,22 @@ import { RuntimeCleanupError } from '@evumi/shared/runtime-cleanup';
 import { repairClock } from "./clock-repair";
 import { createBotTable, insertBots, botReport, crawlReport } from "./bots";
 import type { BotCategory, BotReceipt, QueueBatch } from "@evumi/shared";
-import { dropEventsPrimaryKey, dropSessionsIndexes, eventsHavePrimaryKey, hasExpiredIngestBatches, INGEST_BATCH_RETENTION_MS, insertReceipts, pruneIngestBatches, sessionsHaveIndexes } from './ingest-batch';
+import { dropEventsPrimaryKey, dropSessionsIndexes, eventsHavePrimaryKey, hasExpiredIngestBatches, INGEST_BATCH_RETENTION_MS, insertReceiptsWithCache, pruneIngestBatches, sessionsHaveIndexes } from './ingest-batch';
+import { createTeamIngestCache, type TeamIngestCache } from './ingest-cache';
+import {
+	archiveColdDays as archiveColdDaysImpl,
+	compactColdPartitions as compactColdPartitionsImpl,
+	deleteSiteFromColdPartitions,
+	getColdTierStats,
+	hasColdOverlap,
+	hasColdPartitionsTable,
+	pruneColdPartitionsForRetention,
+	rebuildTieredViews,
+	type ColdArchiveResult,
+	type ColdTierMeta,
+	type ColdTierStats,
+} from './cold-tier';
+export type { ColdArchiveResult, ColdTierStats } from './cold-tier';
 import { initializeStorage, type StorageOptions } from './storage';
 export { storageFromEnv, installObjectStorage } from './storage';
 export { migrationLimitsFromEnv } from './native-migration';
@@ -68,6 +83,18 @@ type Row = Record<string, any>;
 type Lane = "light" | "read" | "write" | "background";
 type Job = { kind: Lane; team?: string; queuedAt: number; signal?: AbortSignal; abort?: () => void; interrupted?: boolean; run: () => Promise<unknown>; resolve: (value: unknown) => void; reject: (error: unknown) => void };
 const INGEST_BATCH_PRUNE_INTERVAL_MS = 86_400_000;
+const COLD_ARCHIVE_CHECK_INTERVAL_MS = 6 * 3_600_000;
+const MAX_SINGLE_BATCH_EVENTS = 4_096;
+const MAX_COALESCED_BATCH_EVENTS = 65_536;
+const UNSIGNED_INT_RE = /^\d+$/;
+function compareSequence(a: string, b: string): number {
+	if (a === b) return 0;
+	if (UNSIGNED_INT_RE.test(a) && UNSIGNED_INT_RE.test(b)) {
+		if (a.length !== b.length) return a.length - b.length;
+		return a < b ? -1 : 1;
+	}
+	return BigInt(a) < BigInt(b) ? -1 : 1;
+}
 /** One instance, one connection, bounded attached catalogs. All access passes the serial gate. */
 export class AnalyticsStore {
 	private lanes: Record<Lane, Job[]> = { light: [], read: [], write: [], background: [] };
@@ -87,6 +114,14 @@ export class AnalyticsStore {
 	private closed = false;
 	private importRunning = false;
   private nativeMigration?: NativeMigration;
+  /** Bounded per-team hot ingestion caches (dedup filter, active sessions, coverage, appender plans). */
+  private teamCaches = new Map<string, TeamIngestCache>();
+  /** Cold Parquet tier metadata per attached catalog alias. */
+  private coldMeta = new Map<string, ColdTierMeta>();
+  /** Last wall-clock timestamp when each team checked automatic cold archiving. */
+  private lastColdArchiveAt = new Map<string, number>();
+  /** Teams with a background cold compaction queued. */
+  private pendingCompactions = new Set<string>();
   /** Teams whose keyed events table has a rebuild queued or attempted in this process. */
   private keyRebuilds = new Set<string>();
   /** Teams whose events key rebuild was rejected by transient 503 backpressure and should retry. */
@@ -103,6 +138,10 @@ export class AnalyticsStore {
 		private dir: string,
 		private maxAttached: number,
 		private storagePath: (alias: string) => string,
+		private storageOptions: StorageOptions,
+		private maxPending: number,
+		private cacheOptions: { dedupBudgetBytes?: number; maxSessions?: number },
+		private coldArchiveDays?: number,
 	) {}
 	static async open(
 		dir: string,
@@ -110,31 +149,69 @@ export class AnalyticsStore {
 			memoryLimit?: string;
 			threads?: number;
 			maxAttached?: number;
+			checkpointThreshold?: string;
+			maxTempDirectorySize?: string;
+			maxPending?: number;
+			dedupCacheBytes?: number;
+			sessionCacheMax?: number;
+			coldArchiveDays?: number;
 			storage?: StorageOptions;
 			extensionDirectory?: string;
       migration?: MigrationOptions;
 		} = {},
 	) {
+		const threads = options.threads ?? 1;
+		if (!Number.isInteger(threads) || threads < 1 || threads > 128)
+			throw new Error("threads must be 1–128");
+		const maxAttached = options.maxAttached ?? 4;
+		if (!Number.isInteger(maxAttached) || maxAttached < 1 || maxAttached > 64)
+			throw new Error("maxAttached must be 1–64");
+		const maxPending = options.maxPending ?? 64;
+		if (!Number.isInteger(maxPending) || maxPending < 16 || maxPending > 4096)
+			throw new Error("maxPending must be 16–4096");
+		if (
+			options.dedupCacheBytes !== undefined &&
+			(!Number.isInteger(options.dedupCacheBytes) ||
+				options.dedupCacheBytes < 512 * 1024 ||
+				options.dedupCacheBytes > 256 * 1024 * 1024)
+		)
+			throw new Error("dedupCacheBytes must be 512 KiB–256 MiB");
+		if (
+			options.sessionCacheMax !== undefined &&
+			(!Number.isInteger(options.sessionCacheMax) ||
+				options.sessionCacheMax < 10 ||
+				options.sessionCacheMax > 5_000_000)
+		)
+			throw new Error("sessionCacheMax must be 10–5000000");
+		if (
+			options.coldArchiveDays !== undefined &&
+			(!Number.isInteger(options.coldArchiveDays) ||
+				options.coldArchiveDays < 1 ||
+				options.coldArchiveDays > 3650)
+		)
+			throw new Error("coldArchiveDays must be 1–3650");
 		dir = resolve(dir);
 		mkdirSync(dir, { recursive: true });
 		mkdirSync(resolve(dir, "spill"), { recursive: true });
 		// The persistent owner catalog also holds a native DuckDB exclusive writer lock for this directory.
 		const instance = await DuckDBInstance.create(resolve(dir, "owner.duckdb"), {
 			memory_limit: options.memoryLimit || "256MB",
-			threads: String(options.threads || 1),
+			threads: String(threads),
 			temp_directory: resolve(dir, "spill"),
-			max_temp_directory_size: "2GB",
+			max_temp_directory_size: options.maxTempDirectorySize || "2GB",
 			enable_external_access: "true",
+			...(options.checkpointThreshold ? { checkpoint_threshold: options.checkpointThreshold } : {}),
 			...(options.extensionDirectory ? { extension_directory: resolve(options.extensionDirectory) } : {}),
 		});
 		let connection: DuckDBConnection | undefined;
 		try {
 			connection = await instance.connect();
-			const maxAttached = options.maxAttached ?? 4;
-			if (!Number.isInteger(maxAttached) || maxAttached < 1 || maxAttached > 32)
-				throw new Error("maxAttached must be 1–32");
-			const storagePath = await initializeStorage(connection, dir, options.storage || { backend: 'local' });
-			const store = new AnalyticsStore(instance, connection, dir, maxAttached, storagePath);
+			const storageOptions = options.storage || { backend: 'local' as const };
+			const storagePath = await initializeStorage(connection, dir, storageOptions);
+			const store = new AnalyticsStore(instance, connection, dir, maxAttached, storagePath, storageOptions, maxPending, {
+				dedupBudgetBytes: options.dedupCacheBytes,
+				maxSessions: options.sessionCacheMax,
+			}, options.coldArchiveDays);
       if (options.migration) store.nativeMigration = new NativeMigration(connection, instance, dir, options.migration, fn => store.serial(fn));
       return store;
 		} catch (error) {
@@ -144,6 +221,87 @@ export class AnalyticsStore {
 			if (incomplete) throw new RuntimeCleanupError();
 			throw error;
 		}
+	}
+	private getTeamCache(db: string): TeamIngestCache {
+		let cache = this.teamCaches.get(db);
+		if (!cache) {
+			cache = createTeamIngestCache(this.cacheOptions);
+			this.teamCaches.set(db, cache);
+		}
+		return cache;
+	}
+	private invalidateTeamCache(db: string) {
+		this.teamCaches.delete(db);
+	}
+	/**
+	 * Resolves the read catalog/schema for queries over `[rangeStart, ...)`:
+	 * returns `${db}.tiered` (hot + cold Parquet UNION ALL views) ONLY when cold partitions exist
+	 * and overlap the query window, else `${db}` directly with zero view overhead.
+	 */
+	private readScope(db: string, rangeStart?: number): string {
+		const meta = this.coldMeta.get(db);
+		if (!meta || (!meta.hasColdEvents && !meta.hasColdSessions)) return db;
+		if (
+			rangeStart !== undefined &&
+			rangeStart - SESSION_WINDOW_MS > Math.max(meta.maxColdEventTs, meta.maxColdSessionTs)
+		) {
+			return db;
+		}
+		return `${db}.tiered`;
+	}
+	private queueColdCompaction(alias: string, teamId: string) {
+		if (this.pendingCompactions.has(alias)) return;
+		this.pendingCompactions.add(alias);
+		let shouldContinue = false;
+		this.serial(async () => {
+			if (this.closed) return;
+			const db = await this.catalog(teamId);
+			if (this.nativeMigration) {
+				try { await this.nativeMigration.fence(db); }
+				catch { return; }
+			}
+			try {
+				const res = await compactColdPartitionsImpl(this.connection, db, this.dir, this.storageOptions);
+				this.coldMeta.set(db, res.meta);
+				// Only immediately chain another pass when this pass actually made progress.
+				shouldContinue = res.compacted + res.dropped > 0 && res.meta.pendingCompactions > 0;
+			} catch (err) {
+				this.coldMeta.set(db, await rebuildTieredViews(this.connection, db, this.dir).catch(() => this.coldMeta.get(db) ?? { hasColdEvents: false, hasColdSessions: false, maxColdEventTs: -Infinity, maxColdSessionTs: -Infinity, pendingCompactions: 0 }));
+				throw err;
+			}
+		}, "background", teamId)
+			.catch((error) => console.warn(`Cold compaction failed for ${alias}: ${error instanceof Error ? error.message : String(error)}`))
+			.finally(() => {
+				this.pendingCompactions.delete(alias);
+				if (!this.closed && shouldContinue) this.queueColdCompaction(alias, teamId);
+			});
+	}
+	private queueColdArchive(alias: string, teamId: string, hotRetentionDays: number) {
+		this.serial(async () => {
+			if (this.closed) return;
+			const db = await this.catalog(teamId);
+			if (this.nativeMigration) {
+				try { await this.nativeMigration.fence(db); }
+				catch { return; }
+			}
+			try {
+				const { result, meta } = await archiveColdDaysImpl(this.connection, db, this.dir, this.storageOptions, {
+					hotRetentionDays,
+					maxDaysPerRun: 7,
+				});
+				this.coldMeta.set(db, meta);
+				if (result.archivedEvents + result.archivedSessions > 0) {
+					this.invalidateTeamCache(db);
+				}
+			} catch (err) {
+				const meta = await rebuildTieredViews(this.connection, db, this.dir).catch(() => undefined);
+				if (meta) this.coldMeta.set(db, meta);
+				this.invalidateTeamCache(db);
+				throw err;
+			}
+		}, "background", teamId).catch((error) =>
+			console.warn(`Cold archive failed for ${alias}: ${error instanceof Error ? error.message : String(error)}`),
+		);
 	}
 	/** Run report work for one HTTP request; an aborted request leaves the queue or interrupts its query. */
 	withSignal<T>(signal: AbortSignal | undefined, operation: () => Promise<T>): Promise<T> {
@@ -157,7 +315,7 @@ export class AnalyticsStore {
 	 */
 	private serial<T>(operation: () => Promise<T>, kind: Lane = "write", teamId?: string): Promise<T> {
 		if (this.closed) return Promise.reject(new HttpError(503, "Analytics store is closed"));
-		if (this.pending >= 64) return Promise.reject(new HttpError(503, "Analytics is busy"));
+		if (this.pending >= this.maxPending) return Promise.reject(new HttpError(503, "Analytics is busy"));
 		const signal = kind === "read" || kind === "light" ? this.request.getStore()?.signal : undefined;
 		if (signal?.aborted) { this.cancelled++; return Promise.reject(new HttpError(499, "Analytics request cancelled")); }
 		this.pending++;
@@ -211,6 +369,7 @@ export class AnalyticsStore {
 					} else {
 						this.globalWrites++;
 						this.totalsCache.clear();
+						for (const cache of this.teamCaches.values()) cache.coverage.invalidate();
 					}
 				}
 				this.running = undefined; this.pending--;
@@ -244,8 +403,8 @@ export class AnalyticsStore {
 			return entry.then(value => structuredClone(value));
 		};
 	}
-	private reports(db: string, q: ReportRequest) {
-		return new HistoryReports(this.connection, db, q, { totals: this.sharedTotalsFor(db) });
+	private reports(db: string, q: ReportRequest, readDb = db) {
+		return new HistoryReports(this.connection, readDb, q, { totals: this.sharedTotalsFor(db) });
 	}
 	private async rows(sql: string, values: DuckDBValue[] = []): Promise<Row[]> {
 		const reader = await this.connection.runAndReadAll(sql, values);
@@ -270,7 +429,10 @@ export class AnalyticsStore {
 				catch { console.warn(`Events key rebuild deferred for ${db} until restart: native migration is active`); return; }
 			}
 			const started = performance.now(), copied = await dropEventsPrimaryKey(this.connection, db);
-			if (copied !== null) console.info(`Rebuilt events without primary key for ${db}: ${copied} rows in ${Math.round(performance.now() - started)} ms`);
+			if (copied !== null) {
+				this.teamCaches.get(db)?.tablePlans.clear();
+				console.info(`Rebuilt events without primary key for ${db}: ${copied} rows in ${Math.round(performance.now() - started)} ms`);
+			}
 		}, "background", teamId).catch(error => {
 			if (error instanceof HttpError && error.status === 503 && !this.closed) {
 				this.keyRebuilds.delete(alias);
@@ -295,7 +457,10 @@ export class AnalyticsStore {
 				catch { console.warn(`Sessions index rebuild deferred for ${db} until restart: native migration is active`); return; }
 			}
 			const started = performance.now(), copied = await dropSessionsIndexes(this.connection, db);
-			if (copied !== null) console.info(`Rebuilt sessions without indexes for ${db}: ${copied} rows in ${Math.round(performance.now() - started)} ms`);
+			if (copied !== null) {
+				this.teamCaches.get(db)?.tablePlans.clear();
+				console.info(`Rebuilt sessions without indexes for ${db}: ${copied} rows in ${Math.round(performance.now() - started)} ms`);
+			}
 		}, "background", teamId).catch(error => {
 			if (error instanceof HttpError && error.status === 503 && !this.closed) {
 				this.sessionRebuilds.delete(alias);
@@ -331,12 +496,17 @@ export class AnalyticsStore {
       if (!oldest) throw new HttpError(503, 'Migration snapshots occupy all attached catalogs');
 			await this.connection.run(`DETACH ${oldest}`);
 			this.attached.delete(oldest);
+			this.invalidateTeamCache(oldest);
+			this.coldMeta.delete(oldest);
 		}
 		await this.connection.run(
 			`ATTACH ${quote(this.storagePath(alias))} AS ${alias}`,
 		);
 		try {
       if (this.initialized.has(alias)) {
+        if (await hasColdPartitionsTable(this.connection, alias)) {
+          this.coldMeta.set(alias, await rebuildTieredViews(this.connection, alias, this.dir));
+        }
         this.attached.set(alias, teamId);
         if (this.pendingKeyRebuilds.has(alias)) this.queueKeyRebuild(alias, teamId);
         if (this.pendingSessionRebuilds.has(alias)) this.queueSessionsRebuild(alias, teamId);
@@ -382,10 +552,17 @@ export class AnalyticsStore {
       if (await hasExpiredIngestBatches(this.connection, alias).catch(() => false)) this.queueIngestBatchPrune(alias, teamId);
       if (this.initialized.size >= 4096) this.initialized.delete(this.initialized.values().next().value!);
       if (this.nativeMigration) await this.nativeMigration.initialize(alias);
+      if (await hasColdPartitionsTable(this.connection, alias)) {
+        const meta = await rebuildTieredViews(this.connection, alias, this.dir);
+        this.coldMeta.set(alias, meta);
+        if (meta.pendingCompactions > 0) this.queueColdCompaction(alias, teamId);
+      }
       this.initialized.add(alias);
 			this.attached.set(alias, teamId);
 			return alias;
 		} catch (error) {
+			this.attached.delete(alias);
+			this.coldMeta.delete(alias);
 			await this.connection.run(`DETACH ${alias}`).catch(() => {});
 			throw error;
 		}
@@ -393,8 +570,8 @@ export class AnalyticsStore {
 	private async withCe<T>(teamId: string, operation: (store: CeStorage) => Promise<T>, mutates = true): Promise<T> {
 		if (typeof teamId !== 'string' || !teamId || teamId.length > 200) throw new HttpError(422, 'Invalid import team');
 		return this.serial(async () => {
-			const db = await this.catalog(teamId), timer = setTimeout(() => this.connection.interrupt(), 15000);
-			try { if (mutates) await this.nativeMigration?.fence(db); return await operation(new CeStorage(this.connection, db, () => clearTimeout(timer))); }
+			const db = await this.catalog(teamId), readDb = this.readScope(db), timer = setTimeout(() => this.connection.interrupt(), 15000);
+			try { if (mutates) await this.nativeMigration?.fence(db); return await operation(new CeStorage(this.connection, db, () => clearTimeout(timer), readDb)); }
 			finally { clearTimeout(timer); }
 		}, mutates ? "write" : "read", mutates ? teamId : undefined);
 	}
@@ -433,14 +610,14 @@ export class AnalyticsStore {
 	ceConfiguration(teamId: string, siteId: string, id: string) { return this.withCe(teamId, s => s.configuration(siteId, id), false); }
 	listCeImports(teamId: string, siteId: string) { return this.withCe(teamId, s => s.list(siteId), false); }
 	previewCeImport(teamId: string, siteId: string, id: string) { return this.withCe(teamId, s => s.preview(siteId, id), false); }
-	publishCeImport(teamId: string, siteId: string, id: string) { return this.withCe(teamId, s => s.publish(siteId, id)); }
-	revokeCeImport(teamId: string, siteId: string, id: string) { return this.withCe(teamId, s => s.revoke(siteId, id)); }
+	publishCeImport(teamId: string, siteId: string, id: string) { return this.withCe(teamId, async s => { const res = await s.publish(siteId, id); this.invalidateTeamCache(teamAlias(teamId)); return res; }); }
+	revokeCeImport(teamId: string, siteId: string, id: string) { return this.withCe(teamId, async s => { const res = await s.revoke(siteId, id); this.invalidateTeamCache(teamAlias(teamId)); return res; }); }
 	private async withImports<T>(teamId: string, operation: (store: ImportStorage) => Promise<T>, mutates = true): Promise<T> {
 		if (typeof teamId !== 'string' || !teamId || teamId.length > 200) throw new HttpError(422, 'Invalid import team');
 		return this.serial(async () => {
-			const db = await this.catalog(teamId);
+			const db = await this.catalog(teamId), readDb = this.readScope(db);
 			const timer = setTimeout(() => this.connection.interrupt(), 15000);
-			try { if (mutates) await this.nativeMigration?.fence(db); return await operation(new ImportStorage(this.connection, db, () => clearTimeout(timer))); }
+			try { if (mutates) await this.nativeMigration?.fence(db); return await operation(new ImportStorage(this.connection, db, () => clearTimeout(timer), readDb)); }
 			finally { clearTimeout(timer); }
 		}, mutates ? "write" : "read", mutates ? teamId : undefined);
 	}
@@ -477,8 +654,8 @@ export class AnalyticsStore {
 	}
 	checkImportCoverage(teamId:string,siteId:string,input:Parameters<ImportStorage['checkCoverage']>[1]) { return this.withImports(teamId,s=>s.checkCoverage(siteId,input), false); }
 	previewImport(teamId: string, siteId: string, id: string, options?: Parameters<ImportStorage['preview']>[2]) { return this.withImports(teamId, s => s.preview(siteId,id,options), false); }
-	publishImport(teamId: string, siteId: string, id: string, options?: Parameters<ImportStorage['publish']>[2]) { return this.withImports(teamId, s => s.publish(siteId,id,options)); }
-	revokeImport(teamId: string, siteId: string, id: string) { return this.withImports(teamId, s => s.revoke(siteId,id)); }
+	publishImport(teamId: string, siteId: string, id: string, options?: Parameters<ImportStorage['publish']>[2]) { return this.withImports(teamId, async s => { const res = await s.publish(siteId,id,options); this.teamCaches.get(teamAlias(teamId))?.coverage.invalidate(); return res; }); }
+	revokeImport(teamId: string, siteId: string, id: string) { return this.withImports(teamId, async s => { const res = await s.revoke(siteId,id); this.teamCaches.get(teamAlias(teamId))?.coverage.invalidate(); return res; }); }
 	listImports(teamId: string, siteId: string) { return this.withImports(teamId, s => s.list(siteId), false); }
 	importedReport(teamId: string, siteId: string, input: Parameters<ImportStorage['report']>[1]) { return this.withImports(teamId, s => s.report(siteId,input), false); }
 	async ingest(
@@ -487,53 +664,149 @@ export class AnalyticsStore {
 		if (
 			!batch.id ||
 			!batch.teamId ||
-			batch.events.length > 128 ||
+			batch.events.length > MAX_SINGLE_BATCH_EVENTS ||
 			batch.events.some((e) => e.teamId !== batch.teamId)
 		)
 			throw new Error("Invalid ingest batch");
+		return this.ingestMany([batch]);
+	}
+	/**
+	 * Coalesces one or more contiguous same-team batches into a single DuckDB transaction.
+	 * Preserves per-batch idempotency in `ingest_batches`, source_coverage import precedence,
+	 * native migration wire compatibility, and post-COMMIT cache publication.
+	 */
+	async ingestMany(
+		batches: IngestBatch[],
+	): Promise<{ duplicate: boolean; written: number; skipped?: number; batches?: number }> {
+		if (!batches.length) return { duplicate: false, written: 0, batches: 0 };
+		const teamId = batches[0]!.teamId;
+		let totalEvents = 0;
+		const seenBatchIds = new Set<string>();
+		const uniqueBatches: IngestBatch[] = [];
+		for (let i = 0; i < batches.length; i++) {
+			const b = batches[i]!;
+			if (!b.id || !b.teamId || b.teamId !== teamId || !Array.isArray(b.events))
+				throw new Error("Invalid ingest batch");
+			totalEvents += b.events.length;
+			if (totalEvents > MAX_COALESCED_BATCH_EVENTS)
+				throw new Error("Invalid ingest batch");
+			for (let j = 0; j < b.events.length; j++) {
+				if (b.events[j]!.teamId !== teamId) throw new Error("Invalid ingest batch");
+			}
+			if (!seenBatchIds.has(b.id)) {
+				seenBatchIds.add(b.id);
+				uniqueBatches.push(b);
+			}
+		}
 		return this.serial(async () => {
-			const db = await this.catalog(batch.teamId);
-			const mutations: NativeMutation[] | undefined = await this.nativeMigration?.capturing(db) ? [] : undefined;
-      let committedAt = 0, written = 0, skipped = 0;
-      await this.connection.run("BEGIN TRANSACTION");
+			const db = await this.catalog(teamId);
+			const cache = this.getTeamCache(db);
+			const cold = this.coldMeta.get(db);
+			const coldReceiptOpts = {
+				...(cold?.hasColdSessions
+					? { sessionsOriginSource: `${db}.tiered.sessions`, maxColdSessionTs: cold.maxColdSessionTs }
+					: {}),
+				...(cold?.hasColdEvents
+					? { eventsOriginSource: `${db}.tiered.events`, maxColdEventTs: cold.maxColdEventTs }
+					: {}),
+			};
+			const receiptOpts = {
+				cache,
+				...coldReceiptOpts,
+			};
+			const capturing = Boolean(await this.nativeMigration?.capturing(db));
+			let committedAt = 0, written = 0, skipped = 0, committedBatches = 0;
+			const commitCallbacks: Array<() => void> = [];
+			await this.connection.run("BEGIN TRANSACTION");
 			try {
-				if (
-					(
-						await this.rows(`SELECT id FROM ${db}.ingest_batches WHERE id=?`, [
-							batch.id,
-						])
-					).length
-				) {
+				const ids = uniqueBatches.map((b) => b.id);
+				const existingRows =
+					ids.length === 1
+						? await this.rows(`SELECT id FROM ${db}.ingest_batches WHERE id=?`, [ids[0]!])
+						: await this.rows(
+								`SELECT id FROM ${db}.ingest_batches WHERE id IN (${ids.length <= 64 ? ids.map(() => "?").join(",") : `SELECT unnest(from_json(?, '["VARCHAR"]'))`})`,
+								ids.length <= 64 ? ids : [JSON.stringify(ids)],
+							);
+				const existingIds = new Set(existingRows.map((r) => String(r.id)));
+				const freshBatches = uniqueBatches.filter((b) => !existingIds.has(b.id));
+				if (!freshBatches.length) {
 					await this.connection.run("ROLLBACK");
-					return { duplicate: true, written: 0 };
+					return batches.length > 1 ? { duplicate: true, written: 0, batches: 0 } : { duplicate: true, written: 0 };
 				}
-				let kept = batch.events;
-				if (batch.events.length) {
-					// A late native event inside a published aggregate day would double count it.
-					// Skip only those events: a deterministic data rule must not fail the batch,
-					// because a failed head pauses every site in this team's queue.
-					// Ranges published with preserve-sequences keep native rows; reports exclude them.
-					const times = batch.events.map(e => e.receivedAt), bounds = [BigInt(Math.max(...times)),BigInt(Math.min(...times))];
-					const coverage = await this.rows(`SELECT site_id,start_at,end_at FROM ${db}.source_coverage WHERE start_at<=? AND end_at>?`, bounds);
-					const precedence = coverage.length ? await this.rows(`SELECT site_id,start_at,end_at FROM ${db}.import_native_precedence WHERE start_at<=? AND end_at>?`, bounds) : [];
-					const inside = (ranges: Row[], e: Receipt) => ranges.some(c => c.site_id === e.siteId && e.receivedAt >= Number(c.start_at) && e.receivedAt < Number(c.end_at));
-					kept = batch.events.filter(e => !inside(coverage, e) || inside(precedence, e));
+				committedAt = Date.now();
+				committedBatches = freshBatches.length;
+				if (capturing && freshBatches.length > 1) {
+					// During active native online migration, emit one migration frame per original batch.
+					// Bypass hot dedup/session caches within the multi-batch tx so sub-batch k sees
+					// uncommitted DuckDB writes from sub-batches 0..k-1, then invalidate RAM caches on COMMIT.
+					const migrationReceiptOpts = {
+						tablePlans: cache.tablePlans,
+						...coldReceiptOpts,
+					};
+					for (const batch of freshBatches) {
+						const mutations: NativeMutation[] = [];
+						const kept = await cache.coverage.filterEvents(this.connection, db, batch.events);
+						const batchSkipped = batch.events.length - kept.length;
+						skipped += batchSkipped;
+						const events = [...kept].sort(
+							(a, b) => a.receivedAt - b.receivedAt || compareSequence(a.sequence, b.sequence),
+						);
+						const res = await insertReceiptsWithCache(this.connection, db, events, mutations, migrationReceiptOpts);
+						written += res.written;
+						await this.connection.run(
+							`INSERT INTO ${db}.ingest_batches VALUES (?, ?, ?)`,
+							[batch.id, BigInt(committedAt), res.written],
+						);
+						mutations.push({ kind: "batch", id: batch.id, at: committedAt, written: res.written });
+						await this.nativeMigration!.append(db, mutations);
+					}
+					commitCallbacks.push(() => this.invalidateTeamCache(db));
+				} else {
+					const mutations: NativeMutation[] | undefined = capturing ? [] : undefined;
+					let allEvents: Receipt[];
+					if (freshBatches.length === 1) {
+						allEvents = freshBatches[0]!.events;
+					} else {
+						allEvents = [];
+						for (let i = 0; i < freshBatches.length; i++) {
+							const evs = freshBatches[i]!.events;
+							for (let j = 0; j < evs.length; j++) allEvents.push(evs[j]!);
+						}
+					}
+					const kept = await cache.coverage.filterEvents(this.connection, db, allEvents);
+					skipped = allEvents.length - kept.length;
+					if (skipped) console.warn(`Skipped ${skipped} native events inside published import coverage`);
+					const events = kept.length > 1
+						? [...kept].sort((a, b) => a.receivedAt - b.receivedAt || compareSequence(a.sequence, b.sequence))
+						: kept;
+					const res = await insertReceiptsWithCache(this.connection, db, events, mutations, receiptOpts);
+					commitCallbacks.push(res.commitCache);
+					written = res.written;
+					if (freshBatches.length === 1) {
+						await this.connection.run(
+							`INSERT INTO ${db}.ingest_batches VALUES (?, ?, ?)`,
+							[freshBatches[0]!.id, BigInt(committedAt), written],
+						);
+						if (mutations) {
+							mutations.push({ kind: "batch", id: freshBatches[0]!.id, at: committedAt, written });
+							await this.nativeMigration!.append(db, mutations);
+						}
+					} else {
+						const placeholders = freshBatches.map(() => "(?, ?, ?)").join(",");
+						const batchArgs: DuckDBValue[] = [];
+						for (let i = 0; i < freshBatches.length; i++) {
+							const b = freshBatches[i]!;
+							batchArgs.push(b.id, BigInt(committedAt), b.events.length);
+						}
+						await this.connection.run(
+							`INSERT INTO ${db}.ingest_batches VALUES ${placeholders}`,
+							batchArgs,
+						);
+					}
 				}
-				skipped = batch.events.length - kept.length;
-				if (skipped) console.warn(`Skipped ${skipped} native events inside published import coverage`);
-				const events = [...kept].sort(
-					(a, b) =>
-						a.receivedAt - b.receivedAt ||
-						(BigInt(a.sequence) < BigInt(b.sequence) ? -1 : 1),
-				);
-				written = await insertReceipts(this.connection, db, events, mutations);
-        committedAt = Date.now();
-				await this.connection.run(
-					`INSERT INTO ${db}.ingest_batches VALUES (?, ?, ?)`,
-					[batch.id, BigInt(committedAt), written],
-				);
-        if (mutations) { mutations.push({kind:"batch",id:batch.id,at:committedAt,written}); await this.nativeMigration!.append(db, mutations); }
 				await this.connection.run("COMMIT");
+				// Publish receipts and sessions to hot in-memory caches ONLY after durable COMMIT.
+				for (const publish of commitCallbacks) publish();
 			} catch (error) {
 				await this.connection.run("ROLLBACK").catch(() => {});
 				throw error;
@@ -544,11 +817,23 @@ export class AnalyticsStore {
 				this.batchPruneCheckedAt.set(db, committedAt);
 				const expired = await hasExpiredIngestBatches(this.connection, db, committedAt - INGEST_BATCH_RETENTION_MS).catch(() => false);
 				if (expired) {
-					this.queueIngestBatchPrune(db, batch.teamId);
+					this.queueIngestBatchPrune(db, teamId);
 				}
 			}
-			return { duplicate: false, written, ...(skipped ? { skipped } : {}) };
-		}, "write", batch.teamId);
+			if (this.coldArchiveDays) {
+				const lastArch = this.lastColdArchiveAt.get(db) ?? 0;
+				if (committedAt - lastArch >= COLD_ARCHIVE_CHECK_INTERVAL_MS) {
+					this.lastColdArchiveAt.set(db, committedAt);
+					this.queueColdArchive(db, teamId, this.coldArchiveDays);
+				}
+			}
+			return {
+				duplicate: false,
+				written,
+				...(skipped ? { skipped } : {}),
+				...(batches.length > 1 ? { batches: committedBatches } : {}),
+			};
+		}, "write", teamId);
 	}
   async ingestBots(batch: QueueBatch<BotReceipt>) {
     if (this.pending) throw new HttpError(503, 'Interactive analytics has priority');
@@ -574,8 +859,8 @@ export class AnalyticsStore {
   async statsQuery(scope: {teamId:string;siteId:string;timezone:string;reportingCurrency?:string;exchangeRates?:Record<string,number>},input:unknown,definitions:GoalDefinition[]=[],now=Date.now()) {
     const query=validStatsQuery(input),range=statsRange(query.date_range,scope.timezone,now),goals=validGoalDefinitions(definitions);
     return this.serial(async()=>{
-      const db=await this.catalog(scope.teamId),timer=setTimeout(()=>this.connection.interrupt(),15000);
-      try{return await new StatsQueryEngine(this.connection,db,{...scope,...range},query,goals).run();}
+      const db=await this.catalog(scope.teamId),readDb=this.readScope(db),timer=setTimeout(()=>this.connection.interrupt(),15000);
+      try{return await new StatsQueryEngine(this.connection,readDb,{...scope,...range},query,goals).run();}
       finally{clearTimeout(timer);}
     }, "read");
   }
@@ -586,9 +871,9 @@ export class AnalyticsStore {
       if(values.some(name=>!goals.some(g=>g.name===name)))throw new HttpError(400,'A goal in the filter is not configured for this site');
     }
     return this.serial(async()=>{
-      const db=await this.catalog(scope.teamId),timer=setTimeout(()=>this.connection.interrupt(),15000);
+      const db=await this.catalog(scope.teamId),readDb=this.readScope(db),timer=setTimeout(()=>this.connection.interrupt(),15000);
       try {
-        const run=(query:StatsQuery)=>new StatsQueryEngine(this.connection,db,{...scope,...statsRange(query.date_range,scope.timezone,now)},query,goals,{legacy:true}).run();
+        const run=(query:StatsQuery)=>new StatsQueryEngine(this.connection,readDb,{...scope,...statsRange(query.date_range,scope.timezone,now)},query,goals,{legacy:true}).run();
         const result=await run(plan.query),comparison=plan.comparison?await run(plan.comparison):undefined;
         return formatStatsV1(plan,result,comparison);
       }finally{clearTimeout(timer);}
@@ -597,26 +882,26 @@ export class AnalyticsStore {
 
   async overviewCard(q: ReportRequest): Promise<OverviewCard> {
     return this.serial(async () => {
-      const db = await this.catalog(q.teamId);
+      const db = await this.catalog(q.teamId), readDb = this.readScope(db);
       const timer = setTimeout(() => this.connection.interrupt(), 15000);
-      try { return await this.reports(db, q).overviewCard(); }
+      try { return await this.reports(db, q, readDb).overviewCard(); }
       finally { clearTimeout(timer); }
     }, "read");
   }
 
   async overviewTotals(q: ReportRequest): Promise<OverviewMetrics> {
     return this.serial(async () => {
-      const db = await this.catalog(q.teamId);
+      const db = await this.catalog(q.teamId), readDb = this.readScope(db, q.start);
       const timer = setTimeout(() => this.connection.interrupt(), 15000);
-      try { return await this.reports(db, q).overviewTotals(); }
+      try { return await this.reports(db, q, readDb).overviewTotals(); }
       finally { clearTimeout(timer); }
     }, "read");
   }
 
   async currentVisitors(q: ReportRequest): Promise<{ currentVisitors: number }> {
     return this.serial(async () => {
-      const db = await this.catalog(q.teamId);
-      const { from, values } = reportScope({ ...q, start: q.end - 300000, includeImported: false }, db, false, false, false);
+      const db = await this.catalog(q.teamId), readDb = this.readScope(db, q.end - 300000);
+      const { from, values } = reportScope({ ...q, start: q.end - 300000, includeImported: false }, readDb, false, false, false);
       const timer = setTimeout(() => this.connection.interrupt(), 15000);
       try {
         const counts = await this.rows(`SELECT count(DISTINCT e.visitor_id) AS visitors ${from} AND e.session_id!=''`, values);
@@ -627,9 +912,9 @@ export class AnalyticsStore {
 
 	async overview(q: ReportRequest): Promise<Overview> {
     return this.serial(async () => {
-      const db = await this.catalog(q.teamId);
+      const db = await this.catalog(q.teamId), readDb = this.readScope(db);
       const timer = setTimeout(() => this.connection.interrupt(), 15000);
-      try { return await this.reports(db, q).overview(); }
+      try { return await this.reports(db, q, readDb).overview(); }
       finally { clearTimeout(timer); }
     }, "read");
   }
@@ -654,9 +939,9 @@ export class AnalyticsStore {
     field(dimension); // Validate even if the native query has no rows.
     const ordering = validBreakdownOrder(dimension, order);
     return this.serial(async () => {
-      const db = await this.catalog(q.teamId);
+      const db = await this.catalog(q.teamId), readDb = this.readScope(db, q.start);
       const timer = setTimeout(() => this.connection.interrupt(), 15000);
-      try { return await this.reports(db, q).breakdown(dimension, limit, search, offset, ordering); }
+      try { return await this.reports(db, q, readDb).breakdown(dimension, limit, search, offset, ordering); }
       finally { clearTimeout(timer); }
     }, "read");
   }
@@ -668,7 +953,7 @@ export class AnalyticsStore {
     const sort = options.sort || (kind === 'sessions' || kind === 'realtime' ? 'startedAt' : kind === 'pages' ? 'pageviews' : 'events');
     if (!allowedSort.includes(sort)) throw new HttpError(400, 'Invalid detail sort');
     return this.serial(async () => {
-      const db = await this.catalog(q.teamId), { from, values } = reportScope(q, db, false, false, kind === 'pages' || kind === 'events');
+      const baseDb = await this.catalog(q.teamId), db = kind === 'sessions' ? this.readScope(baseDb) : this.readScope(baseDb, q.start), { from, values } = reportScope(q, db, false, false, kind === 'pages' || kind === 'events');
       const timer = setTimeout(() => this.connection.interrupt(), 15000);
       try {
         let rows: Row[];
@@ -709,7 +994,7 @@ export class AnalyticsStore {
     if (typeof sessionId !== 'string' || !sessionId.trim() || sessionId.length > 200) throw new HttpError(400,'Invalid session');
     const id = sessionId.trim();
     return this.serial(async()=>{
-      const db=await this.catalog(q.teamId), {from,values}=reportScope(q,db,false,false,true,true,true);
+      const baseDb=await this.catalog(q.teamId), db=this.readScope(baseDb), {from,values}=reportScope(q,db,false,false,true,true,true);
       const timer=setTimeout(()=>this.connection.interrupt(),15000);
       try {
         // Authorize the selected session against the same site, range and filters (including
@@ -729,9 +1014,9 @@ export class AnalyticsStore {
 	): Promise<GoalReport[]> {
     definitions = validGoalDefinitions(definitions);
     return this.serial(async () => {
-      const db = await this.catalog(q.teamId);
+      const db = await this.catalog(q.teamId), readDb = this.readScope(db, q.start);
       const timer = setTimeout(() => this.connection.interrupt(), 15000);
-      try { return await this.reports(db, q).goals(definitions); }
+      try { return await this.reports(db, q, readDb).goals(definitions); }
       finally { clearTimeout(timer); }
     }, "read");
   }
@@ -739,7 +1024,8 @@ export class AnalyticsStore {
 	async properties(q: ReportRequest): Promise<string[]> {
 		return this.serial(async () => {
 			const db = await this.catalog(q.teamId),
-				{ from, values } = reportScope(q, db, false, false, false);
+				readDb = this.readScope(db, q.start),
+				{ from, values } = reportScope(q, readDb, false, false, false);
 			const timer = setTimeout(() => this.connection.interrupt(), 15000);
 			try {
 				const native = (
@@ -748,7 +1034,7 @@ export class AnalyticsStore {
 						values,
 					)
 				).map((r) => r.name);
-        const imported = await this.reports(db,q).propertyKeys();
+        const imported = await this.reports(db,q,readDb).propertyKeys();
         return [...new Set([...native,...imported])].sort().slice(0,100);
 			} finally {
 				clearTimeout(timer);
@@ -762,7 +1048,8 @@ export class AnalyticsStore {
 		crossSession = false,
 		windowMinutes = 0,
 	): Promise<Row[]> {
-		const db = await this.catalog(q.teamId),
+		const baseDb = await this.catalog(q.teamId),
+			db = direction === "backward" || crossSession ? this.readScope(baseDb) : this.readScope(baseDb, q.start),
 			{ from, values } = reportScope(q, db, includeEngagement, false, false);
 		const now = Date.now();
 		const upper = Math.max(q.end, now);
@@ -870,7 +1157,7 @@ export class AnalyticsStore {
 		},
 	) {
 		return this.serial(async () => {
-			const db = await this.catalog(q.teamId);
+			const baseDb = await this.catalog(q.teamId), db = this.readScope(baseDb, q.start);
 			const timer = setTimeout(() => this.connection.interrupt(), 15000);
 			try {
 				return await queryRetention(
@@ -901,7 +1188,7 @@ export class AnalyticsStore {
 	/** Web Vitals p75, distribution and samples; a trend when the request names an interval. */
 	async webVitals(q: ReportRequest) {
 		return this.serial(async () => {
-			const db = await this.catalog(q.teamId);
+			const baseDb = await this.catalog(q.teamId), db = this.readScope(baseDb, q.start);
 			const timer = setTimeout(() => this.connection.interrupt(), 15000);
 			try { return await queryWebVitals(this.connection, db, q); }
 			finally { clearTimeout(timer); }
@@ -911,7 +1198,7 @@ export class AnalyticsStore {
 	async webVitalsBreakdown(q: ReportRequest, input: Record<string, unknown>) {
 		const options = validWebVitalsBreakdown(input);
 		return this.serial(async () => {
-			const db = await this.catalog(q.teamId);
+			const baseDb = await this.catalog(q.teamId), db = this.readScope(baseDb, q.start);
 			const timer = setTimeout(() => this.connection.interrupt(), 15000);
 			try { return await queryWebVitalsBreakdown(this.connection, db, q, options); }
 			finally { clearTimeout(timer); }
@@ -921,7 +1208,7 @@ export class AnalyticsStore {
 	async errors(q: ReportRequest, input: Record<string, unknown>) {
 		const options = validErrorsOptions(input);
 		return this.serial(async () => {
-			const db = await this.catalog(q.teamId);
+			const baseDb = await this.catalog(q.teamId), db = this.readScope(baseDb, q.start);
 			const timer = setTimeout(() => this.connection.interrupt(), 15000);
 			try { return await queryErrors(this.connection, db, q, options); }
 			finally { clearTimeout(timer); }
@@ -931,7 +1218,7 @@ export class AnalyticsStore {
 	async errorIssue(q: ReportRequest, fingerprint: unknown) {
 		const print = validErrorFingerprint(fingerprint);
 		return this.serial(async () => {
-			const db = await this.catalog(q.teamId);
+			const baseDb = await this.catalog(q.teamId), db = this.readScope(baseDb, q.start);
 			const timer = setTimeout(() => this.connection.interrupt(), 15000);
 			try { return await queryErrorIssue(this.connection, db, q, print); }
 			finally { clearTimeout(timer); }
@@ -941,19 +1228,108 @@ export class AnalyticsStore {
 		return this.serial(async () => {
 			const db = await this.catalog(teamId);
 			await this.nativeMigration?.fence(db);
-			return deleteSiteAnalytics(this.connection, db, siteId);
+			const hot = await deleteSiteAnalytics(this.connection, db, siteId);
+			// Invalidate RAM caches immediately after hot rows are deleted so a later cold error cannot leave stale RAM state.
+			this.invalidateTeamCache(db);
+			try {
+				const cold = await deleteSiteFromColdPartitions(this.connection, db, this.dir, this.storageOptions, siteId);
+				this.coldMeta.set(db, cold.meta);
+				if (cold.result.tombstonedPartitions > 0) {
+					this.queueColdCompaction(db, teamId);
+				}
+				return {
+					events: hot.events + cold.result.removedEvents,
+					sessions: hot.sessions + cold.result.removedSessions,
+					bots: hot.bots,
+				};
+			} catch (err) {
+				const meta = await rebuildTieredViews(this.connection, db, this.dir).catch(() => undefined);
+				if (meta) this.coldMeta.set(db, meta);
+				throw err;
+			}
 		}, "write", teamId);
 	}
 	async pruneSiteRetention(teamId: string, siteId: string, retentionDays: number, now = Date.now()) {
 		return this.serial(async () => {
 			const db = await this.catalog(teamId);
 			await this.nativeMigration?.fence(db);
-			return pruneSiteRetention(this.connection, db, siteId, retentionDays, now);
+			const hot = await pruneSiteRetention(this.connection, db, siteId, retentionDays, now);
+			this.invalidateTeamCache(db);
+			try {
+				const cold = await pruneColdPartitionsForRetention(
+					this.connection,
+					db,
+					this.dir,
+					this.storageOptions,
+					siteId,
+					hot.cutoff,
+				);
+				this.coldMeta.set(db, cold.meta);
+				return {
+					...hot,
+					deletedEvents: hot.deletedEvents + cold.result.removedEvents,
+					deletedSessions: hot.deletedSessions + cold.result.removedSessions,
+				};
+			} catch (err) {
+				const meta = await rebuildTieredViews(this.connection, db, this.dir).catch(() => undefined);
+				if (meta) this.coldMeta.set(db, meta);
+				throw err;
+			}
 		}, "background", teamId);
+	}
+	/** Phase 2 cold tiering: archive completed UTC days older than `hotRetentionDays` to sorted Zstd Parquet. */
+	async archiveColdDays(
+		teamId: string,
+		options: { hotRetentionDays?: number; now?: number; maxDaysPerRun?: number } = {},
+	): Promise<ColdArchiveResult> {
+		return this.serial(async () => {
+			const db = await this.catalog(teamId);
+			await this.nativeMigration?.fence(db);
+			try {
+				const { result, meta } = await archiveColdDaysImpl(this.connection, db, this.dir, this.storageOptions, {
+					hotRetentionDays: options.hotRetentionDays ?? this.coldArchiveDays ?? 7,
+					now: options.now,
+					maxDaysPerRun: options.maxDaysPerRun,
+				});
+				this.coldMeta.set(db, meta);
+				if (result.archivedEvents + result.archivedSessions > 0) {
+					this.invalidateTeamCache(db);
+				}
+				return result;
+			} catch (err) {
+				const meta = await rebuildTieredViews(this.connection, db, this.dir).catch(() => undefined);
+				if (meta) this.coldMeta.set(db, meta);
+				this.invalidateTeamCache(db);
+				throw err;
+			}
+		}, "background", teamId);
+	}
+	/** Rewrites any tombstoned shared cold Parquet partitions to physically erase deleted site rows. */
+	async compactColdPartitions(teamId: string, maxPartitionsPerRun = 8) {
+		return this.serial(async () => {
+			const db = await this.catalog(teamId);
+			await this.nativeMigration?.fence(db);
+			try {
+				const res = await compactColdPartitionsImpl(this.connection, db, this.dir, this.storageOptions, maxPartitionsPerRun);
+				this.coldMeta.set(db, res.meta);
+				return { compacted: res.compacted, dropped: res.dropped, pendingCompactions: res.meta.pendingCompactions };
+			} catch (err) {
+				const meta = await rebuildTieredViews(this.connection, db, this.dir).catch(() => undefined);
+				if (meta) this.coldMeta.set(db, meta);
+				throw err;
+			}
+		}, "background", teamId);
+	}
+	/** Returns hot vs cold Parquet storage metrics for a team. */
+	async coldTierStats(teamId: string): Promise<ColdTierStats> {
+		return this.serial(async () => {
+			const db = await this.catalog(teamId);
+			return getColdTierStats(this.connection, db);
+		}, "light");
 	}
 	async exportPlausibleCsvTables(teamId: string, siteId: string, range: { start: number; end: number; timezone: string }) {
 		return this.serial(async () => {
-			const db = await this.catalog(teamId);
+			const baseDb = await this.catalog(teamId), db = this.readScope(baseDb, range.start);
 			const timer = setTimeout(() => this.connection.interrupt(), 30000);
 			try {
 				return await exportPlausibleCsvTables(this.connection, db, siteId, range);
@@ -964,7 +1340,7 @@ export class AnalyticsStore {
 	}
 	async exportRawEvents(teamId: string, siteId: string, range: { start: number; end: number }, format: "csv" | "ndjson", limit?: number, hiddenProperties?: string[]) {
 		return this.serial(async () => {
-			const db = await this.catalog(teamId);
+			const baseDb = await this.catalog(teamId), db = this.readScope(baseDb, range.start);
 			const timer = setTimeout(() => this.connection.interrupt(), 30000);
 			try {
 				return await exportRawEvents(this.connection, db, siteId, range, format, limit, hiddenProperties);
@@ -975,7 +1351,7 @@ export class AnalyticsStore {
 	}
 	async exportFullBreakdownCsv(q: ReportRequest, options: FullBreakdownExportOptions) {
 		return this.serial(async () => {
-			const db = await this.catalog(q.teamId);
+			const baseDb = await this.catalog(q.teamId), db = this.readScope(baseDb, q.start);
 			const timer = setTimeout(() => this.connection.interrupt(), 30000);
 			try {
 				return await exportFullBreakdownCsv(this.connection, db, q, options);
@@ -987,14 +1363,30 @@ export class AnalyticsStore {
   async repairDimensions(q: ReportRequest, input: unknown) {
     return this.serial(async () => {
       const db=await this.catalog(q.teamId), timer = setTimeout(() => this.connection.interrupt(), 15000);
-      try { await this.nativeMigration?.fence(db); return await repairDimensions(this.connection, db, q, input); }
+      try {
+        await this.nativeMigration?.fence(db);
+        if (await hasColdOverlap(this.connection, db, q.siteId, q.start - SESSION_WINDOW_MS, q.end)) {
+          throw new HttpError(409, "Cannot repair dimensions across cold-archived Parquet partitions");
+        }
+        const res = await repairDimensions(this.connection, db, q, input);
+        this.invalidateTeamCache(db);
+        return res;
+      }
       finally { clearTimeout(timer); }
     }, "write", q.teamId);
   }
   async repairClock(q: ReportRequest, input: unknown) {
     return this.serial(async () => {
       const db=await this.catalog(q.teamId), timer = setTimeout(() => this.connection.interrupt(), 15000);
-      try { await this.nativeMigration?.fence(db); return await repairClock(this.connection, db, q, input); }
+      try {
+        await this.nativeMigration?.fence(db);
+        if (await hasColdOverlap(this.connection, db, q.siteId, q.start - SESSION_WINDOW_MS, q.end)) {
+          throw new HttpError(409, "Cannot repair clock across cold-archived Parquet partitions");
+        }
+        const res = await repairClock(this.connection, db, q, input);
+        this.invalidateTeamCache(db);
+        return res;
+      }
       finally { clearTimeout(timer); }
     }, "write", q.teamId);
   }
@@ -1011,9 +1403,10 @@ export class AnalyticsStore {
 	}
 	async summary(q: ReportRequest) {
 		return this.serial(async () => {
-			const db = await this.catalog(q.teamId),
+			const baseDb = await this.catalog(q.teamId),
 				end = q.end,
-				start = end - 86400000;
+				start = end - 86400000,
+				db = this.readScope(baseDb, start - 86400000);
 			const timer = setTimeout(() => this.connection.interrupt(), 15000);
 			try {
 				const counts = (
@@ -1070,10 +1463,10 @@ export class AnalyticsStore {
         case 'read': return m.readFrames(db,id,v.after,v.limit);
         case 'ack': return m.acknowledge(db,id,v.cursor,v.hash);
         case 'receive-start': return m.receiveStart(db,v.teamId,id,v.manifest);
-        case 'receive-chunk': return m.receiveChunk(db,id,v.chunk);
+        case 'receive-chunk': { const r = await m.receiveChunk(db,id,v.chunk); this.invalidateTeamCache(db); return r; }
         case 'receive-seal': return m.receiveSeal(db,id);
-        case 'apply-many': return m.applyMany(db,id,v.frames);
-        case 'apply': return m.apply(db,id,v.frame);
+        case 'apply-many': { const r = await m.applyMany(db,id,v.frames); this.invalidateTeamCache(db); return r; }
+        case 'apply': { const r = await m.apply(db,id,v.frame); this.invalidateTeamCache(db); return r; }
         case 'status': return m.status(db,id);
         case 'fingerprints': return m.fingerprints(db,id);
         case 'end': return m.end(db,id,v.cursor);

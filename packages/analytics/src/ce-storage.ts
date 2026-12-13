@@ -65,7 +65,7 @@ export async function createCeTables(c: DuckDBConnection, db: string) {
 
 /** Trusted owner-process storage. Every call uses AnalyticsStore's one connection and serial gate. */
 export class CeStorage {
-  constructor(private c: DuckDBConnection, private db: string, private beforeCheckpoint?: () => void) {}
+  constructor(private c: DuckDBConnection, private db: string, private beforeCheckpoint?: () => void, private readDb = db) {}
   private async rows(sql: string, args: DuckDBValue[] = []): Promise<Row[]> { return (await this.c.runAndReadAll(sql, args)).getRowObjectsJson() as Row[]; }
   private async transaction<T>(fn: () => Promise<T>) {
     await this.c.run('BEGIN');
@@ -223,7 +223,7 @@ export class CeStorage {
       if (ranges.slice(0, i).some(p => (p.dataset === r.dataset || p.dataset === 'ce-raw' || r.dataset === 'ce-raw') && Number(p.start_at) < Number(r.end_at) && Number(p.end_at) > Number(r.start_at))) conflicts.push({ reason: 'overlapping_source_coverage', dataset: r.dataset });
       const overlap = await this.rows(`SELECT import_id FROM ${this.db}.source_coverage WHERE site_id=? AND (dataset=? OR dataset='ce-raw' OR ?='ce-raw') AND start_at<? AND end_at>? AND import_id NOT IN (SELECT json_extract_string(value,'$') FROM json_each(?)) LIMIT 1`, [site, r.dataset, r.dataset, BigInt(r.end_at), BigInt(r.start_at), canonical(owned)]);
       if (overlap.length) conflicts.push({ reason: 'published_coverage', importId: overlap[0]!.import_id, dataset: r.dataset });
-      if ((await this.rows(`SELECT 1 FROM ${this.db}.events WHERE site_id=? AND received_at>=? AND received_at<? AND import_id IS DISTINCT FROM ? LIMIT 1`, [site, BigInt(r.start_at), BigInt(r.end_at), id])).length) conflicts.push({ reason: 'existing_event_coverage', dataset: r.dataset });
+      if ((await this.rows(`SELECT 1 FROM ${this.readDb}.events WHERE site_id=? AND received_at>=? AND received_at<? AND import_id IS DISTINCT FROM ? LIMIT 1`, [site, BigInt(r.start_at), BigInt(r.end_at), id])).length) conflicts.push({ reason: 'existing_event_coverage', dataset: r.dataset });
     }
     return { id, state: m.state, summary: m.summary, ranges, conflicts, canPublish: !conflicts.length };
   }

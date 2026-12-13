@@ -11,6 +11,7 @@ const options = {
   partitions: 1,
   capacity: BOT_QUEUE_CAPACITY,
   flushMs: 1000,
+  maxBatchEvents: 64,
   maxBatchBytes: 65536,
   maxPending: 1024,
   removeCompleted: true,
