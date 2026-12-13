@@ -221,3 +221,137 @@ test('goal predicates deduplicate raw visitors, preserve property keys and scrol
  expect(history.history?.denominatorUnavailable).toBe(true);
  await expect(s.overview({...native,goalDefinitions:goals,filters:[{dimension:'goal',operator:'is',values:['missing']}]})).rejects.toThrow('missing its rule');
 });
+
+test('batchSummaries and teamRollup match per-site results across native and imported sites', async () => {
+ const s = await setup({ visitors: `date,${counts}\n2024-01-01,10,12,20,3,180\n` });
+ const t1 = Date.UTC(2024, 0, 3, 12);
+ await s.ingest({
+  id: 'multi-site-rollup',
+  teamId: q.teamId,
+  events: [
+   event('s1-a', t1, 'v1', { siteId: q.siteId }),
+   event('s2-a', t1, 'v2', { siteId: 'site-2', pathname: '/home' }),
+   event('s2-b', t1 + 5000, 'v2', { siteId: 'site-2', pathname: '/pricing' }),
+   event('s2-c', t1 + 6000, 'v3', { siteId: 'site-2', pathname: '/home' }),
+  ],
+ });
+ const summaries = await s.batchSummaries(q.teamId, [q.siteId, 'site-2', 'site-empty'], t1 + 60_000);
+ expect(summaries[q.siteId]).toEqual(await s.summary({ ...q, siteId: q.siteId, end: t1 + 60_000 }));
+ expect(summaries['site-2']).toEqual(await s.summary({ ...q, siteId: 'site-2', end: t1 + 60_000 }));
+ expect(summaries['site-empty']?.visitors).toBe(0);
+
+ const { cards, errors } = await s.teamRollup({
+  teamId: q.teamId,
+  siteIds: [q.siteId, 'site-2', 'site-empty'],
+  start: q.start,
+  end: q.end,
+  interval: 'day',
+  timezone: 'UTC',
+  includeImported: true,
+ });
+ expect(errors).toEqual({});
+ expect(cards[q.siteId]).toEqual(await s.overviewCard({ ...q, siteId: q.siteId, interval: 'day' }));
+ expect(cards['site-2']).toEqual(await s.overviewCard({ ...q, siteId: 'site-2', interval: 'day' }));
+ expect(cards['site-empty']?.visitors).toBe(0);
+ expect(cards['site-empty']?.firstEvent).toBeNull();
+
+ const t2 = t1 + 120_000;
+ await s.ingest({
+  id: 'rev-update',
+  teamId: q.teamId,
+  events: [event('s2-rev', t2, 'v4', { siteId: 'site-2', name: 'Purchase', revenue: { amount: '19.50', currency: 'USD' } })],
+ });
+ const afterIngest = await s.overviewCard({ ...q, siteId: 'site-2', interval: 'day' });
+ expect(afterIngest.watermark).toBe(t2);
+ expect(afterIngest.revenue).toEqual([{ currency: 'USD', total: 19.5, conversions: 1, average: 19.5 }]);
+
+ await s.deleteSiteData(q.teamId, 'site-2');
+ const afterDelete = await s.overviewCard({ ...q, siteId: 'site-2', interval: 'day' });
+ expect(afterDelete.firstEvent).toBeNull();
+ expect(afterDelete.watermark).toBeNull();
+ expect(afterDelete.visitors).toBe(0);
+});
+
+test('empty goals list short-circuits without touching DuckDB', async () => {
+ const dir = mkdtempSync(join(tmpdir(), 'evumi-empty-goals-'));
+ dirs.push(dir);
+ const s = await AnalyticsStore.open(dir);
+ stores.push(s);
+ const connection = (s as unknown as { connection: DuckDBConnection }).connection;
+ const reads = spyOn(connection, 'runAndReadAll');
+ try {
+  expect(await s.goals(q, [])).toEqual([]);
+  expect(reads).not.toHaveBeenCalled();
+ } finally {
+  reads.mockRestore();
+ }
+});
+
+test('teamRollup isolates a failing imported site and preserves healthy native site data', async () => {
+ const s = await setup({ visitors: `date,${counts}\n2024-01-01,10,12,20,3,180\n` });
+ const t1 = Date.UTC(2024, 0, 3, 12);
+ await s.ingest({
+  id: 'native-healthy-site',
+  teamId: q.teamId,
+  events: [
+   event('nat-1', t1, 'v-nat-1', { siteId: 'site-native', pathname: '/' }),
+   event('nat-2', t1 + 5000, 'v-nat-2', { siteId: 'site-native', pathname: '/docs' }),
+  ],
+ });
+ // Inject a failure exclusively when HistoryReports.overviewCard() runs for the imported site.
+ const reportsSpy = spyOn(s as unknown as { reports: (...args: unknown[]) => unknown }, 'reports').mockImplementation((...args: unknown[]) => {
+  const req = args[1] as { siteId: string };
+  if (req.siteId === q.siteId) {
+   return { overviewCard: async () => { throw new Error('Imported partition unreadable'); } };
+  }
+  throw new Error(`Unexpected HistoryReports fallback for ${req.siteId}`);
+ });
+ try {
+  const { cards, errors } = await s.teamRollup({
+   teamId: q.teamId,
+   siteIds: [q.siteId, 'site-native'],
+   start: q.start,
+   end: q.end,
+   interval: 'day',
+   timezone: 'UTC',
+   includeImported: true,
+  });
+  expect(cards['site-native']?.visitors).toBe(2);
+  expect(cards['site-native']?.pageviews).toBe(2);
+  expect(cards[q.siteId]).toBeNull();
+  expect(errors[q.siteId]).toBe('Imported partition unreadable');
+  expect(errors['site-native']).toBeUndefined();
+ } finally {
+  reportsSpy.mockRestore();
+ }
+});
+
+test('siteFacts cache is not corrupted by deduplicated retry receipts with shifted timestamps', async () => {
+ const dir = mkdtempSync(join(tmpdir(), 'evumi-sitefacts-dedup-'));
+ dirs.push(dir);
+ const s = await AnalyticsStore.open(dir);
+ stores.push(s);
+ const t0 = Date.UTC(2024, 0, 3, 12, 0, 0);
+ await s.ingest({
+  id: 'batch-1',
+  teamId: q.teamId,
+  events: [event('rcpt-dup', t0, 'v1', { siteId: 'site-dedup' })],
+ });
+ // Prime siteFacts cache via overviewCard
+ const initial = await s.overviewCard({ ...q, siteId: 'site-dedup', interval: 'day' });
+ expect(initial.firstEvent).toBe(t0);
+ expect(initial.watermark).toBe(t0);
+
+ // Retried receipt within ±receiptWindow with a later timestamp and revenue must be dropped by dedup
+ // and must NOT advance cached watermark or set hasRevenue.
+ const res = await s.ingest({
+  id: 'batch-2-retry',
+  teamId: q.teamId,
+  events: [event('rcpt-dup', t0 + 120_000, 'v1', { siteId: 'site-dedup', revenue: { amount: '99.00', currency: 'USD' } })],
+ });
+ expect(res.written).toBe(0);
+ const afterRetry = await s.overviewCard({ ...q, siteId: 'site-dedup', interval: 'day' });
+ expect(afterRetry.firstEvent).toBe(t0);
+ expect(afterRetry.watermark).toBe(t0);
+ expect(afterRetry.revenue).toBeUndefined();
+});

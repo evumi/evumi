@@ -1,17 +1,42 @@
 ---
 title: "Deploy your own instance"
-description: "Use the repository deployment skill for a concrete, checked server setup."
+description: "Run Evumi with Docker Compose across single-node, high-traffic, zero-downtime handoff, and multi-node topologies."
 ---
 
 The repository includes `skills/evumi-deployment/SKILL.md`. Ask an AI coding agent to read it and deploy to your chosen server. The skill covers requirements, Docker Compose, domain/TLS, secret setup, smoke tests, backups, and rollback. It must inspect existing services and ports before changing a shared host.
 
-## Storage and email
+## Deployment profiles
 
-- **SQLite** holds users, teams, site configuration, and authentication state. Back it up along with the configuration and encryption key.
-- **Redis** holds durable team event queues. Acknowledging reception and committing an analytics batch are distinct stages. Configure persistence and monitor capacity; a queue is not unlimited storage.
-- **DuckDB** uses local writable storage and one analytics owner process. Do not place the live database on an S3 filesystem mount or allow app replicas to open it.
-- **Private R2/S3** stores snapshots or exported objects. Scope the server credentials to the required bucket. Disable public bucket access and verify restore, not just upload.
-- **Resend** enables email verification, sign-in codes, and password recovery. Use a verified sender domain and a sending-only API key. Never publish it in frontend configuration.
+Choose the Docker Compose overlay that matches your traffic and host budget:
+
+- **Default (`compose.yml`)**: Single node with one `app`, one `analytics`, and local or external Redis 7.
+- **Minimal 1 vCPU / 1 GiB (`compose.1c1g.yml`)**: Tight memory caps (`DUCKDB_MEMORY_LIMIT=128MB`, `DUCKDB_THREADS=1`) for small VPS instances.
+- **High traffic (`compose.high-traffic.yml`)**: Tuned for **50M–500M events/day (30k–100k peak QPS)** with Redis `everysec`, `1,024`-event producer batches, `32,768`-event DuckDB coalescing, larger hot caches, and automatic 3-day cold Zstd Parquet archiving. See [Performance, scaling & benchmarks](/guides/performance) for full tuning and benchmark tables.
+
+```bash
+# Default single-node stack
+docker compose --profile local-redis up -d
+
+# High-traffic stack
+docker compose -f compose.yml -f compose.high-traffic.yml --profile local-redis up -d
+```
+
+## Ownership, rolling upgrades, and multi-node
+
+Evumi enforces a **single-writer DuckDB invariant** per deployment:
+
+- **Single node (default)**: One `app` and one `analytics` container share a node-local volume (control SQLite, team DuckDB files, and import spool).
+- **Zero-downtime rolling upgrades (`EVUMI_HANDOFF=1`)**: Hands off exclusive DuckDB ownership cleanly from an old `analytics` container to a new one on the same volume (`DUCKDB_WRITER=handoff-v1`).
+- **Multi-node (`EVUMI_OWNERSHIP=redis` + `DUCKDB_STORAGE=s3`)**: Scale stateless `app` replicas behind a reverse proxy while `analytics` replicas coordinate a single active DuckDB writer via a Redis lease (`DUCKDB_WRITER=lease-v1`), backed by S3/R2 object storage (`duckdb_object_storage`) and Litestream replication for the control SQLite database.
+
+## Storage, geolocation, and email
+
+- **SQLite** holds users, teams, site configuration, and authentication state. Back it up along with your environment configuration and `TOKEN_ENCRYPTION_KEY`.
+- **Redis** holds durable team event queues. Acknowledging reception (`202`) and committing an analytics batch are distinct stages. Configure persistence and monitor capacity; a queue is not unlimited storage.
+- **DuckDB & Cold Parquet** use local writable storage (or S3/R2 via `DUCKDB_STORAGE=s3`) owned exclusively by `apps/analytics`. Do not place live `.duckdb` files on an S3 filesystem mount or allow `app` replicas to open them. Set `DUCKDB_COLD_ARCHIVE_DAYS` to archive completed UTC days to sorted Zstd Parquet (~6 B/event).
+- **Private R2/S3** stores snapshots, exports, or `DUCKDB_STORAGE=s3` objects. Scope server credentials to the required bucket, disable public bucket access, and verify restores.
+- **Edge geolocation & proxies**: Set `GEO_HEADERS` (`berth`, `cloudflare`, `vercel`, `cloudfront`) and `TRUSTED_PROXIES` (IPs, CIDRs, `loopback`, `private`, `cloudflare`) so Evumi combines trusted edge country/region/city headers with its local MMDB without trusting spoofable client headers.
+- **Resend / SMTP** enables email verification, sign-in codes, notifications, and password recovery. Use a verified sender domain and a sending-only API key; never publish it in frontend configuration.
 
 ## Platform administration
 
@@ -22,10 +47,10 @@ bun scripts/admin.ts grant owner@example.com
 bun scripts/admin.ts status owner@example.com
 ```
 
-Use `revoke` to remove this independent role. If a user loses both their authenticator and backup codes, `bun scripts/admin.ts disable-2fa user@example.com` removes their [two-factor authentication](/guides/two-factor), signs them out of every session, and revokes the OAuth tokens of their MCP clients and SDK hosts. Team ownership does not imply platform administration. The administrator page lists users, teams, and sites; it does not bypass private report permissions or expose tokens/passwords.
+Use `revoke` to remove this independent role. If a user loses both their authenticator and backup codes, `bun scripts/admin.ts disable-2fa user@example.com` removes their [two-factor authentication](/guides/two-factor), signs them out of every session, and revokes the OAuth tokens of their MCP clients and SDK hosts. If `OIDC_ONLY=true` locks out administrators during an identity provider outage, run `bun scripts/admin.ts sso-break-glass` for time-boxed recovery (see [Single sign-on](/guides/sso)). Team ownership does not imply platform administration.
 
 ## Documentation hosting
 
 The application serves the English documentation at **`/docs`** on your own domain. It is built from the Markdown files in `docs-site/` and ships with the same Docker image. No additional documentation service or environment variable is needed. API keys link directly to this reference, and `/api/openapi.json` is generated by the running server.
 
-To update a guide, edit its `.mdx` file, then build and deploy Evumi. The files use standard Markdown, so the same source can also be published separately with the included Mintlify configuration if desired. Run `bun run docs:check` to verify the checked-in OpenAPI matches the server specification.
+To update a guide, edit its `.mdx` file, keep `docs-site/docs.json` and `apps/web/src/features/docs/manifest.ts` in sync, then build and deploy Evumi. Run `bun run docs:check` to verify the checked-in OpenAPI matches the server specification.

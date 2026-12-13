@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { createAnalyticsClient } from './analytics';
+import { createAnalyticsClient, formatServerTiming } from './analytics';
 import type { ServerConfig } from '../types';
 const cfg={analyticsUrl:'http://analytics.test',internalSecret:'test-only'} as ServerConfig;
 function harness(respond: (path: string, attempt: number) => Response) {
@@ -69,4 +69,25 @@ test('caller cancellation stays distinct from an unavailable service during fetc
     await expect(api('/stats/query', {}, { signal: controller.signal, maxBytes: 1024 }))
       .rejects.toMatchObject({ status: 408, message: 'Query cancelled' });
   }
+});
+
+test('formatServerTiming allowlists internal duckdb metrics and strips proxy headers; maxBytes emits onTiming', async () => {
+  expect(
+    formatServerTiming({
+      analyticsMs: 12.34,
+      upstreamServerTiming: 'internal-host;desc="node-1.local", duckdb-wait;dur=0.4, proxy;dur=99.9, duckdb;dur=4.2',
+    }),
+  ).toBe('analytics;dur=12.3, duckdb-wait;dur=0.4, duckdb;dur=4.2');
+
+  let receivedTiming: { analyticsMs: number; upstreamServerTiming: string | null } | undefined;
+  const api = createAnalyticsClient(cfg, {
+    now: Date.now,
+    sleep: async () => {},
+    fetch: async () =>
+      new Response(JSON.stringify({ ok: true }), {
+        headers: { 'content-type': 'application/json', 'server-timing': 'duckdb-wait;dur=0.1, duckdb;dur=1.5' },
+      }),
+  });
+  expect(await api('/overview', {}, { maxBytes: 1024, onTiming: (t) => { receivedTiming = t; } })).toEqual({ ok: true });
+  expect(receivedTiming?.upstreamServerTiming).toBe('duckdb-wait;dur=0.1, duckdb;dur=1.5');
 });

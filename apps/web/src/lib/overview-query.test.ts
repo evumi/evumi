@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import type { OverviewCard, OverviewMetrics, Site } from "@evumi/shared";
 import { ApiError } from "./api";
-import { overviewCardData, overviewComparisonQueryOptions, overviewCurrentQueryOptions, type OverviewComparisonData, type OverviewCurrentData } from "./overview-query";
+import { eagerComparisonRange, overviewCardData, overviewComparisonQueryOptions, overviewComparisonRawQueryOptions, overviewCurrentQueryOptions, type OverviewComparisonData, type OverviewCurrentData } from "./overview-query";
 import { reportRefreshWindow, siteReportQuery, type ReportScope } from "./report-query";
 import { reportRange, type DateSelection } from "./report-range";
 
@@ -232,5 +232,42 @@ test("a different report never reuses a retained comparison pair", async () => {
   const options = overviewComparisonQueryOptions(filtered, selection, current, false);
   expect(options.placeholderData(compared)).toBeUndefined();
   expect(overviewCardData(current, compared, selection, site.timezone)).toMatchObject({ visitors: 3, previous: undefined });
+  cache.clear();
+});
+
+test("eager parallel comparison reuses the prefetched metrics request without a second round-trip", async () => {
+  const cache = client();
+  const eager = eagerComparisonRange(scope, selection);
+  expect(eager).toBeDefined();
+  expect(eagerComparisonRange(scope, { period: "all" })).toBeUndefined();
+  expect(eagerComparisonRange(scope, { period: "realtime" })).toBeUndefined();
+  let calls = 0;
+  const req = async (_path: string, body: ReturnType<typeof import("./report-query").reportBody>) => {
+    calls++;
+    expect(body.interval).toBeUndefined();
+    return metrics;
+  };
+  // Fire comparison metrics in parallel before current overview settles (even when overview narrows to daily)
+  const prefetched = cache.fetchQuery(overviewComparisonRawQueryOptions(scope, selection, eager, true, req));
+  const current = await cache.fetchQuery(overviewCurrentQueryOptions(cache, scope, selection, async () => ({ ...card, seriesInterval: "day" })));
+  await prefetched;
+  const compared = await cache.fetchQuery(overviewComparisonQueryOptions(scope, selection, current, true, req, cache));
+  expect(calls).toBe(1);
+  expect(compared.previous).toEqual(metrics);
+
+  // Manual refresh on a fixed historical window bumps refreshAt and MUST refetch comparison
+  const fixedSelection: DateSelection = { period: "yesterday" };
+  const fixedRange = reportRange(fixedSelection, now, site.timezone);
+  const fixedScope1: ReportScope = { ...scope, ...fixedRange, refreshAt: now };
+  const fixedScope2: ReportScope = { ...scope, ...fixedRange, refreshAt: now + 2000 };
+  let fixedCalls = 0;
+  const fixedReq = async () => ({ ...metrics, visitors: ++fixedCalls * 10 });
+  const c1 = await cache.fetchQuery(overviewCurrentQueryOptions(cache, fixedScope1, fixedSelection, async () => card));
+  const comp1 = await cache.fetchQuery(overviewComparisonQueryOptions(fixedScope1, fixedSelection, c1, true, fixedReq, cache));
+  expect(comp1.previous?.visitors).toBe(10);
+  const c2 = await cache.fetchQuery(overviewCurrentQueryOptions(cache, fixedScope2, fixedSelection, async () => card));
+  const comp2 = await cache.fetchQuery(overviewComparisonQueryOptions(fixedScope2, fixedSelection, c2, true, fixedReq, cache));
+  expect(comp2.previous?.visitors).toBe(20);
+  expect(fixedCalls).toBe(2);
   cache.clear();
 });

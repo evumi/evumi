@@ -51,7 +51,10 @@ export function TeamSecuritySection({ team }: { team: Me["teams"][number] }) {
     try {
       const saved = await api<TeamSecurity>(`/api/teams/${team.id}/security`, { requireTwoFactor }, "PUT");
       client.setQueryData(teamSecurityKey(team.id), saved);
-      await client.invalidateQueries({ queryKey: ["workspace"] });
+      await Promise.all([
+        client.invalidateQueries({ queryKey: ["workspace"] }),
+        client.invalidateQueries({ queryKey: ["site-access"] }),
+      ]);
       setConfirming(false);
       toast.success(requireTwoFactor ? m.team_two_factor_required_toast() : m.team_two_factor_lifted_toast());
     } catch (e) { setError(message(e)); toast.error(message(e)); }

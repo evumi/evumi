@@ -547,8 +547,8 @@ export class ControlDatabase {
 
     /** Public access is opt-in at report endpoints; management always uses site(). */
     reportSite(userId: string | null, siteId: string): Site {
-        const row = this.sqlite.query<Site, [string]>(
-            "SELECT s.id,s.name,s.team_id teamId,s.domain,s.timezone,s.created_at createdAt,s.is_public isPublic,EXISTS(SELECT 1 FROM demo_datasets d WHERE d.site_id=s.id) isDemo FROM sites s WHERE s.id=?",
+        const row = this.sqlite.query<Site & { publicSettingsJson: string | null; publicSlug: string; isListedRaw: number }, [string]>(
+            "SELECT s.id,s.name,s.team_id teamId,s.domain,s.timezone,s.created_at createdAt,s.is_public isPublic,s.public_settings publicSettingsJson,s.public_slug publicSlug,s.is_listed isListedRaw,EXISTS(SELECT 1 FROM demo_datasets d WHERE d.site_id=s.id) isDemo FROM sites s WHERE s.id=?",
         ).get(siteId);
         if (!row) throw new HttpError(404, "Site not found");
         let effectiveRole: string | undefined;
@@ -565,10 +565,10 @@ export class ControlDatabase {
             }
         }
         if (!effectiveRole && !row.isPublic) throw new HttpError(userId ? 404 : 401, userId ? "Site not found" : "Please sign in");
-        const stored = this.sqlite.query<{settings:string|null;slug:string;listed:number},[string]>("SELECT public_settings settings,public_slug slug,is_listed listed FROM sites WHERE id=?").get(siteId)!;
-        const publicSettings = stored.settings ? validPublicSettings(JSON.parse(stored.settings)) : defaultPublicSettings();
-        const publicPath = publicSettings.hideName || !stored.listed ? `share/${stored.slug}` : row.domain;
-        return { ...row, publicAccess: !effectiveRole, publicSettings, publicPath, routeKey: effectiveRole ? row.domain : publicPath, isListed: !!stored.listed, isPublic: !!row.isPublic, isDemo: !!row.isDemo, canEdit: !!effectiveRole && effectiveRole !== "viewer", canManage: ["owner","admin"].includes(effectiveRole || "") };
+        const { publicSettingsJson, publicSlug, isListedRaw, ...siteRow } = row;
+        const publicSettings = publicSettingsJson ? validPublicSettings(JSON.parse(publicSettingsJson)) : defaultPublicSettings();
+        const publicPath = publicSettings.hideName || !isListedRaw ? `share/${publicSlug}` : siteRow.domain;
+        return { ...siteRow, publicAccess: !effectiveRole, publicSettings, publicPath, routeKey: effectiveRole ? siteRow.domain : publicPath, isListed: !!isListedRaw, isPublic: !!siteRow.isPublic, isDemo: !!siteRow.isDemo, canEdit: !!effectiveRole && effectiveRole !== "viewer", canManage: ["owner","admin"].includes(effectiveRole || "") };
     }
     publicSites(): Site[] {
         return this.sqlite.query<{id:string},[]>("SELECT id FROM sites WHERE is_public=1 AND is_listed=1 ORDER BY created_at").all().map(({id})=>this.publicSiteView(this.reportSite(null,id)));

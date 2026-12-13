@@ -2,6 +2,7 @@ import { parseJsonBody } from "../middleware/json-body";
 import { Elysia } from "elysia";
 import { breakdownCardPaths, webVitalCardPaths } from "@evumi/shared";
 import { authPlugin } from "../plugins/auth";
+import { attachServerTiming } from "../services/analytics";
 import { ReportService } from "../services/reports";
 import { userPrincipal } from "../services/report-principal";
 import type { ServerServices } from "../services";
@@ -11,7 +12,9 @@ export function reportsModule({ auth, db, analytics }: ServerServices) {
     .use(authPlugin(auth))
     .guard({ optionalAuth: true })
     .onParse(parseJsonBody)
-    .derive(({ request }) => ({ report: reports.forRequest(request.signal) }))
+    .derive(({ request, set }) => ({
+      report: reports.forRequest(request.signal, (timing) => attachServerTiming(set.headers, timing)),
+    }))
     .post("/report", ({ readerId, params, body, report }) =>
       report.query(userPrincipal(readerId), params.id, body, true),
     )

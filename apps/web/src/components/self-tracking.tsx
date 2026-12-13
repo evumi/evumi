@@ -9,7 +9,7 @@ import { isPublicSelfTrackingPath, normalizeTrackingHostname, selfTrackingPagevi
 // entries keep standard referrer/campaign attribution; private/tenant routes strip
 // account, tenant, share, email, OAuth, search and referrer details.
 export function SelfTracking() {
-  const config = useQuery({ queryKey: ["public-config"], queryFn: () => api<{ selfTrackingDomain: string | null }>("/api/public-config") });
+  const config = useQuery({ queryKey: ["public-config"], queryFn: () => api<{ selfTrackingDomain: string | null }>("/api/public-config"), staleTime: 10 * 60_000 });
   const location = useRouterState({ select: state => state.location });
   const initialEntryPublic = useRef<boolean | null>(null);
   if (initialEntryPublic.current === null) {

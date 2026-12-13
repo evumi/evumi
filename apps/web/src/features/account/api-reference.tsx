@@ -1,3 +1,4 @@
+import { Link } from "@tanstack/react-router";
 import * as m from "@evumi/i18n/messages";
 import { copyText } from "../../lib/feedback";
 import { useState } from "react";
@@ -112,7 +113,7 @@ export function ApiReference({ sites }: { sites: Me["sites"] }) {
 		<div className="mt-8 space-y-6">
 			<SettingsSection title={m.api_ref_title()} description={m.api_ref_description()}>
 				<div className="mb-6 flex flex-wrap gap-3">
-					<Button asChild variant="outline"><a href="/docs">{m.api_ref_full_docs()}</a></Button>
+					<Button asChild variant="outline"><Link to="/docs">{m.api_ref_full_docs()}</Link></Button>
 					<Button asChild variant="outline"><a href="/api/openapi.json" download="evumi-openapi.json">{m.api_ref_download_openapi()}</a></Button>
 					<Button asChild variant="ghost"><a href="/api/openapi.json" target="_blank" rel="noreferrer">{m.api_ref_view_spec()}</a></Button>
 				</div>

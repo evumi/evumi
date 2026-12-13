@@ -8,9 +8,24 @@ type Row = Record<string, any>;
 type File = HistoryRange & { filename: string; columns: string[]; first: string; until: string };
 type Plan = { table: string; files: File[]; history: HistoryCoverage };
 type SQL = { sql: string; values: DuckDBValue[] };
+export type SiteReadFacts = {
+  firstAllAt: number | null;
+  lastAllAt: number | null;
+  firstNativeAt: number | null;
+  lastNativeAt: number | null;
+  hasRevenue: boolean;
+};
 // A single authorized report may derive daily/entrance/goal scopes. Their site,
 // time range and timezone are unchanged, so reuse these reads until it returns.
-type ReportMetadata = { files?:Promise<Row[]>; bounds?:Promise<Row>; totals?:SharedTotals };
+export type ReportMetadata = {
+  files?: Promise<Row[]>;
+  bounds?: Promise<Row>;
+  totals?: SharedTotals;
+  peekTotals?: (key: string) => Promise<Totals> | undefined;
+  putTotals?: (key: string, value: Totals) => void;
+  getSiteFacts?: () => Promise<SiteReadFacts>;
+  peekSiteFacts?: () => SiteReadFacts | undefined;
+};
 type Totals = {plan: Plan; total: Record<Metric,number|null>; revenue?: RevenueCurrencyTotal[]; reportingRevenue?: ReportingRevenueTotal};
 /** Supplied by AnalyticsStore: reuses an identical denominator until the next committed write. */
 export type SharedTotals = (key:string, compute:()=>Promise<Totals>) => Promise<Totals>;
@@ -165,14 +180,33 @@ export class HistoryReports {
       ...(aggregated.reportingRevenue?{reportingRevenue:aggregated.reportingRevenue}:{}),
     };
   }
-  private native(group:'all'|'date'|ReportDimension,includePageviewEvents=false):SQL {
+  private async canSkipNativePrecedence(): Promise<boolean> {
+    if (this.q.includeImported === false) return true;
+    const all = await this.files();
+    return all.every((f) => Number(f.start_at) >= this.q.end || Number(f.end_at) <= this.q.start);
+  }
+  private siteHasRevenueHint(): boolean {
+    const cached = this.metadata.peekSiteFacts?.();
+    return cached ? cached.hasRevenue : true;
+  }
+  private async siteHasRevenue(): Promise<boolean> {
+    const cached = this.metadata.peekSiteFacts?.();
+    if (cached) return cached.hasRevenue;
+    if (this.metadata.getSiteFacts) return (await this.metadata.getSiteFacts()).hasRevenue;
+    return true;
+  }
+  private totalsCacheKey(): string {
+    const q = this.q;
+    return JSON.stringify([this.db,q.siteId,q.start,q.end,q.timezone,q.interval??null,q.includeImported??null,q.filters??[],q.goalDefinitions??[],q.reportingCurrency??null,q.exchangeRates??null]);
+  }
+  private native(group:'all'|'date'|ReportDimension,includePageviewEvents=false,skipNativePrecedence=false,hasRevenue=true):SQL {
     const q=this.q,interval=q.interval||(q.end-q.start>366*86400000?'month':'day');
     const needSessionMetrics=group==='all'||group==='date'||hasBreakdownSessionMetrics(group);
     const strictSessions=group!=='all'&&group!=='date'&&dimensionNeedsSessions(group);
     const needSessions=needSessionMetrics||strictSessions;
-    const includeRevenue=group==='all'||(group!=='date'&&revenueBreakdownDimensions.has(group));
+    const includeRevenue=hasRevenue&&(group==='all'||(group!=='date'&&revenueBreakdownDimensions.has(group)));
     const eventOrGoalFiltered=hasEventOrGoalFilter(q.filters);
-    const scope=reportScope(q,this.db,false,true,needSessions,strictSessions);
+    const scope=reportScope(q,this.db,false,true,needSessions,strictSessions,false,skipNativePrecedence);
     let {from,values}=scope;
     // Hour keys are bucket start instants from the shared hourBuckets contract, so
     // repeated and shortened DST hours stay distinct and match the dashboard's keys.
@@ -218,17 +252,22 @@ export class HistoryReports {
     }
     const bounce=bounceEligibility(q,group==='all'||group==='date'?undefined:group);
     const includePageEngagement=group==='page';
-    const engScope=includePageEngagement?reportScope(q,this.db,true,true,false):null;
+    const engScope=includePageEngagement?reportScope(q,this.db,true,true,false,false,false,skipNativePrecedence):null;
     const engCTEs=includePageEngagement?`, page_eng_sessions AS (SELECT e.pathname group_key,e.session_id,max(e.scroll_depth) FILTER(WHERE e.scroll_depth BETWEEN 0 AND 100) max_scroll,GREATEST(0.0,sum(coalesce(e.engagement_time,0))/1000.0) eng_sec ${engScope!.from} AND e.name='engagement' GROUP BY e.pathname,e.session_id), page_eng AS (SELECT group_key,avg(max_scroll) scroll_depth,avg(eng_sec) time_on_page FROM page_eng_sessions GROUP BY group_key)`:'';
     return {sql:`WITH ${revCfgCTE}filtered AS (SELECT ${expr.sql} group_key,e.visitor_id,e.session_id,e.name,s.is_bounce,${bounce.sql} bounce_eligible,(s.last_behavior_at-s.started_at)/1000.0 duration${revCols} ${revFrom}${extra}), counts AS (SELECT group_key,${visitorCount} visitors,${visitCount} visits,count(*) FILTER(WHERE name='pageview')::HUGEINT pageviews,count(*)::HUGEINT events FROM filtered GROUP BY group_key), sessions AS (SELECT group_key,count(*) FILTER(WHERE session_id!='' AND is_bounce AND bounce_eligible)::HUGEINT bounces,coalesce(sum(duration) FILTER(WHERE session_id!=''),0.0) duration,count(*) FILTER(WHERE session_id!='' AND bounce_eligible)::HUGEINT bounce_visits FROM (SELECT DISTINCT group_key,session_id,is_bounce,duration,bounce_eligible FROM filtered) GROUP BY group_key)${engCTEs}${revCTEs} SELECT c.*,s.bounces,s.duration,s.bounce_visits${includePageEngagement?',pe.scroll_depth,pe.time_on_page':''}${includeRevenue?',r.revenue_json':''} FROM counts c JOIN sessions s ON c.group_key IS NOT DISTINCT FROM s.group_key${includePageEngagement?' LEFT JOIN page_eng pe ON c.group_key IS NOT DISTINCT FROM pe.group_key':''}${includeRevenue?' LEFT JOIN rev_agg r ON c.group_key IS NOT DISTINCT FROM r.group_key':''}`,values:[...revCfgValues,...expr.values,...bounce.values,...values,...extraValues,...(engScope?.values||[])]};
   }
   private async combined(plan:Plan,group:'all'|'date'|ReportDimension,includePageviewEvents=false):Promise<SQL> {
-    const includeRevenue=group==='all'||(group!=='date'&&revenueBreakdownDimensions.has(group));
+    const skipPrecedence=await this.canSkipNativePrecedence();
+    const hasRevenue=this.siteHasRevenueHint();
+    const includeRevenue=hasRevenue&&(group==='all'||(group!=='date'&&revenueBreakdownDimensions.has(group)));
     const includePageEngagement=group==='page';
-    const native=this.native(group,includePageviewEvents),interval=this.q.interval||(this.q.end-this.q.start>366*86400000?'month':'day');
+    const native=this.native(group,includePageviewEvents,skipPrecedence,hasRevenue),interval=this.q.interval||(this.q.end-this.q.start>366*86400000?'month':'day');
     const imported=plan.files.length?(await this.statsContribution(group==='all'?[]:[group],interval,false)).query:null;
     const historySQL=imported?`SELECT ${group==='all'?'group_key':'d0'} group_key,${metricNames.join(',')}${includePageEngagement?',NULL::DOUBLE scroll_depth,NULL::DOUBLE time_on_page':''}${includeRevenue?',NULL::VARCHAR revenue_json':''} FROM (${imported.sql}) h`:null;
-    return {sql:`WITH contributions AS (SELECT * FROM (${native.sql}) n${historySQL?` UNION ALL ${historySQL}`:''}) SELECT group_key,${metricNames.map(k=>`${sum(k)}::VARCHAR ${k}`).join(',')}${includePageEngagement?',any_value(scroll_depth) FILTER(WHERE scroll_depth IS NOT NULL) scroll_depth,any_value(time_on_page) FILTER(WHERE time_on_page IS NOT NULL) time_on_page':''}${includeRevenue?',any_value(revenue_json) FILTER(WHERE revenue_json IS NOT NULL) revenue_json':''} FROM contributions GROUP BY group_key`,values:[...native.values,...(imported?.values||[])]};
+    if (!historySQL) {
+      return {sql:`SELECT group_key,${metricNames.map(k=>`${k}::VARCHAR ${k}`).join(',')}${includePageEngagement?',scroll_depth,time_on_page':''}${includeRevenue?',revenue_json':''} FROM (${native.sql}) n`,values:native.values};
+    }
+    return {sql:`WITH contributions AS (SELECT * FROM (${native.sql}) n UNION ALL ${historySQL}) SELECT group_key,${metricNames.map(k=>`${sum(k)}::VARCHAR ${k}`).join(',')}${includePageEngagement?',any_value(scroll_depth) FILTER(WHERE scroll_depth IS NOT NULL) scroll_depth,any_value(time_on_page) FILTER(WHERE time_on_page IS NOT NULL) time_on_page':''}${includeRevenue?',any_value(revenue_json) FILTER(WHERE revenue_json IS NOT NULL) revenue_json':''} FROM contributions GROUP BY group_key`,values:[...native.values,...imported!.values]};
   }
   private result(row:Row|undefined,history:HistoryCoverage) {
     const result={} as Record<Metric,number|null>;
@@ -244,7 +283,7 @@ export class HistoryReports {
       const row=(await this.rows(query.sql,query.values))[0];
       return {plan,total:this.result(row,plan.history),...this.parseRevenue(row?.revenue_json)};
     };
-    const q=this.q, key=JSON.stringify([this.db,q.siteId,q.start,q.end,q.timezone,q.interval??null,q.includeImported??null,q.filters??[],q.goalDefinitions??[],q.reportingCurrency??null,q.exchangeRates??null]);
+    const key=this.totalsCacheKey();
     return this.totalResult ??= this.metadata.totals ? this.metadata.totals(key,compute) : compute();
   }
   private async overviewResolution():Promise<HistoryReports> {
@@ -275,15 +314,85 @@ export class HistoryReports {
     const pages=await reports.breakdown('page',20),sources=await reports.breakdown('source',20),eventNames=await reports.breakdown('event',20);
     return {...card,...(reports===this?{}:{seriesInterval:'day' as const}),pages:pages.rows,sources:sources.rows,eventNames:eventNames.rows,breakdownHistory:{pages:pages.history!,sources:sources.history!,eventNames:eventNames.history!}};
   }
+  private async nativeFusedOverview(plan:Plan,skipNativePrecedence:boolean,hasRevenue:boolean):Promise<{totals:Totals;seriesRows:Row[]}> {
+    const q=this.q,interval=q.interval||(q.end-q.start>366*86400000?'month':'day');
+    const eventOrGoalFiltered=hasEventOrGoalFilter(q.filters);
+    const scope=reportScope(q,this.db,false,true,true,false,false,skipNativePrecedence);
+    let {from,values}=scope;
+    const hourly=interval==='hour';
+    if(hourly){
+      const joinMarker=' WHERE ';
+      const whereIdx=from.indexOf(joinMarker);
+      from=from.slice(0,whereIdx)+` ASOF JOIN (SELECT unnest(from_json(?, '["BIGINT"]')) AS at) hb ON e.received_at>=hb.at`+from.slice(whereIdx);
+      const beforeWhereCount=(from.slice(0,whereIdx).match(/\?/g)||[]).length;
+      values=[...values.slice(0,beforeWhereCount),JSON.stringify(hourBuckets(q.start,q.end,q.timezone)),...values.slice(beforeWhereCount)];
+    }
+    const bucket=interval==='minute'?`CAST(CAST(floor(e.received_at/60000)*60000 AS BIGINT) AS VARCHAR)`:interval==='hour'?`CAST(hb.at AS VARCHAR)`:`strftime(${localTimestampSQL('e.received_at',q.start,q.end,q.timezone)},'${interval==='month'?'%Y-%m-01':'%Y-%m-%d'}')`;
+    const bounce=bounceEligibility(q);
+    const revExpr=hasRevenue?revenueResolutionSQL('e'):null;
+    const revCfgCTE=hasRevenue?'rev_cfg AS (SELECT CAST(? AS VARCHAR) rep_cur,? rates_json), ':'';
+    const revCfgValues:DuckDBValue[]=hasRevenue?[q.reportingCurrency??null,JSON.stringify(q.exchangeRates||{})]:[];
+    const revFrom=hasRevenue?from.replace(' WHERE ',' CROSS JOIN rev_cfg rcfg WHERE '):from;
+    const revCols=hasRevenue?`,${revExpr!.amt} rev_amt,${revExpr!.cur} rev_cur`:'';
+    const revCTEs=hasRevenue?`, tot_rev_by_cur AS (SELECT rev_cur,sum(rev_amt)::VARCHAR rev_sum,count(*)::BIGINT rev_n FROM filtered WHERE rev_amt IS NOT NULL AND rev_cur IS NOT NULL GROUP BY rev_cur), tot_rev_agg AS (SELECT to_json(list({'currency':rev_cur,'sum':rev_sum,'conversions':rev_n} ORDER BY rev_cur))::VARCHAR revenue_json FROM tot_rev_by_cur)`:'';
+    const visitorCount=eventOrGoalFiltered?'count(DISTINCT visitor_id)::HUGEINT':"count(DISTINCT visitor_id) FILTER(WHERE session_id!='')::HUGEINT";
+    const visitCount=`count(DISTINCT session_id) FILTER(WHERE session_id!='')::HUGEINT`;
+    const seriesWhere=eventOrGoalFiltered?'':" WHERE session_id!=''";
+    const sql=`WITH ${revCfgCTE}filtered AS (SELECT ${bucket} group_key,e.visitor_id,e.session_id,e.name,s.is_bounce,${bounce.sql} bounce_eligible,(s.last_behavior_at-s.started_at)/1000.0 duration${revCols} ${revFrom}),
+      tot_counts AS (SELECT ${visitorCount} visitors,${visitCount} visits,count(*) FILTER(WHERE name='pageview')::HUGEINT pageviews,count(*)::HUGEINT events FROM filtered),
+      tot_sessions AS (SELECT count(*) FILTER(WHERE session_id!='' AND is_bounce AND bounce_eligible)::HUGEINT bounces,coalesce(sum(duration) FILTER(WHERE session_id!=''),0.0) duration,count(*) FILTER(WHERE session_id!='' AND bounce_eligible)::HUGEINT bounce_visits FROM (SELECT DISTINCT session_id,is_bounce,duration,bounce_eligible FROM filtered))${revCTEs},
+      ser_filtered AS (SELECT * FROM filtered${seriesWhere}),
+      ser_counts AS (SELECT group_key,${visitorCount} visitors,${visitCount} visits,count(*) FILTER(WHERE name='pageview')::HUGEINT pageviews,count(*)::HUGEINT events FROM ser_filtered GROUP BY group_key),
+      ser_sessions AS (SELECT group_key,count(*) FILTER(WHERE session_id!='' AND is_bounce AND bounce_eligible)::HUGEINT bounces,coalesce(sum(duration) FILTER(WHERE session_id!=''),0.0) duration,count(*) FILTER(WHERE session_id!='' AND bounce_eligible)::HUGEINT bounce_visits FROM (SELECT DISTINCT group_key,session_id,is_bounce,duration,bounce_eligible FROM ser_filtered) GROUP BY group_key)
+      SELECT '__total__' AS row_kind,NULL::VARCHAR AS group_key,tc.visitors::VARCHAR visitors,tc.visits::VARCHAR visits,tc.pageviews::VARCHAR pageviews,tc.events::VARCHAR events,ts.bounces::VARCHAR bounces,ts.duration::VARCHAR duration,ts.bounce_visits::VARCHAR bounce_visits,${hasRevenue?'tr.revenue_json':'NULL::VARCHAR'} AS revenue_json FROM tot_counts tc CROSS JOIN tot_sessions ts${hasRevenue?' LEFT JOIN tot_rev_agg tr ON true':''}
+      UNION ALL
+      SELECT 'series' AS row_kind,sc.group_key,sc.visitors::VARCHAR visitors,sc.visits::VARCHAR visits,sc.pageviews::VARCHAR pageviews,sc.events::VARCHAR events,ss.bounces::VARCHAR bounces,ss.duration::VARCHAR duration,ss.bounce_visits::VARCHAR bounce_visits,NULL::VARCHAR AS revenue_json FROM ser_counts sc JOIN ser_sessions ss ON sc.group_key IS NOT DISTINCT FROM ss.group_key
+      ORDER BY row_kind ASC,group_key ASC`;
+    const rows=await this.rows(sql,[...revCfgValues,...bounce.values,...values]);
+    const totalRow=rows.find(r=>r.row_kind==='__total__');
+    const seriesRows=rows.filter(r=>r.row_kind==='series');
+    const totals:Totals={plan,total:this.result(totalRow,plan.history),...this.parseRevenue(totalRow?.revenue_json)};
+    return {totals,seriesRows};
+  }
   private async overviewMetrics():Promise<OverviewCard> {
-    const q=this.q,totals=await this.totals(),{plan}=totals,seriesSQL=await this.combined(plan,'date');
-    const series=(await this.rows(seriesSQL.sql+' ORDER BY group_key',seriesSQL.values)).map(r=>{
-      const n=this.result(r,plan.history);
+    const q=this.q;
+    // Warm per-site bounds + revenue flag once (0 SQL on warm hits), avoiding repeated all-time scans.
+    let firstRaw: number | null;
+    let lastRaw: number | null;
+    let hasRevenue = true;
+    if (this.metadata.getSiteFacts) {
+      const facts = await this.metadata.getSiteFacts();
+      firstRaw = q.includeImported === false ? facts.firstNativeAt : facts.firstAllAt;
+      lastRaw = q.includeImported === false ? facts.lastNativeAt : facts.lastAllAt;
+      hasRevenue = facts.hasRevenue;
+    } else {
+      const timing=(await this.rows(`SELECT min(received_at) FILTER(WHERE ${excludeNonTrafficSQL()}) first_at,max(received_at) FILTER(WHERE ${excludeNonTrafficSQL()}) last_at FROM ${this.db}.events WHERE site_id=?${q.includeImported===false?" AND source_id='native'":''}`,[q.siteId]))[0]!;
+      firstRaw = safe(timing.first_at);
+      lastRaw = safe(timing.last_at);
+    }
+    const plan=await this.plan();
+    const totalsKey=this.totalsCacheKey();
+    const cachedTotals=this.totalResult ?? this.metadata.peekTotals?.(totalsKey);
+    let totals:Totals;
+    let seriesRows:Row[];
+    if (!cachedTotals && !plan.files.length) {
+      const skipPrecedence=await this.canSkipNativePrecedence();
+      const fused=await this.nativeFusedOverview(plan,skipPrecedence,hasRevenue);
+      totals=fused.totals;
+      seriesRows=fused.seriesRows;
+      this.totalResult=Promise.resolve(totals);
+      this.metadata.putTotals?.(totalsKey,totals);
+    } else {
+      totals = cachedTotals ? await (this.totalResult ??= cachedTotals) : await this.totals();
+      const seriesSQL=await this.combined(totals.plan,'date');
+      seriesRows=await this.rows(seriesSQL.sql+' ORDER BY group_key',seriesSQL.values);
+    }
+    const series=seriesRows.map(r=>{
+      const n=this.result(r,totals.plan.history);
       return {date:r.group_key,visitors:n.visitors,visits:n.visits,pageviews:n.pageviews,viewsPerVisit:n.visits&&n.pageviews!==null?n.pageviews/n.visits:null,bounceRate:n.bounce_visits===null||n.bounces===null?null:n.bounce_visits?100*n.bounces/n.bounce_visits:0,visitDuration:n.visits&&n.duration!==null?n.duration/n.visits:null};
     });
-    const timing=(await this.rows(`SELECT min(received_at) FILTER(WHERE ${excludeNonTrafficSQL()}) first_at,max(received_at) FILTER(WHERE ${excludeNonTrafficSQL()}) last_at FROM ${this.db}.events WHERE site_id=?${q.includeImported===false?" AND source_id='native'":''}`,[q.siteId]))[0]!;
-    const firsts=[safe(timing.first_at),...(q.includeImported===false?[]:(await this.files()).filter(f=>f.timezone===q.timezone).map(f=>Number(f.start_at)))].filter((n):n is number=>n!==null);
-    return {...this.metricTotals(totals),series,firstEvent:firsts.length?Math.min(...firsts):null,watermark:safe(timing.last_at)};
+    const firsts=[firstRaw,...(q.includeImported===false?[]:(await this.files()).filter(f=>f.timezone===q.timezone).map(f=>Number(f.start_at)))].filter((n):n is number=>n!==null);
+    return {...this.metricTotals(totals),series,firstEvent:firsts.length?Math.min(...firsts):null,watermark:lastRaw};
   }
   async breakdown(dimension:ReportDimension,limit:number,search='',offset=0,order:BreakdownOrder={sort:'visitors',direction:'desc'}):Promise<DimensionReport> {
     if(this.q.interval==='hour'||this.q.interval==='minute') {
@@ -300,14 +409,15 @@ export class HistoryReports {
     const sameCoverage=coverageKey(plan.history.included)===coverageKey(denominator.history.included);
     plan.history.denominatorUnavailable=!sameCoverage;
     const page=rows.slice(0,limit),located=dimension==='city'?await this.cityLocations(page.map(r=>r.group_key).filter((c):c is string=>typeof c==='string')):new Map();
-    const pagedRevenue=dimension==='page'?await this.pageRevenue(page.map(r=>r.group_key).filter((p):p is string=>typeof p==='string')):new Map();
+    const pagedRevenue=dimension==='page'&&(await this.siteHasRevenue())?await this.pageRevenue(page.map(r=>r.group_key).filter((p):p is string=>typeof p==='string')):new Map();
     return {dimension,totalVisitors:sameCoverage?total.visitors:null,hasMore:rows.length>limit,history:plan.history,rows:page.map(r=>{const n=this.result(r,plan.history);const rev=dimension==='page'?(pagedRevenue.get(r.group_key)||{}):this.parseRevenue(r.revenue_json);const rawScroll=dimension==='page'?safe(r.scroll_depth):null;const rawTime=dimension==='page'?safe(r.time_on_page):null;const pageEngagement=dimension==='page'?{scrollDepth:rawScroll===null?null:Math.max(0,Math.min(100,Math.round(rawScroll))),timeOnPage:rawTime===null?null:Math.max(0,Math.round(rawTime))}:{};return {name:r.group_key??'',missing:r.group_key===null,visitors:n.visitors,pageviews:n.pageviews,events:n.events,
       ...(hasBreakdownSessionMetrics(dimension)?{bounceRate:safe(r.bounce_rate),visitDuration:safe(r.visit_duration)}:{}),...pageEngagement,...rev,...located.get(r.group_key)};})};
   }
   /** Revenue attributed to displayed page paths (includes custom conversion events on those paths). */
   private async pageRevenue(pages:string[]) {
     if(!pages.length)return new Map<string,{revenue?:RevenueCurrencyTotal[];reportingRevenue?:ReportingRevenueTotal}>();
-    const {from,values}=reportScope(this.q,this.db,false,true,false);
+    const skipPrecedence=await this.canSkipNativePrecedence();
+    const {from,values}=reportScope(this.q,this.db,false,true,false,false,false,skipPrecedence);
     const revExpr=revenueResolutionSQL('e');
     const rows=await this.rows(`WITH rev_cfg AS (SELECT CAST(? AS VARCHAR) rep_cur,? rates_json), resolved AS (SELECT e.pathname group_key,${revExpr.amt} rev_amt,${revExpr.cur} rev_cur ${from.replace(' WHERE ',' CROSS JOIN rev_cfg rcfg WHERE ')} AND e.pathname IN (SELECT unnest(from_json(?, '["VARCHAR"]')))), rev_by_cur AS (SELECT group_key,rev_cur,sum(rev_amt)::VARCHAR rev_sum,count(*)::BIGINT rev_n FROM resolved WHERE rev_amt IS NOT NULL AND rev_cur IS NOT NULL GROUP BY group_key,rev_cur) SELECT group_key,to_json(list({'currency':rev_cur,'sum':rev_sum,'conversions':rev_n} ORDER BY rev_cur))::VARCHAR revenue_json FROM rev_by_cur GROUP BY group_key`,[this.q.reportingCurrency??null,JSON.stringify(this.q.exchangeRates||{}),...values,JSON.stringify(pages)]);
     return new Map(rows.map(r=>[String(r.group_key),this.parseRevenue(r.revenue_json)]));
@@ -351,24 +461,36 @@ export class HistoryReports {
     return ['url','path'].filter(name=>plan.files.some(f=>f.columns.includes(name==='url'?'link_url':'path')));
   }
   async goals(definitions:GoalDefinition[]):Promise<GoalReport[]> {
+    if(!definitions.length && !this.q.filters?.some(f=>f.dimension==='goal')) return [];
     if(this.q.interval==='hour'||this.q.interval==='minute') {
       const daily=this.derived({interval:'day'});
       if((await daily.plan()).files.length) return daily.goals(definitions);
     }
     const {plan:denominator,total}=await this.totals();
-    const {from,values}=reportScope(this.q,this.db,true,true,false);
+    const skipPrecedence=await this.canSkipNativePrecedence();
+    const hasRevenue=this.siteHasRevenueHint();
+    const {from,values}=reportScope(this.q,this.db,true,true,false,false,false,skipPrecedence);
     const rulesJson=JSON.stringify((JSON.parse(goalJSON(definitions)) as Record<string,unknown>[]).map((rule,i)=>({...rule,currency:definitions[i]?.currency??null})));
-    const goalRevExpr=revenueResolutionSQL('matched','matched.goal_currency');
-    const raw=await this.rows(`WITH rules AS (SELECT value->>'id' id,value->>'event' event_name,value->>'path' path,value->>'pattern' pattern,(value->>'threshold')::INTEGER threshold,value->'props' props,value->>'currency' goal_currency FROM json_each(?)),
-      rev_cfg AS (SELECT CAST(? AS VARCHAR) rep_cur,? rates_json),
-      matched AS (SELECT g.id,g.goal_currency,e.visitor_id,e.revenue_amount,e.revenue_currency,e.revenue_reporting_amount,e.revenue_reporting_currency ${from.replace(' WHERE ',' CROSS JOIN rules g WHERE ')}
-        AND e.name=g.event_name AND (g.path IS NULL OR CASE WHEN g.pattern IS NULL THEN e.pathname=g.path ELSE regexp_matches(e.pathname,g.pattern) END)
-        AND (g.threshold IS NULL OR e.scroll_depth BETWEEN g.threshold AND 100)
-        AND NOT EXISTS(SELECT 1 FROM json_each(g.props) p WHERE json_extract_string(e.props,'/'||replace(replace(p.key,'~','~0'),'/','~1')) IS DISTINCT FROM json_extract_string(p.value,'$'))),
-      counts AS (SELECT id,count(DISTINCT visitor_id)::VARCHAR visitors,count(*)::VARCHAR events FROM matched GROUP BY id),
-      rev_by_cur AS (SELECT id,rev_cur,sum(rev_amt)::VARCHAR rev_sum,count(*)::BIGINT rev_n FROM (SELECT matched.id,${goalRevExpr.amt} rev_amt,${goalRevExpr.cur} rev_cur FROM matched CROSS JOIN rev_cfg rcfg) r WHERE rev_amt IS NOT NULL AND rev_cur IS NOT NULL GROUP BY id,rev_cur),
-      rev_agg AS (SELECT id,to_json(list({'currency':rev_cur,'sum':rev_sum,'conversions':rev_n} ORDER BY rev_cur))::VARCHAR revenue_json FROM rev_by_cur GROUP BY id)
-      SELECT c.id,c.visitors,c.events,r.revenue_json FROM counts c LEFT JOIN rev_agg r ON r.id=c.id`,[rulesJson,this.q.reportingCurrency??null,JSON.stringify(this.q.exchangeRates||{}),...values]);
+    const raw=hasRevenue
+      ? await (async () => {
+          const goalRevExpr=revenueResolutionSQL('matched','matched.goal_currency');
+          return this.rows(`WITH rules AS (SELECT value->>'id' id,value->>'event' event_name,value->>'path' path,value->>'pattern' pattern,(value->>'threshold')::INTEGER threshold,value->'props' props,value->>'currency' goal_currency FROM json_each(?)),
+            rev_cfg AS (SELECT CAST(? AS VARCHAR) rep_cur,? rates_json),
+            matched AS MATERIALIZED (SELECT g.id,g.goal_currency,e.visitor_id,e.revenue_amount,e.revenue_currency,e.revenue_reporting_amount,e.revenue_reporting_currency ${from.replace(' WHERE ',' CROSS JOIN rules g WHERE ')}
+              AND e.name=g.event_name AND (g.path IS NULL OR CASE WHEN g.pattern IS NULL THEN e.pathname=g.path ELSE regexp_matches(e.pathname,g.pattern) END)
+              AND (g.threshold IS NULL OR e.scroll_depth BETWEEN g.threshold AND 100)
+              AND NOT EXISTS(SELECT 1 FROM json_each(g.props) p WHERE json_extract_string(e.props,'/'||replace(replace(p.key,'~','~0'),'/','~1')) IS DISTINCT FROM json_extract_string(p.value,'$'))),
+            counts AS (SELECT id,count(DISTINCT visitor_id)::VARCHAR visitors,count(*)::VARCHAR events FROM matched GROUP BY id),
+            rev_by_cur AS (SELECT id,rev_cur,sum(rev_amt)::VARCHAR rev_sum,count(*)::BIGINT rev_n FROM (SELECT matched.id,${goalRevExpr.amt} rev_amt,${goalRevExpr.cur} rev_cur FROM matched CROSS JOIN rev_cfg rcfg) r WHERE rev_amt IS NOT NULL AND rev_cur IS NOT NULL GROUP BY id,rev_cur),
+            rev_agg AS (SELECT id,to_json(list({'currency':rev_cur,'sum':rev_sum,'conversions':rev_n} ORDER BY rev_cur))::VARCHAR revenue_json FROM rev_by_cur GROUP BY id)
+            SELECT c.id,c.visitors,c.events,r.revenue_json FROM counts c LEFT JOIN rev_agg r ON r.id=c.id`,[rulesJson,this.q.reportingCurrency??null,JSON.stringify(this.q.exchangeRates||{}),...values]);
+        })()
+      : await this.rows(`WITH rules AS (SELECT value->>'id' id,value->>'event' event_name,value->>'path' path,value->>'pattern' pattern,(value->>'threshold')::INTEGER threshold,value->'props' props FROM json_each(?)),
+          matched AS (SELECT g.id,e.visitor_id ${from.replace(' WHERE ',' CROSS JOIN rules g WHERE ')}
+            AND e.name=g.event_name AND (g.path IS NULL OR CASE WHEN g.pattern IS NULL THEN e.pathname=g.path ELSE regexp_matches(e.pathname,g.pattern) END)
+            AND (g.threshold IS NULL OR e.scroll_depth BETWEEN g.threshold AND 100)
+            AND NOT EXISTS(SELECT 1 FROM json_each(g.props) p WHERE json_extract_string(e.props,'/'||replace(replace(p.key,'~','~0'),'/','~1')) IS DISTINCT FROM json_extract_string(p.value,'$')))
+          SELECT id,count(DISTINCT visitor_id)::VARCHAR visitors,count(*)::VARCHAR events,NULL::VARCHAR revenue_json FROM matched GROUP BY id`,[rulesJson,...values]);
     const imported=new Map<string,{rows:Row[];history:HistoryCoverage}>();
     for(const kind of new Set(definitions.map(g=>g.kind))) {
       const dimension=kind==='page'?'page':'event',plan=await this.plan(dimension);

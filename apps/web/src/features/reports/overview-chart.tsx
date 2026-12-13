@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import * as m from "@evumi/i18n/messages";
 import { getLocale } from "@evumi/i18n";
 import { Card } from "@evumi/ui/components/card";
@@ -15,6 +16,14 @@ function formatDuration(seconds: number) {
     minutes = Math.floor(whole / 60);
   return `${minutes}:${String(whole % 60).padStart(2, "0")}`;
 }
+const EMPTY_POINT = {
+  visitors: 0,
+  pageviews: 0,
+  visits: 0,
+  viewsPerVisit: null,
+  bounceRate: null,
+  visitDuration: null,
+};
 export type OverviewMetric = "visitors" | "visits" | "pageviews" | "viewsPerVisit" | "bounceRate" | "visitDuration";
 /**
  * `annotations` adds the dashboard's annotation markers and add button. Off by default: public
@@ -22,28 +31,35 @@ export type OverviewMetric = "visitors" | "visits" | "pageviews" | "viewsPerVisi
  */
 export function OverviewChart({ data, selection, site, metric, setMetric, locale, annotations = false, annotationsStart }: { data: OverviewCardData; selection: DateSelection; site: Site; metric: OverviewMetric; setMetric: (metric: OverviewMetric) => void; locale?: "en" | "zh-CN"; annotations?: boolean; annotationsStart?: number }) {
   const previousChart = data.previous && "series" in data.previous ? data.previous : undefined;
-  const empty = {
-      visitors: 0,
-      pageviews: 0,
-      visits: 0,
-      viewsPerVisit: null,
-      bounceRate: null,
-      visitDuration: null,
-    },
-    series = seriesPoints(data.series, data.range, site.timezone, empty),
-    previousSeries =
+  const series = useMemo(
+    () => seriesPoints(data.series, data.range, site.timezone, EMPTY_POINT),
+    [data.series, data.range, site.timezone],
+  );
+  const previousSeries = useMemo(
+    () =>
       selection.comparison && previousChart && data.compare
-        ? seriesPoints(previousChart.series, data.compare, site.timezone, empty)
-        : undefined;
-  const chart = {
-    locale,
-    data: series.map((point, i) => ({ ...point, comparison: previousSeries?.[i]?.[metric] ?? null })),
-    metric,
-    timezone: site.timezone,
-    interval: data.range.interval,
-    comparing: !!selection.comparison && !!previousChart,
-  };
-  const comparisonPeriod = data.compare ? `${new Date(data.compare.start).toLocaleString((locale ?? getLocale()), { timeZone: site.timezone })} – ${new Date(data.compare.end).toLocaleString((locale ?? getLocale()), { timeZone: site.timezone })} (${site.timezone})` : "";
+        ? seriesPoints(previousChart.series, data.compare, site.timezone, EMPTY_POINT)
+        : undefined,
+    [selection.comparison, previousChart, data.compare, site.timezone],
+  );
+  const chart = useMemo(
+    () => ({
+      locale,
+      data: series.map((point, i) => ({ ...point, comparison: previousSeries?.[i]?.[metric] ?? null })),
+      metric,
+      timezone: site.timezone,
+      interval: data.range.interval,
+      comparing: !!selection.comparison && !!previousChart,
+    }),
+    [locale, series, previousSeries, metric, site.timezone, data.range.interval, selection.comparison, previousChart],
+  );
+  const comparisonPeriod = useMemo(
+    () =>
+      data.compare
+        ? `${new Date(data.compare.start).toLocaleString(locale ?? getLocale(), { timeZone: site.timezone })} – ${new Date(data.compare.end).toLocaleString(locale ?? getLocale(), { timeZone: site.timezone })} (${site.timezone})`
+        : "",
+    [data.compare, locale, site.timezone],
+  );
   const metrics = [
     {
       id: "visitors",

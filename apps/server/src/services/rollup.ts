@@ -7,7 +7,7 @@ import {
   type Site,
   type SiteSummary,
 } from "@evumi/shared";
-import type { AnalyticsClient } from "./analytics";
+import type { AnalyticsClient, AnalyticsTiming } from "./analytics";
 
 export const MAX_BATCH_SITES = 50;
 export const ROLLUP_CONCURRENCY = 4;
@@ -59,26 +59,6 @@ export type TeamRollupResult = {
   sites: RollupSiteRow[];
   partial?: boolean;
 };
-
-async function mapLimit<T, R>(
-  items: readonly T[],
-  limit: number,
-  fn: (item: T) => Promise<R>,
-): Promise<R[]> {
-  if (!items.length) return [];
-  const out = new Array<R>(items.length);
-  let next = 0;
-  const worker = async () => {
-    while (next < items.length) {
-      const idx = next++;
-      out[idx] = await fn(items[idx]!);
-    }
-  };
-  await Promise.all(
-    Array.from({ length: Math.min(limit, items.length) }, worker),
-  );
-  return out;
-}
 
 function validSiteIds(raw: unknown, required: boolean): string[] | undefined {
   if (raw === undefined) {
@@ -399,6 +379,7 @@ export class RollupService {
     body: unknown,
     signal?: AbortSignal,
     now = Date.now(),
+    onTiming?: (timing: AnalyticsTiming) => void,
   ): Promise<{ summaries: Record<string, SiteSummary | null> }> {
     // Verifies team membership first (throws 404 if not a member).
     const authorizedSites = this.db.sites(userId, teamId);
@@ -413,30 +394,27 @@ export class RollupService {
       else summaries[id] = null;
     }
 
-    const results = await mapLimit(toQuery, ROLLUP_CONCURRENCY, async (site) => {
-      try {
-        const result = (await this.analytics(
-          "/summary",
-          {
-            teamId: site.teamId,
-            siteId: site.id,
-            timezone: site.timezone,
-            start: now - 86_400_000,
-            end: now,
-          },
-          { signal },
-        )) as SiteSummary;
-        return { id: site.id, summary: result };
-      } catch (error) {
-        if (signal?.aborted) throw error;
-        return { id: site.id, summary: null };
-      }
-    });
+    if (!toQuery.length) return { summaries };
 
-    for (const entry of results) {
-      summaries[entry.id] = entry.summary;
+    try {
+      const batch = (await this.analytics(
+        "/summaries",
+        {
+          teamId,
+          siteIds: toQuery.map((s) => s.id),
+          end: now,
+        },
+        { signal, onTiming },
+      )) as Record<string, SiteSummary | null>;
+      for (const site of toQuery) {
+        summaries[site.id] = batch?.[site.id] ?? null;
+      }
+      return { summaries };
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      for (const site of toQuery) summaries[site.id] = null;
+      return { summaries };
     }
-    return { summaries };
   }
 
   async teamRollup(
@@ -444,6 +422,7 @@ export class RollupService {
     teamId: string,
     body: unknown,
     signal?: AbortSignal,
+    onTiming?: (timing: AnalyticsTiming) => void,
   ): Promise<TeamRollupResult> {
     const authorizedSites = this.db.sites(userId, teamId);
     const params = validRollupRequest(body);
@@ -464,30 +443,53 @@ export class RollupService {
       return aggregateOverviewCards(teamId, params, []);
     }
 
-    const entries = await mapLimit(selected, ROLLUP_CONCURRENCY, async (site) => {
-      try {
-        const card = (await this.analytics(
-          "/overview-card",
-          {
-            teamId: site.teamId,
-            siteId: site.id,
-            start: params.start,
-            end: params.end,
-            timezone: params.timezone,
-            interval: params.interval,
-            includeImported: params.includeImported,
-          },
-          { signal },
-        )) as OverviewCard;
-        return { site, card };
-      } catch (error) {
-        if (signal?.aborted) throw error;
-        return {
-          site,
-          card: null,
-          error: error instanceof Error ? error.message : "Query failed",
-        };
+    let cards: Record<string, OverviewCard | null> = {};
+    let errors: Record<string, string> = {};
+    try {
+      const response = (await this.analytics(
+        "/team-rollup",
+        {
+          teamId,
+          siteIds: selected.map((s) => s.id),
+          start: params.start,
+          end: params.end,
+          interval: params.interval,
+          timezone: params.timezone,
+          includeImported: params.includeImported,
+        },
+        { signal, onTiming },
+      )) as
+        | { cards?: Record<string, OverviewCard | null>; errors?: Record<string, string> }
+        | Record<string, OverviewCard | null>;
+      if (
+        response &&
+        typeof response === "object" &&
+        "cards" in response &&
+        response.cards &&
+        typeof response.cards === "object" &&
+        !("visitors" in response.cards)
+      ) {
+        cards = response.cards as Record<string, OverviewCard | null>;
+        errors = (response.errors as Record<string, string> | undefined) ?? {};
+      } else {
+        cards = (response as Record<string, OverviewCard | null>) ?? {};
       }
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      if (error instanceof HttpError && error.status >= 400 && error.status < 500) {
+        throw error;
+      }
+      throw new HttpError(
+        502,
+        error instanceof Error ? error.message : "Failed to load team rollup",
+      );
+    }
+
+    const entries = selected.map((site) => {
+      const card = cards?.[site.id] ?? null;
+      return card
+        ? { site, card }
+        : { site, card: null, error: errors[site.id] || "Query failed" };
     });
 
     if (entries.every((e) => e.card === null)) {

@@ -192,6 +192,7 @@ export function reportScope(
 	joinSessions = true,
 	strictSessions = false,
 	includeDiagnostic = false,
+	skipNativePrecedence = false,
 ) {
 	const filters = filterSQL(q.filters, field, q.goalDefinitions);
 	const scrollFilter = q.filters?.some(
@@ -225,7 +226,7 @@ export function reportScope(
 			? excludeDiagnosticSQL("e")
 			: excludeNonTrafficSQL("e");
 	return {
-		from: `FROM ${db}.events e${sessionJoin} WHERE e.site_id=? AND e.received_at>=? AND e.received_at<?${sessionWhere} AND ${eventFilter}${q.includeImported === false ? " AND e.source_id='native'" : aggregate ? nativePrecedenceSQL(db) : ""}${filters.sql}`,
+		from: `FROM ${db}.events e${sessionJoin} WHERE e.site_id=? AND e.received_at>=? AND e.received_at<?${sessionWhere} AND ${eventFilter}${q.includeImported === false ? " AND e.source_id='native'" : aggregate && !skipNativePrecedence ? nativePrecedenceSQL(db) : ""}${filters.sql}`,
 		values: [
 			...(withSessions && !requireSession ? [q.siteId, sessionStart, sessionEnd] : []),
 			q.siteId,

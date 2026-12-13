@@ -9,19 +9,47 @@ import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router"
 import { compactSiteSearch, selectedReportProperty, type SiteSearch } from "../lib/site-search";
 import { importLocation, siteReportLocation, type SiteView } from "../lib/site-routes";
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient, useIsFetching } from "@tanstack/react-query";
-import { lazy, Suspense, useEffect, useState, type CSSProperties, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
 
-const LazySiteSettings = lazy(() => import("../features/settings/site-settings").then((mod) => ({ default: mod.SiteSettings })));
-const LazyRealtimePage = lazy(() => import("../features/details/realtime-page").then((mod) => ({ default: mod.RealtimePage })));
-const LazyDetailPage = lazy(() => import("../features/details/detail-page").then((mod) => ({ default: mod.DetailPage })));
-const LazySeoPage = lazy(() => import("../features/details/seo-page").then((mod) => ({ default: mod.SeoPage })));
-const LazyBotPage = lazy(() => import("../features/details/bot-page").then((mod) => ({ default: mod.BotPage })));
-const LazyFunnels = lazy(() => import("../features/reports/funnels").then((mod) => ({ default: mod.Funnels })));
-const LazyExplore = lazy(() => import("../features/reports/explore").then((mod) => ({ default: mod.Explore })));
-const LazyRetentionView = lazy(() => import("../features/reports/retention-view").then((mod) => ({ default: mod.RetentionView })));
-const LazyRetentionPage = lazy(() => import("../features/reports/retention-view").then((mod) => ({ default: mod.RetentionPage })));
-const LazyWebVitalsPage = lazy(() => import("../features/reports/web-vitals").then((mod) => ({ default: mod.WebVitalsPage })));
-const LazyErrorsPage = lazy(() => import("../features/reports/errors").then((mod) => ({ default: mod.ErrorsPage })));
+const loadSiteSettings = () => import("../features/settings/site-settings");
+const loadRealtimePage = () => import("../features/details/realtime-page");
+const loadDetailPage = () => import("../features/details/detail-page");
+const loadSeoPage = () => import("../features/details/seo-page");
+const loadBotPage = () => import("../features/details/bot-page");
+const loadFunnels = () => import("../features/reports/funnels");
+const loadExplore = () => import("../features/reports/explore");
+const loadRetention = () => import("../features/reports/retention-view");
+const loadWebVitals = () => import("../features/reports/web-vitals");
+const loadErrors = () => import("../features/reports/errors");
+
+const LazySiteSettings = lazy(() => loadSiteSettings().then((mod) => ({ default: mod.SiteSettings })));
+const LazyRealtimePage = lazy(() => loadRealtimePage().then((mod) => ({ default: mod.RealtimePage })));
+const LazyDetailPage = lazy(() => loadDetailPage().then((mod) => ({ default: mod.DetailPage })));
+const LazySeoPage = lazy(() => loadSeoPage().then((mod) => ({ default: mod.SeoPage })));
+const LazyBotPage = lazy(() => loadBotPage().then((mod) => ({ default: mod.BotPage })));
+const LazyFunnels = lazy(() => loadFunnels().then((mod) => ({ default: mod.Funnels })));
+const LazyExplore = lazy(() => loadExplore().then((mod) => ({ default: mod.Explore })));
+const LazyRetentionView = lazy(() => loadRetention().then((mod) => ({ default: mod.RetentionView })));
+const LazyRetentionPage = lazy(() => loadRetention().then((mod) => ({ default: mod.RetentionPage })));
+const LazyWebVitalsPage = lazy(() => loadWebVitals().then((mod) => ({ default: mod.WebVitalsPage })));
+const LazyErrorsPage = lazy(() => loadErrors().then((mod) => ({ default: mod.ErrorsPage })));
+
+const viewPreloaders: Record<string, () => Promise<unknown>> = {
+  settings: loadSiteSettings,
+  realtime: loadRealtimePage,
+  pages: loadDetailPage,
+  events: loadDetailPage,
+  sessions: loadDetailPage,
+  seo: loadSeoPage,
+  bots: loadBotPage,
+  retention: loadRetention,
+  vitals: loadWebVitals,
+  errors: loadErrors,
+};
+function preloadSiteView(view: string) {
+  const loader = viewPreloaders[view];
+  if (loader) void loader();
+}
 const detailTitles = {
   get pages() { return m.pages_452c7b(); },
   get events() { return m.events_c56020(); },
@@ -138,7 +166,7 @@ import {
   seriesPoints,
   type DateSelection,
 } from "../lib/report-range";
-import { overviewCardData, overviewComparisonQueryOptions, overviewCurrentQueryOptions, type OverviewCardData } from "../lib/overview-query";
+import { eagerComparisonRange, overviewCardData, overviewComparisonQueryOptions, overviewComparisonRawQueryOptions, overviewCurrentQueryOptions, type OverviewCardData } from "../lib/overview-query";
 import { MetricChange } from "./reports/metric-change";
 import { DatePicker } from "../features/reports/date-picker";
 import { AppFrame, AuthError, useSignedInWorkspace } from "../components/app-frame";
@@ -150,11 +178,27 @@ export function SiteScreen({ view = "overview", section = "general", source = "c
   const { domain, publicSiteId } = useParams({ strict: false }) as { domain?: string; publicSiteId?: string };
   const accessKey = publicSiteId ? `share/${publicSiteId}` : domain!;
   const session = authClient.useSession();
+  const queryClient = useQueryClient();
+  const userId = session.data?.user.id;
+  // Seed signed-in site switches from cached workspace data so report cards start at t=0ms
+  // while site-access revalidates visibility/2FA in the background.
+  const workspacePlaceholder = useMemo<Site | undefined>(() => {
+    if (publicSiteId || !userId || !domain) return undefined;
+    const cached = queryClient.getQueryData<Omit<Me, "user">>(["workspace", userId]);
+    const key = domain.toLowerCase();
+    const match = cached?.sites.find((s) => s.domain.toLowerCase() === key);
+    if (!match) return undefined;
+    if (cached?.teams.find((t) => t.id === match.teamId)?.locked) return undefined;
+    return { ...match, publicAccess: false, routeKey: match.domain };
+  }, [publicSiteId, userId, domain, queryClient]);
   const access = useQuery({
-    queryKey: ["site-access", accessKey, session.data?.user.id || "anonymous"],
+    queryKey: ["site-access", accessKey, userId || "anonymous"],
     queryFn: () => api<Site>(publicSiteId ? `/api/share-access/${encodeURIComponent(publicSiteId)}` : `/api/site-access/${encodeURIComponent(domain!)}`),
     enabled: !session.isPending && !session.error,
-    retry: false, refetchInterval: 15000,
+    placeholderData: workspacePlaceholder,
+    staleTime: userId ? 60_000 : 15_000,
+    retry: false,
+    refetchInterval: userId ? 60_000 : 15_000,
   });
   const error = session.error || access.error;
   if (isTwoFactorRequired(access.error) && session.data?.user) {
@@ -174,6 +218,7 @@ export function SiteScreen({ view = "overview", section = "general", source = "c
         key={session.data.user.id}
         user={session.data.user}
         site={access.data}
+        isPlaceholderSite={access.isPlaceholderData}
         view={view}
         section={section}
         source={source}
@@ -215,12 +260,14 @@ function isUnauthorizedError(error: unknown): boolean {
 function SignedInSiteScreen({
   user,
   site,
+  isPlaceholderSite = false,
   view,
   section,
   source,
 }: {
   user: Me["user"];
   site?: Site;
+  isPlaceholderSite?: boolean;
   view: SiteView;
   section: string;
   source: "csv" | "umami" | "ce" | "ga4";
@@ -264,6 +311,7 @@ function SignedInSiteScreen({
       loadingUser={workspace.me ? null : user}
       onWorkspaceRetry={workspace.error ? workspace.retry : undefined}
       site={site}
+      isPlaceholderSite={isPlaceholderSite}
       view={view}
       section={section}
       source={source}
@@ -282,7 +330,7 @@ function PublicReportCache({ children }: { children: ReactNode }) {
   return <QueryClientProvider client={client}>{children}</QueryClientProvider>;
 }
 
-function SitePage({ me, loadingUser, onWorkspaceRetry, site, view, section, source }: { me: Me | null; loadingUser?: Me["user"] | null; onWorkspaceRetry?: () => void; site: Site; view: SiteView; section: string; source: "csv" | "umami" | "ce" | "ga4" }) {
+function SitePage({ me, loadingUser, onWorkspaceRetry, site, isPlaceholderSite = false, view, section, source }: { me: Me | null; loadingUser?: Me["user"] | null; onWorkspaceRetry?: () => void; site: Site; isPlaceholderSite?: boolean; view: SiteView; section: string; source: "csv" | "umami" | "ce" | "ga4" }) {
   const search = useSearch({ strict: false }) as SiteSearch;
   const navigate = useNavigate();
   const [segmentDialog, setSegmentDialog] = useState<SegmentDialogState | null>(null);
@@ -347,7 +395,9 @@ function SitePage({ me, loadingUser, onWorkspaceRetry, site, view, section, sour
         void navigate(teamSitesLocation(me?.teams.find(t => t.id === team)));
       }}
     >
-      {view === "settings" && !site.canEdit ? (
+      {view === "settings" && isPlaceholderSite ? (
+        <Skeleton className="h-96 w-full" />
+      ) : view === "settings" && !site.canEdit ? (
         <EmptyState title={m.no_permission_to_manage_this_a483a7()}>{m.public_sharing_provides_read_only_81e89b()}</EmptyState>
       ) : view === "settings" ? (
         <Suspense fallback={<Skeleton className="h-96 w-full" />}>
@@ -463,10 +513,16 @@ function SitePage({ me, loadingUser, onWorkspaceRetry, site, view, section, sour
                   }}
                 />
               )}
-              {!site.publicAccess && <AskControl site={site} selection={search} filters={filters} />}
-              <DropdownMenu>
+              {!site.publicAccess && !isPlaceholderSite && <AskControl site={site} selection={search} filters={filters} />}
+              <DropdownMenu onOpenChange={(open) => { if (open) preloadSiteView("pages"); }}>
                 <DropdownMenuTrigger asChild>
-                  <Button variant="ghost" size="36" className="max-w-24 gap-1 px-1.5 min-[380px]:max-w-40 sm:max-w-none sm:gap-2 sm:px-2.5" aria-label={m.switch_report_currently_value_b668c5({p0: view === 'overview' ? m.overview_b1ce57() : view === 'bots' ? m.bot_traffic_a5e738() : detailTitles[view as keyof typeof detailTitles] || m.overview_b1ce57()})}>
+                  <Button
+                    variant="ghost"
+                    size="36"
+                    className="max-w-24 gap-1 px-1.5 min-[380px]:max-w-40 sm:max-w-none sm:gap-2 sm:px-2.5"
+                    onMouseEnter={() => preloadSiteView("pages")}
+                    aria-label={m.switch_report_currently_value_b668c5({p0: view === 'overview' ? m.overview_b1ce57() : view === 'bots' ? m.bot_traffic_a5e738() : detailTitles[view as keyof typeof detailTitles] || m.overview_b1ce57()})}
+                  >
                     <span className="truncate">{view === 'overview' ? m.overview_b1ce57() : view === 'bots' ? m.bot_traffic_a5e738() : detailTitles[view as keyof typeof detailTitles] || m.overview_b1ce57()}</span>
                     <ChevronDown className="size-4 text-muted-foreground" />
                   </Button>
@@ -486,7 +542,13 @@ function SitePage({ me, loadingUser, onWorkspaceRetry, site, view, section, sour
                     {key:'bots', title:m.bot_traffic_a5e738(), icon:Bot},
                   ].filter(({key}) => canViewSection(site,key)).map(({key,title,icon:Icon}) => (
                     <DropdownMenuItem key={key} asChild className="grid min-h-11 grid-cols-[16px_minmax(0,1fr)_16px] items-center gap-2 rounded-sm px-2.5 py-1.5 font-normal sm:min-h-9 data-[current=true]:bg-muted data-[current=true]:font-medium" data-current={view===key}>
-                      <Link {...siteReportLocation(site, key)} search={compactSiteSearch(search,key as SiteView)} aria-current={view===key?'page':undefined}>
+                      <Link
+                        {...siteReportLocation(site, key)}
+                        search={compactSiteSearch(search,key as SiteView)}
+                        aria-current={view===key?'page':undefined}
+                        onMouseEnter={() => preloadSiteView(key)}
+                        onFocus={() => preloadSiteView(key)}
+                      >
                         <Icon className="size-4"/><span className="leading-5">{title}</span>{view===key?<Check className="size-4 text-primary"/>:<span/>}
                       </Link>
                     </DropdownMenuItem>
@@ -499,10 +561,10 @@ function SitePage({ me, loadingUser, onWorkspaceRetry, site, view, section, sour
                     </DropdownMenuCheckboxItem>
                   )}
                   {site.canManage && <DropdownMenuItem asChild className="evumi-menu-row">
-                    <Link to="/$domain/settings/$section" params={{domain:siteRouteKey(site),section:'visibility'}} search={{}}><Eye className="size-4"/><span>{m.public_settings_title()}</span><span/></Link>
+                    <Link to="/$domain/settings/$section" params={{domain:siteRouteKey(site),section:'visibility'}} search={{}} onMouseEnter={() => preloadSiteView("settings")} onFocus={() => preloadSiteView("settings")}><Eye className="size-4"/><span>{m.public_settings_title()}</span><span/></Link>
                   </DropdownMenuItem>}
                   {site.canEdit && <DropdownMenuItem asChild className="grid min-h-11 grid-cols-[16px_minmax(0,1fr)_16px] items-center gap-2 rounded-sm px-2.5 py-1.5 font-normal sm:min-h-9">
-                    <Link to="/$domain/settings/$section" params={{domain:siteRouteKey(site),section:'general'}} search={{}}><Settings2 className="size-4"/><span className="leading-5">{m.site_settings_f0cac3()}</span><span/></Link>
+                    <Link to="/$domain/settings/$section" params={{domain:siteRouteKey(site),section:'general'}} search={{}} onMouseEnter={() => preloadSiteView("settings")} onFocus={() => preloadSiteView("settings")}><Settings2 className="size-4"/><span className="leading-5">{m.site_settings_f0cac3()}</span><span/></Link>
                   </DropdownMenuItem>}
                   <DropdownMenuItem asChild className="grid min-h-11 grid-cols-[16px_minmax(0,1fr)_16px] items-center gap-2 rounded-sm px-2.5 py-1.5 font-normal sm:min-h-9">
                     <Link {...backToSites}><ArrowLeft className="size-4"/><span className="leading-5">{team ? m.back_to_sites_bb182f() : m.explore_sites_title()}</span><span/></Link>
@@ -600,6 +662,7 @@ function SitePage({ me, loadingUser, onWorkspaceRetry, site, view, section, sour
             <Analytics
               key={site.id}
               site={site}
+              isPlaceholderSite={isPlaceholderSite}
               includeImported={search.includeImported !== false}
               selection={{
                 period: search.period,
@@ -647,14 +710,42 @@ function CurrentVisitors({ site }: { site: Site }) {
   );
 }
 
+function AnalyticsRefreshButton({
+  site,
+  watermark,
+  onRefresh,
+}: {
+  site: Site;
+  watermark?: number | null;
+  onRefresh: () => void;
+}) {
+  const refreshing = useIsFetching({ predicate: siteReportQuery(site) }) > 0;
+  return (
+    <Button
+      variant="ghost"
+      size="sm"
+      className="gap-1.5 text-xs text-muted-foreground"
+      disabled={refreshing}
+      onClick={onRefresh}
+    >
+      <RefreshCw className="size-3" />
+      {watermark
+        ? m.latest_event_value_d76495({p0: new Date(watermark).toLocaleTimeString(getLocale(), { timeZone: site.timezone, hour: "2-digit", minute: "2-digit" })})
+        : m.refresh_analytics_bc87a4()}
+    </Button>
+  );
+}
+
 function Analytics({
   includeImported,
   site,
+  isPlaceholderSite = false,
   selection,
   filters,
   onFilter,
 }: {
   site: Site;
+  isPlaceholderSite?: boolean;
   selection: DateSelection;
   includeImported: boolean;
   filters: DashboardFilter[];
@@ -674,8 +765,7 @@ function Analytics({
   >("visitors");
   const client = useQueryClient();
   const [now, setNow] = useState(Date.now);
-  const cards = siteReportQuery(site);
-  const refreshing = useIsFetching({ predicate: cards }) > 0;
+  const cards = useMemo(() => siteReportQuery(site), [site.id, site.teamId]);
   // Advance the cutoff only after the previous refresh settles, so slow cards never overlap.
   const refresh = () => { if (!client.isFetching({ predicate: cards })) setNow(Date.now()); };
   useEffect(() => {
@@ -683,17 +773,35 @@ function Analytics({
     const stopResume = onReportResume(refresh);
     return () => { clearInterval(timer); stopResume(); };
   }, [selection.period, client, site.id, site.teamId]);
-  const effectiveSelection = safeDateSelection(selection, now, site.timezone);
-  const scope: Scope = {
-    site, ...safeReportRange(effectiveSelection, now, site.timezone), includeImported, filters, refreshAt: now,
+  const effectiveSelection = useMemo(
+    () => safeDateSelection(selection, now, site.timezone),
+    [selection.period, selection.from, selection.to, selection.comparison, selection.compareFrom, selection.compareTo, selection.matchDayOfWeek, now, site.timezone],
+  );
+  const scope = useMemo<Scope>(() => ({
+    site,
+    ...safeReportRange(effectiveSelection, now, site.timezone),
+    includeImported,
+    filters,
+    refreshAt: now,
     refreshWindow: reportRefreshWindow(effectiveSelection, now, site.timezone),
-  };
-  const annotationStart = effectiveSelection.period === "all" ? 0 : annotationListStart(scope.start, site.timezone);
-  // Start loading annotations in parallel with overview instead of waiting for OverviewChart to mount.
-  useAnnotations(site, annotationStart, !site.publicAccess);
+  }), [site, effectiveSelection, now, includeImported, filters]);
+  const annotationStart = useMemo(
+    () => (effectiveSelection.period === "all" ? 0 : annotationListStart(scope.start, site.timezone)),
+    [effectiveSelection.period, scope.start, site.timezone],
+  );
+  // Start loading annotations and deterministic comparison metrics in parallel with overview.
+  useAnnotations(site, annotationStart, !site.publicAccess && !isPlaceholderSite);
+  const eagerCompare = useMemo(
+    () => eagerComparisonRange(scope, effectiveSelection),
+    [scope, effectiveSelection],
+  );
+  useQuery(overviewComparisonRawQueryOptions(scope, effectiveSelection, eagerCompare, !!eagerCompare));
   const query = useQuery(overviewCurrentQueryOptions(client, scope, effectiveSelection));
-  const comparison = useQuery(overviewComparisonQueryOptions(scope, effectiveSelection, query.data, !query.isPlaceholderData));
-  const data = query.data && overviewCardData(query.data, comparison.data, effectiveSelection, site.timezone);
+  const comparison = useQuery(overviewComparisonQueryOptions(scope, effectiveSelection, query.data, !query.isPlaceholderData, undefined, client));
+  const data = useMemo(
+    () => query.data && overviewCardData(query.data, comparison.data, effectiveSelection, site.timezone),
+    [query.data, comparison.data, effectiveSelection, site.timezone],
+  );
   const error = query.error || comparison.error;
   return (
     <div className="grid min-w-0 grid-cols-1 gap-6">
@@ -768,18 +876,7 @@ function Analytics({
       )}
       <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-muted-foreground">
         <span>{m.site_timezone_label({ timezone: site.timezone })}</span>
-        <Button
-          variant="ghost"
-          size="sm"
-          className="gap-1.5 text-xs text-muted-foreground"
-          disabled={refreshing}
-          onClick={refresh}
-        >
-          <RefreshCw className="size-3" />
-          {data?.watermark
-            ? m.latest_event_value_d76495({p0: new Date(data.watermark).toLocaleTimeString(getLocale(), { timeZone: site.timezone, hour: "2-digit", minute: "2-digit" })})
-            : m.refresh_analytics_bc87a4()}
-        </Button>
+        <AnalyticsRefreshButton site={site} watermark={data?.watermark} onRefresh={refresh} />
       </div>
     </div>
   );

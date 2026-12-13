@@ -1,0 +1,51 @@
+---
+title: "Importing historical data"
+description: "Import Plausible CSV/ZIP, Umami, Google Analytics 4, and Plausible CE history with preview, publish, and revoke controls."
+---
+
+Evumi supports four historical import sources under **Site settings → Imports**. Every import follows the same explicit lifecycle — **stage → preview → publish → revoke** — so you can inspect coverage, conflicts, and date ranges before anything appears in reports, and remove an import cleanly later without touching live collected events.
+
+## Supported sources
+
+| Source | Input format | Data granularity | Notes |
+| --- | --- | --- | --- |
+| **Plausible CSV / ZIP** | Plausible export `.zip` or individual `imported_*.csv` files | Daily aggregates | Merges visitors, sources, pages, entry/exit pages, locations, devices, browsers, OS, and custom events. |
+| **Umami** | `.csv`, `.csv.gz`, or `.zip` of event export CSVs | Daily aggregates | Accepts Umami Cloud exports or self-hosted PostgreSQL/MySQL event exports; automatically ends before the site's first live event. |
+| **Google Analytics 4** | Authorized GA4 property via team OAuth client | Daily aggregates | Configured per team under [Google integrations](/guides/google); supports optional `preserve-sequences` native precedence. |
+| **Plausible CE snapshot** | Exported Plausible CE snapshot package | Raw events + imported history | Carries over raw historical events, sessions, and site configuration from a self-hosted Plausible CE database. |
+
+## Preview, publish, and revoke workflow
+
+1. **Stage**: Upload the archive or start a GA4 fetch. The app server spools the input and queues background validation in `apps/analytics` without blocking live traffic.
+2. **Preview**: Inspect the detected date range, datasets, timezone, row counts, and any overlap with existing live events or previously published imports.
+3. **Publish**: Atomically activates the import in `import_manifests` and records its covered windows in `source_coverage`. Published history merges into overview, breakdown, and goal reports automatically when **Include imported history** is enabled.
+4. **Revoke**: Removes the import's datasets and coverage entries so reports return to live collected data (plus any other published imports).
+
+## How imported history merges with live data
+
+- **Whole local calendar days only**: Daily aggregates are never prorated across partial days or intraday (minute/hour) buckets. When a report range covers imported daily data, Evumi reports the actual chart resolution (`seriesInterval: "day"`) and returns coverage metadata (`history.included`, `history.excluded`) explaining any excluded slices.
+- **No double-counting**: `source_coverage` prevents overlapping imports and skips late native events that fall inside a published aggregate-only window. For GA4 imports where raw events already exist for funnels or timelines, choosing `preserve-sequences` records `import_native_precedence` so aggregate totals come from the import while raw event sequences remain intact for funnels and session timelines.
+- **Toggleable at query time**: Dashboard users can toggle **Include imported history** in the report menu; Stats API v2 callers control it via `include.imports` (defaults to `false`).
+
+## Importing from Umami
+
+Open **Site settings → Imports → Umami** and upload the event export for one Umami website (`.csv`, `.csv.gz`, or `.zip` of `.csv` files):
+
+- **Umami Cloud**: Go to **Settings → Data → Export** and upload the downloaded `.csv.gz`.
+- **Self-hosted (PostgreSQL)**: Export the website's events joined with their sessions, replacing `<WEBSITE-ID>`:
+
+```sh
+psql "$UMAMI_DATABASE_URL" -c "\copy (SELECT e.website_id, e.session_id, e.visit_id, e.hostname, s.browser, s.os, s.device, s.country, s.region, s.city, e.url_path, e.url_query, e.utm_source, e.utm_medium, e.utm_campaign, e.utm_content, e.utm_term, e.referrer_path, e.referrer_domain, e.event_type, e.event_name, to_char(e.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS') AS created_at FROM website_event e JOIN session s ON s.session_id = e.session_id WHERE e.website_id = '<WEBSITE-ID>' ORDER BY e.created_at) TO STDOUT WITH (FORMAT csv, HEADER true)" | gzip > umami-events.csv.gz
+```
+
+Only `session_id`, `created_at`, `event_type`, and `url_path` are required; drop columns your Umami version does not have. The repository's `docs/umami-imports.md` documents the MySQL export query and complete field mapping. Umami's dashboard summary `download.zip` contains period totals rather than daily event rows and cannot be imported.
+
+Umami events are reduced to daily totals in your chosen timezone: visitors (Umami sessions), visits, bounces, visit duration, sources, pages, entry/exit pages, countries, cities, devices, browsers, operating systems, and custom event counts are preserved. Umami regions are imported as ISO subdivision codes (such as `US-CA`) and do not merge with native region names. Custom event properties, revenue, page titles, and browser versions are not imported. The import never includes the current day and stops the day before the site's first live event so it cannot overlap collected traffic.
+
+## Exporting your data
+
+You can export collected data back out of Evumi at any time from **Site settings → Historical imports** or via the lifecycle export endpoints:
+
+- **Plausible-compatible CSV/ZIP**: Daily aggregate tables matching Plausible's import format.
+- **Raw events (CSV or NDJSON)**: Bounded event exports respecting hidden-property policies.
+- **Full breakdown CSV**: Complete ranked dimension exports directly from any expanded report dialog.
