@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.4.1] - 2026-12-13
+
+### Added
+- **Consumer-side FIFO batch coalescing**: `apps/analytics` now coalesces contiguous same-team FIFO batches into larger DuckDB transactions (up to 16,384–32,768 events/tx via atomic `evumiPeekCoalesceV1` and idempotent `evumiCommitHeadsV1`), with automatic head-only fallback for poison successors or coalesced memory-limit errors.
+- **Native `DuckDBAppender` vectorized writes & single-writer hot caches**: Replaced `JSON.stringify` + `from_json` + `unnest` ingestion with `@duckdb/node-api` `DuckDBAppender` fast paths and bounded per-team hot caches (`ReceiptDedupCache` time-sliced Exact/Bloom filter, `ActiveSessionCache` 30-minute LRU with midnight-rotated `visitor_id` origin index, and `CoverageCache`), plus batched payment-origin and multi-session attribution repair SQL.
+- **Hot `.duckdb` + Cold Daily Sorted Zstd Parquet tiering**: Added opt-in cold archival (`DUCKDB_COLD_ARCHIVE_DAYS`, `/lifecycle/archive-cold`, `/lifecycle/compact-cold`, `/lifecycle/cold-stats`) exporting completed UTC days sorted by `(site_id, received_at)` to Zstd Parquet (~6 B/event), schema-evolution-safe `${db}.tiered` union views with O(1) hot-only bypass for recent queries, O(1) retention partition dropping with straddling-session protection, RowGroup `min/max`-pruned site deletion with background compaction, S3 object stat/delete support, and `docs/rfc-hot-cold-parquet-tiering.md`.
+- **High-traffic deployment profile & scale benchmark**: Added `compose.high-traffic.yml` (separated from `compose.1c1g.yml`), configurable intake/queue/cache tuning (`INGEST_MAX_RECEIVING`, `INGEST_BATCH_MAX_*`, `INGEST_COALESCE_*`, `INGEST_DEDUP_CACHE_MB`, `INGEST_SESSION_CACHE_MAX`, `DUCKDB_CHECKPOINT_THRESHOLD`), and `bun run scripts/benchmark.ts scale` for 1M / 10M / high-traffic Redis benchmarks.
+
+### Changed
+- Human team queues default to `INGEST_BATCH_MAX_EVENTS=128`, `removeOnComplete: true` (`INGEST_REMOVE_COMPLETED` override), zero-allocation UTF-8/escape-aware `estimateEventBytes()`, reduced `appendAcrossQueues` Redis round trips, and multi-team worker discovery across `wait`/`delayed`/`active` jobs so coalesced jobs drain cleanly without stranding.
+- Strict startup validation for `INGEST_MAX_RECEIVING` and numeric `DUCKDB_*` / `INGEST_*` analytics environment settings.
+
+### Fixed
+- **10M-row report `BLOCKWISE_NL_JOIN` lockup**: Rewrote `e.session_id != ''` inside `LEFT JOIN ... ON` clauses in `report-sql.ts` and `stats-query.ts` to `s.id != ''` / `sm.session_id != ''`, restoring DuckDB `HASH_JOIN` and eliminating >15s report timeouts during concurrent ingestion.
+- **Shutdown flush race**: Fixed `OrderedIngestQueue.close()` racing with microtask burst flushes so queued batches drain cleanly before closing Redis connections.
+
+### Upgrade
+- Upgrade **both** `app` and `analytics` images together: both processes adopt the updated queue batching/coalescing protocol and DuckDB ingestion engine. No breaking control-plane SQLite or DuckDB schema changes; existing `0.4.0` data volumes continue working in place.
+- Align application and `@evumi/tracker` artifacts at `0.4.1`.
+
 ## [0.4.0] - 2026-12-11
 
 ### Added
