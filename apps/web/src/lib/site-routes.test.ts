@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createMemoryHistory, createRootRoute, createRoute, createRouter } from "@tanstack/react-router";
-import { canonicalSiteLocation, reportViews, settingSections, siteRouteOptions } from "./site-routes";
+import { canonicalSiteLocation, isPublicSiteShareId, reportViews, settingSections, siteRouteOptions } from "./site-routes";
 import { validateSiteSearch } from "./site-search";
 
 const validate = (s: Record<string, unknown>) => validateSiteSearch(s, settingSections);
@@ -87,4 +87,42 @@ test("short share routes retain filters and report navigation without admitting 
   for (const path of ["/share/abc123/settings/general", "/share/invalid", "/share/abc123/missing"])
     expect(canonicalSiteLocation(path,validate({}))).toBeNull();
   expect(canonicalSiteLocation("/share/abc123",validate({view:"settings"}))).toBeNull();
+});
+
+test("isPublicSiteShareId distinguishes 6-char public site slugs from 12-char named share links and preserves compact embed params", async () => {
+  expect(isPublicSiteShareId("v050cc")).toBe(true);
+  expect(isPublicSiteShareId("abc123")).toBe(true);
+  for (const id of ["", "abc12", "abc1234", "abcdefghijkl", "ABC123", "share-123456"]) {
+    expect(isPublicSiteShareId(id)).toBe(false);
+  }
+  const router = makeRouter("/share/v050cc");
+  await router.load();
+  await router.navigate({ to: "/share/$publicSiteId", params: { publicSiteId: "v050cc" }, search: {} as never });
+  expect(router.state.location.href).toBe("/share/v050cc");
+  await router.navigate({ to: "/share/$publicSiteId", params: { publicSiteId: "v050cc" }, search: { period: "28d", embed: true, theme: "dark" } as never });
+  expect(router.state.location.href).toBe("/share/v050cc?period=28d&embed=true&theme=dark");
+  expect(router.state.location.search).toMatchObject({ period: "28d", embed: true, theme: "dark" });
+
+  // SSR canonicalization of ?embed=true&theme=system on a 12-char named share link must not rewrite embed=true into embed=%22true%22.
+  const ssrRoot = createRootRoute();
+  const ssrShare = createRoute({
+    getParentRoute: () => ssrRoot,
+    path: "share/$publicSiteId",
+    validateSearch: validate,
+    search: siteRouteOptions.search,
+  });
+  const ssrRouter = createRouter({
+    routeTree: ssrRoot.addChildren([ssrShare]),
+    history: createMemoryHistory({ initialEntries: ["/share/titdrfupy0px?embed=true&theme=system"] }),
+    isServer: true,
+    origin: "http://localhost",
+  });
+  await ssrRouter.load();
+  const canonical = ssrRouter.buildLocation({
+    to: "/share/$publicSiteId",
+    params: { publicSiteId: "titdrfupy0px" },
+    search: ssrRouter.state.location.search as never,
+    _includeValidateSearch: true,
+  } as never);
+  expect(canonical.href).toBe("/share/titdrfupy0px?embed=true&theme=system");
 });

@@ -61,12 +61,15 @@ Keep event names consistent with goals and funnel steps. Explicit route template
 ## Web Vitals
 
 ```ts
-import { captureWebVitals } from '@evumi/tracker/vitals';
-
-captureWebVitals(analytics, { routePatterns: ['/products/:id'] });
+const analytics = createTracker({
+  domain,
+  apiHost,
+  routePatterns: ['/products/:id'],
+  webVitals: true,
+});
 ```
 
-Optional. Sends LCP, INP, CLS, FCP and TTFB for the [Web Vitals report](/guides/web-vitals). Sites that use the hosted script turn it on in Site settings instead.
+Optional. Sends LCP, INP, CLS, FCP and TTFB for the [Web Vitals report](/guides/web-vitals) and automatically reuses the tracker's `routePatterns` (or import `captureWebVitals` from `@evumi/tracker/vitals` if you need a manual cleanup function). Sites using the hosted script add the `data-web-vitals` attribute to `<script src=".../js/script.js">`.
 
 ## JavaScript errors
 
@@ -75,7 +78,7 @@ const analytics = createTracker({ domain, apiHost, errors: { auto: true, release
 void analytics.captureException(error);
 ```
 
-Optional. `errors.auto` reports uncaught errors and unhandled rejections; `captureException` reports a caught one, and `EvumiErrorBoundary` from `@evumi/tracker/react` reports render errors. Sites that use the hosted script turn it on in Site settings instead. See [error tracking](/guides/error-tracking).
+Optional. `errors.auto` reports uncaught errors and unhandled rejections; `captureException` reports a caught one, and `EvumiErrorBoundary` from `@evumi/tracker/react` reports render errors. Sites using the hosted script add the `data-js-errors` attribute to `<script src=".../js/script.js">`. See [error tracking](/guides/error-tracking).
 
 ## Verify
 

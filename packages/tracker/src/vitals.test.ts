@@ -300,3 +300,160 @@ test("routePatterns report the load and interaction paths as route templates, li
   const invalid = await browserFixture();
   expect(() => invalid.capture({ routePatterns: ["products/:id"] })).toThrow("Route templates must be absolute paths");
 });
+
+test("createTracker and createElectronTracker webVitals option reuses routePatterns and stays off by default", async () => {
+  const [coreBundle, electronBundle] = await Promise.all([
+    build({
+      entryPoints: [import.meta.dir + "/core.ts"],
+      bundle: true,
+      write: false,
+      format: "iife",
+      globalName: "sdk",
+      plugins: [{
+        name: "upstream",
+        setup(b) {
+          b.onResolve({ filter: /^\.\/upstream\.js$/ }, () => ({ path: "upstream", namespace: "fake" }));
+          b.onLoad({ filter: /.*/, namespace: "fake" }, () => ({ contents: "export const upstream = () => globalThis.upstream()", loader: "js" }));
+        },
+      }],
+    }),
+    build({
+      entryPoints: [import.meta.dir + "/electron.ts"],
+      bundle: true,
+      write: false,
+      format: "iife",
+      globalName: "electronSdk",
+      plugins: [{
+        name: "upstream",
+        setup(b) {
+          b.onResolve({ filter: /^\.\/upstream\.js$/ }, () => ({ path: "upstream", namespace: "fake" }));
+          b.onLoad({ filter: /.*/, namespace: "fake" }, () => ({ contents: "export const upstream = () => globalThis.upstream()", loader: "js" }));
+        },
+      }],
+    }),
+  ]);
+
+  const runBrowser = (bundleText: string, href: string, init: (ctx: any) => void) => {
+    const events: { name: string; options: any }[] = [];
+    const docListeners: Record<string, ((e?: any) => void)[]> = {};
+    const observers: { type: string; disconnected: boolean; cb: (list: { getEntries: () => any[] }) => void }[] = [];
+    class FakePerformanceObserver {
+      private record: { type: string; disconnected: boolean; cb: (list: { getEntries: () => any[] }) => void } | null = null;
+      constructor(private cb: (list: { getEntries: () => any[] }) => void) {}
+      observe(opts: { type: string }) {
+        this.record = { type: opts.type, disconnected: false, cb: this.cb };
+        observers.push(this.record);
+      }
+      takeRecords() { return []; }
+      disconnect() { if (this.record) this.record.disconnected = true; }
+    }
+    const instance = {
+      init() {},
+      track(name: string, options: any) {
+        events.push({ name, options });
+        options.callback?.({ status: 202 });
+      },
+    };
+    const context: any = {
+      URL, URLSearchParams, console, setTimeout, clearTimeout,
+      PerformanceObserver: FakePerformanceObserver,
+      performance: { now: () => 500, getEntriesByType: (t: string) => t === "navigation" ? [{ entryType: "navigation", responseStart: 120 }] : [] },
+      location: new URL(href),
+      document: {
+        visibilityState: "visible",
+        querySelectorAll: () => [],
+        addEventListener(type: string, fn: (e?: any) => void) { (docListeners[type] ??= []).push(fn); },
+        removeEventListener(type: string, fn: (e?: any) => void) {
+          docListeners[type] = (docListeners[type] ?? []).filter((item) => item !== fn);
+        },
+      },
+      addEventListener() {},
+      removeEventListener() {},
+      upstream: () => instance,
+    };
+    context.window = context;
+    runInNewContext(bundleText, context);
+    init(context);
+    return {
+      events,
+      observers,
+      hide() {
+        context.document.visibilityState = "hidden";
+        for (const fn of docListeners.visibilitychange ?? []) fn({ timeStamp: 1000 });
+      },
+    };
+  };
+
+  // Off by default
+  const off = runBrowser(coreBundle.outputFiles[0]!.text, "https://site.test/products/42", (ctx) => {
+    ctx.sdk.createTracker({ domain: "site.test", apiHost: "https://collector.test", routePatterns: ["/products/:id"] });
+  });
+  expect(off.observers).toHaveLength(0);
+
+  // Enabled with boolean true: inherits tracker routePatterns automatically
+  const on = runBrowser(coreBundle.outputFiles[0]!.text, "https://site.test/products/42", (ctx) => {
+    ctx.sdk.createTracker({ domain: "site.test", apiHost: "https://collector.test", routePatterns: ["/products/:id"], webVitals: true });
+  });
+  on.hide();
+  await new Promise((r) => setTimeout(r, 15));
+  const vitals = on.events.filter((e) => e.name === "Web Vitals");
+  expect(vitals.length).toBeGreaterThanOrEqual(1);
+  expect(vitals.find((e) => e.options.props.metric === "TTFB")?.options.props).toEqual({
+    metric: "TTFB",
+    value: 120,
+    rating: "good",
+    path: "/products/:id",
+  });
+
+  // Options object respects subset of metrics while still inheriting routePatterns
+  const subset = runBrowser(coreBundle.outputFiles[0]!.text, "https://site.test/products/99", (ctx) => {
+    ctx.sdk.createTracker({ domain: "site.test", apiHost: "https://collector.test", routePatterns: ["/products/:id"], webVitals: { metrics: ["TTFB"] } });
+  });
+  subset.hide();
+  await new Promise((r) => setTimeout(r, 15));
+  expect(subset.events.map((e) => e.options.props)).toEqual([{ metric: "TTFB", value: 120, rating: "good", path: "/products/:id" }]);
+
+  // Electron hash routing resolves #/projects/7 through routePatterns
+  const electron = runBrowser(electronBundle.outputFiles[0]!.text, "file:///app/index.html#/projects/7", (ctx) => {
+    ctx.electronSdk.createElectronTracker({ domain: "desktop.test", apiHost: "https://collector.test", routePatterns: ["/projects/:id"], webVitals: { metrics: ["TTFB"] } });
+  });
+  electron.hide();
+  await new Promise((r) => setTimeout(r, 15));
+  expect(electron.events.map((e) => e.options.props)).toEqual([{ metric: "TTFB", value: 120, rating: "good", path: "/projects/:id" }]);
+
+  // Repeated createTracker calls (HMR / Fast Refresh) tear down prior core-owned observers and let latest options win
+  const seenCallbacks: string[] = [];
+  const repeated = runBrowser(coreBundle.outputFiles[0]!.text, "https://site.test/products/7", (ctx) => {
+    ctx.sdk.createTracker({
+      domain: "site.test",
+      apiHost: "https://collector.test",
+      routePatterns: ["/products/:id"],
+      webVitals: { metrics: ["TTFB"], onMetric: () => seenCallbacks.push("first") },
+    });
+    ctx.sdk.createTracker({
+      domain: "site.test",
+      apiHost: "https://collector.test",
+      routePatterns: ["/products/:id"],
+      webVitals: { metrics: ["TTFB"], onMetric: () => seenCallbacks.push("second") },
+    });
+  });
+  expect(repeated.observers.filter((o) => o.disconnected).length).toBeGreaterThanOrEqual(1);
+  repeated.hide();
+  await new Promise((r) => setTimeout(r, 15));
+  expect(seenCallbacks).toEqual(["second"]);
+
+  // Passing webVitals: false/omitted on HMR reload tears down previous core-owned observers; null never throws
+  const disabledAfterReload = runBrowser(coreBundle.outputFiles[0]!.text, "https://site.test/products/8", (ctx) => {
+    ctx.sdk.createTracker({ domain: "site.test", apiHost: "https://collector.test", webVitals: { metrics: ["TTFB"] } });
+    ctx.sdk.createTracker({ domain: "site.test", apiHost: "https://collector.test", webVitals: null });
+  });
+  expect(disabledAfterReload.observers.every((o) => o.disconnected)).toBe(true);
+  disabledAfterReload.hide();
+  await new Promise((r) => setTimeout(r, 15));
+  expect(disabledAfterReload.events).toHaveLength(0);
+
+  // Invalid webVitals.routePatterns fails fast even during SSR (no window); webVitals: null is safe
+  const { createTracker } = await import("./core");
+  expect(() => createTracker({ domain: "site.test", apiHost: "https://collector.test", webVitals: null as any })).not.toThrow();
+  expect(() => createTracker({ domain: "site.test", apiHost: "https://collector.test", webVitals: { routePatterns: ["relative/path"] } })).toThrow("Route templates must be absolute paths");
+});

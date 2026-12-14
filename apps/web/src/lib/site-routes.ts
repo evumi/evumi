@@ -26,12 +26,17 @@ export function importLocation(domain: string, source: "csv" | "umami" | "ce" | 
     : { to: "/$domain/settings/imports/$source" as const, params: { domain, source }, search: {} };
 }
 
+/** Standard site public share slugs are always 6 lowercase alphanumeric characters (named share links are 12). */
+export function isPublicSiteShareId(id: string): boolean {
+  return /^[a-z0-9]{6}$/.test(id);
+}
+
 /** Resolve old navigation queries once. On deep links the path always wins. */
 export function canonicalSiteLocation(pathname: string, search: SiteSearch) {
   let segments = pathname.split("/").filter(Boolean);
   const shared = segments[0] === "share";
   if (shared) {
-    if (!/^[a-z0-9]{6}$/.test(segments[1] || "")) return null;
+    if (!isPublicSiteShareId(segments[1] || "")) return null;
     segments = segments.slice(1);
   }
   const domain = segments[0];

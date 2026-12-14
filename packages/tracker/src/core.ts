@@ -2,8 +2,9 @@ import { browserIdentity } from "./browser-identity.js";
 import { createBrowserErrorReporter, installErrorHandlers } from "./errors.js";
 import type { CaptureExceptionOptions, ErrorCaptureOptions } from "./error-report.js";
 import { paymentAttributionEndpoint, requestPaymentAttribution, type PaymentAttribution } from "./payments.js";
-import { compileRoutes, reportUrl, type CompiledRoutes } from "./routes.js";
+import { compileRoutes, reportPath, reportUrl, type CompiledRoutes } from "./routes.js";
 import { upstream, type Payload, type Upstream } from "./upstream.js";
+import { captureWebVitals, type WebVitalsOptions } from "./vitals.js";
 export type Properties = Record<string, string | number | boolean>;
 export interface TrackerOptions {
   domain: string;
@@ -23,6 +24,11 @@ export interface TrackerOptions {
   outboundLinks?: boolean;
   fileDownloads?: boolean;
   formSubmissions?: boolean;
+  /**
+   * Automatic Core Web Vitals capture (LCP, INP, CLS, FCP, TTFB).
+   * Set `true` or pass WebVitalsOptions; `routePatterns` defaults to the tracker's `routePatterns`.
+   */
+  webVitals?: boolean | WebVitalsOptions;
   /**
    * JavaScript error capture. `captureException()` always works; set `auto: true` to also report
    * uncaught errors and unhandled promise rejections. Limits, sampling, release and consent
@@ -52,6 +58,7 @@ export interface Tracker {
 }
 type Runtime = { fingerprint: string; ready: Promise<Upstream>; routes: CompiledRoutes; currentUrl?: string; captureReferrer?: boolean; lastNavigation?: string; lastPage?: PageviewOptions; visible?: boolean; serial: Promise<unknown>; pending: number; };
 const registryKey = Symbol.for("mizu.tracker.runtime.v1");
+const vitalsRegistryKey = Symbol.for("evumi.tracker.vitals.v1");
 /** Plausible defers the initial pageview of hidden and prerendered documents until they are shown. */
 function whenVisible(): Promise<void> {
   const shown = () => document.visibilityState !== "hidden" && (document.visibilityState as string) !== "prerender" && !(document as { prerendering?: boolean }).prerendering;
@@ -99,6 +106,10 @@ export function createTrackerRuntime(options: TrackerOptions, environment?: Trac
   if (!options.domain.trim() || /[\s/,@?#]/.test(options.domain)) throw new Error("A single site domain is required");
   const { endpoint, hostOrigin, basePath, endpointUrl } = resolveEventEndpoint(options.apiHost, options.endpoint);
   const routes = compileRoutes(options.routePatterns);
+  const vitalsRoutes =
+    options.webVitals && typeof options.webVitals === "object" && options.webVitals.routePatterns
+      ? compileRoutes(options.webVitals.routePatterns)
+      : routes;
   const fingerprint = JSON.stringify([options.domain, endpoint, options.routePatterns || [], options.includeSearchParams || null, !!options.captureOnLocalhost, !!options.outboundLinks, !!options.fileDownloads, !!options.formSubmissions, environment?.key || "web", options.identity || "cookieless", options.captureReferrer !== false]);
   const fail = (cause: unknown): TrackResult => {
     const error = cause instanceof Error ? cause : new Error(String(cause));
@@ -201,13 +212,40 @@ export function createTrackerRuntime(options: TrackerOptions, environment?: Trac
       return task;
     } catch (error) { return Promise.resolve(fail(error)); }
   }
+  const track = (name: string, event: EventOptions = {}) =>
+    name === "pageview"
+      ? Promise.resolve(fail(new Error("Use pageview() for navigation tracking")))
+      : dispatch(name, event);
   const errorTracker = { track: (name: string, event: EventOptions) => dispatch(name, event) };
   const errors = createBrowserErrorReporter(errorTracker, options.errors);
   if (options.errors?.auto && typeof window !== "undefined") installErrorHandlers(errors);
+  if (typeof window !== "undefined") {
+    const host = window as Window & { [vitalsRegistryKey]?: () => void };
+    host[vitalsRegistryKey]?.();
+    delete host[vitalsRegistryKey];
+    if (options.webVitals) {
+      const vitalsOptions = typeof options.webVitals === "object" ? options.webVitals : {};
+      host[vitalsRegistryKey] = captureWebVitals({ track }, {
+        ...vitalsOptions,
+        routePatterns: vitalsOptions.routePatterns ?? options.routePatterns,
+        ...(!vitalsOptions.path && environment
+          ? {
+              path: () => {
+                try {
+                  return reportPath(new URL(environment.resolveUrl(location.href)).pathname, vitalsRoutes);
+                } catch {
+                  return "/";
+                }
+              },
+            }
+          : {}),
+      });
+    }
+  }
   return {
     captureException: (error, capture) => errors.capture(error, capture),
     pageview: (page = {}) => dispatch("pageview", { props: page.props }, page),
-    track: (name, event = {}) => name === "pageview" ? Promise.resolve(fail(new Error("Use pageview() for navigation tracking"))) : dispatch(name, event),
+    track,
     paymentAttribution: async () => typeof window === "undefined" ? null : requestPaymentAttribution({
       endpoint: paymentAttributionEndpoint(hostOrigin, basePath), domain: options.domain,
       url: environment?.resolveUrl(location.href) || location.href,

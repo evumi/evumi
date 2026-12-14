@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.4.4] - 2026-12-14
+
+### Added
+- **Data-attribute activation for hosted Web Vitals and JS errors**: Hosted tracker scripts (`/js/script.js` and capture variants) now include the built-in Web Vitals and JavaScript error add-ons gated by `data-web-vitals` and `data-js-errors` attributes (`data-*="false"` disables explicitly), so sites can toggle either capability without changing the `<script src>` filename. Legacy `.web-vitals.` and `.js-errors.` filenames (including reverse-proxied URLs) remain fully supported with ES2017-safe `try ... finally` flag cleanup and a bounded in-memory script response cache.
+- **Unified `webVitals` option in `@evumi/tracker`**: `createTracker()` and `createElectronTracker()` now accept `webVitals?: boolean | WebVitalsOptions`, automatically reusing `routePatterns` (and Electron hash route normalization) and cleaning up previous core-owned observers on repeated/HMR initialization; `@evumi/tracker/vitals` remains exported for manual lifecycle control.
+
+### Changed
+- **Instant public share Overview loading & clean share URLs**: 6-character public site share routes (`/share/<id>`) now render `SiteScreen` directly without issuing a blocking `/api/share-links/<id>` 404 probe (eliminating ~330–470 ms RTT stalls on initial load and every switch back to Overview while keeping 12-character named share links intact). Enabled compact search middleware on `/share/$publicSiteId` and stored `embed` as a boolean in `SiteSearch` so `?embed=true` never triggers SSR 307 canonicalization redirects to `?embed=%22true%22` that would break cross-origin iframe embeds.
+- **Unified installation guides**: Site settings → Installation now emits `data-web-vitals` / `data-js-errors` on the HTML/Plausible `<script>` tag and merges `webVitals: true` and `errors: { auto: true }` into a single copy-pasteable `createTracker` / `createElectronTracker` block without duplicating `analytics` or `routePatterns`.
+
+### Upgrade
+- App and analytics images can be upgraded together with zero schema changes; existing `0.4.3` data volumes continue working in place.
+- Align application and `@evumi/tracker` artifacts at `0.4.4`.
+
 ## [0.4.3] - 2026-12-14
 
 ### Changed
