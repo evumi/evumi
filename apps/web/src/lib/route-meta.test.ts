@@ -35,6 +35,12 @@ describe("robots meta directives", () => {
 			"$teamSlug.rollup.tsx",
 			"sites.new.tsx",
 			"share.$publicSiteId.tsx",
+			"share.$publicSiteId.index.tsx",
+			"share.$publicSiteId.$view.tsx",
+			"$domain.index.tsx",
+			"$domain.$view.tsx",
+			"$domain.settings.$section.tsx",
+			"$domain.settings.imports.$source.tsx",
 			"settings.admin.tsx",
 			"settings.api-keys.tsx",
 			"settings.profile.tsx",
@@ -45,10 +51,7 @@ describe("robots meta directives", () => {
 		}
 		for (const file of [
 			"$domain.tsx",
-			"$domain_.$view.tsx",
-			"$domain_.settings.$section.tsx",
-			"$domain_.settings.imports.$source.tsx",
-			"share.$publicSiteId_.$view.tsx",
+			"share.$publicSiteId.tsx",
 		]) {
 			expect(readRoute(file)).toContain("siteRouteOptions");
 		}

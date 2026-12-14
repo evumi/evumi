@@ -38,7 +38,7 @@ import {
 import { Tabs, TabsList, TabsTrigger } from "@evumi/ui/components/tabs";
 import { ArrowUpDown, Download, Info } from "lucide-react";
 import { api } from "../../lib/api";
-import { reportBody, reportQueryOptions, type ReportScope } from "../../lib/report-query";
+import { reportBody, reportQueryOptions, reportRefreshWindow, type ReportScope } from "../../lib/report-query";
 import { safeReportRange, type DateSelection } from "../../lib/report-range";
 
 const bucketPrefix: Record<RetentionInterval, string> = {
@@ -641,16 +641,18 @@ export function RetentionPage({
 	selection,
 	filters = [],
 	includeImported = true,
+	now,
 }: {
 	site: Site;
 	selection: DateSelection;
 	filters?: DashboardFilter[];
 	includeImported?: boolean;
+	now?: number;
 }) {
-	const range = useMemo(
-		() => safeReportRange(selection, Date.now(), site.timezone),
-		[selection.period, selection.from, selection.to, site.timezone],
-	);
+	const { at, range } = useMemo(() => {
+		const at = now ?? Date.now();
+		return { at, range: safeReportRange(selection, at, site.timezone) };
+	}, [selection.period, selection.from, selection.to, now, site.timezone]);
 	const scope: ReportScope = useMemo(
 		() => ({
 			site,
@@ -658,8 +660,9 @@ export function RetentionPage({
 			end: range.end,
 			filters,
 			includeImported,
+			refreshWindow: reportRefreshWindow(selection, at, site.timezone),
 		}),
-		[site, range.start, range.end, filters, includeImported],
+		[site, range.start, range.end, filters, includeImported, selection, at],
 	);
 	return <RetentionView scope={scope} />;
 }

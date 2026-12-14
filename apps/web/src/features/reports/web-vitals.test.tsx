@@ -6,7 +6,7 @@ import { DataTableProvider } from "@evumi/data-table";
 import * as m from "@evumi/i18n/messages";
 import { defaultPublicSettings, type DashboardFilter, type Site, type WebVitalsBreakdown, type WebVitalsReport } from "@evumi/shared";
 import { metricComparisonRange } from "../../lib/metric-comparison";
-import { safeReportRange, type DateSelection } from "../../lib/report-range";
+import { safeDateSelection, safeReportRange, type DateSelection } from "../../lib/report-range";
 import { vitalsKey, vitalsRankingId, vitalsRankingKey } from "../../lib/web-vitals";
 import { WebVitalsPage } from "./web-vitals";
 
@@ -138,4 +138,46 @@ test("a public page with hidden paths offers no page ranking", async () => {
   expect(html).toContain(escaped(m.vitals_breakdown_label({ metric: "LCP", dimension: m.devices_e15064() })));
   expect(html).not.toContain(escaped(m.vitals_breakdown_label({ metric: "LCP", dimension: m.pages_452c7b() })));
   expect(html).not.toContain("/pricing");
+});
+
+test("initial render registers summary, comparison and breakdown queries in parallel and keeps snapshots across cutoff refreshes only", async () => {
+  const selection: DateSelection = { period: "today" };
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } } });
+  const renderAt = async (at: number, filters: DashboardFilter[] = []) => {
+    const root = createRootRoute();
+    const routes = [
+      createRoute({ getParentRoute: () => root, path: "$domain/vitals", component: () => <WebVitalsPage site={member} selection={selection} filters={filters} onFilter={() => {}} now={at} /> }),
+      createRoute({ getParentRoute: () => root, path: "$domain/settings/$section", component: () => null }),
+      createRoute({ getParentRoute: () => root, path: "docs/$", component: () => null }),
+    ];
+    const router = createRouter({ routeTree: root.addChildren(routes), history: createMemoryHistory({ initialEntries: ["/example.com/vitals"] }), isServer: true, origin: "http://localhost" });
+    await router.load();
+    const stream = await renderToReadableStream(<QueryClientProvider client={client}><DataTableProvider><RouterProvider router={router as never} /></DataTableProvider></QueryClientProvider>);
+    await stream.allReady;
+    return (await new Response(stream).text()).replace(/<!--[\s\S]*?-->/g, "");
+  };
+
+  // Cold render before summary resolves still registers the breakdown query immediately (no sequential waterfall).
+  await renderAt(now);
+  const coldKeys = client.getQueryCache().getAll().map((q) => q.queryKey[0]);
+  expect(coldKeys).toContain("web-vitals");
+  expect(coldKeys).toContain("web-vitals-breakdown");
+
+  // Seed the completed snapshot at `now` (reusing the real meta registered by WebVitalsPage),
+  // then advance cutoff by 30s within the same calendar day.
+  const effective = safeDateSelection(selection, now, member.timezone);
+  const range = safeReportRange(effective, now, member.timezone);
+  client.setQueryData(vitalsKey(member, range, []), report);
+  client.setQueryData(vitalsRankingKey(member, ranking(range, [], "page"), 0), pages);
+
+  const refreshed = await renderAt(now + 30_000);
+  expect(refreshed).toContain("2.51 s");
+  expect(refreshed).toContain("/pricing");
+  expect(refreshed).not.toContain('data-slot="skeleton"');
+
+  // A different filter must never borrow the unfiltered snapshot.
+  const filtered = await renderAt(now + 30_000, [{ dimension: "device", operator: "is", values: ["Mobile"] }]);
+  expect(filtered).toContain('data-slot="skeleton"');
+  expect(filtered).not.toContain("/pricing");
+  client.clear();
 });

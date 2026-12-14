@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
 import { createMemoryHistory, createRootRoute, createRoute, createRouter } from "@tanstack/react-router";
+import { QueryClient } from "@tanstack/react-query";
+import { routeTree } from "../routeTree.gen";
 import { canonicalSiteLocation, isPublicSiteShareId, reportViews, settingSections, siteRouteOptions } from "./site-routes";
 import { validateSiteSearch } from "./site-search";
 
@@ -125,4 +127,68 @@ test("isPublicSiteShareId distinguishes 6-char public site slugs from 12-char na
     _includeValidateSearch: true,
   } as never);
   expect(canonical.href).toBe("/share/titdrfupy0px?embed=true&theme=system");
+});
+
+test("real routeTree keeps /$domain and /share/$publicSiteId mounted across view switches without shadowing team routes", async () => {
+  const makeAppRouter = (initial: string) =>
+    createRouter({
+      routeTree,
+      context: { queryClient: new QueryClient() },
+      history: createMemoryHistory({ initialEntries: [initial] }),
+      isServer: false,
+      origin: "http://localhost",
+    });
+
+  // Static team routes must win over dynamic /$domain/$view.
+  for (const [path, expectedId] of [
+    ["/my-team/sites", "/$teamSlug/sites"],
+    ["/my-team/boards", "/$teamSlug/boards"],
+    ["/my-team/boards/b1", "/$teamSlug/boards_/$boardId"],
+    ["/my-team/rollup", "/$teamSlug/rollup"],
+  ] as const) {
+    const r = makeAppRouter(path);
+    await r.load();
+    expect(r.state.matches.at(-1)?.routeId).toBe(expectedId);
+    expect(r.state.matches.some((m) => m.routeId === "/$domain")).toBe(false);
+  }
+
+  // Same-site view and settings switches share the /$domain layout route so SiteScreen stays mounted.
+  const r = makeAppRouter("/demo.evumi.test");
+  await r.load();
+  const initialDomainMatchId = r.state.matches.find((m) => m.routeId === "/$domain")?.id;
+  expect(initialDomainMatchId).toBeTruthy();
+  for (const next of [
+    { to: "/$domain/$view", params: { domain: "demo.evumi.test", view: "pages" }, search: {} },
+    { to: "/$domain/$view", params: { domain: "demo.evumi.test", view: "events" }, search: {} },
+    { to: "/$domain/$view", params: { domain: "demo.evumi.test", view: "vitals" }, search: {} },
+    { to: "/$domain/settings/$section", params: { domain: "demo.evumi.test", section: "general" }, search: {} },
+    { to: "/$domain/settings/imports/$source", params: { domain: "demo.evumi.test", source: "ga4" }, search: {} },
+    { to: "/$domain", params: { domain: "demo.evumi.test" }, search: {} },
+  ]) {
+    await r.navigate(next as never);
+    expect(r.state.matches.find((m) => m.routeId === "/$domain")?.id).toBe(initialDomainMatchId);
+  }
+
+  // Parent beforeLoad still rejects invalid child views and canonicalizes /settings on client switches.
+  await r.navigate({ to: "/$domain/$view", params: { domain: "demo.evumi.test", view: "settings" }, search: {} } as never);
+  expect(r.state.location.pathname).toBe("/demo.evumi.test/settings/general");
+  await r.navigate({ to: "/$domain/$view", params: { domain: "demo.evumi.test", view: "missing" }, search: {} } as never);
+  expect(r.state.matches.some((m) => m.status === "notFound" || ("globalNotFound" in m && Boolean(m.globalNotFound)))).toBe(true);
+
+  // Public 6-char shares keep /share/$publicSiteId mounted across view switches; 12-char named links reject subviews.
+  const pub = makeAppRouter("/share/v050cc");
+  await pub.load();
+  const initialShareMatchId = pub.state.matches.find((m) => m.routeId === "/share/$publicSiteId")?.id;
+  expect(initialShareMatchId).toBeTruthy();
+  await pub.navigate({ to: "/share/$publicSiteId/$view", params: { publicSiteId: "v050cc", view: "pages" }, search: {} } as never);
+  expect(pub.state.matches.find((m) => m.routeId === "/share/$publicSiteId")?.id).toBe(initialShareMatchId);
+
+  const named = makeAppRouter("/share/titdrfupy0px?embed=true&theme=system");
+  await named.load();
+  expect(named.state.location.href).toBe("/share/titdrfupy0px?embed=true&theme=system");
+  expect(named.state.matches.at(-1)?.status).toBe("success");
+
+  const namedSub = makeAppRouter("/share/titdrfupy0px/pages");
+  await namedSub.load();
+  expect(namedSub.state.matches.some((m) => m.status === "notFound" || ("globalNotFound" in m && Boolean(m.globalNotFound)))).toBe(true);
 });

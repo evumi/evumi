@@ -20,20 +20,21 @@ export const detailTitles={get pages() { return m.pages_452c7b(); },get events()
 const duration=(v:number|null|undefined)=>{if(v==null)return '—';const seconds=Math.max(0,Math.round(v));return seconds<60?m.values_e9dc5d({p0: seconds}):m.valuem_values_ce597b({p0: Math.floor(seconds/60), p1: seconds%60});};
 const numericColumns=new Set(['duration','events','pageviews','visitors','visits','bounceRate']);
 function Sparkline({data=[]}:{data?:DetailRow['trend']}){const max=Math.max(1,...data.map(p=>p.value));return <svg role="img" aria-label={m.trend_for_the_selected_period_435b5d()} viewBox="0 0 112 26" className="h-7 w-28 text-primary"><title>{m.event_trend_for_the_selected_81b1f5()}</title>{data.map((p,i)=><rect key={i} x={i*4} y={25-p.value/max*23} width="3" height={p.value/max*23} rx=".5" fill="currentColor"/>)}</svg>}
-export function DetailPage({site,kind,selection,filters}:{site:Site;kind:Exclude<DetailKind,'realtime'>;selection:DateSelection;filters:DashboardFilter[]}){
+export function DetailPage({site,kind,selection,filters,now}:{site:Site;kind:Exclude<DetailKind,'realtime'>;selection:DateSelection;filters:DashboardFilter[];now?:number}){
  const client=useQueryClient();
  const [search,setSearch]=useState(''),[page,setPage]=useState(0),[sorting,setSorting]=useState<SortingState>([]),[visibility,setVisibility]=useState<VisibilityState>({}),[session,setSession]=useState<DetailRow|null>(null);
  const deferred=useDeferredValue(search);
- const [now,setNow]=useState(Date.now);
- useEffect(()=>onReportResume(()=>setNow(Date.now())),[]);
- const range=useMemo(()=>safeReportRange(selection,now,site.timezone),[selection.period,selection.from,selection.to,now,site.timezone]);
+ const [localNow,setLocalNow]=useState(Date.now);
+ useEffect(()=>{if(now!==undefined)return;return onReportResume(()=>setLocalNow(Date.now()));},[now]);
+ const cutoff=now??localNow;
+ const range=useMemo(()=>safeReportRange(selection,cutoff,site.timezone),[selection.period,selection.from,selection.to,cutoff,site.timezone]);
  // Stable range prevents a query on every render while retaining calendar semantics.
  const end=range.end,start=range.start;
  const scope={start,end,filters};
  const reportScope=useMemo<ReportScope>(()=>({
    site, start, end, filters, interval: range.interval,
-   refreshWindow: reportRefreshWindow(selection, now, site.timezone),
- }),[site,start,end,filters,range.interval,selection,now]);
+   refreshWindow: reportRefreshWindow(selection, cutoff, site.timezone),
+ }),[site,start,end,filters,range.interval,selection,cutoff]);
  const options=reportQueryOptions<DetailReport>(client,reportScope,`details:${kind}`,[deferred,page,sorting]);
  const context=hashKey(reportQueryOptions(client,reportScope,`details:${kind}`).queryKey.slice(0,4));
  const query=useQuery({
