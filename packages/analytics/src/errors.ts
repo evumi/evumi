@@ -32,7 +32,7 @@ type SQL = { sql: string; values: DuckDBValue[] };
  */
 const noiseList = ERROR_NOISE_ORIGINS.map((origin) => `'${origin}'`).join(",");
 const lightPropsSchema = `{"fingerprint":"VARCHAR","origin":"VARCHAR","release":"VARCHAR"}`;
-const summaryPropsSchema = `{"type":"VARCHAR","message":"VARCHAR"}`;
+const summaryPropsSchema = `{"type":"VARCHAR","message":"VARCHAR","source":"VARCHAR","stack":"VARCHAR"}`;
 const detailPropsSchema = `{"type":"VARCHAR","message":"VARCHAR","source":"VARCHAR","stack":"VARCHAR"}`;
 const validFingerprint = "regexp_matches(v.fingerprint,'^[0-9a-f]{16}$')";
 const bucketSQL = (ts: string, q: ReportRequest) =>
@@ -53,7 +53,7 @@ function scope(q: ReportRequest, db: string): SQL {
 }
 
 // One result shape for every part of a report, so the parts can share a statement.
-const columns = ["k", "s1", "s2", "s3", "s4", "s5", "s6", "s7", "n1", "n2", "n3", "n4", "n5", "j"] as const;
+const columns = ["k", "s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "n1", "n2", "n3", "n4", "n5", "j"] as const;
 type Column = (typeof columns)[number];
 const part = (kind: string, from: string, select: Partial<Record<Column, string>>) =>
   `SELECT '${kind}' AS kind,${columns.map((c) => `${select[c] ?? (c.startsWith("n") ? "NULL::BIGINT" : "NULL::VARCHAR")} AS ${c}`).join(",")} ${from}`;
@@ -74,10 +74,24 @@ const trend = (json: unknown): number[] => {
 };
 const num = (value: unknown) => Number(value ?? 0);
 const str = (value: unknown) => (value == null ? "" : String(value));
-const issueOf = (row: Row, trendJson: unknown): ErrorIssue => ({
-  fingerprint: str(row.k), type: str(row.s1), message: str(row.s2), origin: (str(row.s3) || "unknown") as ErrorOrigin, release: str(row.s4),
-  occurrences: num(row.n1), visitors: num(row.n2), firstSeen: num(row.n3), lastSeen: num(row.n4), trend: trend(trendJson),
-});
+const firstFrame = (stack: unknown): string => {
+  const text = str(stack);
+  if (!text) return "";
+  const idx = text.indexOf("\n");
+  return (idx < 0 ? text : text.slice(0, idx)).trim();
+};
+const issueOf = (row: Row, trendJson: unknown): ErrorIssue => {
+  const source = str(row.s6);
+  const pathname = str(row.s7);
+  const culprit = firstFrame(row.s5);
+  return {
+    fingerprint: str(row.k), type: str(row.s1), message: str(row.s2), origin: (str(row.s3) || "unknown") as ErrorOrigin, release: str(row.s4),
+    ...(source ? { source } : {}),
+    ...(pathname ? { pathname } : {}),
+    ...(culprit ? { culprit } : {}),
+    occurrences: num(row.n1), visitors: num(row.n2), firstSeen: num(row.n3), lastSeen: num(row.n4), trend: trend(trendJson),
+  };
+};
 
 /** Exported for tests of the SQL invariants. */
 export function buildErrorsSQL(db: string, q: ReportRequest, options: ErrorsListOptions): SQL {
@@ -89,12 +103,12 @@ export function buildErrorsSQL(db: string, q: ReportRequest, options: ErrorsList
 ev AS MATERIALIZED (SELECT id,seq,v.fingerprint AS fp,coalesce(nullif(v.origin,''),'unknown') AS origin,coalesce(v.release,'') AS release,vid,ts,${bucketSQL("ts", q)} AS b FROM parsed WHERE ${validFingerprint}),
 fev AS (SELECT * FROM ev WHERE origin NOT IN (${noiseList}) AND fp<>'${ERROR_NOISE_FINGERPRINT}'${issueFilters}),
 issues_base AS (SELECT fp,count(*)::BIGINT AS occ,count(DISTINCT vid)::BIGINT AS vis,min(ts) AS first_at,max(ts) AS last_at,arg_max(origin,row(ts,seq,id)) AS origin,arg_max(release,row(ts,seq,id)) AS release,arg_max(id,row(ts,seq,id)) AS latest_id FROM fev GROUP BY fp),
-latest_props AS (SELECT id,coalesce(v.type,'Error') AS type,coalesce(v.message,'') AS message FROM (SELECT e.id,json_transform(e.props,'${summaryPropsSchema}') AS v,row_number() OVER (PARTITION BY e.id ORDER BY e.received_at DESC,e.sequence DESC) AS rn FROM ${db}.events e WHERE e.site_id=? AND e.received_at>=? AND e.received_at<? AND e.name=? AND e.source_id='native' AND e.id IN (SELECT latest_id FROM issues_base)) t WHERE rn=1),
-issues AS (SELECT b.fp,b.occ,b.vis,b.first_at,b.last_at,coalesce(p.type,'Error') AS type,coalesce(p.message,'') AS message,b.origin,b.release FROM issues_base b LEFT JOIN latest_props p ON p.id=b.latest_id),
+latest_props AS (SELECT id,coalesce(v.type,'Error') AS type,coalesce(v.message,'') AS message,coalesce(v.source,'') AS source,split_part(coalesce(v.stack,''),chr(10),1) AS culprit,coalesce(pathname,'') AS pathname FROM (SELECT e.id,e.pathname,json_transform(e.props,'${summaryPropsSchema}') AS v,row_number() OVER (PARTITION BY e.id ORDER BY e.received_at DESC,e.sequence DESC) AS rn FROM ${db}.events e WHERE e.site_id=? AND e.received_at>=? AND e.received_at<? AND e.name=? AND e.source_id='native' AND e.id IN (SELECT latest_id FROM issues_base)) t WHERE rn=1),
+issues AS (SELECT b.fp,b.occ,b.vis,b.first_at,b.last_at,coalesce(p.type,'Error') AS type,coalesce(p.message,'') AS message,b.origin,b.release,coalesce(p.culprit,'') AS culprit,coalesce(p.source,'') AS source,coalesce(p.pathname,'') AS pathname FROM issues_base b LEFT JOIN latest_props p ON p.id=b.latest_id),
 ranked AS (SELECT *,row_number() OVER (ORDER BY ${orderSQL(options)}) AS rk,count(*) OVER () AS total FROM issues${search}),
 paged AS (SELECT * FROM ranked WHERE rk>? AND rk<=?),
 trends AS (SELECT fp,to_json(list({'b':b,'n':n})) AS t FROM (SELECT fp,b,count(*)::BIGINT AS n FROM fev WHERE fp IN (SELECT fp FROM paged) GROUP BY ALL) GROUP BY fp)
-${part("issue", "FROM paged p LEFT JOIN trends t ON t.fp=p.fp", { k: "p.fp", s1: "p.type", s2: "p.message", s3: "p.origin", s4: "p.release", n1: "p.occ", n2: "p.vis", n3: "p.first_at", n4: "p.last_at", n5: "p.total", j: "t.t" })}
+${part("issue", "FROM paged p LEFT JOIN trends t ON t.fp=p.fp", { k: "p.fp", s1: "p.type", s2: "p.message", s3: "p.origin", s4: "p.release", s5: "p.culprit", s6: "p.source", s7: "p.pathname", n1: "p.occ", n2: "p.vis", n3: "p.first_at", n4: "p.last_at", n5: "p.total", j: "t.t" })}
 UNION ALL ${part("summary", "FROM (SELECT count(*)::BIGINT AS occ,count(DISTINCT vid)::BIGINT AS vis,count(DISTINCT fp)::BIGINT AS issues FROM fev)", { n1: "occ", n2: "vis", n3: "issues", j: trendJSON("b", "FROM fev") })}
 UNION ALL ${part("noise", "FROM ev WHERE origin IN (" + noiseList + ") GROUP BY origin", { k: "origin", n1: "count(*)::BIGINT" })}
 UNION ALL ${part("release", "FROM (SELECT release,count(*)::BIGINT AS n FROM ev WHERE origin NOT IN (" + noiseList + ") AND fp<>'" + ERROR_NOISE_FINGERPRINT + "' AND release<>'' GROUP BY release ORDER BY n DESC,release LIMIT 20)", { k: "release", n1: "n" })}`;
@@ -141,10 +155,10 @@ export function buildErrorIssueSQL(db: string, q: ReportRequest, fingerprint: st
 ev AS MATERIALIZED (SELECT id,seq,coalesce(nullif(v.origin,''),'unknown') AS origin,coalesce(v.release,'') AS release,vid,sid,ts,pathname,coalesce(nullif(browser,''),'') AS browser,coalesce(nullif(os,''),'') AS os,coalesce(nullif(device,''),'') AS device,${bucketSQL("ts", q)} AS b FROM parsed WHERE v.fingerprint=? AND v.fingerprint<>'${ERROR_NOISE_FINGERPRINT}' AND coalesce(nullif(v.origin,''),'unknown') NOT IN (${noiseList})),
 recent_ev AS MATERIALIZED (SELECT id,seq,ts,sid,pathname,browser,os,device,release,origin FROM ev ORDER BY ts DESC,seq DESC,id DESC LIMIT ${ERROR_RECENT_ROWS}),
 recent_props AS MATERIALIZED (SELECT id,coalesce(v.type,'Error') AS type,coalesce(v.message,'') AS message,coalesce(v.source,'') AS source,coalesce(v.stack,'') AS stack FROM (SELECT e.id,json_transform(e.props,'${detailPropsSchema}') AS v,row_number() OVER (PARTITION BY e.id ORDER BY e.received_at DESC,e.sequence DESC) AS rn FROM ${db}.events e WHERE e.site_id=? AND e.received_at>=? AND e.received_at<? AND e.name=? AND e.source_id='native' AND e.received_at>=(SELECT min(ts) FROM recent_ev) AND e.received_at<=(SELECT max(ts) FROM recent_ev) AND e.id IN (SELECT id FROM recent_ev)) t WHERE rn=1),
-latest AS (SELECT r.origin,r.release,p.type,p.message,p.stack FROM recent_ev r LEFT JOIN recent_props p ON p.id=r.id ORDER BY r.ts DESC,r.seq DESC,r.id DESC LIMIT 1)
-${part("issue", "FROM (SELECT count(*)::BIGINT AS occ,count(DISTINCT vid)::BIGINT AS vis,min(ts) AS first_at,max(ts) AS last_at FROM ev) a LEFT JOIN latest l ON true", { s1: "l.type", s2: "l.message", s3: "l.origin", s4: "l.release", s5: "l.stack", n1: "a.occ", n2: "a.vis", n3: "a.first_at", n4: "a.last_at", j: trendJSON("b", "FROM ev") })}
+latest AS (SELECT r.origin,r.release,r.pathname,p.type,p.message,p.source,p.stack FROM recent_ev r LEFT JOIN recent_props p ON p.id=r.id ORDER BY r.ts DESC,r.seq DESC,r.id DESC LIMIT 1)
+${part("issue", "FROM (SELECT count(*)::BIGINT AS occ,count(DISTINCT vid)::BIGINT AS vis,min(ts) AS first_at,max(ts) AS last_at FROM ev) a LEFT JOIN latest l ON true", { s1: "l.type", s2: "l.message", s3: "l.origin", s4: "l.release", s5: "l.stack", s6: "l.source", s7: "l.pathname", n1: "a.occ", n2: "a.vis", n3: "a.first_at", n4: "a.last_at", j: trendJSON("b", "FROM ev") })}
 ${errorBreakdownDimensions.map((dimension) => `UNION ALL ${breakdown(dimension)}`).join("\n")}
-UNION ALL ${part("recent", "FROM recent_ev r LEFT JOIN recent_props p ON p.id=r.id", { k: "r.sid", s1: "r.pathname", s2: "r.browser", s3: "r.os", s4: "r.device", s5: "r.release", s6: "p.source", s7: "p.message", n1: "r.ts" })}`;
+UNION ALL ${part("recent", "FROM recent_ev r LEFT JOIN recent_props p ON p.id=r.id", { k: "r.sid", s1: "r.pathname", s2: "r.browser", s3: "r.os", s4: "r.device", s5: "r.release", s6: "p.source", s7: "p.message", s8: "p.stack", n1: "r.ts" })}`;
   return { sql, values: [...s.values, fingerprint, q.siteId, BigInt(q.start), BigInt(q.end), ERROR_EVENT_NAME] };
 }
 
@@ -163,8 +177,12 @@ export async function queryErrorIssue(connection: DuckDBConnection, db: string, 
     issue,
     frames: found && head!.s5 ? str(head!.s5).split("\n").filter(Boolean) : [],
     breakdowns,
-    recent: rows.filter((row) => row.kind === "recent").map((row): ErrorOccurrence => ({
-      at: num(row.n1), sessionId: str(row.k), pathname: str(row.s1), browser: str(row.s2), os: str(row.s3), device: str(row.s4), release: str(row.s5), source: str(row.s6), message: str(row.s7),
-    })).sort((a, b) => b.at - a.at),
+    recent: rows.filter((row) => row.kind === "recent").map((row): ErrorOccurrence => {
+      const frames = str(row.s8).split("\n").filter(Boolean);
+      return {
+        at: num(row.n1), sessionId: str(row.k), pathname: str(row.s1), browser: str(row.s2), os: str(row.s3), device: str(row.s4), release: str(row.s5), source: str(row.s6), message: str(row.s7),
+        ...(frames.length ? { frames } : {}),
+      };
+    }).sort((a, b) => b.at - a.at),
   };
 }

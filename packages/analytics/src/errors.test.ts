@@ -74,7 +74,7 @@ describe("error issues", () => {
     ]);
     const report = await list();
     expect(report.issues.map((i) => i.fingerprint)).toEqual([FP.a, FP.b]);
-    expect(report.issues[0]).toMatchObject({ type: "TypeError", message: "newest wording", origin: "own", release: "1.1.0", occurrences: 3, visitors: 2, firstSeen: START + HOUR, lastSeen: START + 3 * DAY });
+    expect(report.issues[0]).toMatchObject({ type: "TypeError", message: "newest wording", origin: "own", release: "1.1.0", source: "window", pathname: "/checkout", culprit: "pay /app.js:3:9", occurrences: 3, visitors: 2, firstSeen: START + HOUR, lastSeen: START + 3 * DAY });
     expect(report.issues[1]).toMatchObject({ type: "RangeError", origin: "third-party", release: "", occurrences: 1, visitors: 1 });
     expect(report.summary).toMatchObject({ occurrences: 4, visitors: 3, issues: 2, noise: { extension: 0, opaque: 0 } });
     expect(report.total).toBe(2);
@@ -207,10 +207,12 @@ describe("error issue detail", () => {
       { fp: FP.a, at: START + HOUR, visitor: "v1", session: "s-old", page: "/checkout", browser: "Chrome", os: "Mac", device: "Desktop", release: "1.0.0", stack: "old /a.js:1:1" },
       { fp: FP.a, at: START + 2 * HOUR, visitor: "v2", session: "s-mid", page: "/checkout", browser: "Safari", os: "iOS", device: "Mobile", release: "1.1.0" },
       { fp: FP.a, at: START + 3 * HOUR, visitor: "v2", session: "s-new", page: "/cart", browser: "Safari", os: "iOS", device: "Mobile", release: "1.1.0", message: "latest", stack: "pay /app.js:3:9\nrun /app.js:8:1" },
-      { fp: FP.b, at: START + 3 * HOUR, page: "/other" },
+      { fp: FP.b, at: START + 3 * HOUR, page: "/other", stack: "" },
     ]);
     const detail = await issue(FP.a);
-    expect(detail.issue).toMatchObject({ fingerprint: FP.a, message: "latest", occurrences: 3, visitors: 2, release: "1.1.0" });
+    expect(detail.issue).toMatchObject({ fingerprint: FP.a, message: "latest", occurrences: 3, visitors: 2, release: "1.1.0", source: "window", pathname: "/cart", culprit: "pay /app.js:3:9" });
+    const noStack = await issue(FP.b);
+    expect(noStack.issue?.culprit).toBeUndefined();
     expect(detail.issue!.trend).toHaveLength(ERROR_TREND_BUCKETS);
     expect(detail.frames).toEqual(["pay /app.js:3:9", "run /app.js:8:1"]);
     expect(detail.breakdowns.page).toEqual([{ name: "/checkout", occurrences: 2, visitors: 2 }, { name: "/cart", occurrences: 1, visitors: 1 }]);
@@ -219,7 +221,8 @@ describe("error issue detail", () => {
     expect(detail.breakdowns.device.map((r) => r.name)).toEqual(["Mobile", "Desktop"]);
     expect(detail.breakdowns.release.map((r) => [r.name, r.occurrences])).toEqual([["1.1.0", 2], ["1.0.0", 1]]);
     expect(detail.recent.map((r) => [r.sessionId, r.pathname, r.at])).toEqual([["s-new", "/cart", START + 3 * HOUR], ["s-mid", "/checkout", START + 2 * HOUR], ["s-old", "/checkout", START + HOUR]]);
-    expect(detail.recent[0]).toMatchObject({ browser: "Safari", os: "iOS", device: "Mobile", release: "1.1.0", source: "window", message: "latest" });
+    expect(detail.recent[0]).toMatchObject({ browser: "Safari", os: "iOS", device: "Mobile", release: "1.1.0", source: "window", message: "latest", frames: ["pay /app.js:3:9", "run /app.js:8:1"] });
+    expect(detail.recent[2]?.frames).toEqual(["old /a.js:1:1"]);
   });
 
   test("an unknown fingerprint, another site's issue and a filtered-out issue are empty, never an error", async () => {
@@ -260,6 +263,7 @@ describe("error issue detail", () => {
     const materializedClause = (sql: string) => sql.match(/ev AS MATERIALIZED \(([^)]+(?:\([^)]*\)[^)]*)*)\)/)?.[1] ?? "";
     expect(materializedClause(listSql)).not.toContain("message");
     expect(materializedClause(listSql)).not.toContain("stack");
+    expect(listSql).toContain("split_part(coalesce(v.stack,''),chr(10),1) AS culprit");
     expect(materializedClause(issueSql)).not.toContain("message");
     expect(materializedClause(issueSql)).not.toContain("stack");
   });

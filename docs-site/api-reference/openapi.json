@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Evumi Stats & Sites API",
-    "version": "0.4.5",
+    "version": "0.4.6",
     "description": "Team-scoped Bearer API for server-side scripts. MCP uses separate OAuth authorization. This reference documents implemented endpoints and does not promise complete Plausible compatibility. Dashboard card endpoints are separately documented with session/public access, not Stats/Sites Bearer authentication. MCP exposes dedicated card tools through its separate OAuth transport."
   },
   "servers": [
@@ -4097,7 +4097,7 @@
           "Dashboard reports"
         ],
         "summary": "JavaScript error issues",
-        "description": "Returns only this card's data. The URL fixes the resource; report, dimension and kind selectors cannot change it. Site access and public-section restrictions are checked before querying. Team, site and timezone come from the authorized site, never the request body. JavaScript errors from the tracker's \"JavaScript Error\" events: collected native events only, imported history has none. Issues are grouped by the tracker's fingerprint. First and last seen are within the selected range. Browser-extension and cross-origin \"Script error.\" noise is counted in summary.noise and never listed. Trends are 24 equal slices of the range. Not available on public share pages, whatever sections are public.",
+        "description": "Returns only this card's data. The URL fixes the resource; report, dimension and kind selectors cannot change it. Site access and public-section restrictions are checked before querying. Team, site and timezone come from the authorized site, never the request body. JavaScript errors from the tracker's \"JavaScript Error\" events: collected native events only, imported history has none. Issues are grouped by the tracker's fingerprint and include optional latest source, pathname and top culprit frame. First and last seen are within the selected range. Browser-extension and cross-origin \"Script error.\" noise is counted in summary.noise and never listed. Trends are 24 equal slices of the range. Not available on public share pages, whatever sections are public.",
         "security": [
           {
             "dashboardSession": []
@@ -4157,7 +4157,7 @@
           "Dashboard reports"
         ],
         "summary": "One JavaScript error issue",
-        "description": "Returns only this card's data. The URL fixes the resource; report, dimension and kind selectors cannot change it. Site access and public-section restrictions are checked before querying. Team, site and timezone come from the authorized site, never the request body. JavaScript errors from the tracker's \"JavaScript Error\" events: collected native events only, imported history has none. Returns the top stack frames of the latest occurrence, breakdowns by page, browser, OS, device and release, the latest occurrences with their session IDs and the trend. Not available on public share pages, whatever sections are public.",
+        "description": "Returns only this card's data. The URL fixes the resource; report, dimension and kind selectors cannot change it. Site access and public-section restrictions are checked before querying. Team, site and timezone come from the authorized site, never the request body. JavaScript errors from the tracker's \"JavaScript Error\" events: collected native events only, imported history has none. Returns the issue summary (including optional latest source, pathname and top culprit frame), the top stack frames of the latest occurrence, breakdowns by page, browser, OS, device and release, the latest occurrences (with sessionId and per-occurrence frames when reported) and the trend. Not available on public share pages, whatever sections are public.",
         "security": [
           {
             "dashboardSession": []

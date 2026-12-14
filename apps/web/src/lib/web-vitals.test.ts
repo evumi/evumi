@@ -5,7 +5,7 @@ import { trackingGuide, type Framework } from "../features/settings/tracking-gui
 import { selfTrackingPath } from "./self-tracking";
 import { canonicalSiteLocation } from "./site-routes";
 import { compactSiteSearch, validateSiteSearch } from "./site-search";
-import { filtersSelectOtherEvents, formatVital, ratingShares, samplesMissing, vitalAxisFloor, vitalDimensionsFor, vitalOrder, vitalTrend } from "./web-vitals";
+import { coreWebVitalsAssessment, filtersSelectOtherEvents, formatVital, overallPerformanceScore, ratingShares, samplesMissing, vitalAxisFloor, vitalDimensionsFor, vitalOrder, vitalScore, vitalTrend } from "./web-vitals";
 
 const HOUR = 3_600_000;
 
@@ -124,6 +124,23 @@ describe("rankings and filters", () => {
     expect(samplesMissing(19, 20)).toBe(1);
     expect(samplesMissing(20, 20)).toBe(0);
     expect(samplesMissing(5000, 20)).toBe(0);
+  });
+  test("performance score and CWV assessment reflect real thresholds and partial measurements", () => {
+    expect(vitalScore("LCP", 2500)).toBe(90);
+    expect(vitalScore("LCP", 4000)).toBe(50);
+    expect(vitalScore("LCP", null)).toBeNull();
+    const metrics = [
+      { metric: "LCP" as const, samples: 40, p75: 2500, rating: "good" as const, good: 30, needsImprovement: 8, poor: 2 },
+      { metric: "INP" as const, samples: 40, p75: 100, rating: "good" as const, good: 38, needsImprovement: 2, poor: 0 },
+      { metric: "CLS" as const, samples: 40, p75: 0.05, rating: "good" as const, good: 39, needsImprovement: 1, poor: 0 },
+      { metric: "FCP" as const, samples: 10, p75: null, rating: null, good: 10, needsImprovement: 0, poor: 0 },
+      { metric: "TTFB" as const, samples: 0, p75: null, rating: null, good: 0, needsImprovement: 0, poor: 0 },
+    ];
+    expect(coreWebVitalsAssessment(metrics)).toEqual({ passed: 3, measured: 3, total: 3, status: "good" });
+    expect(overallPerformanceScore(metrics)?.rating).toBe("good");
+    // Unmeasured INP alongside good LCP/CLS stays "collecting", not amber "needs-improvement".
+    const partial = metrics.map((item) => (item.metric === "INP" ? { ...item, samples: 12, p75: null, rating: null } : item));
+    expect(coreWebVitalsAssessment(partial)).toEqual({ passed: 2, measured: 2, total: 3, status: "collecting" });
   });
 });
 

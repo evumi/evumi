@@ -108,3 +108,75 @@ export const vitalsRankingKey = (site: Pick<Site, "id" | "teamId">, rankingId: s
 
 /** How many more samples a percentile needs; 0 when there are enough. */
 export const samplesMissing = (samples: number, minSamples: number) => Math.max(0, minSamples - samples);
+
+/** Standard weights matching Sentry Web Vitals / Lighthouse RUM scoring. */
+const VITAL_WEIGHTS: Record<WebVitalName, number> = {
+  LCP: 0.3,
+  INP: 0.3,
+  CLS: 0.15,
+  FCP: 0.15,
+  TTFB: 0.1,
+};
+
+/** Complementary error function approximation (Abramowitz & Stegun 7.1.26, max error 1.5e-7). */
+function erf(x: number): number {
+  const sign = x < 0 ? -1 : 1;
+  const a = Math.abs(x);
+  const t = 1 / (1 + 0.3275911 * a);
+  const poly = (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t;
+  return sign * (1 - poly * Math.exp(-a * a));
+}
+
+/**
+ * Standard log-normal Web Vitals score (0–100) anchored at the metric's official thresholds:
+ * good threshold -> 90, poor threshold -> 50.
+ */
+export function vitalScore(metric: WebVitalName, value: number | null): number | null {
+  if (value == null || !Number.isFinite(value)) return null;
+  if (value <= 0) return 100;
+  const [good, poor] = WEB_VITAL_THRESHOLDS[metric];
+  const median = poor;
+  // Standard normal z for 0.90 is ~1.2815515655; log-normal sigma from P(X <= good) = 0.10.
+  const sigma = Math.abs(Math.log(good / median)) / (Math.SQRT2 * 0.9061938024368232);
+  if (!Number.isFinite(sigma) || sigma <= 0) return 100;
+  const z = (Math.log(value) - Math.log(median)) / (sigma * Math.SQRT2);
+  const cdf = 0.5 * (1 - erf(z));
+  return Math.max(0, Math.min(100, Math.round(cdf * 100)));
+}
+
+/** Weighted composite performance score (0–100) over all metrics that reached the sample minimum. */
+export function overallPerformanceScore(
+  metrics: readonly (WebVitalStat & { metric: WebVitalName })[],
+): { score: number; rating: "good" | "needs-improvement" | "poor"; measuredCount: number } | null {
+  let weighted = 0;
+  let totalWeight = 0;
+  let measuredCount = 0;
+  for (const item of metrics) {
+    const score = vitalScore(item.metric, item.p75);
+    if (score === null) continue;
+    const w = VITAL_WEIGHTS[item.metric];
+    weighted += score * w;
+    totalWeight += w;
+    measuredCount++;
+  }
+  if (!measuredCount || totalWeight <= 0) return null;
+  const score = Math.round(weighted / totalWeight);
+  const rating = score >= 90 ? "good" : score >= 50 ? "needs-improvement" : "poor";
+  return { score, rating, measuredCount };
+}
+
+/** Core Web Vitals (LCP, INP, CLS) pass summary from real measured p75 values. */
+export function coreWebVitalsAssessment(
+  metrics: readonly (WebVitalStat & { metric: WebVitalName })[],
+): { passed: number; measured: number; total: number; status: "good" | "needs-improvement" | "poor" | "collecting" } {
+  const core = metrics.filter((item) => item.metric === "LCP" || item.metric === "INP" || item.metric === "CLS");
+  const measured = core.filter((item) => item.rating !== null);
+  const passed = measured.filter((item) => item.rating === "good").length;
+  const hasPoor = measured.some((item) => item.rating === "poor");
+  const hasNeeds = measured.some((item) => item.rating === "needs-improvement");
+  if (!measured.length) return { passed: 0, measured: 0, total: 3, status: "collecting" };
+  if (measured.length === 3 && passed === 3) return { passed, measured: 3, total: 3, status: "good" };
+  if (hasPoor) return { passed, measured: measured.length, total: 3, status: "poor" };
+  if (hasNeeds) return { passed, measured: measured.length, total: 3, status: "needs-improvement" };
+  return { passed, measured: measured.length, total: 3, status: "collecting" };
+}

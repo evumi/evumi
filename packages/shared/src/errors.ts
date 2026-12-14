@@ -50,6 +50,12 @@ export type ErrorIssue = {
   origin: ErrorOrigin;
   /** The latest occurrence's release, "" when none was set. */
   release: string;
+  /** The latest occurrence's capture source (window, promise, boundary, manual, native). */
+  source?: string;
+  /** The latest occurrence's page pathname. */
+  pathname?: string;
+  /** Top stack frame of the latest occurrence ("function path:line:col"), if reported. */
+  culprit?: string;
   occurrences: number;
   /** Distinct visitors; with cookieless identity this is daily, like every visitor count. */
   visitors: number;
@@ -98,6 +104,8 @@ export type ErrorOccurrence = {
   release: string;
   source: string;
   message: string;
+  /** Stack frames of this occurrence, innermost first ("function path:line:col"). */
+  frames?: string[];
 };
 export type ErrorIssueDetail = {
   trendBuckets: number;
