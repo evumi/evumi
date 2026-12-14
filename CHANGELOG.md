@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.4.3] - 2026-12-14
+
+### Changed
+- **Zero-throttle report view switching (`preloadableLazy` + idle preloading)**: Replaced bare `React.lazy` wrappers across site report and settings views with `preloadableLazy` (rendering preloaded views synchronously without triggering React 19's ~300–400 ms Suspense fallback throttle, locking per-instance element identity across concurrent transitions, and safely resetting after failed loads) and added `requestIdleCallback` warming for the shared `DetailPage` and `/$view` route chunks after `Overview` mounts.
+- **Hero Overview priority dispatch & DuckDB read scheduling**: Extracted `OverviewHeroSection` as the first child of `Analytics` so React dispatches `/reports/overview` (#1) and `/reports/metrics` (#2) ahead of below-the-fold breakdown cards, and added a dedicated `priority` read lane in `AnalyticsStore` (`light` → `priority` → `read` with `250 ms` virtual-deadline aging) so hero overview queries jump ahead of queued breakdown cards and warm `totalsCache` before breakdowns run, without starving writes, background tasks, or breakdowns.
+
+### Upgrade
+- App and analytics images can be upgraded together with zero schema changes; existing `0.4.2` data volumes continue working in place.
+- Align application and `@evumi/tracker` artifacts at `0.4.3`.
+
 ## [0.4.2] - 2026-12-13
 
 ### Added

@@ -17,11 +17,11 @@ async function store() {
 	stores.push(db);
 	return db;
 }
-type Lane = "light" | "read" | "write" | "background";
+type Lane = "light" | "priority" | "read" | "write" | "background";
 // The gate is private; tests drive it directly to control ordering deterministically.
 const gate = (db: AnalyticsStore) => db as unknown as {
 	serial<T>(op: () => Promise<T>, kind?: Lane): Promise<T>;
-	aging: { write: number; background: number };
+	aging: { read: number; write: number; background: number };
 };
 const t = Date.UTC(2026, 9, 14, 1);
 const q: ReportRequest = { teamId: "team-a", siteId: "site-a", start: t - 1, end: t + 3600000, timezone: "UTC" };
@@ -41,15 +41,92 @@ function blocker(db: AnalyticsStore) {
 	return { release, done };
 }
 
-test("queued work runs light, then reports, then writes, then background", async () => {
+test("queued work runs light, then priority, then reports, then writes, then background", async () => {
 	const db = await store();
 	const order: string[] = [];
 	const hold = blocker(db);
-	const jobs = (["background", "write", "read", "light"] as Lane[]).map(kind =>
+	const jobs = (["background", "write", "read", "priority", "light"] as Lane[]).map(kind =>
 		gate(db).serial(async () => { order.push(kind); }, kind));
 	hold.release();
 	await Promise.all([hold.done, ...jobs]);
-	expect(order).toEqual(["light", "read", "write", "background"]);
+	expect(order).toEqual(["light", "priority", "read", "write", "background"]);
+});
+
+test("an aged breakdown read runs before newer priority overview reads so breakdowns cannot starve", async () => {
+	const db = await store();
+	gate(db).aging.read = 10;
+	const order: string[] = [];
+	const hold = blocker(db);
+	// Queue read first, wait past aging.read, then queue a newer priority read.
+	const readJob = gate(db).serial(async () => { order.push("read"); }, "read");
+	await new Promise((r) => setTimeout(r, 20));
+	const prioJob = gate(db).serial(async () => { order.push("priority"); }, "priority");
+	hold.release();
+	await Promise.all([hold.done, readJob, prioJob]);
+	expect(order).toEqual(["read", "priority"]);
+});
+
+test("older or concurrent priority jobs stay ahead of reads even after a long blocker and never starve writes", async () => {
+	const db = await store();
+	gate(db).aging.read = 10;
+	const order: string[] = [];
+	const hold = blocker(db);
+	const prioJob = gate(db).serial(async () => { order.push("priority"); }, "priority");
+	const readJob = gate(db).serial(async () => { order.push("read"); }, "read");
+	// Hold blocker longer than aging.read; concurrent priority must NOT invert behind read.
+	await new Promise((r) => setTimeout(r, 25));
+	hold.release();
+	await Promise.all([hold.done, prioJob, readJob]);
+	expect(order).toEqual(["priority", "read"]);
+
+	// Aged write still beats priority so ingestion cannot starve.
+	gate(db).aging.write = 0;
+	const writeOrder: string[] = [];
+	const hold2 = blocker(db);
+	const p2 = gate(db).serial(async () => { writeOrder.push("priority"); }, "priority");
+	const w2 = gate(db).serial(async () => { writeOrder.push("write"); }, "write");
+	hold2.release();
+	await Promise.all([hold2.done, p2, w2]);
+	expect(writeOrder).toEqual(["write", "priority"]);
+});
+
+test("priority overviewCard jumps ahead of queued breakdowns, warms sharedTotals, and honors queued/running aborts", async () => {
+	const db = await store();
+	await db.ingest({ id: "seed-prio", teamId: q.teamId, events: visits(4, { pathname: "/home" }) });
+	const beforeHits = (await db.health()).sharedTotals;
+	const hold = blocker(db);
+	const completed: string[] = [];
+	// Queue breakdowns FIRST and overviewCard/overviewTotals LAST; priority jobs must still run first.
+	const pageP = db.breakdown(q, "page").then(r => { completed.push("page"); return r; });
+	const sourceP = db.breakdown(q, "source").then(r => { completed.push("source"); return r; });
+	const overviewP = db.overviewCard(q).then(r => { completed.push("overview"); return r; });
+	const totalsP = db.overviewTotals(q).then(r => { completed.push("totals"); return r; });
+	// Queued priority abort -> 499
+	const queuedCtrl = new AbortController();
+	const abortedP = db.withSignal(queuedCtrl.signal, () => db.overviewTotals(q));
+	queuedCtrl.abort();
+	await expect(abortedP).rejects.toMatchObject({ status: 499 });
+	hold.release();
+	const [page, source, overview, totals] = await Promise.all([pageP, sourceP, overviewP, totalsP, hold.done]);
+	expect(completed.slice(0, 2)).toEqual(["overview", "totals"]);
+	expect(overview.visitors).toBe(4);
+	expect(totals.visitors).toBe(4);
+	expect(page.totalVisitors).toBe(4);
+	expect(source.totalVisitors).toBe(4);
+	// Both breakdowns (and overviewTotals) hit totalsCache warmed by overviewCard.
+	expect((await db.health()).sharedTotals).toBeGreaterThanOrEqual(beforeHits + 3);
+
+	// Running priority abort interrupts cleanly without poisoning connection or totalsCache.
+	const runCtrl = new AbortController();
+	const slowPrio = db.withSignal(runCtrl.signal, () => gate(db).serial(async () => {
+		const conn = (db as unknown as { connection: { run(sql: string): Promise<unknown> } }).connection;
+		const running = conn.run("SELECT count(*) FROM range(10000000000) a");
+		setTimeout(() => runCtrl.abort(), 20);
+		return running;
+	}, "priority"));
+	await expect(slowPrio).rejects.toMatchObject({ status: 499 });
+	expect((await db.health()).interrupted).toBe(1);
+	expect((await db.overviewCard(q)).visitors).toBe(4);
 });
 
 test("an aged write runs before newer reports so ingestion cannot starve", async () => {
