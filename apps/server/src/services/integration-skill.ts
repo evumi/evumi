@@ -18,6 +18,9 @@ export function integrationSkill(
   const site = db.site(userId, siteId);
   const prefs = sitePreferences(db, site.id);
   const origin = new URL(appUrl).origin;
+  const scriptFlags = prefs.trackerFeatures
+    .filter((feature) => feature !== "web-vitals" && feature !== "js-errors")
+    .sort();
   const context = {
     siteId: site.id,
     teamId: site.teamId,
@@ -30,13 +33,15 @@ export function integrationSkill(
     sdkInstallUrl: `${origin}/sdk/evumi-tracker-${trackerPackage.version}.tgz`,
     eventEndpoint: `${origin}/api/event`,
     mcpEndpoint: `${origin}/api/mcp`,
-    legacyScriptUrl: `${origin}/js/script${prefs.trackerFeatures.length ? "." + [...prefs.trackerFeatures].sort().join(".") : ""}.js`,
+    legacyScriptUrl: `${origin}/js/script${scriptFlags.length ? "." + scriptFlags.join(".") : ""}.js`,
     trackerOptions: {
       domain: site.domain,
       apiHost: origin,
       identity: prefs.visitorIdentity,
       outboundLinks: prefs.trackerFeatures.includes("outbound-links"),
       fileDownloads: prefs.trackerFeatures.includes("file-downloads"),
+      ...(prefs.trackerFeatures.includes("web-vitals") ? { webVitals: true } : {}),
+      ...(prefs.trackerFeatures.includes("js-errors") ? { errors: { auto: true } } : {}),
     },
     collectionEnabled: prefs.collectionEnabled,
     allowAllDomains: prefs.allowAllDomains,

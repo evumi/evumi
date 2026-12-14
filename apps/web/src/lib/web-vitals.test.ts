@@ -145,20 +145,42 @@ describe("the view's routes", () => {
 
 describe("installation guide", () => {
   const options = { domain: "site.test", origin: "https://stats.test" };
-  test("the hosted script carries the web-vitals flag in its canonical position", () => {
-    expect(trackingGuide("html", { ...options, features: ["web-vitals", "outbound-links"] })[0]!.code).toContain('src="https://stats.test/js/script.outbound-links.web-vitals.js"');
-    expect(trackingGuide("plausible", { ...options, features: ["web-vitals"] })[0]!.code).toContain("/js/script.web-vitals.js");
-    expect(trackingGuide("html", { ...options, features: [] })[0]!.code).toContain("/js/script.js");
+  test("the hosted script enables web-vitals and js-errors via data attributes without changing the script filename", () => {
+    const htmlBoth = trackingGuide("html", { ...options, features: ["web-vitals", "js-errors", "outbound-links"] })[0]!.code;
+    expect(htmlBoth).toContain("data-web-vitals");
+    expect(htmlBoth).toContain("data-js-errors");
+    expect(htmlBoth).toContain('src="https://stats.test/js/script.outbound-links.js"');
+    const htmlOnlyData = trackingGuide("html", { ...options, features: ["web-vitals", "js-errors"] })[0]!.code;
+    expect(htmlOnlyData).toContain("data-web-vitals");
+    expect(htmlOnlyData).toContain("data-js-errors");
+    expect(htmlOnlyData).toContain('src="https://stats.test/js/script.js"');
+    const plausibleCode = trackingGuide("plausible", { ...options, features: ["web-vitals", "js-errors"] })[0]!.code;
+    expect(plausibleCode).toContain('data-api="https://stats.test/api/event"');
+    expect(plausibleCode).toContain("data-web-vitals");
+    expect(plausibleCode).toContain("data-js-errors");
+    expect(plausibleCode).toContain('src="https://stats.test/js/script.js"');
+    const plain = trackingGuide("html", { ...options, features: [] })[0]!.code;
+    expect(plain).toContain("/js/script.js");
+    expect(plain).not.toContain("data-web-vitals");
+    expect(plain).not.toContain("data-js-errors");
   });
-  test("SDK guides add a parseable capture step only when the option is on, and never for React Native", () => {
+  test("SDK guides configure webVitals and errors inside createTracker without duplicating analytics or routePatterns", () => {
     for (const framework of ["javascript", "react", "nextjs", "tanstack", "vue", "electron"] as Framework[]) {
-      const steps = trackingGuide(framework, { ...options, features: ["web-vitals"] });
-      const step = steps.find((s) => s.code.includes("captureWebVitals"))!;
-      expect(step.code).toContain("from '@evumi/tracker/vitals'");
-      expect(step.code).toContain("routePatterns:");
-      expect(ts.transpileModule(step.code, { fileName: "guide.ts", reportDiagnostics: true }).diagnostics ?? []).toEqual([]);
-      expect(trackingGuide(framework, { ...options, features: [] }).some((s) => s.code.includes("captureWebVitals"))).toBe(false);
+      const steps = trackingGuide(framework, { ...options, features: ["web-vitals", "js-errors"] });
+      const initStep = steps[1]!;
+      expect(initStep.code).toContain("webVitals: true,");
+      expect(initStep.code).toContain("errors: { auto: true },");
+      expect(steps.filter((s) => s.code.includes("export const analytics")).length).toBe(1);
+      expect(steps.some((s) => s.code.includes("from '@evumi/tracker/vitals'"))).toBe(false);
+      for (const step of steps) {
+        if (step.filename?.endsWith(".ts") || step.filename?.endsWith(".tsx")) {
+          expect(ts.transpileModule(step.code, { fileName: step.filename.endsWith(".tsx") ? "guide.tsx" : "guide.ts", compilerOptions: { jsx: ts.JsxEmit.ReactJSX }, reportDiagnostics: true }).diagnostics ?? []).toEqual([]);
+        }
+      }
+      const offSteps = trackingGuide(framework, { ...options, features: [] });
+      expect(offSteps[1]!.code).not.toContain("webVitals");
+      expect(offSteps[1]!.code).not.toContain("errors:");
     }
-    expect(trackingGuide("react-native", { ...options, features: ["web-vitals"] }).some((s) => s.code.includes("captureWebVitals"))).toBe(false);
+    expect(trackingGuide("react-native", { ...options, features: ["web-vitals", "js-errors"] }).some((s) => s.code.includes("webVitals"))).toBe(false);
   });
 });

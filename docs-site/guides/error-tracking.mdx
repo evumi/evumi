@@ -39,14 +39,16 @@ Defaults, all configurable: at most **10** errors per page load, the same finger
 
 ### Hosted script
 
-In **Site settings → Installation → Tracking options**, select **JavaScript errors** and save. The script address gains a `js-errors` part:
+In **Site settings → Installation → Tracking options**, select **JavaScript errors** and save. Add the `data-js-errors` attribute to your script tag — no script filename change is required:
 
 ```html
-<script defer data-domain="example.com" data-release="2.3.1"
-  src="https://analytics.example.com/js/script.js-errors.js"></script>
+<script defer data-domain="example.com"
+  data-js-errors
+  data-release="2.3.1"
+  src="https://analytics.example.com/js/script.js"></script>
 ```
 
-`data-release` is optional, as are `data-error-sample-rate` (0 to 1) and `data-own-origins` (comma-separated origins of your static or CDN hosts, so their scripts count as your own). The visitor's own opt-out (`plausible_ignore`) and your site's exclusions apply, because errors go through the page's tracker.
+`data-release` is optional, as are `data-error-sample-rate` (0 to 1) and `data-own-origins` (comma-separated origins of your static or CDN hosts, so their scripts count as your own). Legacy `script.js-errors.js` filenames remain supported for backward compatibility, and `data-js-errors="false"` disables collection explicitly. The visitor's own opt-out (`plausible_ignore`) and your site's exclusions apply, because errors go through the page's tracker.
 
 ### SDK
 

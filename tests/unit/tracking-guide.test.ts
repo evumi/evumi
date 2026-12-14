@@ -33,5 +33,9 @@ test('installation guides generate parseable renderer examples and public npm in
  expect(mobile.map(step=>step.code).join('\n')).toContain('useExpoRouterScreens(analytics, usePathname(), useSegments())');
  expect(mobile.map(step=>step.code).join('\n')).toContain('trackReactNavigation(analytics, navigation)');
  for(const step of mobile)if(/\.tsx?$/.test(step.filename||''))expect(ts.transpileModule(step.code,{fileName:step.filename!.endsWith('.tsx')?'guide.tsx':'guide.ts',compilerOptions:{jsx:ts.JsxEmit.ReactJSX},reportDiagnostics:true}).diagnostics||[]).toEqual([]);
- expect(trackingGuide('html',{domain:'site.test',origin:'https://stats.test',features:['tagged-events','outbound-links']})[0]?.code).toContain('/js/script.outbound-links.tagged-events.js');
+  expect(trackingGuide('html',{domain:'site.test',origin:'https://stats.test',features:['tagged-events','outbound-links']})[0]?.code).toContain('/js/script.outbound-links.tagged-events.js');
+  const htmlData=trackingGuide('html',{domain:'site.test',origin:'https://stats.test',features:['web-vitals','js-errors']})[0]?.code||'';
+  expect(htmlData).toContain('data-web-vitals');
+  expect(htmlData).toContain('data-js-errors');
+  expect(htmlData).toContain('src="https://stats.test/js/script.js"');
 });

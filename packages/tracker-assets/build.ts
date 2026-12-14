@@ -25,8 +25,7 @@ for (let mask = 0; mask < 1 << flags.length; mask++) {
   define.COMPILE_TRACKER_SCRIPT_VERSION = String(pkg.tracker_script_version);
   await build({ plugins: [evumiTransport], stdin: hostedEntry, outfile: join(root, `public/script${suffix ? `.${suffix}` : ''}.js`), bundle: true, minify: true, format: 'iife', target: 'es2017', define, banner: { js: '/*! Plausible Analytics tracker — MIT — upstream v3.2.1; license: /js/LICENSE */' } });
 }
-// The web-vitals script flag appends this add-on at serve time (see src/index.ts).
+// Built-in add-ons appended at serve time (see src/index.ts); activated by data-web-vitals / data-js-errors or legacy filename flags.
 await build({ ...vitalsAddonBuild, outfile: join(root, 'public', vitalsAddonFile) });
-// The js-errors script flag appends this add-on the same way.
 await build({ ...errorsAddonBuild, outfile: join(root, 'public', errorsAddonFile) });
 console.log('Built 1024 Plausible v3.2.1 capture variants with Evumi delivery and the Web Vitals and JavaScript errors add-ons');

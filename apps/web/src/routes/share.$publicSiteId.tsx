@@ -1,7 +1,7 @@
 import * as m from "@evumi/i18n/messages";
 import { createFileRoute, notFound, redirect, type SearchSchemaInput } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import {
   canFilterDimension,
   canViewSection,
@@ -37,7 +37,7 @@ import { EvumiBrand } from "../components/evumi-brand";
 import { readThemePreference } from "../components/theme-menu";
 import { api, ApiError } from "../lib/api";
 import { noIndexHead } from "../lib/route-meta";
-import { canonicalSiteLocation, settingSections } from "../lib/site-routes";
+import { canonicalSiteLocation, isPublicSiteShareId, settingSections, siteRouteOptions } from "../lib/site-routes";
 import { validateSiteSearch, type EmbedTheme, type SiteSearch } from "../lib/site-search";
 import { periods, safeDateSelection, safeReportRange, type DateSelection, type Period } from "../lib/report-range";
 import type { OverviewCardData } from "../lib/overview-query";
@@ -61,9 +61,10 @@ export const Route = createFileRoute("/share/$publicSiteId")({
   validateSearch: (
     s: Record<string, unknown> & SearchSchemaInput,
   ): ShareRouteSearch => validateSiteSearch(s, settingSections),
+  search: siteRouteOptions.search,
   beforeLoad: ({ params, search, location }) => {
     if (!/^[a-z0-9]{6,64}$/.test(params.publicSiteId || "")) throw notFound();
-    if (/^[a-z0-9]{6}$/.test(params.publicSiteId) && search.view !== "overview") {
+    if (isPublicSiteShareId(params.publicSiteId) && search.view !== "overview") {
       const destination = canonicalSiteLocation(location.pathname, search);
       if (!destination) throw notFound();
       if (destination.href !== location.pathname + location.searchStr) {
@@ -121,10 +122,47 @@ function useEmbedAndTheme(embed: boolean, theme?: EmbedTheme) {
 function SharePage() {
   const { publicSiteId } = Route.useParams();
   const search = Route.useSearch();
-  const isEmbed = search.embed === "true";
+  const isEmbed = search.embed === true;
 
   useEmbedAndTheme(isEmbed, search.theme);
 
+  const embedStyleNode = isEmbed ? (
+    <style dangerouslySetInnerHTML={{ __html: EMBED_STYLE }} />
+  ) : null;
+
+  // Standard 6-char public site slugs are never named share links (which are 12 chars).
+  // Skipping the /api/share-links probe avoids a blocking 404 RTT on load and every switch back to Overview.
+  if (isPublicSiteShareId(publicSiteId)) {
+    return (
+      <>
+        {embedStyleNode}
+        <SiteScreen />
+      </>
+    );
+  }
+
+  return (
+    <NamedShareLinkPage
+      key={publicSiteId}
+      publicSiteId={publicSiteId}
+      search={search}
+      isEmbed={isEmbed}
+      embedStyleNode={embedStyleNode}
+    />
+  );
+}
+
+function NamedShareLinkPage({
+  publicSiteId,
+  search,
+  isEmbed,
+  embedStyleNode,
+}: {
+  publicSiteId: string;
+  search: ShareRouteSearch;
+  isEmbed: boolean;
+  embedStyleNode: ReactNode;
+}) {
   const linkQuery = useQuery({
     queryKey: ["share-link-access", publicSiteId],
     queryFn: () =>
@@ -133,10 +171,6 @@ function SharePage() {
       ),
     retry: false,
   });
-
-  const embedStyleNode = isEmbed ? (
-    <style dangerouslySetInnerHTML={{ __html: EMBED_STYLE }} />
-  ) : null;
 
   if (linkQuery.isPending) {
     return (

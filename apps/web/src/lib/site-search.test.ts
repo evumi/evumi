@@ -71,9 +71,11 @@ test("an explicit property loads before its menu keys without bypassing public v
 
 test("embed and theme survive compactSiteSearch and malformed custom dates fall back cleanly", () => {
   const embedded = validate({ period: "7d", embed: "true", theme: "dark" });
-  expect(embedded.embed).toBe("true");
+  expect(embedded.embed).toBe(true);
   expect(embedded.theme).toBe("dark");
-  expect(compactSiteSearch(embedded)).toEqual({ period: "7d", embed: "true", theme: "dark" });
+  expect(compactSiteSearch(embedded)).toEqual({ period: "7d", embed: true, theme: "dark" });
+  expect(validate({ embed: true }).embed).toBe(true);
+  expect(link(embedded).href).toBe("/demo.evumi.test?period=7d&embed=true&theme=dark");
 
   // Malformed, missing, or reversed custom ranges fall back to today instead of throwing.
   for (const bad of [

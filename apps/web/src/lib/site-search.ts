@@ -14,7 +14,7 @@ export type SiteSearch = DateSelection & {
   google?: "denied";
   includeImported?: false;
   filters?: string;
-  embed?: "true";
+  embed?: true;
   theme?: EmbedTheme;
 };
 
@@ -50,7 +50,7 @@ export function validateSiteSearch(s: Record<string, unknown>, settingSections: 
     compareTo = undefined;
   }
   const matchDayOfWeek = (comparison === "previous_period" || comparison === "previous_year") && (s.matchDayOfWeek === true || s.matchDayOfWeek === "true") ? true : undefined;
-  const embed = s.embed === "true" || s.embed === true ? "true" : undefined;
+  const embed = s.embed === true || s.embed === "true" ? true : undefined;
   const theme = s.theme === "light" || s.theme === "dark" || s.theme === "system" ? s.theme : undefined;
   return {
     view: views.includes(s.view as typeof views[number]) ? s.view as SiteSearch["view"] : "overview",
@@ -83,7 +83,7 @@ export function compactSiteSearch(s: Partial<SiteSearch>, view?: SiteSearch["vie
   }
   if (s.filters) result.filters = s.filters;
   if (s.includeImported === false) result.includeImported = false;
-  if (s.embed === "true") result.embed = "true";
+  if (s.embed === true) result.embed = true;
   if (s.theme === "light" || s.theme === "dark" || s.theme === "system") result.theme = s.theme;
   if (!view || view === "overview") {
     if (s.panel && s.panel !== "goals") result.panel = s.panel;
