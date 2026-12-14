@@ -1,5 +1,5 @@
 import { useDeferredValue, useEffect, useMemo, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { hashKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { getLocale } from "@evumi/i18n";
 import * as m from "@evumi/i18n/messages";
@@ -18,6 +18,7 @@ import { Skeleton } from "@evumi/ui/components/skeleton";
 import { ChevronLeft, ChevronRight, Code2, Search } from "lucide-react";
 import { api } from "../../lib/api";
 import { bucketStart, errorIssueKey, errorOrder, errorsKey, filtersSelectOtherEvents, issueTitle, sparklinePoints } from "../../lib/errors";
+import { reportRefreshWindow } from "../../lib/report-query";
 import { safeDateSelection, safeReportRange, type DateSelection } from "../../lib/report-range";
 import { Timeline } from "../details/detail-page";
 
@@ -90,22 +91,47 @@ export function ErrorsPage({
     if (page !== 0) setPage(0);
   }
   const effectivePage = prevScope !== scopeSignature ? 0 : page;
+  const client = useQueryClient();
   const deferred = useDeferredValue(search), order = errorOrder(sorting);
   // A stable cutoff per selection, like the other detail pages: the range does not move while reading.
-  const range = useMemo(() => {
+  const { at, effective, range } = useMemo(() => {
     const at = now ?? Date.now();
-    return safeReportRange(safeDateSelection(selection, at, site.timezone), at, site.timezone);
+    const effective = safeDateSelection(selection, at, site.timezone);
+    return { at, effective, range: safeReportRange(effective, at, site.timezone) };
   }, [now, selection.period, selection.from, selection.to, selection.comparison, selection.compareFrom, selection.compareTo, selection.matchDayOfWeek, site.timezone]);
   const options = { ...order, search: deferred, release, origin, limit: pageSize, offset: effectivePage * pageSize };
   const queryKey = errorsKey(site, range, filters, options);
+  const refreshWindow = reportRefreshWindow(effective, at, site.timezone);
+  const errorsContext = hashKey([
+    site.teamId,
+    site.id,
+    site.timezone,
+    refreshWindow,
+    filters,
+    options.sort,
+    options.direction,
+    options.search,
+    options.release,
+    options.origin,
+    options.limit,
+    options.offset,
+  ]);
   const query = useQuery({
     queryKey,
+    meta: { errorsContext },
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
     placeholderData: (previousData: ErrorsReport | undefined, previousQuery) => {
       const prev = previousQuery?.queryKey;
-      if (!prev || prev.length < 7) return undefined;
-      return JSON.stringify(prev.slice(0, 7)) === JSON.stringify(queryKey.slice(0, 7))
-        ? previousData
-        : undefined;
+      if (prev && prev.length >= 7 && JSON.stringify(prev.slice(0, 7)) === JSON.stringify(queryKey.slice(0, 7)) && previousData !== undefined) {
+        return previousData;
+      }
+      const snapshot = client
+        .getQueryCache()
+        .findAll({ queryKey: ["errors", site.teamId, site.id, site.timezone] })
+        .filter((entry) => entry.state.status === "success" && entry.state.data !== undefined && entry.meta?.errorsContext === errorsContext)
+        .sort((a, b) => b.state.dataUpdatedAt - a.state.dataUpdatedAt)[0];
+      return snapshot?.state.data as ErrorsReport | undefined;
     },
     queryFn: ({ signal }: { signal: AbortSignal }) => api<ErrorsReport>(`/api/sites/${site.id}/reports/errors`, { start: range.start, end: range.end, filters, ...options }, undefined, signal),
   });

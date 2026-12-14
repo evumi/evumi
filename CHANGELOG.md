@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.4.5] - 2026-12-14
+
+### Changed
+- **Zero-unmount site layout routes (`/$domain` and `/share/$publicSiteId`)**: Converted site report and settings routes from sibling `_` routes into shared parent layout routes so switching between `Overview`, `Pages`, `Events`, `Sessions`, `Web Vitals`, `Errors`, `Retention`, `Bots`, `SEO`, `Realtime`, and `Settings` on the same site keeps `<SiteScreen>`, `<AppFrame>`, `<CurrentVisitors>`, and `<PublicReportCache>` mounted (eliminating full-tree teardown, redundant `/reports/current-visitors` calls, and public cache wipes on every `Overview ↔ View` transition while preserving static `/$teamSlug/{sites,boards,rollup}` route precedence and 12-char named share links).
+- **Eliminated `Web Vitals` 3-stage waterfall and warm cache misses**: Launched `/reports/web-vitals` (current), `/reports/web-vitals` (comparison), and `/reports/web-vitals/pages` (initial breakdown) in parallel at `t=0` instead of gating `<VitalsBreakdown>` behind the summary response, and added isolated cross-cutoff `placeholderData` (and matching behavior in `ErrorsPage`) so refreshes never flash full-page skeletons or leak across sites/filters/date windows.
+- **Shared site-level report clock and lightweight report chunk preloading**: Lifted one cutoff clock (`reportNow`) into `SitePage` and passed it across `Analytics`, `DetailPage`, `WebVitalsPage`, `ErrorsPage`, `RetentionPage`, and `BotPage` so warm switches within `staleTime` (`15 s`, or `5 s` for `realtime`) hit TanStack Query cache with zero redundant backend fan-out while still advancing cleanly on manual refresh, focus/reconnect resume, auto-refresh intervals, period/site changes, or stale switches. Idle-preloaded visible `pages`/`vitals`/`errors` chunks and menu-preloaded visible lightweight report chunks (`pages`/`vitals`/`errors`/`retention`/`seo`/`bots`) while keeping heavy `realtime` and `settings` chunks item-hover-only.
+
+### Upgrade
+- App and analytics images can be upgraded together with zero schema changes; existing `0.4.4` data volumes continue working in place.
+- Align application and `@evumi/tracker` artifacts at `0.4.5`.
+
 ## [0.4.4] - 2026-12-14
 
 ### Added

@@ -88,3 +88,34 @@ test("table order, cache keys and sparkline geometry", () => {
   expect(sparklinePoints([4], 10, 10)).toBe("");
   expect(filtersSelectOtherEvents([{ dimension: "event", operator: "is", values: ["x"] }])).toBe(true);
 });
+
+test("cutoff refreshes retain matching error issues while isolating across filters", async () => {
+  const selection: DateSelection = { period: "today" };
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } } });
+  const renderAt = async (at: number, filters: DashboardFilter[] = []) => {
+    const root = createRootRoute();
+    const routes = [
+      createRoute({ getParentRoute: () => root, path: "$domain/errors", component: () => <ErrorsPage site={member} selection={selection} filters={filters} now={at} /> }),
+      createRoute({ getParentRoute: () => root, path: "$domain/settings/$section", component: () => null }),
+      createRoute({ getParentRoute: () => root, path: "docs/$", component: () => null }),
+    ];
+    const router = createRouter({ routeTree: root.addChildren(routes), history: createMemoryHistory({ initialEntries: ["/example.com/errors"] }), isServer: true, origin: "http://localhost" });
+    await router.load();
+    const stream = await renderToReadableStream(<QueryClientProvider client={client}><DataTableProvider><RouterProvider router={router as never} /></DataTableProvider></QueryClientProvider>);
+    await stream.allReady;
+    return (await new Response(stream).text()).replace(/<!--[\s\S]*?-->/g, "");
+  };
+
+  await renderAt(now);
+  const range = safeReportRange(safeDateSelection(selection, now, member.timezone), now, member.timezone);
+  client.setQueryData(errorsKey(member, range, [], defaults), report);
+
+  const refreshed = await renderAt(now + 30_000);
+  expect(refreshed).toContain("Cannot read properties of undefined");
+  expect(refreshed).not.toContain('data-slot="skeleton"');
+
+  const filtered = await renderAt(now + 30_000, [{ dimension: "device", operator: "is", values: ["Mobile"] }]);
+  expect(filtered).toContain('data-slot="skeleton"');
+  expect(filtered).not.toContain("Cannot read properties of undefined");
+  client.clear();
+});

@@ -1,5 +1,5 @@
 import { useDeferredValue, useMemo, useState, type CSSProperties } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { hashKey, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { getLocale } from "@evumi/i18n";
 import * as m from "@evumi/i18n/messages";
@@ -28,6 +28,7 @@ import { Tabs, TabsList, TabsTrigger } from "@evumi/ui/components/tabs";
 import { ChevronLeft, ChevronRight, Code2, Search } from "lucide-react";
 import { api } from "../../lib/api";
 import { metricComparisonRange } from "../../lib/metric-comparison";
+import { reportRefreshWindow } from "../../lib/report-query";
 import { dayStart, safeDateSelection, safeReportRange, type DateSelection, type TimeRange } from "../../lib/report-range";
 import {
   filtersSelectOtherEvents, formatVital, ratingShares, samplesMissing, vitalAxisFloor, vitalDimensionsFor, vitalOrder, vitalTrend,
@@ -94,27 +95,109 @@ export function WebVitalsPage({
   /** The report's cutoff; defaults to the moment the dates were selected. */
   now?: number;
 }) {
+  const client = useQueryClient();
   const [metric, setMetric] = useState<WebVitalName>("LCP");
   // A stable cutoff per selection, like the other detail pages: the range does not move while reading.
-  const { effective, range } = useMemo(() => {
+  const { at, effective, range } = useMemo(() => {
     const at = now ?? Date.now(), effective = safeDateSelection(selection, at, site.timezone);
-    return { effective, range: safeReportRange(effective, at, site.timezone) };
+    return { at, effective, range: safeReportRange(effective, at, site.timezone) };
   }, [now, selection.period, selection.from, selection.to, selection.comparison, selection.compareFrom, selection.compareTo, selection.matchDayOfWeek, site.timezone]);
-  // No placeholder from another selection: other dates or filters never stand in for these.
-  const report = (body: { start: number; end: number; interval?: TimeRange["interval"] }) => ({
-    queryKey: vitalsKey(site, body, filters),
-    queryFn: ({ signal }: { signal: AbortSignal }) => api<WebVitalsReport>(`/api/sites/${site.id}/reports/web-vitals`, { ...body, filters }, undefined, signal),
-  });
-  const current = useQuery(report({ start: range.start, end: range.end, interval: range.interval }));
+  const refreshWindow = reportRefreshWindow(effective, at, site.timezone);
+  const vitalsContext = (tag: "current" | "previous", interval?: TimeRange["interval"]) =>
+    hashKey([
+      tag,
+      site.teamId,
+      site.id,
+      site.timezone,
+      refreshWindow,
+      interval ?? null,
+      filters,
+      ...(tag === "previous"
+        ? [effective.comparison ?? null, effective.compareFrom ?? null, effective.compareTo ?? null, !!effective.matchDayOfWeek]
+        : []),
+    ]);
+  const cachedVitals = (context: string): WebVitalsReport | undefined => {
+    const snapshot = client
+      .getQueryCache()
+      .findAll({ queryKey: ["web-vitals", site.teamId, site.id, site.timezone] })
+      .filter((query) => query.state.status === "success" && query.state.data !== undefined && query.meta?.vitalsContext === context)
+      .sort((a, b) => b.state.dataUpdatedAt - a.state.dataUpdatedAt)[0];
+    return snapshot?.state.data as WebVitalsReport | undefined;
+  };
+  // Keep a previous successful snapshot only across cutoff refreshes of the exact same
+  // site, timezone, calendar selection, interval and filters — never across other selections.
+  const report = (
+    body: { start: number; end: number; interval?: TimeRange["interval"] },
+    tag: "current" | "previous",
+  ) => {
+    const context = vitalsContext(tag, body.interval);
+    return {
+      queryKey: vitalsKey(site, body, filters),
+      meta: { vitalsContext: context },
+      refetchOnWindowFocus: false,
+      refetchOnReconnect: false,
+      placeholderData: (): WebVitalsReport | undefined => cachedVitals(context),
+      queryFn: ({ signal }: { signal: AbortSignal }) => api<WebVitalsReport>(`/api/sites/${site.id}/reports/web-vitals`, { ...body, filters }, undefined, signal),
+    };
+  };
+  const current = useQuery(report({ start: range.start, end: range.end, interval: range.interval }, "current"));
   // Tiles always compare with the previous period; the dashed curve needs Compare in the date menu.
   const compare = metricComparisonRange(effective, range, site.timezone);
   const comparing = !!effective.comparison && !!compare;
   const previous = useQuery({
-    ...report({ start: compare?.start ?? 0, end: compare?.end ?? 1, interval: comparing ? range.interval : undefined }),
+    ...report({ start: compare?.start ?? 0, end: compare?.end ?? 1, interval: comparing ? range.interval : undefined }, "previous"),
     enabled: !!compare,
   });
 
+  // Start the breakdown query in parallel with the summary cards so opening Web Vitals
+  // never pays a sequential second RTT waiting for /reports/web-vitals to finish first.
+  const dimensions = vitalDimensionsFor(site);
+  const [chosenDimension, setChosenDimension] = useState<WebVitalDimension>("page");
+  const dimension = dimensions.includes(chosenDimension) ? chosenDimension : dimensions[0];
+  const [sorting, setSorting] = useState<SortingState>([{ id: "p75", desc: true }]);
+  const [search, setSearch] = useState("");
+  const [page, setPage] = useState(0);
+  const deferred = useDeferredValue(search), order = vitalOrder(sorting);
+  const ranking = vitalsRankingId(range, filters, { dimension: dimension ?? "page", metric, ...order, search: deferred });
+  const [paged, setPaged] = useState(ranking);
+  const offset = paged === ranking ? page * pageSize : 0;
   const data = current.data;
+  const empty = !!data && data.metrics.every((stat) => stat.samples === 0);
+  const breakdownContext = hashKey([
+    site.teamId,
+    site.id,
+    site.timezone,
+    refreshWindow,
+    filters,
+    dimension ?? "page",
+    metric,
+    order.sort,
+    order.direction,
+    deferred,
+    offset,
+  ]);
+  const breakdownQuery = useQuery({
+    queryKey: vitalsRankingKey(site, ranking, offset),
+    enabled: !!dimension && !empty && !filtersSelectOtherEvents(filters),
+    meta: { vitalsBreakdownContext: breakdownContext },
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    // Turning a page keeps rows on screen; a cutoff refresh keeps the matching ranking snapshot.
+    placeholderData: (rows: WebVitalsBreakdown | undefined, from: { queryKey: readonly unknown[] } | undefined) => {
+      if (from?.queryKey[3] === ranking && rows !== undefined) return rows;
+      const snapshot = client
+        .getQueryCache()
+        .findAll({ queryKey: ["web-vitals-breakdown", site.teamId, site.id] })
+        .filter((query) => query.state.status === "success" && query.state.data !== undefined && query.meta?.vitalsBreakdownContext === breakdownContext)
+        .sort((a, b) => b.state.dataUpdatedAt - a.state.dataUpdatedAt)[0];
+      return snapshot?.state.data as WebVitalsBreakdown | undefined;
+    },
+    // Each ranking is its own resource; the path, not the body, names the dimension.
+    queryFn: ({ signal }: { signal: AbortSignal }) => api<WebVitalsBreakdown>(`/api/sites/${site.id}${webVitalCardPaths[dimension!]}`, {
+      start: range.start, end: range.end, filters, metric, ...order, search: deferred, limit: pageSize, offset,
+    }, undefined, signal),
+  });
+
   const header = (
     <div>
       <h1 className="text-2xl font-semibold">{m.vitals_title()}</h1>
@@ -139,7 +222,6 @@ export function WebVitalsPage({
     comparing && before ? { series: before.series, range: { ...compare!, interval: range.interval } } : undefined);
   const [good, poor] = WEB_VITAL_THRESHOLDS[metric];
   const shares = ratingShares(selected);
-  const empty = data.metrics.every((stat) => stat.samples === 0);
 
   return (
     <section className="grid min-w-0 grid-cols-1 gap-6">
@@ -235,10 +317,17 @@ export function WebVitalsPage({
             </div>
           </Card>
           <VitalsBreakdown
-            key={site.id}
-            site={site}
-            range={range}
-            filters={filters}
+            dimensions={dimensions}
+            dimension={dimension}
+            onDimensionChange={setChosenDimension}
+            sorting={sorting}
+            onSortingChange={setSorting}
+            search={search}
+            deferred={deferred}
+            onSearchChange={setSearch}
+            offset={offset}
+            onPageChange={(next) => { setPaged(ranking); setPage(next); }}
+            query={breakdownQuery}
             metric={metric}
             minSamples={data.minSamples}
             onFilter={onFilter}
@@ -261,45 +350,32 @@ export function WebVitalsPage({
 
 /** One metric ranked by a dimension. Sorting, search and paging run on the server; rows filter the dashboard. */
 function VitalsBreakdown({
-  site, range, filters, metric, minSamples, onFilter,
+  dimensions, dimension, onDimensionChange, sorting, onSortingChange, search, deferred, onSearchChange, offset, onPageChange, query, metric, minSamples, onFilter,
 }: {
-  site: Site;
-  range: TimeRange;
-  filters: DashboardFilter[];
+  dimensions: WebVitalDimension[];
+  dimension: WebVitalDimension | undefined;
+  onDimensionChange: (dimension: WebVitalDimension) => void;
+  sorting: SortingState;
+  onSortingChange: (sorting: SortingState | ((prev: SortingState) => SortingState)) => void;
+  search: string;
+  deferred: string;
+  onSearchChange: (search: string) => void;
+  offset: number;
+  onPageChange: (next: number) => void;
+  query: UseQueryResult<WebVitalsBreakdown, Error>;
   metric: WebVitalName;
   minSamples: number;
   onFilter: (dimension: ReportDimension, value: string) => void;
 }) {
-  const dimensions = vitalDimensionsFor(site);
-  const [chosen, setDimension] = useState<WebVitalDimension>("page");
-  const dimension = dimensions.includes(chosen) ? chosen : dimensions[0];
-  const [sorting, setSorting] = useState<SortingState>([{ id: "p75", desc: true }]);
-  const [search, setSearch] = useState("");
-  const [page, setPage] = useState(0);
-  const deferred = useDeferredValue(search), order = vitalOrder(sorting);
-  // The page belongs to one ranking; any other ranking starts at its first page.
-  const ranking = vitalsRankingId(range, filters, { dimension: dimension ?? "page", metric, ...order, search: deferred });
-  const [paged, setPaged] = useState(ranking);
-  const offset = paged === ranking ? page * pageSize : 0;
-  const query = useQuery({
-    queryKey: vitalsRankingKey(site, ranking, offset),
-    enabled: !!dimension,
-    // Turning a page keeps the rows on screen; another metric, dimension, order or filter does not.
-    placeholderData: (rows: WebVitalsBreakdown | undefined, from: { queryKey: readonly unknown[] } | undefined) => (from?.queryKey[3] === ranking ? rows : undefined),
-    // Each ranking is its own resource; the path, not the body, names the dimension.
-    queryFn: ({ signal }: { signal: AbortSignal }) => api<WebVitalsBreakdown>(`/api/sites/${site.id}${webVitalCardPaths[dimension!]}`, {
-      start: range.start, end: range.end, filters, metric, ...order, search: deferred, limit: pageSize, offset,
-    }, undefined, signal),
-  });
   if (!dimension) return null;
   const rows = query.data?.rows ?? [];
   const largest = Math.max(1, ...rows.map((row) => row.samples));
-  const turn = (next: number) => { setPaged(ranking); setPage(next); };
+  const turn = onPageChange;
   const shown = offset / pageSize;
   return (
     <Card className="gap-0 py-0">
       <CardContent className="px-4 py-4 sm:px-5">
-        <Tabs value={dimension} onValueChange={(value) => setDimension(value as WebVitalDimension)}>
+        <Tabs value={dimension} onValueChange={(value) => onDimensionChange(value as WebVitalDimension)}>
           <div className="mb-3 flex items-start gap-2 border-b border-border">
             <TabsList className="h-auto min-w-0 flex-1 justify-start gap-5 overflow-x-auto rounded-none bg-transparent p-0">
               {dimensions.map((id) => <TabsTrigger key={id} value={id} className={reportTabClass}>{dimensionLabel(id)}</TabsTrigger>)}
@@ -315,7 +391,7 @@ function VitalsBreakdown({
               placeholder={m.search_value_8e2b14({ p0: dimensionLabel(dimension) })}
               className="h-9 pl-9"
               value={search}
-              onChange={(event) => setSearch(event.target.value)}
+              onChange={(event) => onSearchChange(event.target.value)}
             />
           </div>
         </div>
@@ -329,7 +405,7 @@ function VitalsBreakdown({
               ranking
               manualSorting
               sorting={sorting}
-              onSortingChange={setSorting}
+              onSortingChange={onSortingChange}
               minWidth={600}
               label={m.vitals_breakdown_label({ metric, dimension: dimensionLabel(dimension) })}
               empty={deferred ? m.vitals_breakdown_no_match() : m.vitals_breakdown_empty()}

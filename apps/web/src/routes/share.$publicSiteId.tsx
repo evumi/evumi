@@ -1,5 +1,5 @@
 import * as m from "@evumi/i18n/messages";
-import { createFileRoute, notFound, redirect, type SearchSchemaInput } from "@tanstack/react-router";
+import { createFileRoute, notFound, Outlet, redirect, useParams, type SearchSchemaInput } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useEffect, useState, type ReactNode } from "react";
 import {
@@ -37,7 +37,7 @@ import { EvumiBrand } from "../components/evumi-brand";
 import { readThemePreference } from "../components/theme-menu";
 import { api, ApiError } from "../lib/api";
 import { noIndexHead } from "../lib/route-meta";
-import { canonicalSiteLocation, isPublicSiteShareId, settingSections, siteRouteOptions } from "../lib/site-routes";
+import { canonicalSiteLocation, isPublicSiteShareId, settingSections, siteRouteOptions, type SiteView } from "../lib/site-routes";
 import { validateSiteSearch, type EmbedTheme, type SiteSearch } from "../lib/site-search";
 import { periods, safeDateSelection, safeReportRange, type DateSelection, type Period } from "../lib/report-range";
 import type { OverviewCardData } from "../lib/overview-query";
@@ -64,12 +64,16 @@ export const Route = createFileRoute("/share/$publicSiteId")({
   search: siteRouteOptions.search,
   beforeLoad: ({ params, search, location }) => {
     if (!/^[a-z0-9]{6,64}$/.test(params.publicSiteId || "")) throw notFound();
-    if (isPublicSiteShareId(params.publicSiteId) && search.view !== "overview") {
-      const destination = canonicalSiteLocation(location.pathname, search);
-      if (!destination) throw notFound();
-      if (destination.href !== location.pathname + location.searchStr) {
-        throw redirect({ href: destination.href, replace: true });
+    if (isPublicSiteShareId(params.publicSiteId)) {
+      if (location.pathname !== `/share/${params.publicSiteId}` || search.view !== "overview") {
+        const destination = canonicalSiteLocation(location.pathname, search);
+        if (!destination) throw notFound();
+        if (destination.href !== location.pathname + location.searchStr) {
+          throw redirect({ href: destination.href, replace: true });
+        }
       }
+    } else if (location.pathname !== `/share/${params.publicSiteId}`) {
+      throw notFound();
     }
   },
   component: SharePage,
@@ -120,7 +124,7 @@ function useEmbedAndTheme(embed: boolean, theme?: EmbedTheme) {
 }
 
 function SharePage() {
-  const { publicSiteId } = Route.useParams();
+  const { publicSiteId, view } = useParams({ strict: false }) as { publicSiteId: string; view?: SiteView };
   const search = Route.useSearch();
   const isEmbed = search.embed === true;
 
@@ -136,19 +140,23 @@ function SharePage() {
     return (
       <>
         {embedStyleNode}
-        <SiteScreen />
+        <SiteScreen view={view ?? "overview"} />
+        <Outlet />
       </>
     );
   }
 
   return (
-    <NamedShareLinkPage
-      key={publicSiteId}
-      publicSiteId={publicSiteId}
-      search={search}
-      isEmbed={isEmbed}
-      embedStyleNode={embedStyleNode}
-    />
+    <>
+      <NamedShareLinkPage
+        key={publicSiteId}
+        publicSiteId={publicSiteId}
+        search={search}
+        isEmbed={isEmbed}
+        embedStyleNode={embedStyleNode}
+      />
+      <Outlet />
+    </>
   );
 }
 

@@ -14,7 +14,8 @@ import { Route as DomainRouteImport } from './routes/$domain'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as RegisterRouteImport } from './routes/register'
 import { Route as SitesRouteImport } from './routes/sites'
-import { Route as DomainViewRouteImport } from './routes/$domain_.$view'
+import { Route as DomainIndexRouteImport } from './routes/$domain.index'
+import { Route as DomainViewRouteImport } from './routes/$domain.$view'
 import { Route as TeamSlugBoardsRouteImport } from './routes/$teamSlug.boards'
 import { Route as TeamSlugRollupRouteImport } from './routes/$teamSlug.rollup'
 import { Route as TeamSlugSitesRouteImport } from './routes/$teamSlug.sites'
@@ -28,13 +29,14 @@ import { Route as SettingsProfileRouteImport } from './routes/settings.profile'
 import { Route as SettingsSecurityRouteImport } from './routes/settings.security'
 import { Route as SharePublicSiteIdRouteImport } from './routes/share.$publicSiteId'
 import { Route as SitesNewRouteImport } from './routes/sites.new'
-import { Route as DomainSettingsSectionRouteImport } from './routes/$domain_.settings.$section'
+import { Route as DomainSettingsSectionRouteImport } from './routes/$domain.settings.$section'
 import { Route as TeamSlugBoardsBoardIdRouteImport } from './routes/$teamSlug.boards_.$boardId'
 import { Route as SettingsAdminIndexRouteImport } from './routes/settings.admin.index'
 import { Route as SettingsAdminSectionRouteImport } from './routes/settings.admin.$section'
-import { Route as SharePublicSiteIdViewRouteImport } from './routes/share.$publicSiteId_.$view'
+import { Route as SharePublicSiteIdIndexRouteImport } from './routes/share.$publicSiteId.index'
+import { Route as SharePublicSiteIdViewRouteImport } from './routes/share.$publicSiteId.$view'
 import { Route as TeamsTeamIdSettingsRouteImport } from './routes/teams.$teamId.settings'
-import { Route as DomainSettingsImportsSourceRouteImport } from './routes/$domain_.settings.imports.$source'
+import { Route as DomainSettingsImportsSourceRouteImport } from './routes/$domain.settings.imports.$source'
 import { Route as TeamsTeamIdSettingsIndexRouteImport } from './routes/teams.$teamId.settings.index'
 import { Route as TeamsTeamIdSettingsSectionRouteImport } from './routes/teams.$teamId.settings.$section'
 
@@ -63,10 +65,15 @@ const SitesRoute = SitesRouteImport.update({
   path: '/sites',
   getParentRoute: () => rootRouteImport,
 } as any)
+const DomainIndexRoute = DomainIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => DomainRoute,
+} as any)
 const DomainViewRoute = DomainViewRouteImport.update({
-  id: '/$domain_/$view',
-  path: '/$domain/$view',
-  getParentRoute: () => rootRouteImport,
+  id: '/$view',
+  path: '/$view',
+  getParentRoute: () => DomainRoute,
 } as any)
 const TeamSlugBoardsRoute = TeamSlugBoardsRouteImport.update({
   id: '/$teamSlug/boards',
@@ -134,9 +141,9 @@ const SitesNewRoute = SitesNewRouteImport.update({
   getParentRoute: () => SitesRoute,
 } as any)
 const DomainSettingsSectionRoute = DomainSettingsSectionRouteImport.update({
-  id: '/$domain_/settings/$section',
-  path: '/$domain/settings/$section',
-  getParentRoute: () => rootRouteImport,
+  id: '/settings/$section',
+  path: '/settings/$section',
+  getParentRoute: () => DomainRoute,
 } as any)
 const TeamSlugBoardsBoardIdRoute = TeamSlugBoardsBoardIdRouteImport.update({
   id: '/$teamSlug/boards_/$boardId',
@@ -153,10 +160,15 @@ const SettingsAdminSectionRoute = SettingsAdminSectionRouteImport.update({
   path: '/$section',
   getParentRoute: () => SettingsAdminRoute,
 } as any)
+const SharePublicSiteIdIndexRoute = SharePublicSiteIdIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => SharePublicSiteIdRoute,
+} as any)
 const SharePublicSiteIdViewRoute = SharePublicSiteIdViewRouteImport.update({
-  id: '/share/$publicSiteId_/$view',
-  path: '/share/$publicSiteId/$view',
-  getParentRoute: () => rootRouteImport,
+  id: '/$view',
+  path: '/$view',
+  getParentRoute: () => SharePublicSiteIdRoute,
 } as any)
 const TeamsTeamIdSettingsRoute = TeamsTeamIdSettingsRouteImport.update({
   id: '/teams/$teamId/settings',
@@ -165,9 +177,9 @@ const TeamsTeamIdSettingsRoute = TeamsTeamIdSettingsRouteImport.update({
 } as any)
 const DomainSettingsImportsSourceRoute =
   DomainSettingsImportsSourceRouteImport.update({
-    id: '/$domain_/settings/imports/$source',
-    path: '/$domain/settings/imports/$source',
-    getParentRoute: () => rootRouteImport,
+    id: '/settings/imports/$source',
+    path: '/settings/imports/$source',
+    getParentRoute: () => DomainRoute,
   } as any)
 const TeamsTeamIdSettingsIndexRoute =
   TeamsTeamIdSettingsIndexRouteImport.update({
@@ -184,7 +196,7 @@ const TeamsTeamIdSettingsSectionRoute =
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
-  '/$domain': typeof DomainRoute
+  '/$domain': typeof DomainRouteWithChildren
   '/login': typeof LoginRoute
   '/register': typeof RegisterRoute
   '/sites': typeof SitesRouteWithChildren
@@ -199,8 +211,9 @@ export interface FileRoutesByFullPath {
   '/settings/api-keys': typeof SettingsApiKeysRoute
   '/settings/profile': typeof SettingsProfileRoute
   '/settings/security': typeof SettingsSecurityRoute
-  '/share/$publicSiteId': typeof SharePublicSiteIdRoute
+  '/share/$publicSiteId': typeof SharePublicSiteIdRouteWithChildren
   '/sites/new': typeof SitesNewRoute
+  '/$domain/': typeof DomainIndexRoute
   '/docs/': typeof DocsIndexRoute
   '/$domain/settings/$section': typeof DomainSettingsSectionRoute
   '/$teamSlug/boards/$boardId': typeof TeamSlugBoardsBoardIdRoute
@@ -208,13 +221,13 @@ export interface FileRoutesByFullPath {
   '/share/$publicSiteId/$view': typeof SharePublicSiteIdViewRoute
   '/teams/$teamId/settings': typeof TeamsTeamIdSettingsRouteWithChildren
   '/settings/admin/': typeof SettingsAdminIndexRoute
+  '/share/$publicSiteId/': typeof SharePublicSiteIdIndexRoute
   '/$domain/settings/imports/$source': typeof DomainSettingsImportsSourceRoute
   '/teams/$teamId/settings/$section': typeof TeamsTeamIdSettingsSectionRoute
   '/teams/$teamId/settings/': typeof TeamsTeamIdSettingsIndexRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
-  '/$domain': typeof DomainRoute
   '/login': typeof LoginRoute
   '/register': typeof RegisterRoute
   '/sites': typeof SitesRouteWithChildren
@@ -228,14 +241,15 @@ export interface FileRoutesByTo {
   '/settings/api-keys': typeof SettingsApiKeysRoute
   '/settings/profile': typeof SettingsProfileRoute
   '/settings/security': typeof SettingsSecurityRoute
-  '/share/$publicSiteId': typeof SharePublicSiteIdRoute
   '/sites/new': typeof SitesNewRoute
+  '/$domain': typeof DomainIndexRoute
   '/docs': typeof DocsIndexRoute
   '/$domain/settings/$section': typeof DomainSettingsSectionRoute
   '/$teamSlug/boards/$boardId': typeof TeamSlugBoardsBoardIdRoute
   '/settings/admin/$section': typeof SettingsAdminSectionRoute
   '/share/$publicSiteId/$view': typeof SharePublicSiteIdViewRoute
   '/settings/admin': typeof SettingsAdminIndexRoute
+  '/share/$publicSiteId': typeof SharePublicSiteIdIndexRoute
   '/$domain/settings/imports/$source': typeof DomainSettingsImportsSourceRoute
   '/teams/$teamId/settings/$section': typeof TeamsTeamIdSettingsSectionRoute
   '/teams/$teamId/settings': typeof TeamsTeamIdSettingsIndexRoute
@@ -243,11 +257,11 @@ export interface FileRoutesByTo {
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
-  '/$domain': typeof DomainRoute
+  '/$domain': typeof DomainRouteWithChildren
   '/login': typeof LoginRoute
   '/register': typeof RegisterRoute
   '/sites': typeof SitesRouteWithChildren
-  '/$domain_/$view': typeof DomainViewRoute
+  '/$domain/$view': typeof DomainViewRoute
   '/$teamSlug/boards': typeof TeamSlugBoardsRoute
   '/$teamSlug/rollup': typeof TeamSlugRollupRoute
   '/$teamSlug/sites': typeof TeamSlugSitesRoute
@@ -258,16 +272,18 @@ export interface FileRoutesById {
   '/settings/api-keys': typeof SettingsApiKeysRoute
   '/settings/profile': typeof SettingsProfileRoute
   '/settings/security': typeof SettingsSecurityRoute
-  '/share/$publicSiteId': typeof SharePublicSiteIdRoute
+  '/share/$publicSiteId': typeof SharePublicSiteIdRouteWithChildren
   '/sites/new': typeof SitesNewRoute
+  '/$domain/': typeof DomainIndexRoute
   '/docs/': typeof DocsIndexRoute
-  '/$domain_/settings/$section': typeof DomainSettingsSectionRoute
+  '/$domain/settings/$section': typeof DomainSettingsSectionRoute
   '/$teamSlug/boards_/$boardId': typeof TeamSlugBoardsBoardIdRoute
   '/settings/admin/$section': typeof SettingsAdminSectionRoute
-  '/share/$publicSiteId_/$view': typeof SharePublicSiteIdViewRoute
+  '/share/$publicSiteId/$view': typeof SharePublicSiteIdViewRoute
   '/teams/$teamId/settings': typeof TeamsTeamIdSettingsRouteWithChildren
   '/settings/admin/': typeof SettingsAdminIndexRoute
-  '/$domain_/settings/imports/$source': typeof DomainSettingsImportsSourceRoute
+  '/share/$publicSiteId/': typeof SharePublicSiteIdIndexRoute
+  '/$domain/settings/imports/$source': typeof DomainSettingsImportsSourceRoute
   '/teams/$teamId/settings/$section': typeof TeamsTeamIdSettingsSectionRoute
   '/teams/$teamId/settings/': typeof TeamsTeamIdSettingsIndexRoute
 }
@@ -292,6 +308,7 @@ export interface FileRouteTypes {
     | '/settings/security'
     | '/share/$publicSiteId'
     | '/sites/new'
+    | '/$domain/'
     | '/docs/'
     | '/$domain/settings/$section'
     | '/$teamSlug/boards/$boardId'
@@ -299,13 +316,13 @@ export interface FileRouteTypes {
     | '/share/$publicSiteId/$view'
     | '/teams/$teamId/settings'
     | '/settings/admin/'
+    | '/share/$publicSiteId/'
     | '/$domain/settings/imports/$source'
     | '/teams/$teamId/settings/$section'
     | '/teams/$teamId/settings/'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
-    | '/$domain'
     | '/login'
     | '/register'
     | '/sites'
@@ -319,14 +336,15 @@ export interface FileRouteTypes {
     | '/settings/api-keys'
     | '/settings/profile'
     | '/settings/security'
-    | '/share/$publicSiteId'
     | '/sites/new'
+    | '/$domain'
     | '/docs'
     | '/$domain/settings/$section'
     | '/$teamSlug/boards/$boardId'
     | '/settings/admin/$section'
     | '/share/$publicSiteId/$view'
     | '/settings/admin'
+    | '/share/$publicSiteId'
     | '/$domain/settings/imports/$source'
     | '/teams/$teamId/settings/$section'
     | '/teams/$teamId/settings'
@@ -337,7 +355,7 @@ export interface FileRouteTypes {
     | '/login'
     | '/register'
     | '/sites'
-    | '/$domain_/$view'
+    | '/$domain/$view'
     | '/$teamSlug/boards'
     | '/$teamSlug/rollup'
     | '/$teamSlug/sites'
@@ -350,25 +368,26 @@ export interface FileRouteTypes {
     | '/settings/security'
     | '/share/$publicSiteId'
     | '/sites/new'
+    | '/$domain/'
     | '/docs/'
-    | '/$domain_/settings/$section'
+    | '/$domain/settings/$section'
     | '/$teamSlug/boards_/$boardId'
     | '/settings/admin/$section'
-    | '/share/$publicSiteId_/$view'
+    | '/share/$publicSiteId/$view'
     | '/teams/$teamId/settings'
     | '/settings/admin/'
-    | '/$domain_/settings/imports/$source'
+    | '/share/$publicSiteId/'
+    | '/$domain/settings/imports/$source'
     | '/teams/$teamId/settings/$section'
     | '/teams/$teamId/settings/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
-  DomainRoute: typeof DomainRoute
+  DomainRoute: typeof DomainRouteWithChildren
   LoginRoute: typeof LoginRoute
   RegisterRoute: typeof RegisterRoute
   SitesRoute: typeof SitesRouteWithChildren
-  DomainViewRoute: typeof DomainViewRoute
   TeamSlugBoardsRoute: typeof TeamSlugBoardsRoute
   TeamSlugRollupRoute: typeof TeamSlugRollupRoute
   TeamSlugSitesRoute: typeof TeamSlugSitesRoute
@@ -379,13 +398,10 @@ export interface RootRouteChildren {
   SettingsApiKeysRoute: typeof SettingsApiKeysRoute
   SettingsProfileRoute: typeof SettingsProfileRoute
   SettingsSecurityRoute: typeof SettingsSecurityRoute
-  SharePublicSiteIdRoute: typeof SharePublicSiteIdRoute
+  SharePublicSiteIdRoute: typeof SharePublicSiteIdRouteWithChildren
   DocsIndexRoute: typeof DocsIndexRoute
-  DomainSettingsSectionRoute: typeof DomainSettingsSectionRoute
   TeamSlugBoardsBoardIdRoute: typeof TeamSlugBoardsBoardIdRoute
-  SharePublicSiteIdViewRoute: typeof SharePublicSiteIdViewRoute
   TeamsTeamIdSettingsRoute: typeof TeamsTeamIdSettingsRouteWithChildren
-  DomainSettingsImportsSourceRoute: typeof DomainSettingsImportsSourceRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -425,12 +441,19 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SitesRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/$domain_/$view': {
-      id: '/$domain_/$view'
-      path: '/$domain/$view'
+    '/$domain/': {
+      id: '/$domain/'
+      path: '/'
+      fullPath: '/$domain/'
+      preLoaderRoute: typeof DomainIndexRouteImport
+      parentRoute: typeof DomainRoute
+    }
+    '/$domain/$view': {
+      id: '/$domain/$view'
+      path: '/$view'
       fullPath: '/$domain/$view'
       preLoaderRoute: typeof DomainViewRouteImport
-      parentRoute: typeof rootRouteImport
+      parentRoute: typeof DomainRoute
     }
     '/$teamSlug/boards': {
       id: '/$teamSlug/boards'
@@ -523,12 +546,12 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SitesNewRouteImport
       parentRoute: typeof SitesRoute
     }
-    '/$domain_/settings/$section': {
-      id: '/$domain_/settings/$section'
-      path: '/$domain/settings/$section'
+    '/$domain/settings/$section': {
+      id: '/$domain/settings/$section'
+      path: '/settings/$section'
       fullPath: '/$domain/settings/$section'
       preLoaderRoute: typeof DomainSettingsSectionRouteImport
-      parentRoute: typeof rootRouteImport
+      parentRoute: typeof DomainRoute
     }
     '/$teamSlug/boards_/$boardId': {
       id: '/$teamSlug/boards_/$boardId'
@@ -551,12 +574,19 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SettingsAdminSectionRouteImport
       parentRoute: typeof SettingsAdminRoute
     }
-    '/share/$publicSiteId_/$view': {
-      id: '/share/$publicSiteId_/$view'
-      path: '/share/$publicSiteId/$view'
+    '/share/$publicSiteId/': {
+      id: '/share/$publicSiteId/'
+      path: '/'
+      fullPath: '/share/$publicSiteId/'
+      preLoaderRoute: typeof SharePublicSiteIdIndexRouteImport
+      parentRoute: typeof SharePublicSiteIdRoute
+    }
+    '/share/$publicSiteId/$view': {
+      id: '/share/$publicSiteId/$view'
+      path: '/$view'
       fullPath: '/share/$publicSiteId/$view'
       preLoaderRoute: typeof SharePublicSiteIdViewRouteImport
-      parentRoute: typeof rootRouteImport
+      parentRoute: typeof SharePublicSiteIdRoute
     }
     '/teams/$teamId/settings': {
       id: '/teams/$teamId/settings'
@@ -565,12 +595,12 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof TeamsTeamIdSettingsRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/$domain_/settings/imports/$source': {
-      id: '/$domain_/settings/imports/$source'
-      path: '/$domain/settings/imports/$source'
+    '/$domain/settings/imports/$source': {
+      id: '/$domain/settings/imports/$source'
+      path: '/settings/imports/$source'
       fullPath: '/$domain/settings/imports/$source'
       preLoaderRoute: typeof DomainSettingsImportsSourceRouteImport
-      parentRoute: typeof rootRouteImport
+      parentRoute: typeof DomainRoute
     }
     '/teams/$teamId/settings/': {
       id: '/teams/$teamId/settings/'
@@ -588,6 +618,23 @@ declare module '@tanstack/react-router' {
     }
   }
 }
+
+interface DomainRouteChildren {
+  DomainViewRoute: typeof DomainViewRoute
+  DomainIndexRoute: typeof DomainIndexRoute
+  DomainSettingsSectionRoute: typeof DomainSettingsSectionRoute
+  DomainSettingsImportsSourceRoute: typeof DomainSettingsImportsSourceRoute
+}
+
+const DomainRouteChildren: DomainRouteChildren = {
+  DomainViewRoute: DomainViewRoute,
+  DomainIndexRoute: DomainIndexRoute,
+  DomainSettingsSectionRoute: DomainSettingsSectionRoute,
+  DomainSettingsImportsSourceRoute: DomainSettingsImportsSourceRoute,
+}
+
+const DomainRouteWithChildren =
+  DomainRoute._addFileChildren(DomainRouteChildren)
 
 interface SitesRouteChildren {
   SitesNewRoute: typeof SitesNewRoute
@@ -613,6 +660,19 @@ const SettingsAdminRouteWithChildren = SettingsAdminRoute._addFileChildren(
   SettingsAdminRouteChildren,
 )
 
+interface SharePublicSiteIdRouteChildren {
+  SharePublicSiteIdViewRoute: typeof SharePublicSiteIdViewRoute
+  SharePublicSiteIdIndexRoute: typeof SharePublicSiteIdIndexRoute
+}
+
+const SharePublicSiteIdRouteChildren: SharePublicSiteIdRouteChildren = {
+  SharePublicSiteIdViewRoute: SharePublicSiteIdViewRoute,
+  SharePublicSiteIdIndexRoute: SharePublicSiteIdIndexRoute,
+}
+
+const SharePublicSiteIdRouteWithChildren =
+  SharePublicSiteIdRoute._addFileChildren(SharePublicSiteIdRouteChildren)
+
 interface TeamsTeamIdSettingsRouteChildren {
   TeamsTeamIdSettingsSectionRoute: typeof TeamsTeamIdSettingsSectionRoute
   TeamsTeamIdSettingsIndexRoute: typeof TeamsTeamIdSettingsIndexRoute
@@ -628,11 +688,10 @@ const TeamsTeamIdSettingsRouteWithChildren =
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
-  DomainRoute: DomainRoute,
+  DomainRoute: DomainRouteWithChildren,
   LoginRoute: LoginRoute,
   RegisterRoute: RegisterRoute,
   SitesRoute: SitesRouteWithChildren,
-  DomainViewRoute: DomainViewRoute,
   TeamSlugBoardsRoute: TeamSlugBoardsRoute,
   TeamSlugRollupRoute: TeamSlugRollupRoute,
   TeamSlugSitesRoute: TeamSlugSitesRoute,
@@ -643,13 +702,10 @@ const rootRouteChildren: RootRouteChildren = {
   SettingsApiKeysRoute: SettingsApiKeysRoute,
   SettingsProfileRoute: SettingsProfileRoute,
   SettingsSecurityRoute: SettingsSecurityRoute,
-  SharePublicSiteIdRoute: SharePublicSiteIdRoute,
+  SharePublicSiteIdRoute: SharePublicSiteIdRouteWithChildren,
   DocsIndexRoute: DocsIndexRoute,
-  DomainSettingsSectionRoute: DomainSettingsSectionRoute,
   TeamSlugBoardsBoardIdRoute: TeamSlugBoardsBoardIdRoute,
-  SharePublicSiteIdViewRoute: SharePublicSiteIdViewRoute,
   TeamsTeamIdSettingsRoute: TeamsTeamIdSettingsRouteWithChildren,
-  DomainSettingsImportsSourceRoute: DomainSettingsImportsSourceRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

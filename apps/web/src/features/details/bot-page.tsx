@@ -40,9 +40,11 @@ const detectors: Record<string, () => string> = {
 export function BotPage({
   site,
   selection,
+  now,
 }: {
   site: Site;
   selection: DateSelection;
+  now?: number;
 }) {
   const [search, setSearch] = useState(""),
     [category, setCategory] = useState<CategoryFilter>("all"),
@@ -50,8 +52,8 @@ export function BotPage({
   const deferred = useDeferredValue(search),
     limit = 25,
     range = useMemo(
-      () => safeReportRange(selection, Date.now(), site.timezone),
-      [selection.period, selection.from, selection.to, site.timezone],
+      () => safeReportRange(selection, now ?? Date.now(), site.timezone),
+      [selection.period, selection.from, selection.to, now, site.timezone],
     );
   const query = useQuery({
     queryKey: ["bots", site.id, range.start, range.end, deferred, category, page, limit],

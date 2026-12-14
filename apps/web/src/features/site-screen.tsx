@@ -36,9 +36,16 @@ const viewPreloaders: Record<string, () => Promise<unknown>> = {
   vitals: LazyWebVitalsPage.preload,
   errors: LazyErrorsPage.preload,
 };
+const idleReportViews = ["pages", "vitals", "errors"] as const;
+const menuReportViews = ["pages", "vitals", "errors", "retention", "seo", "bots"] as const;
 function preloadSiteView(view: string) {
   const loader = viewPreloaders[view];
   if (loader) void loader().catch(() => {});
+}
+function preloadVisibleReportViews(site: Site, views: readonly string[]) {
+  for (const key of views) {
+    if (canViewSection(site, key)) preloadSiteView(key);
+  }
 }
 const detailTitles = {
   get pages() { return m.pages_452c7b(); },
@@ -324,6 +331,7 @@ function SitePage({ me, loadingUser, onWorkspaceRetry, site, isPlaceholderSite =
   const search = useSearch({ strict: false }) as SiteSearch;
   const navigate = useNavigate();
   const router = useRouter();
+  const client = useQueryClient();
   const [segmentDialog, setSegmentDialog] = useState<SegmentDialogState | null>(null);
   // Applied segments count as their stored filters toward the 12-filter limit.
   const segments = useSegments(site, !!search.filters?.includes('"segment"')).data;
@@ -332,6 +340,36 @@ function SitePage({ me, loadingUser, onWorkspaceRetry, site, isPlaceholderSite =
   const needsPublicRedirect = site.publicAccess && currentRoute !== siteRouteKey(site);
   const team = me?.teams.find(t => t.id === site.teamId);
   const backToSites = team ? teamSitesLocation(team) : exploreSitesLocation();
+  const cards = useMemo(() => siteReportQuery(site), [site.id, site.teamId]);
+  // Share one site-level cutoff clock across report views so warm switches within staleTime
+  // hit the TanStack Query cache instead of re-blasting DuckDB with fresh millisecond timestamps.
+  const clockScope = JSON.stringify([site.id, search.period ?? null, search.from ?? null, search.to ?? null]);
+  const staleMs = search.period === "realtime" ? 5_000 : 15_000;
+  const [clock, setClock] = useState(() => ({ scope: clockScope, view, now: Date.now() }));
+  let reportNow = clock.now;
+  if (clock.scope !== clockScope || (clock.view !== view && Date.now() - clock.now >= staleMs)) {
+    reportNow = Date.now();
+    setClock({ scope: clockScope, view, now: reportNow });
+  } else if (clock.view !== view) {
+    setClock({ scope: clockScope, view, now: clock.now });
+  }
+  const refreshReportClock = () => {
+    if (!client.isFetching({ predicate: cards })) {
+      setClock((prev) => ({ ...prev, now: Date.now() }));
+    }
+  };
+  useEffect(() => {
+    if (needsPublicRedirect || view === "settings") return;
+    const stopResume = onReportResume(refreshReportClock);
+    if (view !== "overview") return stopResume;
+    const timer = setInterval(() => {
+      if (!document.hidden) refreshReportClock();
+    }, search.period === "realtime" ? 5000 : 30000);
+    return () => {
+      clearInterval(timer);
+      stopResume();
+    };
+  }, [needsPublicRedirect, view, search.period, client, site.id, site.teamId]);
   useEffect(() => {
     if (me && team) rememberDirectory(me.user.id, team.id, !!directoryPreference(me.user.id).explore);
   }, [me?.user.id, team?.id]);
@@ -339,17 +377,17 @@ function SitePage({ me, loadingUser, onWorkspaceRetry, site, isPlaceholderSite =
     if (!needsPublicRedirect) return;
     void navigate({...siteReportLocation(site, view),search:compactSiteSearch(search,view),replace:true});
   }, [needsPublicRedirect, site.routeKey, currentRoute, view, navigate]);
-  // Warm the shared DetailPage chunk (Pages/Events/Sessions, ~3 KB gzip) and the /$view route
-  // module during idle time so first report switching renders synchronously without Suspense delay.
+  // Warm lightweight primary report chunks (DetailPage, Web Vitals, Errors; ~3-4 KB gzip each)
+  // and the /$view route module during idle time so cold report switching starts fetching at t=0ms.
   const warmRouteKey = siteRouteKey(site);
-  const warmView = (["pages", "events", "sessions"] as const).find((v) => canViewSection(site, v));
+  const warmView = (["pages", "events", "sessions", "vitals", "errors"] as const).find((v) => canViewSection(site, v));
   useEffect(() => {
     if (needsPublicRedirect || isPlaceholderSite || view !== "overview" || !warmView) return;
     const target = warmRouteKey.startsWith("share/")
       ? { to: "/share/$publicSiteId/$view" as const, params: { publicSiteId: warmRouteKey.slice(6), view: warmView } }
       : { to: "/$domain/$view" as const, params: { domain: warmRouteKey, view: warmView } };
     const warm = () => {
-      preloadSiteView(warmView);
+      preloadVisibleReportViews(site, idleReportViews);
       void router.preloadRoute({ ...target, search: {} }).catch(() => {});
     };
     const w = window as Window & {
@@ -362,7 +400,7 @@ function SitePage({ me, loadingUser, onWorkspaceRetry, site, isPlaceholderSite =
     }
     const timer = window.setTimeout(warm, 300);
     return () => window.clearTimeout(timer);
-  }, [needsPublicRedirect, isPlaceholderSite, view, warmRouteKey, warmView, router]);
+  }, [needsPublicRedirect, isPlaceholderSite, view, warmRouteKey, warmView, router, site]);
   // The canonical page owns the report requests; mounting them before this
   // redirect would issue another full batch when the public cache remounts.
   if (needsPublicRedirect) return <AppFrame me={me} loadingUser={loadingUser} onWorkspaceRetry={onWorkspaceRetry}><Skeleton className="h-96" /></AppFrame>;
@@ -529,13 +567,14 @@ function SitePage({ me, loadingUser, onWorkspaceRetry, site, isPlaceholderSite =
                 />
               )}
               {!site.publicAccess && !isPlaceholderSite && <AskControl site={site} selection={search} filters={filters} />}
-              <DropdownMenu onOpenChange={(open) => { if (open) preloadSiteView("pages"); }}>
+              <DropdownMenu onOpenChange={(open) => { if (open) preloadVisibleReportViews(site, menuReportViews); }}>
                 <DropdownMenuTrigger asChild>
                   <Button
                     variant="ghost"
                     size="36"
                     className="max-w-24 gap-1 px-1.5 min-[380px]:max-w-40 sm:max-w-none sm:gap-2 sm:px-2.5"
-                    onMouseEnter={() => preloadSiteView("pages")}
+                    onMouseEnter={() => preloadVisibleReportViews(site, menuReportViews)}
+                    onFocus={() => preloadVisibleReportViews(site, menuReportViews)}
                     aria-label={m.switch_report_currently_value_b668c5({p0: view === 'overview' ? m.overview_b1ce57() : view === 'bots' ? m.bot_traffic_a5e738() : detailTitles[view as keyof typeof detailTitles] || m.overview_b1ce57()})}
                   >
                     <span className="truncate">{view === 'overview' ? m.overview_b1ce57() : view === 'bots' ? m.bot_traffic_a5e738() : detailTitles[view as keyof typeof detailTitles] || m.overview_b1ce57()}</span>
@@ -615,7 +654,7 @@ function SitePage({ me, loadingUser, onWorkspaceRetry, site, isPlaceholderSite =
           <SegmentDialogs site={site} filters={filters} state={segmentDialog} onState={setSegmentDialog} onChange={setFilters} />
           {!canViewSection(site,view) ? <EmptyState title={m.public_report_unavailable()}>{m.public_report_unavailable_help()}</EmptyState> : view === "bots" ? (
             <Suspense fallback={<Skeleton className="h-96 w-full" />}>
-              <LazyBotPage key={site.id+JSON.stringify([search.period,search.from,search.to])} site={site} selection={search}/>
+              <LazyBotPage key={site.id+JSON.stringify([search.period,search.from,search.to])} site={site} selection={search} now={reportNow}/>
             </Suspense>
           ) : view === "seo" ? (
             <Suspense fallback={<Skeleton className="h-96 w-full" />}>
@@ -633,6 +672,7 @@ function SitePage({ me, loadingUser, onWorkspaceRetry, site, isPlaceholderSite =
                 selection={search}
                 filters={filters}
                 includeImported={search.includeImported !== false}
+                now={reportNow}
               />
             </Suspense>
           ) : view === "vitals" ? (
@@ -642,12 +682,13 @@ function SitePage({ me, loadingUser, onWorkspaceRetry, site, isPlaceholderSite =
                 site={site}
                 selection={search}
                 filters={filters}
+                now={reportNow}
                 onFilter={(dimension, value) => addFilter({ dimension, operator: "is", values: [value] })}
               />
             </Suspense>
           ) : view === "errors" ? (
             <Suspense fallback={<Skeleton className="h-96 w-full" />}>
-              <LazyErrorsPage key={site.id} site={site} selection={search} filters={filters} />
+              <LazyErrorsPage key={site.id} site={site} selection={search} filters={filters} now={reportNow} />
             </Suspense>
           ) : view === "realtime" ? (
             <Suspense fallback={<Skeleton className="h-[34rem] w-full" />}>
@@ -671,6 +712,7 @@ function SitePage({ me, loadingUser, onWorkspaceRetry, site, isPlaceholderSite =
                 kind={view as "pages" | "events" | "sessions"}
                 selection={search}
                 filters={filters}
+                now={reportNow}
               />
             </Suspense>
           ) : (
@@ -679,6 +721,8 @@ function SitePage({ me, loadingUser, onWorkspaceRetry, site, isPlaceholderSite =
               site={site}
               isPlaceholderSite={isPlaceholderSite}
               includeImported={search.includeImported !== false}
+              now={reportNow}
+              onRefresh={refreshReportClock}
               selection={{
                 period: search.period,
                 from: search.from,
@@ -815,12 +859,16 @@ function Analytics({
   includeImported,
   site,
   isPlaceholderSite = false,
+  now,
+  onRefresh,
   selection,
   filters,
   onFilter,
 }: {
   site: Site;
   isPlaceholderSite?: boolean;
+  now: number;
+  onRefresh: () => void;
   selection: DateSelection;
   includeImported: boolean;
   filters: DashboardFilter[];
@@ -832,15 +880,7 @@ function Analytics({
 }) {
   const [metric, setMetric] = useState<OverviewMetric>("visitors");
   const client = useQueryClient();
-  const [now, setNow] = useState(Date.now);
-  const cards = useMemo(() => siteReportQuery(site), [site.id, site.teamId]);
-  // Advance the cutoff only after the previous refresh settles, so slow cards never overlap.
-  const refresh = () => { if (!client.isFetching({ predicate: cards })) setNow(Date.now()); };
-  useEffect(() => {
-    const timer = setInterval(() => { if (!document.hidden) refresh(); }, selection.period === "realtime" ? 5000 : 30000);
-    const stopResume = onReportResume(refresh);
-    return () => { clearInterval(timer); stopResume(); };
-  }, [selection.period, client, site.id, site.teamId]);
+  const refresh = onRefresh;
   const effectiveSelection = useMemo(
     () => safeDateSelection(selection, now, site.timezone),
     [selection.period, selection.from, selection.to, selection.comparison, selection.compareFrom, selection.compareTo, selection.matchDayOfWeek, now, site.timezone],
