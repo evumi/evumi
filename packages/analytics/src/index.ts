@@ -83,7 +83,7 @@ const quote = (value: string) => `'${value.replaceAll("'", "''")}'`;
 const teamAlias = (id: string) =>
 	`t_${createHash("sha256").update(id).digest("hex")}`;
 type Row = Record<string, any>;
-type Lane = "light" | "read" | "write" | "background";
+type Lane = "light" | "priority" | "read" | "write" | "background";
 export type RequestTiming = { waitMs: number; execMs: number };
 type Job = { kind: Lane; team?: string; queuedAt: number; signal?: AbortSignal; timing?: RequestTiming; abort?: () => void; interrupted?: boolean; run: () => Promise<unknown>; resolve: (value: unknown) => void; reject: (error: unknown) => void };
 const NON_TRAFFIC_SET = new Set<string>(NON_TRAFFIC_EVENT_NAMES);
@@ -103,11 +103,11 @@ function compareSequence(a: string, b: string): number {
 }
 /** One instance, one connection, bounded attached catalogs. All access passes the serial gate. */
 export class AnalyticsStore {
-	private lanes: Record<Lane, Job[]> = { light: [], read: [], write: [], background: [] };
+	private lanes: Record<Lane, Job[]> = { light: [], priority: [], read: [], write: [], background: [] };
 	private running?: Job;
 	private idle: (() => void)[] = [];
 	private request = new AsyncLocalStorage<{ signal?: AbortSignal; timing?: RequestTiming }>();
-	private aging = { write: 1000, background: 10000 };
+	private aging = { read: 250, write: 1000, background: 10000 };
 	private writesByTeam = new Map<string, number>();
 	private globalWrites = 0;
 	private totalsCache = new Map<string, ReturnType<SharedTotals>>();
@@ -392,15 +392,17 @@ export class AnalyticsStore {
 	}
 	/**
 	 * Still one connection and one operation at a time. Constant-size reads (health,
-	 * current visitors) run first, then interactive reports, queued writes and
-	 * background work. A queued write waits at most `aging.write` ms and background
-	 * work `aging.background` ms behind reads. Aborted reads leave the queue or are interrupted.
+	 * current visitors) run first, then priority hero reads (overview card/totals, which
+	 * also warm `totalsCache`), then other interactive reports, queued writes and
+	 * background work. Aged reads (>= `aging.read` ms), writes (>= `aging.write` ms),
+	 * and background work (>= `aging.background` ms) cannot starve. Aborted reads leave
+	 * the queue or are interrupted.
 	 */
 	private serial<T>(operation: () => Promise<T>, kind: Lane = "write", teamId?: string): Promise<T> {
 		if (this.closed) return Promise.reject(new HttpError(503, "Analytics store is closed"));
 		if (this.pending >= this.maxPending) return Promise.reject(new HttpError(503, "Analytics is busy"));
 		const store = this.request.getStore();
-		const signal = kind === "read" || kind === "light" ? store?.signal : undefined;
+		const signal = kind === "read" || kind === "priority" || kind === "light" ? store?.signal : undefined;
 		const timing = store?.timing;
 		if (signal?.aborted) { this.cancelled++; return Promise.reject(new HttpError(499, "Analytics request cancelled")); }
 		this.pending++;
@@ -423,10 +425,16 @@ export class AnalyticsStore {
 		});
 	}
 	private next(): Job | undefined {
-		const now = performance.now(), { light, read, write, background } = this.lanes;
+		const now = performance.now(), { light, priority, read, write, background } = this.lanes;
 		if (write[0] && now - write[0].queuedAt >= this.aging.write) return write.shift();
 		if (background[0] && now - background[0].queuedAt >= this.aging.background) return background.shift();
-		return light.shift() ?? read.shift() ?? write.shift() ?? background.shift();
+		if (light.length) return light.shift();
+		// Give hero priority reads a bounded `aging.read` head start over normal reads via virtual
+		// deadline comparison so neither concurrent bursts nor sustained load can starve either lane.
+		if (read[0] && priority[0] && read[0].queuedAt + this.aging.read <= priority[0].queuedAt) {
+			return read.shift();
+		}
+		return priority.shift() ?? read.shift() ?? write.shift() ?? background.shift();
 	}
 	private drain() {
 		if (this.running) return;
@@ -1001,7 +1009,7 @@ export class AnalyticsStore {
       const timer = setTimeout(() => this.connection.interrupt(), 15000);
       try { return await this.reports(db, q, readDb).overviewCard(); }
       finally { clearTimeout(timer); }
-    }, "read");
+    }, "priority");
   }
 
   async overviewTotals(q: ReportRequest): Promise<OverviewMetrics> {
@@ -1010,7 +1018,7 @@ export class AnalyticsStore {
       const timer = setTimeout(() => this.connection.interrupt(), 15000);
       try { return await this.reports(db, q, readDb).overviewTotals(); }
       finally { clearTimeout(timer); }
-    }, "read");
+    }, "priority");
   }
 
   async currentVisitors(q: ReportRequest): Promise<{ currentVisitors: number }> {
