@@ -181,3 +181,31 @@ test("initial render registers summary, comparison and breakdown queries in para
   expect(filtered).not.toContain("/pricing");
   client.clear();
 });
+
+test("sparse-sample periods show the shared sample volume chart and omit distribution bars below minSamples", async () => {
+  const sparse: WebVitalsReport = {
+    minSamples: 20,
+    metrics: [
+      { metric: "LCP", ...stat(14, null, null, 10, 2) },
+      { metric: "INP", ...stat(8, null, null, 7, 0) },
+      { metric: "CLS", ...stat(14, null, null, 13, 0) },
+      { metric: "FCP", ...stat(14, null, null, 11, 1) },
+      { metric: "TTFB", ...stat(0, null, null, 0, 0) },
+    ],
+    series: [
+      { date: String(Date.UTC(2026, 2, 12, 8)), metrics: { LCP: { p75: null, samples: 6 } } },
+      { date: String(Date.UTC(2026, 2, 12, 10)), metrics: { LCP: { p75: null, samples: 8 } } },
+    ],
+  };
+  const html = await view(member, { period: "today" }, [], (client, range) => {
+    client.setQueryData(vitalsKey(member, range, []), sparse);
+    client.setQueryData(vitalsRankingKey(member, ranking(range, [], "page"), 0), { ...pages, rows: [] });
+  });
+  expect(html).toContain(escaped(m.vitals_sample_activity_title()));
+  expect(html).toContain(escaped(m.vitals_cwv_collecting({ measured: 0 })));
+  // Below minSamples, no percentage distribution legend or role="img" bar is rendered for LCP.
+  expect(html).not.toContain(escaped(m.vitals_distribution({ good: 71.4, needs: 14.3, poor: 14.3 })));
+  // No hardcoded English clear-search label or invalid role="list" around metric buttons.
+  expect(html).not.toContain('aria-label="Clear search"');
+  expect(html).not.toContain('role="list"');
+});

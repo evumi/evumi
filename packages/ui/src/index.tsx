@@ -2,7 +2,7 @@ import { getLocale } from "@evumi/i18n";
 import * as m from "@evumi/i18n/messages";
 import {tooltip} from '@tanstack/charts/tooltip';
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
-import { defineChart, areaY, lineY, dot, ruleX, type ChartRenderContext } from "@tanstack/charts";
+import { defineChart, areaY, lineY, dot, ruleX, ruleY, type ChartRenderContext } from "@tanstack/charts";
 import { decorative } from "@tanstack/charts/mark/decorative";
 import { scaleLinear } from "@tanstack/charts/scales/linear";
 import { scalePoint } from "@tanstack/charts/scales/point";
@@ -117,6 +117,7 @@ export function TrendChart({
   formatValue,
   yFloor,
   showIsolated = false,
+  thresholds,
 }: {
 	data: TrendPoint[];
 	metric?: TrendMetric;
@@ -138,6 +139,8 @@ export function TrendChart({
   yFloor?: number;
   /** Mark a value whose neighbours are both missing; a line alone cannot show a single point. */
   showIsolated?: boolean;
+  /** Optional horizontal reference lines (for example Web Vitals good/poor thresholds). */
+  thresholds?: readonly { value: number; color: string }[];
 }) {
   const known = useMemo(() => new Set(data.map((d) => d.date)), [data]);
   const shown = useMemo(() => (markers ?? []).filter((m) => known.has(m.date)), [markers, known]);
@@ -163,11 +166,15 @@ export function TrendChart({
     link.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
+  const thresholdsKey = thresholds?.map((t) => `${t.value}:${t.color}`).join("|") ?? "";
 	const definition = useMemo(
 		() => {
       const segments = trendLineSegments(data, currentHour);
       const shown = (value: number | null | undefined) => value == null ? '—' : formatValue ? formatValue(value) : String(value);
       const isolated = showIsolated && data.length > 1 ? data.filter((d, i) => d[metric] != null && data[i - 1]?.[metric] == null && data[i + 1]?.[metric] == null) : [];
+      const yScale = trendYScale(data, metric, comparing, yFloor);
+      const yMax = yScale.domain()[1] ?? 0;
+      const visibleThresholds = (thresholds ?? []).filter((t) => t.value > 0 && t.value <= yMax);
 			return defineChart({
         tooltip:{use:tooltip,className:'evumi-chart-tooltip',format:point=>{const d=point.datum as TrendPoint;return `${/^\d+$/.test(d.date)?new Date(Number(d.date)).toLocaleString((locale ?? getLocale()),{timeZone:timezone}):d.date} · ${metricLabel || metricLabels[metric]}: ${shown(d[metric])}${comparing?m.comparison_561354({}, { locale })+shown(d.comparison):''}`;}},
         ...(renderMarkers ? { margin: { top: markerBand + 8 } } : {}),
@@ -208,6 +215,14 @@ export function TrendChart({
 						: []),
           // Last, so the x domain keeps the series order (a point scale orders values as marks list them).
           ...(isolated.length ? [dot(isolated, { x: "date", y: (d: TrendPoint) => d[metric] ?? NaN, r: 4, fill: "var(--views-1)" })] : []),
+          ...(visibleThresholds.map((t) =>
+            decorative(ruleY([t.value], {
+              stroke: t.color,
+              strokeOpacity: 0.55,
+              strokeWidth: 1,
+              strokeDasharray: "4 4",
+            })),
+          )),
           ...(markerDates.length ? [decorative(ruleX(markerDates.map((date) => ({ date })), {
             x: "date",
             stroke: "var(--muted-foreground)",
@@ -244,7 +259,7 @@ export function TrendChart({
 						},
 					},
 					y: {
-						scale: trendYScale(data, metric, comparing, yFloor),
+						scale: yScale,
 						grid: { stroke: "var(--border)", strokeWidth: 1, strokeOpacity: 1 },
 						axis: {
 							line: false,
@@ -269,7 +284,7 @@ export function TrendChart({
 				},
 			});
     },
-		[data, metric, metricLabel, timezone, interval, comparing, currentHour, locale, markerDates, !!renderMarkers, formatValue, yFloor, showIsolated],
+		[data, metric, metricLabel, timezone, interval, comparing, currentHour, locale, markerDates, !!renderMarkers, formatValue, yFloor, showIsolated, thresholdsKey],
 	);
 	return (
 		<div className="chart-frame min-w-0 px-2 pb-2 sm:px-5">
@@ -348,5 +363,120 @@ export function Sparkline({
 			height={72}
 			ariaLabel={m.visitor_trend_for_the_last_159bfb()}
 		/>
+	);
+}
+
+export type VolumeChartPoint = {
+	key: string;
+	label: string;
+	tooltipText: string;
+	value: number;
+};
+
+/** Clean TanStack Charts area + line volume chart for error frequency and compact sidebar trends. */
+export function VolumeChart({
+	data,
+	ariaLabel,
+	compact = false,
+	height,
+}: {
+	data: VolumeChartPoint[];
+	ariaLabel: string;
+	compact?: boolean;
+	height?: number;
+}) {
+	const maxVal = Math.max(0, ...data.map((d) => d.value));
+	const ceil = maxVal <= 2 ? 2 : maxVal <= 5 ? Math.ceil(maxVal) : (() => {
+		const mag = 10 ** Math.floor(Math.log10(maxVal));
+		const step = maxVal / mag <= 2 ? mag / 2 : mag;
+		return Math.ceil(maxVal / step) * step;
+	})();
+	const singleSpike = useMemo(() => {
+		const active = data.filter((d) => d.value > 0);
+		return active.length === 1 ? active : [];
+	}, [data]);
+	const labelByKey = useMemo(() => new Map(data.map((d) => [d.key, d.label])), [data]);
+	const tickKeys = useMemo(() => {
+		if (!data.length) return [] as string[];
+		if (data.length <= 5) return data.map((d) => d.key);
+		const step = Math.ceil((data.length - 1) / 4);
+		const indices: number[] = [];
+		for (let i = 0; i < data.length; i += step) indices.push(i);
+		const last = data.length - 1;
+		if (indices[indices.length - 1] !== last) {
+			if (last - indices[indices.length - 1]! < Math.max(2, Math.floor(step / 2))) {
+				indices[indices.length - 1] = last;
+			} else {
+				indices.push(last);
+			}
+		}
+		return indices.map((i) => data[i]!.key);
+	}, [data]);
+	const definition = useMemo(
+		() =>
+			defineChart({
+				tooltip: {
+					use: tooltip,
+					className: "evumi-chart-tooltip",
+					format: (point) => (point.datum as VolumeChartPoint).tooltipText,
+				},
+				marks: [
+					areaY(data, {
+						x: "key",
+						y: "value",
+						fill: "var(--views-1)",
+						fillOpacity: 0.08,
+					}),
+					lineY(data, {
+						x: "key",
+						y: "value",
+						stroke: "var(--views-1)",
+						strokeWidth: compact ? 1.75 : 2,
+					}),
+					...(singleSpike.length
+						? [dot(singleSpike, { x: "key", y: "value", r: 3.5, fill: "var(--views-1)" })]
+						: []),
+				],
+				scales: {
+					x: {
+						scale: () => scalePoint<string>().padding(0),
+						axis: compact
+							? false
+							: {
+									line: false,
+									ticks: {
+										values: tickKeys,
+										size: 0,
+										format: (key: string) => labelByKey.get(key) ?? "",
+									},
+								},
+					},
+					y: {
+						scale: scaleLinear().domain([0, ceil]).nice(compact ? 3 : 4),
+						grid: compact ? undefined : { stroke: "var(--border)", strokeWidth: 1, strokeOpacity: 0.85 },
+						axis: compact
+							? false
+							: {
+									line: false,
+									ticks: {
+										count: 4,
+										size: 0,
+										format: (value: number) => (Number.isInteger(value) ? formatNumber(value) : ""),
+									},
+								},
+					},
+				},
+			}),
+		[data, singleSpike, labelByKey, tickKeys, ceil, compact],
+	);
+	return (
+		<div className="chart-frame min-w-0">
+			<Chart
+				definition={definition}
+				initialWidth={compact ? 260 : 760}
+				height={height ?? (compact ? 64 : 152)}
+				ariaLabel={ariaLabel}
+			/>
+		</div>
 	);
 }

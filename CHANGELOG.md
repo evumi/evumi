@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.4.6] - 2026-12-14
+
+### Changed
+- **Redesigned Errors page (`/$domain/errors`) with Sentry-inspired issue workflow and `@pierre/diffs` + `@pierre/highlights`**:
+  - Replaced the previous cramped error table (where long messages overflowed across adjacent columns) with an asymmetric overview card pairing stacked headline metrics with a shared `@tanstack/charts` `VolumeChart`, underline origin filter tabs, inline search/release controls (plus a mobile sort selector), and a strictly bounded issue stream showing severity dots, error type + culprit location, truncated message, short fingerprint ID, handled/unhandled state, mini area sparkline, tabular counts, and relative/exact timestamps.
+  - Upgraded issue inspection from a narrow modal to a full two-column workspace synced to the `?issue=<fingerprint>` URL search param, featuring an occurrence stepper, clickable filterable Sentry tag pills, structured call-stack frames alongside `@pierre/diffs` `<File>` and `<MultiFileDiff>` powered by `@pierre/highlights` (with `canUseWASM()` preloading, `shiki-js` / `<pre>` fallback, and theme sync), and a sidebar with frequency trends and issue-relative tag distribution bars.
+  - Extended `/reports/errors` and `/reports/errors/issue` responses with backwards-compatible optional `source`, `pathname`, `culprit` (first stack frame via DuckDB `split_part`), and per-occurrence `recent[].frames` while keeping `ev AS MATERIALIZED` free of `message` and `stack`.
+- **Redesigned Web Vitals page (`/$domain/vitals`)**:
+  - Replaced the 5-column top bar and blank sparse-sample chart with an asymmetric split hero card: left-rail Real Experience Score radial ring, Core Web Vitals status, and 5 calm metric rows; right-stage focused p75 header, single experience distribution bar (gated by `minSamples`), and either `TrendChart` with good/poor threshold reference lines or the shared `VolumeChart` showing samples collected per period when no bucket reaches `minSamples`.
+  - Added semantic Web Vitals graphic tokens (`--vital-good`, `--vital-needs`, `--vital-poor`) and WCAG AA accessible text tokens (`--vital-*-text`) in `@evumi/ui` theme CSS, and cleaned up the breakdown ranking table.
+
+### Upgrade
+- Upgrade both `app` and `analytics` images together so `app` receives the optional `source`, `pathname`, `culprit`, and per-occurrence `frames` fields from `analytics`; no schema changes and existing `0.4.5` data volumes continue working in place.
+- Align application and `@evumi/tracker` artifacts at `0.4.6`.
+
 ## [0.4.5] - 2026-12-14
 
 ### Changed

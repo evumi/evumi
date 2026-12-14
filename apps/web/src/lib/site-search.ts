@@ -1,4 +1,4 @@
-import { canFilterDimension, validDashboardFilters, type Site } from "@evumi/shared";
+import { ERROR_FINGERPRINT, ERROR_NOISE_FINGERPRINT, canFilterDimension, validDashboardFilters, type Site } from "@evumi/shared";
 import { periods, validDate, type DateSelection, type Period } from "./report-range";
 
 const views = ["overview", "settings", "pages", "events", "sessions", "realtime", "retention", "vitals", "errors", "bots", "seo"] as const;
@@ -16,6 +16,7 @@ export type SiteSearch = DateSelection & {
   filters?: string;
   embed?: true;
   theme?: EmbedTheme;
+  issue?: string;
 };
 
 /** Explicit property links can load their values while the menu's keys are pending. */
@@ -52,6 +53,8 @@ export function validateSiteSearch(s: Record<string, unknown>, settingSections: 
   const matchDayOfWeek = (comparison === "previous_period" || comparison === "previous_year") && (s.matchDayOfWeek === true || s.matchDayOfWeek === "true") ? true : undefined;
   const embed = s.embed === true || s.embed === "true" ? true : undefined;
   const theme = s.theme === "light" || s.theme === "dark" || s.theme === "system" ? s.theme : undefined;
+  const rawIssue = text("issue");
+  const issue = rawIssue && ERROR_FINGERPRINT.test(rawIssue) && rawIssue !== ERROR_NOISE_FINGERPRINT ? rawIssue : undefined;
   return {
     view: views.includes(s.view as typeof views[number]) ? s.view as SiteSearch["view"] : "overview",
     period,
@@ -68,6 +71,7 @@ export function validateSiteSearch(s: Record<string, unknown>, settingSections: 
     matchDayOfWeek,
     embed,
     theme,
+    issue,
   };
 }
 
@@ -90,5 +94,6 @@ export function compactSiteSearch(s: Partial<SiteSearch>, view?: SiteSearch["vie
     if (s.panel === "properties" && s.property) result.property = s.property;
   }
   if (s.google === "denied" && (!view || view === "seo")) result.google = s.google;
+  if (s.issue && (!view || view === "errors")) result.issue = s.issue;
   return Object.fromEntries(Object.entries(result).filter(([, value]) => value !== undefined));
 }

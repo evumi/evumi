@@ -15,6 +15,8 @@
     "@evumi/tracker": "workspace:*",
     "@evumi/ui": "workspace:*",
     "@oreo-design/avatar": "0.1.0",
+    "@pierre/diffs": "1.7.3",
+    "@pierre/highlights": "0.7.0",
     "@tanstack/react-query": "5.101.0",
     "@tanstack/react-router": "1.170.41",
     "@tanstack/react-start": "1.168.60",

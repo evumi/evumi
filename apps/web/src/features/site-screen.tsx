@@ -688,7 +688,22 @@ function SitePage({ me, loadingUser, onWorkspaceRetry, site, isPlaceholderSite =
             </Suspense>
           ) : view === "errors" ? (
             <Suspense fallback={<Skeleton className="h-96 w-full" />}>
-              <LazyErrorsPage key={site.id} site={site} selection={search} filters={filters} now={reportNow} />
+              <LazyErrorsPage
+                key={site.id}
+                site={site}
+                selection={search}
+                filters={filters}
+                now={reportNow}
+                issue={search.issue}
+                onOpenIssue={(fingerprint) =>
+                  void navigate({
+                    ...siteReportLocation(site, "errors"),
+                    search: compactSiteSearch({ ...search, issue: fingerprint ?? undefined }, "errors"),
+                    resetScroll: true,
+                  })
+                }
+                onFilter={(dimension, value) => addFilter({ dimension, operator: "is", values: [value] })}
+              />
             </Suspense>
           ) : view === "realtime" ? (
             <Suspense fallback={<Skeleton className="h-[34rem] w-full" />}>
