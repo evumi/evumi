@@ -13,7 +13,7 @@ export function healthModule(services: ServerServices, options: Pick<ReadinessOp
   const trusted = trustedProxiesFromEnv();
   // Configuration only, never the ranges themselves: keywords and how many explicit entries.
   const trustedProxies = trusted ? { keywords: trusted.keywords, customRanges: trusted.customRanges } : null;
-  return new Elysia({ name: "evumi-health", prefix: "/health", aot: false })
+  return new Elysia({ name: "evumi-health", prefix: "/health" })
 
     .get("/live", () => ({ status: "ok", service: "evumi", version }))
     .get("/ready", async ({ set }) => {

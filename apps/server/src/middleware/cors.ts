@@ -1,5 +1,5 @@
 import { Elysia } from "elysia";
-import { eventHeaders, isEventPath, isPaymentAttributionPath, isPaymentWebhookPath } from "../constants";
+import { eventHeaders, fastPathname, isEventPath, isPaymentAttributionPath, isPaymentWebhookPath } from "../constants";
 
 const managementMethods = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"];
 const managementHeaders = ["content-type", "authorization"];
@@ -28,9 +28,9 @@ export function corsPolicy(appUrl: string) {
     if (url.origin !== value || !['https:', 'http:'].includes(url.protocol) || url.protocol === 'http:' && !['localhost','127.0.0.1','[::1]'].includes(url.hostname)) throw new Error('MCP_ALLOWED_ORIGINS must contain exact HTTPS origins (loopback HTTP allowed)');
     return value;
   })];
-  return new Elysia({ name: "evumi-cors", aot: false })
+  return new Elysia({ name: "evumi-cors" })
     .onRequest(({ request, set }) => {
-      const path = new URL(request.url).pathname;
+      const path = fastPathname(request.url);
       const mcp = path === '/api/mcp' || path === '/api/mcp/';
       const discovery = path.startsWith('/.well-known/oauth-') || path.startsWith('/api/auth/.well-known/');
       const tokenEndpoint = ['/api/auth/oauth2/token','/api/auth/oauth2/register','/api/auth/oauth2/revoke'].includes(path);

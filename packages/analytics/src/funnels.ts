@@ -144,23 +144,32 @@ export function funnelResult(
 	definition: FunnelDefinition,
 	q: ReportRequest,
 	now = Date.now(),
+	precomputed?: { coverage: FunnelResult["coverage"]; watermark: number | null },
 ): FunnelResult {
 	// Passive pings only participate when a scroll step actually matches; they never break strict behavioral sequences.
-	events = events.filter(
-		(e) =>
-			e.name !== "engagement" ||
-			definition.steps.some(
-				(s) => s.scrollThreshold !== undefined && matches(e, s),
-			),
-	);
+	if (!precomputed) {
+		events = events.filter(
+			(e) =>
+				e.name !== "engagement" ||
+				definition.steps.some(
+					(s) => s.scrollThreshold !== undefined && matches(e, s),
+				),
+		);
+	}
 	const crossSession = Boolean(
 		definition.crossSession && definition.counting === "visitors",
 	);
-	const assessed = journeyCoverage(events, {
-		crossSession,
-		strict: definition.mode === "strict",
-	});
-	events = assessed.events;
+	let coverage: FunnelResult["coverage"];
+	if (precomputed) {
+		coverage = precomputed.coverage;
+	} else {
+		const assessed = journeyCoverage(events, {
+			crossSession,
+			strict: definition.mode === "strict",
+		});
+		events = assessed.events;
+		coverage = assessed.coverage;
+	}
 	if (crossSession) {
 		events = [...events].sort(
 			(a, b) =>
@@ -234,8 +243,11 @@ export function funnelResult(
 		? definition.windowMinutes * 60000
 		: Infinity;
 	const deadline = performance.now() + 5000;
-	for (const [index, e] of events.entries()) {
-		if (index % 1000 === 0 && performance.now() > deadline)
+	const step0 = definition.steps[0]!;
+	const matched = new Array<boolean>(count);
+	for (let index = 0; index < events.length; index++) {
+		const e = events[index]!;
+		if ((index & 1023) === 0 && performance.now() > deadline)
 			throw new HttpError(
 				422,
 				"Funnel query exceeded its budget; narrow the date range",
@@ -243,9 +255,26 @@ export function funnelResult(
 		const nextGroup = crossSession ? e.visitor : e.session;
 		if (nextGroup !== group) {
 			group = nextGroup;
-			states = new Map();
+			if (states.size) states.clear();
 		}
-		const matched = definition.steps.map((s) => matches(e, s));
+		if (!states.size) {
+			if (!matches(e, step0)) continue;
+			if (e.eligible && e.time >= q.start && e.time < q.end) {
+				const key = definition.counting === "sessions" ? e.session : e.visitor;
+				hits[0]!.add(key);
+				recordRevenue(0, e);
+				states.set("1:" + key, { start: e.time, key, progress: 1 });
+				const isPending = crossSession
+					? definition.windowMinutes > 0
+						? now - e.time <= window
+						: q.end > now
+					: e.lastAt > now - 1800000 &&
+						(!definition.windowMinutes || e.time + window > now);
+				if (isPending) pending.add(crossSession ? key : e.session);
+			}
+			continue;
+		}
+		for (let i = 0; i < count; i++) matched[i] = matches(e, definition.steps[i]!);
 		const next = new Map<
 			string,
 			{ progress: number; start: number; key: string }
@@ -315,14 +344,14 @@ export function funnelResult(
 			hi = Math.ceil(i);
 		return samples[lo]! + (samples[hi]! - samples[lo]!) * (i - lo);
 	};
-	let watermark: number | null = null;
-	if (events.length) {
+	let watermark: number | null = precomputed ? precomputed.watermark : null;
+	if (!precomputed && events.length) {
 		let maxTime = -Infinity;
 		for (const e of events) if (e.time > maxTime) maxTime = e.time;
 		watermark = maxTime;
 	}
 	return {
-		coverage: assessed.coverage,
+		coverage,
 		steps: definition.steps.map((s, i) => {
 			const byCurrency = new Map<string, RevenueCurrencyBucket>();
 			for (const entry of stepRevenue[i]!.values()) {

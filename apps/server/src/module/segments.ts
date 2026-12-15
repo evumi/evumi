@@ -6,7 +6,7 @@ import type { ServerServices } from "../services";
 
 /** Saved segments for site members. Public share pages and Explore never list or apply them. */
 export function segmentsModule({ db, auth }: ServerServices) {
-  return new Elysia({ name: "evumi-segments", prefix: "/sites/:id/segments", aot: false })
+  return new Elysia({ name: "evumi-segments", prefix: "/sites/:id/segments" })
     .use(authPlugin(auth))
     .onParse(parseJsonBody)
     .guard({ auth: true })

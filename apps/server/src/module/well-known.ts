@@ -21,7 +21,7 @@ export function wellKnownModule(
   const instance = () => (identity ??= ensureInstanceIdentity(services.db, encryptionKey));
   if (encryptionKey.length === 32) instance();
 
-  return new Elysia({ name: "evumi-well-known", aot: false }).get("/.well-known/evumi", ({ query, set }) => {
+  return new Elysia({ name: "evumi-well-known" }).get("/.well-known/evumi", ({ query, set }) => {
     const nonce = query.enrollment_nonce;
     if (nonce !== undefined && !NONCE_PATTERN.test(nonce)) {
       set.status = 400;

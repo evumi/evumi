@@ -10,7 +10,6 @@ export function funnelsModule(services: ServerServices) {
   return new Elysia({
     name: "evumi-funnels",
     prefix: "/sites/:id/funnels",
-    aot: false,
   })
     .use(authPlugin(auth))
     .onParse(parseJsonBody)

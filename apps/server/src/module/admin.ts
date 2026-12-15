@@ -4,7 +4,7 @@ import type { ServerServices } from '../services';
 import { authPlugin } from '../plugins/auth';
 import { parseJsonBody } from '../middleware/json-body';
 export function adminModule({db,auth}:ServerServices) {
-  return new Elysia({name:'evumi-admin',prefix:'/admin',aot:false})
+  return new Elysia({name:'evumi-admin',prefix:'/admin'})
     .use(authPlugin(auth)).guard({auth:true})
     .onParse(parseJsonBody)
     .get('/email',({user})=>adminEmailLimitSettings(db,user.id))

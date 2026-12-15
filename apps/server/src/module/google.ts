@@ -5,7 +5,7 @@ import { authPlugin } from "../plugins/auth";
 import { HttpError, object } from "@evumi/shared";
 export function googleModule(services: ServerServices) {
   const { google, ga4, analytics, auth } = services;
-  return new Elysia({ name: "evumi-google", prefix: "", aot: false })
+  return new Elysia({ name: "evumi-google", prefix: "" })
     .use(authPlugin(auth))
     .guard({ auth: true })
     .onParse(parseJsonBody)

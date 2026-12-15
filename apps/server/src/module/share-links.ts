@@ -19,7 +19,6 @@ export function shareLinksModule(services: ServerServices) {
   const adminRoutes = new Elysia({
     name: "evumi-share-links-admin",
     prefix: "/sites/:id/share-links",
-    aot: false,
   })
     .use(authPlugin(auth))
     .onParse(parseJsonBody)
@@ -35,7 +34,6 @@ export function shareLinksModule(services: ServerServices) {
   const publicRoutes = new Elysia({
     name: "evumi-share-links-public",
     prefix: "/share-links",
-    aot: false,
   })
     .onParse(parseJsonBody)
     .onBeforeHandle(({ set }) => {
@@ -77,7 +75,7 @@ export function shareLinksModule(services: ServerServices) {
         ),
     );
 
-  return new Elysia({ name: "evumi-share-links", aot: false })
+  return new Elysia({ name: "evumi-share-links" })
     .use(adminRoutes)
     .use(publicRoutes);
 }

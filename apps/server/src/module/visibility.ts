@@ -5,7 +5,7 @@ import { parseJsonBody } from "../middleware/json-body";
 import type { ServerServices } from "../services";
 
 export function visibilityModule({ db, auth, google }: ServerServices) {
-  return new Elysia({ name: "evumi-visibility", aot: false })
+  return new Elysia({ name: "evumi-visibility" })
     .use(authPlugin(auth))
     .onParse(parseJsonBody)
     .get("/public/sites", ({ set }) => {

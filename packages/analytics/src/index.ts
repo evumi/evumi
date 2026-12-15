@@ -9,6 +9,7 @@ import { dropEventsPrimaryKey, dropSessionsIndexes, eventsHavePrimaryKey, hasExp
 import { createTeamIngestCache, type TeamIngestCache } from './ingest-cache';
 import {
 	archiveColdDays as archiveColdDaysImpl,
+	buildPrunedTableSources,
 	compactColdPartitions as compactColdPartitionsImpl,
 	deleteSiteFromColdPartitions,
 	getColdTierStats,
@@ -26,10 +27,19 @@ export { storageFromEnv, installObjectStorage } from './storage';
 export { migrationLimitsFromEnv } from './native-migration';
 import { StatsQueryEngine } from './stats-query';
 import { validStatsQuery, statsRange, statsV1Plan, formatStatsV1, type StatsV1Endpoint, type StatsQuery } from '@evumi/shared';
-import { HistoryReports, type SharedTotals, type SiteReadFacts } from './history-reports';
+import { HistoryReports, type CoalescedBreakdownSpec, type SharedTotals, type SiteReadFacts } from './history-reports';
 import { CeStorage, createCeTables, validCeTarget, type CeTargetSpec } from './ce-storage';
 import { readCePackageHeader, inspectCeRows, fileBytes, canonical } from '@evumi/imports/ce';
 import { funnelResult, exploreResult, type JourneyEvent } from "./funnels";
+import {
+	currentRollupWatermark,
+	dropSessionRollup,
+	ensureSessionRollup,
+	loadExistingSessionRollup,
+	MIN_SESSIONS_FOR_ROLLUP,
+	syncSessionRollupInTx,
+	type SessionRollupState,
+} from "./rollup";
 import { queryRetention } from "./retention";
 import { queryWebVitals, queryWebVitalsBreakdown } from "./web-vitals";
 import { queryErrorIssue, queryErrors } from "./errors";
@@ -54,10 +64,11 @@ import {
 	type DuckDBValue,
 } from "@duckdb/node-api";
 import { mkdirSync } from "node:fs";
+import { availableParallelism } from "node:os";
 import { resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { SESSION_WINDOW_MS, field, reportScope, bounceEligibility, excludeDiagnosticSQL, excludeNonTrafficSQL, NON_TRAFFIC_EVENT_NAMES, localTimestampSQL } from "./report-sql";
+import { SESSION_WINDOW_MS, field, reportScope, bounceEligibility, excludeDiagnosticSQL, excludeNonTrafficSQL, NON_TRAFFIC_EVENT_NAMES, localTimestampSQL, type ReportTableSources } from "./report-sql";
 import { createImportTables, ImportStorage } from "./import-storage";
 import { readBundle, readUmamiBundle, validSpec, type ImportSpec, type SourceFile, type UmamiRange } from "@evumi/imports";
 import {
@@ -66,6 +77,8 @@ import {
   validBreakdownOrder,
 	type GoalReport,
 	type DimensionReport,
+	type FunnelResult,
+	type FunnelStep,
 	type ReportDimension,
 	HttpError,
 	type IngestBatch,
@@ -85,11 +98,36 @@ const teamAlias = (id: string) =>
 type Row = Record<string, any>;
 type Lane = "light" | "priority" | "read" | "write" | "background";
 export type RequestTiming = { waitMs: number; execMs: number };
-type Job = { kind: Lane; team?: string; queuedAt: number; signal?: AbortSignal; timing?: RequestTiming; abort?: () => void; interrupted?: boolean; run: () => Promise<unknown>; resolve: (value: unknown) => void; reject: (error: unknown) => void };
+type BreakdownOrder = import("@evumi/shared").BreakdownOrder;
+type QueuedBreakdownMeta = {
+	scopeKey: string;
+	dimension: ReportDimension;
+	limit: number;
+	search: string;
+	offset: number;
+	order: BreakdownOrder;
+};
+type Job = {
+	kind: Lane;
+	team?: string;
+	concurrent?: boolean;
+	breakdownMeta?: QueuedBreakdownMeta;
+	queuedAt: number;
+	signal?: AbortSignal;
+	timing?: RequestTiming;
+	abort?: () => void;
+	interrupted?: boolean;
+	run: (conn: DuckDBConnection) => Promise<unknown>;
+	resolve: (value: unknown) => void;
+	reject: (error: unknown) => void;
+};
 const NON_TRAFFIC_SET = new Set<string>(NON_TRAFFIC_EVENT_NAMES);
+const EMPTY_PROPS: Record<string, string> = Object.freeze({});
 const MAX_SITE_FACTS_PER_TEAM = 256;
 const INGEST_BATCH_PRUNE_INTERVAL_MS = 86_400_000;
 const COLD_ARCHIVE_CHECK_INTERVAL_MS = 6 * 3_600_000;
+const ROLLUP_SYNC_MAX_SESSIONS = 250_000;
+const ROLLUP_BACKOFF_MS = 5 * 60_000;
 const MAX_SINGLE_BATCH_EVENTS = 4_096;
 const MAX_COALESCED_BATCH_EVENTS = 65_536;
 const UNSIGNED_INT_RE = /^\d+$/;
@@ -105,12 +143,18 @@ function compareSequence(a: string, b: string): number {
 export class AnalyticsStore {
 	private lanes: Record<Lane, Job[]> = { light: [], priority: [], read: [], write: [], background: [] };
 	private running?: Job;
+	private activeReaders = new Set<Job>();
+	private readPool: Array<{ conn: DuckDBConnection; busy: boolean }> = [];
+	private primaryBusy = false;
+	private maxReadConcurrency = 1;
+	private defaultRunAndReadAll: DuckDBConnection["runAndReadAll"];
 	private idle: (() => void)[] = [];
 	private request = new AsyncLocalStorage<{ signal?: AbortSignal; timing?: RequestTiming }>();
 	private aging = { read: 250, write: 1000, background: 10000 };
 	private writesByTeam = new Map<string, number>();
 	private globalWrites = 0;
 	private totalsCache = new Map<string, ReturnType<SharedTotals>>();
+	private coalescedBreakdowns = new Map<string, DimensionReport>();
 	private siteFacts = new Map<string, Map<string, SiteReadFacts>>();
 	private totalHits = 0;
 	private cancelled = 0;
@@ -125,6 +169,12 @@ export class AnalyticsStore {
   private teamCaches = new Map<string, TeamIngestCache>();
   /** Cold Parquet tier metadata per attached catalog alias. */
   private coldMeta = new Map<string, ColdTierMeta>();
+  /** Per-team session rollup materialization state (derived `${db}.rollup` schema). */
+  private rollupStates = new Map<string, SessionRollupState>();
+  /** Teams with a background session rollup build currently queued/running. */
+  private rollupBuilds = new Set<string>();
+  /** Backoff deadlines after failed/timed-out rollup builds to avoid repeated retries. */
+  private rollupBackoffUntil = new Map<string, number>();
   /** Last wall-clock timestamp when each team checked automatic cold archiving. */
   private lastColdArchiveAt = new Map<string, number>();
   /** Teams with a background cold compaction queued. */
@@ -149,7 +199,12 @@ export class AnalyticsStore {
 		private maxPending: number,
 		private cacheOptions: { dedupBudgetBytes?: number; maxSessions?: number },
 		private coldArchiveDays?: number,
-	) {}
+		readPoolConnections: DuckDBConnection[] = [],
+	) {
+		this.defaultRunAndReadAll = connection.runAndReadAll;
+		this.readPool = readPoolConnections.map((conn) => ({ conn, busy: false }));
+		this.maxReadConcurrency = 1 + this.readPool.length;
+	}
 	static async open(
 		dir: string,
 		options: {
@@ -167,7 +222,7 @@ export class AnalyticsStore {
       migration?: MigrationOptions;
 		} = {},
 	) {
-		const threads = options.threads ?? 1;
+		const threads = options.threads ?? Math.max(1, Math.min(4, availableParallelism()));
 		if (!Number.isInteger(threads) || threads < 1 || threads > 128)
 			throw new Error("threads must be 1–128");
 		const maxAttached = options.maxAttached ?? 4;
@@ -211,18 +266,26 @@ export class AnalyticsStore {
 			...(options.extensionDirectory ? { extension_directory: resolve(options.extensionDirectory) } : {}),
 		});
 		let connection: DuckDBConnection | undefined;
+		const readConnections: DuckDBConnection[] = [];
 		try {
 			connection = await instance.connect();
 			const storageOptions = options.storage || { backend: 'local' as const };
 			const storagePath = await initializeStorage(connection, dir, storageOptions);
+			// Open bounded read-only pool connections on the same DuckDBInstance so concurrent
+			// dashboard report cards execute in parallel under MVCC while writes stay strictly serialized.
+			const extraReaders = Math.max(0, Math.min(3, threads - 1));
+			for (let i = 0; i < extraReaders; i++) {
+				readConnections.push(await instance.connect());
+			}
 			const store = new AnalyticsStore(instance, connection, dir, maxAttached, storagePath, storageOptions, maxPending, {
 				dedupBudgetBytes: options.dedupCacheBytes,
 				maxSessions: options.sessionCacheMax,
-			}, options.coldArchiveDays);
+			}, options.coldArchiveDays, readConnections);
       if (options.migration) store.nativeMigration = new NativeMigration(connection, instance, dir, options.migration, fn => store.serial(fn));
       return store;
 		} catch (error) {
 			let incomplete = false;
+			for (const rc of readConnections) { try { rc.closeSync(); } catch { incomplete = true; } }
 			try { connection?.closeSync(); } catch { incomplete = true; }
 			try { instance.closeSync(); } catch { incomplete = true; }
 			if (incomplete) throw new RuntimeCleanupError();
@@ -237,9 +300,12 @@ export class AnalyticsStore {
 		}
 		return cache;
 	}
-	private invalidateTeamCache(db: string) {
+	private invalidateTeamCache(db: string, preserveRollup = false) {
 		this.teamCaches.delete(db);
 		this.siteFacts.delete(db);
+		if (!preserveRollup) this.rollupStates.delete(db);
+		const prefix = `${db}:`;
+		for (const k of this.coalescedBreakdowns.keys()) if (k.startsWith(prefix)) this.coalescedBreakdowns.delete(k);
 	}
 	private getTeamSiteFactsMap(db: string): Map<string, SiteReadFacts> {
 		let map = this.siteFacts.get(db);
@@ -266,19 +332,23 @@ export class AnalyticsStore {
 		}
 		return entry;
 	}
-	private async getSiteFactsEntry(db: string, siteId: string): Promise<SiteReadFacts> {
+	private async getSiteFactsEntry(db: string, siteId: string, conn: DuckDBConnection = this.connection): Promise<SiteReadFacts> {
 		const cached = this.peekSiteFactsEntry(db, siteId);
 		if (cached) return { ...cached };
 		const fullReadDb = this.readScope(db);
-		const row = (await this.rows(
+		const pruned = buildPrunedTableSources(db, this.coldMeta.get(db), undefined, undefined, siteId);
+		const eventsSource = pruned?.events ?? `${fullReadDb}.events`;
+		const row = (await this.rowsOn(
+			conn,
 			`SELECT
 				min(received_at) FILTER(WHERE ${excludeNonTrafficSQL()}) first_all,
 				max(received_at) FILTER(WHERE ${excludeNonTrafficSQL()}) last_all,
 				min(received_at) FILTER(WHERE source_id='native' AND ${excludeNonTrafficSQL()}) first_native,
 				max(received_at) FILTER(WHERE source_id='native' AND ${excludeNonTrafficSQL()}) last_native,
-				EXISTS(SELECT 1 FROM ${fullReadDb}.events WHERE site_id=? AND (revenue_amount IS NOT NULL OR revenue_reporting_amount IS NOT NULL) LIMIT 1) has_revenue
-			FROM ${fullReadDb}.events WHERE site_id=?`,
-			[siteId, siteId],
+				bool_or(revenue_amount IS NOT NULL OR revenue_reporting_amount IS NOT NULL) has_revenue,
+				bool_or(name='engagement') has_engagement
+			FROM ${eventsSource} WHERE site_id=?`,
+			[siteId],
 		))[0];
 		const toNum = (v: unknown): number | null => {
 			if (v == null) return null;
@@ -291,6 +361,7 @@ export class AnalyticsStore {
 			firstNativeAt: toNum(row?.first_native),
 			lastNativeAt: toNum(row?.last_native),
 			hasRevenue: Boolean(row?.has_revenue),
+			hasEngagement: Boolean(row?.has_engagement),
 		};
 		this.setSiteFactsEntry(db, siteId, facts);
 		return { ...facts };
@@ -302,6 +373,7 @@ export class AnalyticsStore {
 			const e = committed[i]!;
 			const facts = map.get(e.siteId);
 			if (!facts) continue;
+			if (e.name === "engagement") facts.hasEngagement = true;
 			if (!NON_TRAFFIC_SET.has(e.name)) {
 				const ts = e.receivedAt;
 				if (facts.firstAllAt === null || ts < facts.firstAllAt) facts.firstAllAt = ts;
@@ -346,10 +418,16 @@ export class AnalyticsStore {
 			try {
 				const res = await compactColdPartitionsImpl(this.connection, db, this.dir, this.storageOptions);
 				this.coldMeta.set(db, res.meta);
+				if (res.compacted + res.dropped > 0) {
+					await dropSessionRollup(this.connection, db);
+					this.rollupStates.delete(db);
+				}
 				// Only immediately chain another pass when this pass actually made progress.
 				shouldContinue = res.compacted + res.dropped > 0 && res.meta.pendingCompactions > 0;
 			} catch (err) {
 				this.coldMeta.set(db, await rebuildTieredViews(this.connection, db, this.dir).catch(() => this.coldMeta.get(db) ?? { hasColdEvents: false, hasColdSessions: false, maxColdEventTs: -Infinity, maxColdSessionTs: -Infinity, pendingCompactions: 0 }));
+				await dropSessionRollup(this.connection, db);
+				this.rollupStates.delete(db);
 				throw err;
 			}
 		}, teamId)
@@ -374,7 +452,8 @@ export class AnalyticsStore {
 				});
 				this.coldMeta.set(db, meta);
 				if (result.archivedEvents + result.archivedSessions > 0) {
-					this.invalidateTeamCache(db);
+					// Preserve rollupStates across cold archiving so subsequent ingestMany keeps syncing incrementally.
+					this.invalidateTeamCache(db, true);
 				}
 			} catch (err) {
 				const meta = await rebuildTieredViews(this.connection, db, this.dir).catch(() => undefined);
@@ -398,6 +477,24 @@ export class AnalyticsStore {
 	 * and background work (>= `aging.background` ms) cannot starve. Aborted reads leave
 	 * the queue or are interrupted.
 	 */
+	private isConnectionUnpatched(): boolean {
+		return this.connection.runAndReadAll === this.defaultRunAndReadAll;
+	}
+	private acquireReadSlot(): { conn: DuckDBConnection; release: () => void } | null {
+		if (!this.primaryBusy) {
+			this.primaryBusy = true;
+			return { conn: this.connection, release: () => { this.primaryBusy = false; } };
+		}
+		if (!this.isConnectionUnpatched()) return null;
+		for (let i = 0; i < this.readPool.length; i++) {
+			const slot = this.readPool[i]!;
+			if (!slot.busy) {
+				slot.busy = true;
+				return { conn: slot.conn, release: () => { slot.busy = false; } };
+			}
+		}
+		return null;
+	}
 	private serial<T>(operation: () => Promise<T>, kind: Lane = "write", teamId?: string): Promise<T> {
 		if (this.closed) return Promise.reject(new HttpError(503, "Analytics store is closed"));
 		if (this.pending >= this.maxPending) return Promise.reject(new HttpError(503, "Analytics is busy"));
@@ -408,7 +505,7 @@ export class AnalyticsStore {
 		this.pending++;
 		const team = teamId ? teamAlias(teamId) : undefined;
 		return new Promise<T>((resolve, reject) => {
-			const job: Job = { kind, team, queuedAt: performance.now(), signal, timing, run: operation as () => Promise<unknown>, resolve: resolve as (v: unknown) => void, reject };
+			const job: Job = { kind, team, queuedAt: performance.now(), signal, timing, run: () => operation() as Promise<unknown>, resolve: resolve as (v: unknown) => void, reject };
 			if (signal) {
 				job.abort = () => {
 					if (this.running === job) { job.interrupted = true; this.interrupted++; this.connection.interrupt(); return; }
@@ -424,6 +521,84 @@ export class AnalyticsStore {
 			this.drain();
 		});
 	}
+	/**
+	 * Schedules an interactive read-only query that may execute concurrently across the bounded
+	 * read connection pool on the same DuckDBInstance once its team catalog is attached.
+	 * Falls back to exclusive execution when the catalog is not yet attached (so ATTACH/DETACH
+	 * never races with concurrent readers) or when a test spies on `this.connection`.
+	 */
+	private readConcurrent<T>(
+		teamId: string,
+		operation: (conn: DuckDBConnection, db: string) => Promise<T>,
+		breakdownMeta?: QueuedBreakdownMeta,
+	): Promise<T> {
+		if (this.closed) return Promise.reject(new HttpError(503, "Analytics store is closed"));
+		if (this.pending >= this.maxPending) return Promise.reject(new HttpError(503, "Analytics is busy"));
+		const store = this.request.getStore();
+		const signal = store?.signal;
+		const timing = store?.timing;
+		if (signal?.aborted) { this.cancelled++; return Promise.reject(new HttpError(499, "Analytics request cancelled")); }
+		this.pending++;
+		const alias = teamAlias(teamId);
+		return new Promise<T>((resolve, reject) => {
+			let assignedConn: DuckDBConnection | undefined;
+			const job: Job = {
+				kind: "read",
+				team: alias,
+				concurrent: true,
+				breakdownMeta,
+				queuedAt: performance.now(),
+				signal,
+				timing,
+				run: async (conn) => {
+					assignedConn = conn;
+					const db = this.attached.has(alias) ? this.touchAttached(alias) : await this.catalog(teamId);
+					return operation(conn, db);
+				},
+				resolve: resolve as (v: unknown) => void,
+				reject,
+			};
+			if (signal) {
+				job.abort = () => {
+					if (this.running === job || this.activeReaders.has(job)) {
+						job.interrupted = true;
+						this.interrupted++;
+						(assignedConn ?? this.connection).interrupt();
+						return;
+					}
+					const lane = this.lanes.read, index = lane.indexOf(job);
+					if (index < 0) return;
+					lane.splice(index, 1); this.pending--; this.cancelled++;
+					reject(new HttpError(499, "Analytics request cancelled"));
+					this.settle();
+				};
+				signal.addEventListener("abort", job.abort, { once: true });
+			}
+			this.lanes.read.push(job);
+			this.drain();
+		});
+	}
+	private touchAttached(alias: string): string {
+		const teamId = this.attached.get(alias);
+		if (teamId !== undefined) {
+			this.attached.delete(alias);
+			this.attached.set(alias, teamId);
+			if (this.pendingKeyRebuilds.has(alias)) this.queueKeyRebuild(alias, teamId);
+			if (this.pendingSessionRebuilds.has(alias)) this.queueSessionsRebuild(alias, teamId);
+		}
+		return alias;
+	}
+	private canRunConcurrent(job: Job): boolean {
+		return Boolean(job.concurrent && job.team && this.attached.has(job.team) && this.isConnectionUnpatched() && this.maxReadConcurrency > 1);
+	}
+	private hasHigherPriorityPending(): boolean {
+		const now = performance.now(), { light, priority, write, background } = this.lanes;
+		if (this.closed) return true;
+		if (light.length || priority.length) return true;
+		if (write[0] && now - write[0].queuedAt >= this.aging.write) return true;
+		if (background[0] && now - background[0].queuedAt >= this.aging.background) return true;
+		return false;
+	}
 	private next(): Job | undefined {
 		const now = performance.now(), { light, priority, read, write, background } = this.lanes;
 		if (write[0] && now - write[0].queuedAt >= this.aging.write) return write.shift();
@@ -436,16 +611,81 @@ export class AnalyticsStore {
 		}
 		return priority.shift() ?? read.shift() ?? write.shift() ?? background.shift();
 	}
-	private drain() {
-		if (this.running) return;
-		const job = this.next();
-		if (!job) return this.settle();
-		this.running = job;
+	private startConcurrentReader(job: Job, slot: { conn: DuckDBConnection; release: () => void }) {
+		this.activeReaders.add(job);
 		const startedAt = performance.now();
 		if (job.timing) job.timing.waitMs += Math.max(0, startedAt - job.queuedAt);
 		void (async () => {
-			try { job.resolve(await job.run()); }
-			catch (error) { job.reject(job.interrupted ? new HttpError(499, "Analytics request cancelled") : error); }
+			try {
+				const value = await job.run(slot.conn);
+				if (job.interrupted || job.signal?.aborted) {
+					job.reject(new HttpError(499, "Analytics request cancelled"));
+				} else {
+					job.resolve(value);
+				}
+			}
+			catch (error) { job.reject(job.interrupted || job.signal?.aborted ? new HttpError(499, "Analytics request cancelled") : error); }
+			finally {
+				if (job.timing) job.timing.execMs += Math.max(0, performance.now() - startedAt);
+				if (job.abort) job.signal!.removeEventListener("abort", job.abort);
+				slot.release();
+				this.activeReaders.delete(job);
+				this.pending--;
+				this.drain();
+			}
+		})();
+	}
+	private drain() {
+		if (this.running) return;
+		if (this.activeReaders.size > 0) {
+			// Admit additional concurrent read-only jobs while no higher-priority exclusive work waits.
+			while (
+				this.activeReaders.size < this.maxReadConcurrency &&
+				!this.hasHigherPriorityPending() &&
+				this.lanes.read.length > 0 &&
+				this.canRunConcurrent(this.lanes.read[0]!)
+			) {
+				const slot = this.acquireReadSlot();
+				if (!slot) break;
+				const nextRead = this.lanes.read.shift()!;
+				this.startConcurrentReader(nextRead, slot);
+			}
+			return;
+		}
+		const job = this.next();
+		if (!job) return this.settle();
+		if (this.canRunConcurrent(job)) {
+			const slot = this.acquireReadSlot();
+			if (slot) {
+				this.startConcurrentReader(job, slot);
+				// Fill remaining read pool slots immediately if sibling reads are already queued.
+				while (
+					this.activeReaders.size < this.maxReadConcurrency &&
+					!this.hasHigherPriorityPending() &&
+					this.lanes.read.length > 0 &&
+					this.canRunConcurrent(this.lanes.read[0]!)
+				) {
+					const extra = this.acquireReadSlot();
+					if (!extra) break;
+					this.startConcurrentReader(this.lanes.read.shift()!, extra);
+				}
+				return;
+			}
+		}
+		this.running = job;
+		this.primaryBusy = true;
+		const startedAt = performance.now();
+		if (job.timing) job.timing.waitMs += Math.max(0, startedAt - job.queuedAt);
+		void (async () => {
+			try {
+				const value = await job.run(this.connection);
+				if (job.interrupted || job.signal?.aborted) {
+					job.reject(new HttpError(499, "Analytics request cancelled"));
+				} else {
+					job.resolve(value);
+				}
+			}
+			catch (error) { job.reject(job.interrupted || job.signal?.aborted ? new HttpError(499, "Analytics request cancelled") : error); }
 			finally {
 				if (job.timing) job.timing.execMs += Math.max(0, performance.now() - startedAt);
 				if (job.abort) job.signal!.removeEventListener("abort", job.abort);
@@ -459,23 +699,28 @@ export class AnalyticsStore {
 							this.writesByTeam.delete(oldest);
 							const oldPrefix = `${oldest}:`;
 							for (const k of this.totalsCache.keys()) if (k.startsWith(oldPrefix)) this.totalsCache.delete(k);
+							for (const k of this.coalescedBreakdowns.keys()) if (k.startsWith(oldPrefix)) this.coalescedBreakdowns.delete(k);
 						}
 						const prefix = `${job.team}:`;
 						for (const k of this.totalsCache.keys()) if (k.startsWith(prefix)) this.totalsCache.delete(k);
+						for (const k of this.coalescedBreakdowns.keys()) if (k.startsWith(prefix)) this.coalescedBreakdowns.delete(k);
 					} else {
 						this.globalWrites++;
 						this.totalsCache.clear();
+						this.coalescedBreakdowns.clear();
 						this.siteFacts.clear();
 						for (const cache of this.teamCaches.values()) cache.coverage.invalidate();
 					}
 				}
-				this.running = undefined; this.pending--;
+				this.running = undefined;
+				this.primaryBusy = false;
+				this.pending--;
 				this.drain();
 			}
 		})();
 	}
 	private settle() {
-		if (this.running || Object.values(this.lanes).some(lane => lane.length)) return;
+		if (this.running || this.activeReaders.size > 0 || Object.values(this.lanes).some(lane => lane.length)) return;
 		for (const resolve of this.idle.splice(0)) resolve();
 	}
 	/**
@@ -487,33 +732,172 @@ export class AnalyticsStore {
 		const writes = this.writesByTeam.get(db) ?? 0;
 		return `${db}:${this.globalWrites}:${writes}:${key}`;
 	}
+	private awaitWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+		if (!signal) return promise;
+		if (signal.aborted) return Promise.reject(new HttpError(499, "Analytics request cancelled"));
+		return new Promise<T>((resolve, reject) => {
+			const onAbort = () => reject(new HttpError(499, "Analytics request cancelled"));
+			signal.addEventListener("abort", onAbort, { once: true });
+			promise.then(
+				(value) => {
+					signal.removeEventListener("abort", onAbort);
+					resolve(value);
+				},
+				(err) => {
+					signal.removeEventListener("abort", onAbort);
+					reject(err);
+				},
+			);
+		});
+	}
 	private sharedTotalsFor(db: string): SharedTotals {
 		return (key, compute) => {
+			const signal = this.request.getStore()?.signal;
 			const scoped = this.totalsScopedKey(db, key);
 			let entry = this.totalsCache.get(scoped);
-			if (entry) { this.totalsCache.delete(scoped); this.totalsCache.set(scoped, entry); this.totalHits++; }
-			else {
-				entry = compute();
-				entry.catch(() => this.totalsCache.delete(scoped));
+			if (entry) {
+				this.totalsCache.delete(scoped);
 				this.totalsCache.set(scoped, entry);
-				while (this.totalsCache.size > 32) {
-					this.totalsCache.delete(this.totalsCache.keys().next().value!);
-				}
+				this.totalHits++;
+				return this.awaitWithAbort(entry, signal).then(
+					(value) => structuredClone(value),
+					(err) => {
+						if (signal?.aborted || (err instanceof HttpError && err.status === 499)) {
+							throw new HttpError(499, "Analytics request cancelled");
+						}
+						// Another concurrent reader's abort/timeout rejected the shared promise; compute cleanly on our own connection.
+						return compute().then((v) => structuredClone(v));
+					},
+				);
 			}
-			return entry.then(value => structuredClone(value));
+			entry = compute();
+			const ownEntry = entry;
+			ownEntry.catch(() => {
+				if (this.totalsCache.get(scoped) === ownEntry) this.totalsCache.delete(scoped);
+			});
+			this.totalsCache.set(scoped, ownEntry);
+			while (this.totalsCache.size > 32) {
+				this.totalsCache.delete(this.totalsCache.keys().next().value!);
+			}
+			return this.awaitWithAbort(ownEntry, signal).then((value) => structuredClone(value));
 		};
 	}
-	private reports(db: string, q: ReportRequest, readDb = db) {
-		return new HistoryReports(this.connection, readDb, q, {
+	private reportScopeKey(db: string, q: ReportRequest): string {
+		return JSON.stringify([
+			db,
+			q.siteId,
+			q.start,
+			q.end,
+			q.timezone,
+			q.interval ?? null,
+			q.includeImported ?? null,
+			q.filters ?? [],
+			q.goalDefinitions ?? [],
+			q.reportingCurrency ?? null,
+			q.exchangeRates ?? null,
+		]);
+	}
+	private breakdownScopedKey(db: string, scopeKey: string, dimension: ReportDimension, limit: number, search: string, offset: number, order: BreakdownOrder): string {
+		return `${this.totalsScopedKey(db, scopeKey)}:${JSON.stringify([dimension, limit, offset, order.sort, order.direction, search])}`;
+	}
+	private putCoalescedBreakdown(key: string, report: DimensionReport) {
+		this.coalescedBreakdowns.delete(key);
+		this.coalescedBreakdowns.set(key, report);
+		while (this.coalescedBreakdowns.size > 64) {
+			this.coalescedBreakdowns.delete(this.coalescedBreakdowns.keys().next().value!);
+		}
+	}
+	private queueSessionRollupBuild(alias: string, teamId: string) {
+		if (this.rollupBuilds.has(alias) || this.closed) return;
+		if ((this.rollupBackoffUntil.get(alias) ?? 0) > Date.now()) return;
+		this.rollupBuilds.add(alias);
+		this.scheduleBackground(async () => {
+			if (this.closed) return;
+			const db = await this.catalog(teamId);
+			if (!this.isConnectionUnpatched() || this.nativeMigration?.pinned.has(db)) return;
+			const timer = setTimeout(() => this.connection.interrupt(), 60_000);
+			try {
+				const state = await ensureSessionRollup(this.connection, db, this.readScope(db), this.coldMeta.get(db));
+				this.rollupStates.set(db, state);
+				this.rollupBackoffUntil.delete(db);
+			} catch (error) {
+				this.rollupBackoffUntil.set(db, Date.now() + ROLLUP_BACKOFF_MS);
+				throw error;
+			} finally {
+				clearTimeout(timer);
+			}
+		}, teamId)
+			.catch((error) =>
+				console.warn(`Background session rollup build failed for ${alias}: ${error instanceof Error ? error.message : String(error)}`),
+			)
+			.finally(() => {
+				this.rollupBuilds.delete(alias);
+			});
+	}
+	private async ensureRollupFor(db: string, teamId: string): Promise<SessionRollupState | undefined> {
+		if (!this.isConnectionUnpatched() || this.nativeMigration?.pinned.has(db)) return undefined;
+		const cached = this.rollupStates.get(db);
+		if (cached) return cached;
+		if ((this.rollupBackoffUntil.get(db) ?? 0) > Date.now()) return undefined;
+		const coldMeta = this.coldMeta.get(db);
+		const wm = await currentRollupWatermark(this.connection, db, coldMeta);
+		if (wm.sessionCount < MIN_SESSIONS_FOR_ROLLUP) {
+			const state: SessionRollupState = {
+				ready: false,
+				hasSessionless: false,
+				hasNonNative: false,
+				hasMixedAttr: false,
+				hasMultiVisitor: false,
+				hasOrphanedSessions: false,
+				...wm,
+			};
+			this.rollupStates.set(db, state);
+			return state;
+		}
+		const existing = await loadExistingSessionRollup(this.connection, db, coldMeta, wm);
+		if (existing) {
+			this.rollupStates.set(db, existing);
+			return existing;
+		}
+		// Never block interactive 15s requests on large, cold-tiered, or S3 all-time scans:
+		// build the rollup in the detached background lane and serve the current request via raw SQL.
+		if (this.storageOptions.backend === "s3" || coldMeta?.hasColdEvents || wm.sessionCount > ROLLUP_SYNC_MAX_SESSIONS) {
+			this.queueSessionRollupBuild(db, teamId);
+			return undefined;
+		}
+		try {
+			const state = await ensureSessionRollup(this.connection, db, this.readScope(db), coldMeta, wm);
+			this.rollupStates.set(db, state);
+			this.rollupBackoffUntil.delete(db);
+			return state;
+		} catch (error) {
+			if (this.request.getStore()?.signal?.aborted) throw error;
+			this.rollupBackoffUntil.set(db, Date.now() + ROLLUP_BACKOFF_MS);
+			console.warn(`Session rollup build fell back to raw query for ${db}: ${error instanceof Error ? error.message : String(error)}`);
+			return undefined;
+		}
+	}
+	private reports(db: string, q: ReportRequest, readDb = db, conn: DuckDBConnection = this.connection, allowCoalesce = false) {
+		const coldMeta = this.coldMeta.get(db);
+		const tableSources = buildPrunedTableSources(db, coldMeta, q.start, q.end, q.siteId);
+		const scopeKey = allowCoalesce ? this.reportScopeKey(db, q) : "";
+		const sessionRollup = this.isConnectionUnpatched() ? this.rollupStates.get(db) : undefined;
+		return new HistoryReports(conn, readDb, q, {
+			tableSources,
+			sessionRollup,
+			rollupDb: db,
+			boundaryEventsSource: (winStart, winEnd) =>
+				buildPrunedTableSources(db, coldMeta, winStart, winEnd, q.siteId)?.events ?? `${this.readScope(db, winStart)}.events`,
 			totals: this.sharedTotalsFor(db),
 			peekTotals: (key) => {
+				const signal = this.request.getStore()?.signal;
 				const scoped = this.totalsScopedKey(db, key);
 				const entry = this.totalsCache.get(scoped);
 				if (!entry) return undefined;
 				this.totalsCache.delete(scoped);
 				this.totalsCache.set(scoped, entry);
 				this.totalHits++;
-				return entry.then(value => structuredClone(value));
+				return this.awaitWithAbort(entry, signal).then((value) => structuredClone(value));
 			},
 			putTotals: (key, value) => {
 				const scoped = this.totalsScopedKey(db, key);
@@ -524,13 +908,41 @@ export class AnalyticsStore {
 					this.totalsCache.delete(this.totalsCache.keys().next().value!);
 				}
 			},
-			getSiteFacts: () => this.getSiteFactsEntry(db, q.siteId),
+			getSiteFacts: () => this.getSiteFactsEntry(db, q.siteId, conn),
 			peekSiteFacts: () => this.peekSiteFactsEntry(db, q.siteId),
+			...(allowCoalesce
+				? {
+						coalesceBreakdowns: (): CoalescedBreakdownSpec[] => {
+							const specs: CoalescedBreakdownSpec[] = [];
+							const seen = new Set<string>();
+							for (let i = 0; i < this.lanes.read.length; i++) {
+								const meta = this.lanes.read[i]!.breakdownMeta;
+								if (!meta || meta.scopeKey !== scopeKey) continue;
+								// Recompute key at overviewCard execution time so intervening writes never cause stale-key misses.
+								const freshKey = this.breakdownScopedKey(db, scopeKey, meta.dimension, meta.limit, meta.search, meta.offset, meta.order);
+								if (seen.has(freshKey) || this.coalescedBreakdowns.has(freshKey)) continue;
+								seen.add(freshKey);
+								specs.push({
+									dimension: meta.dimension,
+									limit: meta.limit,
+									search: meta.search,
+									offset: meta.offset,
+									order: meta.order,
+									onResult: (report) => this.putCoalescedBreakdown(freshKey, report),
+								});
+							}
+							return specs;
+						},
+					}
+				: {}),
 		});
 	}
-	private async rows(sql: string, values: DuckDBValue[] = []): Promise<Row[]> {
-		const reader = await this.connection.runAndReadAll(sql, values);
+	private async rowsOn(conn: DuckDBConnection, sql: string, values: DuckDBValue[] = []): Promise<Row[]> {
+		const reader = await conn.runAndReadAll(sql, values);
 		return reader.getRowObjectsJson() as Row[];
+	}
+	private async rows(sql: string, values: DuckDBValue[] = []): Promise<Row[]> {
+		return this.rowsOn(this.connection, sql, values);
 	}
 	/**
 	 * Rebuilds an events table that still has the old primary key as background work.
@@ -629,6 +1041,10 @@ export class AnalyticsStore {
         if (await hasColdPartitionsTable(this.connection, alias)) {
           this.coldMeta.set(alias, await rebuildTieredViews(this.connection, alias, this.dir));
         }
+        if (this.isConnectionUnpatched()) {
+          const existingRollup = await loadExistingSessionRollup(this.connection, alias, this.coldMeta.get(alias));
+          if (existingRollup) this.rollupStates.set(alias, existingRollup);
+        }
         this.attached.set(alias, teamId);
         if (this.pendingKeyRebuilds.has(alias)) this.queueKeyRebuild(alias, teamId);
         if (this.pendingSessionRebuilds.has(alias)) this.queueSessionsRebuild(alias, teamId);
@@ -678,6 +1094,10 @@ export class AnalyticsStore {
         const meta = await rebuildTieredViews(this.connection, alias, this.dir);
         this.coldMeta.set(alias, meta);
         if (meta.pendingCompactions > 0) this.queueColdCompaction(alias, teamId);
+      }
+      if (this.isConnectionUnpatched()) {
+        const existingRollup = await loadExistingSessionRollup(this.connection, alias, this.coldMeta.get(alias));
+        if (existingRollup) this.rollupStates.set(alias, existingRollup);
       }
       this.initialized.add(alias);
 			this.attached.set(alias, teamId);
@@ -732,8 +1152,8 @@ export class AnalyticsStore {
 	ceConfiguration(teamId: string, siteId: string, id: string) { return this.withCe(teamId, s => s.configuration(siteId, id), false); }
 	listCeImports(teamId: string, siteId: string) { return this.withCe(teamId, s => s.list(siteId), false); }
 	previewCeImport(teamId: string, siteId: string, id: string) { return this.withCe(teamId, s => s.preview(siteId, id), false); }
-	publishCeImport(teamId: string, siteId: string, id: string) { return this.withCe(teamId, async s => { try { return await s.publish(siteId, id); } finally { this.invalidateTeamCache(teamAlias(teamId)); } }); }
-	revokeCeImport(teamId: string, siteId: string, id: string) { return this.withCe(teamId, async s => { try { return await s.revoke(siteId, id); } finally { this.invalidateTeamCache(teamAlias(teamId)); } }); }
+	publishCeImport(teamId: string, siteId: string, id: string) { return this.withCe(teamId, async s => { const alias = teamAlias(teamId); try { return await s.publish(siteId, id); } finally { await dropSessionRollup(this.connection, alias); this.invalidateTeamCache(alias); } }); }
+	revokeCeImport(teamId: string, siteId: string, id: string) { return this.withCe(teamId, async s => { const alias = teamAlias(teamId); try { return await s.revoke(siteId, id); } finally { await dropSessionRollup(this.connection, alias); this.invalidateTeamCache(alias); } }); }
 	private async withImports<T>(teamId: string, operation: (store: ImportStorage) => Promise<T>, mutates = true): Promise<T> {
 		if (typeof teamId !== 'string' || !teamId || teamId.length > 200) throw new HttpError(422, 'Invalid import team');
 		return this.serial(async () => {
@@ -838,6 +1258,7 @@ export class AnalyticsStore {
 			};
 			const capturing = Boolean(await this.nativeMigration?.capturing(db));
 			let committedAt = 0, written = 0, skipped = 0, committedBatches = 0;
+			let dropRollupAfterCommit = false;
 			const commitCallbacks: Array<() => void> = [];
 			await this.connection.run("BEGIN TRANSACTION");
 			try {
@@ -882,6 +1303,7 @@ export class AnalyticsStore {
 						mutations.push({ kind: "batch", id: batch.id, at: committedAt, written: res.written });
 						await this.nativeMigration!.append(db, mutations);
 					}
+					dropRollupAfterCommit = true;
 					commitCallbacks.push(() => this.invalidateTeamCache(db));
 				} else {
 					const mutations: NativeMutation[] | undefined = capturing ? [] : undefined;
@@ -904,6 +1326,37 @@ export class AnalyticsStore {
 					const res = await insertReceiptsWithCache(this.connection, db, events, mutations, receiptOpts);
 					commitCallbacks.push(res.commitCache);
 					commitCallbacks.push(() => this.applyIngestedSiteFacts(db, res.committedFacts));
+					const rollupState = this.rollupStates.get(db);
+					if (rollupState && res.rollupDelta) {
+						if (rollupState.ready) {
+							const rollupEventsSrc =
+								cold?.hasColdEvents && res.rollupDelta.minSessionTs - SESSION_WINDOW_MS <= cold.maxColdEventTs
+									? `${db}.tiered.events`
+									: `${db}.main.events`;
+							const nextRollup = await syncSessionRollupInTx(
+								this.connection,
+								db,
+								rollupState,
+								res.rollupDelta,
+								rollupEventsSrc,
+							);
+							commitCallbacks.push(() => this.rollupStates.set(db, nextRollup));
+						} else {
+							const nextCount = rollupState.sessionCount + res.rollupDelta.newSessionsDelta;
+							const nextMaxLast = Math.max(rollupState.maxLastAt, res.rollupDelta.maxBatchLastAt);
+							const nextEventCount = rollupState.eventCount + res.rollupDelta.insertedEventsCount;
+							const nextMaxReceivedAt = Math.max(rollupState.maxReceivedAt, res.rollupDelta.maxEventTs);
+							commitCallbacks.push(() => {
+								if (nextCount >= MIN_SESSIONS_FOR_ROLLUP) this.rollupStates.delete(db);
+								else {
+									rollupState.sessionCount = nextCount;
+									rollupState.maxLastAt = nextMaxLast;
+									rollupState.eventCount = nextEventCount;
+									rollupState.maxReceivedAt = nextMaxReceivedAt;
+								}
+							});
+						}
+					}
 					written = res.written;
 					if (freshBatches.length === 1) {
 						await this.connection.run(
@@ -933,6 +1386,10 @@ export class AnalyticsStore {
 			} catch (error) {
 				await this.connection.run("ROLLBACK").catch(() => {});
 				throw error;
+			}
+			if (dropRollupAfterCommit) {
+				await dropSessionRollup(this.connection, db);
+				this.rollupStates.delete(db);
 			}
 			// Best-effort post-commit retention check: never fail an already-committed batch.
 			const lastCheck = this.batchPruneCheckedAt.get(db) ?? 0;
@@ -966,26 +1423,26 @@ export class AnalyticsStore {
     }, "background", batch.teamId);
   }
   async bots(q: ReportRequest, search = '', offset = 0, limit = 25, category?: BotCategory) {
-    return this.serial(async () => {
-      const db = await this.catalog(q.teamId), timer = setTimeout(() => this.connection.interrupt(), 15000);
-      try { return await botReport(this.connection, db, q, search, offset, limit, category); }
+    return this.readConcurrent(q.teamId, async (conn, db) => {
+      const timer = setTimeout(() => conn.interrupt(), 15000);
+      try { return await botReport(conn, db, q, search, offset, limit, category); }
       finally { clearTimeout(timer); }
-    }, "read");
+    });
   }
   async crawls(q: ReportRequest) {
-    return this.serial(async () => {
-      const db = await this.catalog(q.teamId), timer = setTimeout(() => this.connection.interrupt(), 15000);
-      try { return await crawlReport(this.connection, db, q); }
+    return this.readConcurrent(q.teamId, async (conn, db) => {
+      const timer = setTimeout(() => conn.interrupt(), 15000);
+      try { return await crawlReport(conn, db, q); }
       finally { clearTimeout(timer); }
-    }, "read");
+    });
   }
   async statsQuery(scope: {teamId:string;siteId:string;timezone:string;reportingCurrency?:string;exchangeRates?:Record<string,number>},input:unknown,definitions:GoalDefinition[]=[],now=Date.now()) {
     const query=validStatsQuery(input),range=statsRange(query.date_range,scope.timezone,now),goals=validGoalDefinitions(definitions);
-    return this.serial(async()=>{
-      const db=await this.catalog(scope.teamId),readDb=this.readScope(db),timer=setTimeout(()=>this.connection.interrupt(),15000);
-      try{return await new StatsQueryEngine(this.connection,readDb,{...scope,...range},query,goals).run();}
+    return this.readConcurrent(scope.teamId, async (conn, db) => {
+      const readDb=this.readScope(db),timer=setTimeout(()=>conn.interrupt(),15000);
+      try{return await new StatsQueryEngine(conn,readDb,{...scope,...range},query,goals).run();}
       finally{clearTimeout(timer);}
-    }, "read");
+    });
   }
   async statsV1(scope:{teamId:string;siteId:string;timezone:string},endpoint:StatsV1Endpoint,input:unknown,definitions:GoalDefinition[]=[],now=Date.now()) {
     const plan=statsV1Plan(endpoint,input,scope.timezone,now),goals=validGoalDefinitions(definitions);
@@ -993,21 +1450,24 @@ export class AnalyticsStore {
       const values=filter[2] as string[];
       if(values.some(name=>!goals.some(g=>g.name===name)))throw new HttpError(400,'A goal in the filter is not configured for this site');
     }
-    return this.serial(async()=>{
-      const db=await this.catalog(scope.teamId),readDb=this.readScope(db),timer=setTimeout(()=>this.connection.interrupt(),15000);
+    return this.readConcurrent(scope.teamId, async (conn, db) => {
+      const readDb=this.readScope(db),timer=setTimeout(()=>conn.interrupt(),15000);
       try {
-        const run=(query:StatsQuery)=>new StatsQueryEngine(this.connection,readDb,{...scope,...statsRange(query.date_range,scope.timezone,now)},query,goals,{legacy:true}).run();
+        const run=(query:StatsQuery)=>new StatsQueryEngine(conn,readDb,{...scope,...statsRange(query.date_range,scope.timezone,now)},query,goals,{legacy:true}).run();
         const result=await run(plan.query),comparison=plan.comparison?await run(plan.comparison):undefined;
         return formatStatsV1(plan,result,comparison);
       }finally{clearTimeout(timer);}
-    }, "read");
+    });
   }
 
   async overviewCard(q: ReportRequest): Promise<OverviewCard> {
     return this.serial(async () => {
       const db = await this.catalog(q.teamId), readDb = this.readScope(db, q.start);
       const timer = setTimeout(() => this.connection.interrupt(), 15000);
-      try { return await this.reports(db, q, readDb).overviewCard(); }
+      try {
+        await this.ensureRollupFor(db, q.teamId);
+        return await this.reports(db, q, readDb, this.connection, true).overviewCard();
+      }
       finally { clearTimeout(timer); }
     }, "priority");
   }
@@ -1016,15 +1476,19 @@ export class AnalyticsStore {
     return this.serial(async () => {
       const db = await this.catalog(q.teamId), readDb = this.readScope(db, q.start);
       const timer = setTimeout(() => this.connection.interrupt(), 15000);
-      try { return await this.reports(db, q, readDb).overviewTotals(); }
+      try {
+        await this.ensureRollupFor(db, q.teamId);
+        return await this.reports(db, q, readDb).overviewTotals();
+      }
       finally { clearTimeout(timer); }
     }, "priority");
   }
 
   async currentVisitors(q: ReportRequest): Promise<{ currentVisitors: number }> {
     return this.serial(async () => {
-      const db = await this.catalog(q.teamId), readDb = this.readScope(db, q.end - 300000);
-      const { from, values } = reportScope({ ...q, start: q.end - 300000, includeImported: false }, readDb, false, false, false);
+      const db = await this.catalog(q.teamId), start = q.end - 300000, readDb = this.readScope(db, start);
+      const tableSources = buildPrunedTableSources(db, this.coldMeta.get(db), start, q.end, q.siteId);
+      const { from, values } = reportScope({ ...q, start, includeImported: false }, readDb, false, false, false, false, false, false, tableSources);
       const timer = setTimeout(() => this.connection.interrupt(), 15000);
       try {
         const counts = await this.rows(`SELECT count(DISTINCT e.visitor_id) AS visitors ${from} AND e.session_id!=''`, values);
@@ -1034,12 +1498,12 @@ export class AnalyticsStore {
   }
 
 	async overview(q: ReportRequest): Promise<Overview> {
-    return this.serial(async () => {
-      const db = await this.catalog(q.teamId), readDb = this.readScope(db, q.start);
-      const timer = setTimeout(() => this.connection.interrupt(), 15000);
-      try { return await this.reports(db, q, readDb).overview(); }
+    return this.readConcurrent(q.teamId, async (conn, db) => {
+      const readDb = this.readScope(db, q.start);
+      const timer = setTimeout(() => conn.interrupt(), 15000);
+      try { return await this.reports(db, q, readDb, conn).overview(); }
       finally { clearTimeout(timer); }
-    }, "read");
+    });
   }
 
 	async breakdown(
@@ -1061,12 +1525,24 @@ export class AnalyticsStore {
     if(!Number.isSafeInteger(offset)||offset<0||offset>100000)throw new HttpError(400,"Invalid report offset");
     field(dimension); // Validate even if the native query has no rows.
     const ordering = validBreakdownOrder(dimension, order);
-    return this.serial(async () => {
-      const db = await this.catalog(q.teamId), readDb = this.readScope(db, q.start);
-      const timer = setTimeout(() => this.connection.interrupt(), 15000);
-      try { return await this.reports(db, q, readDb).breakdown(dimension, limit, search, offset, ordering); }
+    const alias = teamAlias(q.teamId);
+    const scopeKey = this.reportScopeKey(alias, q);
+    return this.readConcurrent(q.teamId, async (conn, db) => {
+      // If overviewCard already folded this breakdown into its single-pass scan within the same
+      // committed team write generation, return the exact precomputed report with 0 SQL.
+      const currentKey = this.breakdownScopedKey(db, scopeKey, dimension, limit, search, offset, ordering);
+      const coalesced = this.coalescedBreakdowns.get(currentKey);
+      if (coalesced) {
+        this.coalescedBreakdowns.delete(currentKey);
+        this.coalescedBreakdowns.set(currentKey, coalesced);
+        this.totalHits++;
+        return structuredClone(coalesced);
+      }
+      const readDb = this.readScope(db, q.start);
+      const timer = setTimeout(() => conn.interrupt(), 15000);
+      try { return await this.reports(db, q, readDb, conn).breakdown(dimension, limit, search, offset, ordering); }
       finally { clearTimeout(timer); }
-    }, "read");
+    }, { scopeKey, dimension, limit, search, offset, order: ordering });
   }
 
   async details(q: ReportRequest, options: { kind: string; search?: string; offset?: number; limit?: number; sort?: string; direction?: string }): Promise<import('@evumi/shared').DetailReport> {
@@ -1150,33 +1626,34 @@ export class AnalyticsStore {
 	): Promise<GoalReport[]> {
     definitions = validGoalDefinitions(definitions);
     if (!definitions.length && !q.filters?.some((f) => f.dimension === "goal")) return [];
-    return this.serial(async () => {
-      const db = await this.catalog(q.teamId), readDb = this.readScope(db, q.start);
-      const timer = setTimeout(() => this.connection.interrupt(), 15000);
-      try { return await this.reports(db, q, readDb).goals(definitions); }
+    return this.readConcurrent(q.teamId, async (conn, db) => {
+      const readDb = this.readScope(db, q.start);
+      const timer = setTimeout(() => conn.interrupt(), 15000);
+      try { return await this.reports(db, q, readDb, conn).goals(definitions); }
       finally { clearTimeout(timer); }
-    }, "read");
+    });
   }
 
 	async properties(q: ReportRequest): Promise<string[]> {
-		return this.serial(async () => {
-			const db = await this.catalog(q.teamId),
-				readDb = this.readScope(db, q.start),
-				{ from, values } = reportScope(q, readDb, false, false, false);
-			const timer = setTimeout(() => this.connection.interrupt(), 15000);
+		return this.readConcurrent(q.teamId, async (conn, db) => {
+			const readDb = this.readScope(db, q.start),
+				tableSources = buildPrunedTableSources(db, this.coldMeta.get(db), q.start, q.end, q.siteId),
+				{ from, values } = reportScope(q, readDb, false, false, false, false, false, false, tableSources);
+			const timer = setTimeout(() => conn.interrupt(), 15000);
 			try {
 				const native = (
-					await this.rows(
+					await this.rowsOn(
+						conn,
 						`SELECT DISTINCT unnest(json_keys(e.props)) AS name ${from} ORDER BY name LIMIT 100`,
 						values,
 					)
 				).map((r) => r.name);
-        const imported = await this.reports(db,q,readDb).propertyKeys();
+        const imported = await this.reports(db,q,readDb,conn).propertyKeys();
         return [...new Set([...native,...imported])].sort().slice(0,100);
 			} finally {
 				clearTimeout(timer);
 			}
-		}, "read");
+		});
 	}
 	private async fetchJourneys(
 		q: ReportRequest,
@@ -1184,16 +1661,24 @@ export class AnalyticsStore {
 		includeEngagement = false,
 		crossSession = false,
 		windowMinutes = 0,
-	): Promise<Row[]> {
-		const baseDb = await this.catalog(q.teamId),
-			db = direction === "backward" || crossSession ? this.readScope(baseDb) : this.readScope(baseDb, q.start),
-			{ from, values } = reportScope(q, db, includeEngagement, false, false);
-		const now = Date.now();
-		const upper = Math.max(q.end, now);
-		const followUpEnd = crossSession
-			? (windowMinutes > 0 ? Math.min(upper, q.end + windowMinutes * 60_000) : upper)
-			: q.end;
-		const eventEnd = crossSession ? followUpEnd : Math.max(q.end + SESSION_WINDOW_MS, now);
+		conn: DuckDBConnection = this.connection,
+		attachedDb?: string,
+		funnelPushdown?: { step0: FunnelStep; needProps: boolean },
+		needProps = true,
+	): Promise<{ rows: DuckDBValue[][]; precomputed?: { coverage: FunnelResult["coverage"]; watermark: number | null } }> {
+		const baseDb = attachedDb ?? await this.catalog(q.teamId),
+			fullHistory = direction === "backward" || crossSession,
+			db = fullHistory ? this.readScope(baseDb) : this.readScope(baseDb, q.start),
+			now = Date.now(),
+			upper = Math.max(q.end, now),
+			followUpEnd = crossSession
+				? (windowMinutes > 0 ? Math.min(upper, q.end + windowMinutes * 60_000) : upper)
+				: q.end,
+			eventEnd = crossSession ? followUpEnd : Math.max(q.end + SESSION_WINDOW_MS, now),
+			tableSources = buildPrunedTableSources(baseDb, this.coldMeta.get(baseDb), fullHistory ? undefined : q.start, fullHistory ? undefined : eventEnd, q.siteId),
+			eventsSource = tableSources?.events ?? `${db}.events`,
+			sessionsSource = tableSources?.sessions ?? `${db}.sessions`,
+			{ from, values } = reportScope(q, db, includeEngagement, false, false, false, false, false, tableSources);
 		const sessionFilter = crossSession
 			? "(s.visitor_id IN (SELECT DISTINCT visitor_id FROM eligible) OR s.latest_visitor_id IN (SELECT DISTINCT visitor_id FROM eligible) OR s.id IN (SELECT DISTINCT session_id FROM eligible))"
 			: "s.id IN (SELECT DISTINCT session_id FROM eligible)";
@@ -1202,10 +1687,10 @@ export class AnalyticsStore {
 			? ", selected_visitors AS (SELECT DISTINCT visitor_id FROM eligible UNION SELECT DISTINCT visitor_id FROM selected_sessions UNION SELECT DISTINCT latest_visitor_id FROM selected_sessions)"
 			: "";
 		const sessionlessUnion = crossSession
-			? ` UNION ALL SELECT e.id,e.session_id,e.visitor_id,e.received_at,e.sequence,e.name,e.pathname,e.props,e.received_at AS last_at,e.order_quality,e.scroll_depth,e.revenue_amount,e.revenue_currency,e.revenue_reporting_amount,e.revenue_reporting_currency,EXISTS(SELECT 1 FROM eligible c WHERE c.id=e.id) eligible FROM ${db}.events e WHERE e.site_id=? AND e.session_id='' AND ${eventKindFilter} AND e.received_at<? ${direction === "forward" ? "AND e.received_at>=?" : ""} AND e.visitor_id IN (SELECT visitor_id FROM selected_visitors)`
+			? ` UNION ALL SELECT e.id,e.session_id,e.visitor_id,e.received_at,e.sequence,e.name,e.pathname,e.props,e.received_at AS last_at,e.order_quality,e.scroll_depth,e.revenue_amount,e.revenue_currency,e.revenue_reporting_amount,e.revenue_reporting_currency,EXISTS(SELECT 1 FROM eligible c WHERE c.id=e.id) eligible FROM ${eventsSource} e WHERE e.site_id=? AND e.session_id='' AND ${eventKindFilter} AND e.received_at<? ${direction === "forward" ? "AND e.received_at>=?" : ""} AND e.visitor_id IN (SELECT visitor_id FROM selected_visitors)`
 			: "";
-		const cte = `WITH eligible AS (SELECT e.id,e.session_id,e.visitor_id ${from}), selected_sessions AS (SELECT s.id,s.visitor_id,s.latest_visitor_id,s.started_at,s.last_at FROM ${db}.sessions s WHERE s.site_id=? AND s.last_at>=? AND s.started_at<? AND ${sessionFilter})${selectedVisitorsCTE}, selected AS (SELECT e.id,e.session_id,e.visitor_id,e.received_at,e.sequence,e.name,e.pathname,e.props,s.last_at,e.order_quality,e.scroll_depth,e.revenue_amount,e.revenue_currency,e.revenue_reporting_amount,e.revenue_reporting_currency,EXISTS(SELECT 1 FROM eligible c WHERE c.id=e.id) eligible FROM ${db}.events e JOIN selected_sessions s ON s.id=e.session_id WHERE e.site_id=? AND ${eventKindFilter} AND e.received_at>=(SELECT min(started_at) FROM selected_sessions)-${SESSION_WINDOW_MS} AND e.received_at<=(SELECT max(last_at) FROM selected_sessions)+${SESSION_WINDOW_MS} AND e.received_at<? ${direction === "forward" ? "AND e.received_at>=?" : ""}${sessionlessUnion})`;
-		const params = [
+		const cte = `WITH eligible AS MATERIALIZED (SELECT e.id,e.session_id,e.visitor_id ${from}), selected_sessions AS MATERIALIZED (SELECT s.id,s.visitor_id,s.latest_visitor_id,s.started_at,s.last_at FROM ${sessionsSource} s WHERE s.site_id=? AND s.last_at>=? AND s.started_at<? AND ${sessionFilter})${selectedVisitorsCTE}, selected AS MATERIALIZED (SELECT e.id,e.session_id,e.visitor_id,e.received_at,e.sequence,e.name,e.pathname,e.props,s.last_at,e.order_quality,e.scroll_depth,e.revenue_amount,e.revenue_currency,e.revenue_reporting_amount,e.revenue_reporting_currency,EXISTS(SELECT 1 FROM eligible c WHERE c.id=e.id) eligible FROM ${eventsSource} e JOIN selected_sessions s ON s.id=e.session_id WHERE e.site_id=? AND ${eventKindFilter} AND e.received_at>=(SELECT min(started_at) FROM selected_sessions)-${SESSION_WINDOW_MS} AND e.received_at<=(SELECT max(last_at) FROM selected_sessions)+${SESSION_WINDOW_MS} AND e.received_at<? ${direction === "forward" ? "AND e.received_at>=?" : ""}${sessionlessUnion}), budget AS (SELECT count(*) _n,coalesce(sum(length(CAST(props AS VARCHAR))),0) _bytes FROM selected)`;
+		const params: DuckDBValue[] = [
 			...values,
 			q.siteId,
 			BigInt(q.start - SESSION_WINDOW_MS),
@@ -1215,74 +1700,169 @@ export class AnalyticsStore {
 			...(direction === "forward" ? [BigInt(q.start)] : []),
 			...(crossSession ? [q.siteId, BigInt(eventEnd), ...(direction === "forward" ? [BigInt(q.start)] : [])] : []),
 		];
-		const budget = (
-			await this.rows(
-				`${cte} SELECT count(*) n,coalesce(sum(length(CAST(props AS VARCHAR))),0) bytes FROM selected`,
-				params,
-			)
-		)[0]!;
-		if (Number(budget.n) > 100000 || Number(budget.bytes) > 8 * 1024 * 1024)
+		const propsCol = needProps ? "CAST(s.props AS VARCHAR)" : "'{}'";
+		if (funnelPushdown) {
+			const step0 = funnelPushdown.step0;
+			const step0Sql =
+				step0.kind === "event"
+					? "name=?"
+					: step0.match === "prefix"
+						? "name='pageview' AND starts_with(pathname,?)"
+						: "name='pageview' AND pathname=?";
+			const reader = await conn.runAndReadAll(
+				`${cte},
+				ambig AS MATERIALIZED (
+					SELECT session_id FROM selected WHERE session_id!=''
+					GROUP BY session_id, received_at
+					HAVING count(*)>1 AND bool_or(order_quality IS NOT NULL AND order_quality NOT IN ('received','reliable'))
+				),
+				ambig_set AS MATERIALIZED (SELECT DISTINCT session_id FROM ambig),
+				cov AS MATERIALIZED (
+					SELECT
+						count(DISTINCT session_id) FILTER(WHERE session_id!='')::BIGINT _tot_ses,
+						count(DISTINCT session_id) FILTER(WHERE session_id!='' AND order_quality='timestamp-only')::BIGINT _ts_only,
+						(SELECT count(*)::BIGINT FROM ambig_set) _ambig_ses,
+						max(received_at) FILTER(WHERE session_id NOT IN (SELECT session_id FROM ambig_set))::BIGINT _watermark
+					FROM selected
+				),
+				entering AS MATERIALIZED (
+					SELECT DISTINCT session_id FROM selected
+					WHERE eligible AND received_at>=? AND received_at<?
+						AND session_id!=''
+						AND session_id NOT IN (SELECT session_id FROM ambig_set)
+						AND ${step0Sql}
+				)
+				SELECT s.id,s.session_id,s.visitor_id,s.received_at,s.sequence,s.name,s.pathname,${funnelPushdown.needProps ? "CAST(s.props AS VARCHAR)" : "'{}'"},s.eligible,s.last_at,s.order_quality,s.scroll_depth,s.revenue_amount::VARCHAR,s.revenue_currency,s.revenue_reporting_amount::VARCHAR,s.revenue_reporting_currency,b._n,b._bytes,c._tot_ses,c._ts_only,c._ambig_ses,c._watermark
+				FROM budget b CROSS JOIN cov c
+				LEFT JOIN selected s ON b._n<=100000 AND b._bytes<=8388608 AND s.session_id IN (SELECT session_id FROM entering)
+				ORDER BY s.session_id,s.received_at,s.sequence,s.id`,
+				[...params, BigInt(q.start), BigInt(q.end), step0.value],
+			);
+			const rows = reader.getRows();
+			if (!rows.length) {
+				return {
+					rows: [],
+					precomputed: {
+						coverage: { totalSessions: 0, analyzedSessions: 0, excludedAmbiguousSessions: 0, timestampOnlySessions: 0 },
+						watermark: null,
+					},
+				};
+			}
+			const first = rows[0]!;
+			if (Number(first[16]) > 100000 || Number(first[17]) > 8 * 1024 * 1024) {
+				throw new HttpError(422, "Too many events for this query; narrow the date range");
+			}
+			const totalSessions = Number(first[18] ?? 0);
+			const timestampOnlySessions = Number(first[19] ?? 0);
+			const excludedAmbiguousSessions = Number(first[20] ?? 0);
+			const watermark = first[21] == null ? null : Number(first[21]);
+			const precomputed = {
+				coverage: {
+					totalSessions,
+					analyzedSessions: totalSessions - excludedAmbiguousSessions,
+					excludedAmbiguousSessions,
+					timestampOnlySessions,
+				},
+				watermark,
+			};
+			if (first[0] == null) return { rows: [], precomputed };
+			return { rows, precomputed };
+		}
+		// Single-pass budget enforcement + fetch: if budget exceeds 100k rows or 8 MiB props,
+		// the LEFT JOIN returns 1 sentinel row without sorting or transferring any event rows.
+		const reader = await conn.runAndReadAll(
+			`${cte} SELECT s.id,s.session_id,s.visitor_id,s.received_at,s.sequence,s.name,s.pathname,${propsCol},s.eligible,s.last_at,s.order_quality,s.scroll_depth,s.revenue_amount::VARCHAR,s.revenue_currency,s.revenue_reporting_amount::VARCHAR,s.revenue_reporting_currency,b._n,b._bytes FROM budget b LEFT JOIN selected s ON b._n<=100000 AND b._bytes<=8388608 ORDER BY s.session_id,s.received_at,s.sequence,s.id`,
+			params,
+		);
+		const rows = reader.getRows();
+		if (!rows.length) return { rows: [] };
+		const first = rows[0]!;
+		if (Number(first[16]) > 100000 || Number(first[17]) > 8 * 1024 * 1024) {
 			throw new HttpError(
 				422,
 				"Too many events for this query; narrow the date range",
 			);
-		return this.rows(
-			`${cte} SELECT id,session_id,visitor_id,received_at,sequence,name,pathname,props,eligible,last_at,order_quality,scroll_depth,revenue_amount,revenue_currency,revenue_reporting_amount,revenue_reporting_currency FROM selected ORDER BY session_id,received_at,sequence,id`,
-			params,
-		);
+		}
+		if (first[0] == null) return { rows: [] };
+		return { rows };
 	}
-	private mapJourneys(rows: Row[]): JourneyEvent[] {
-		return rows.map((e) => ({
-			id: e.id,
-			session: e.session_id,
-			visitor: e.visitor_id,
-			time: Number(e.received_at),
-			sequence: String(e.sequence),
-			name: e.name,
-			page: e.pathname,
-			props: typeof e.props === "string" ? JSON.parse(e.props) : e.props,
-			eligible: e.eligible,
-			lastAt: Number(e.last_at),
-			orderQuality: e.order_quality,
-			scrollDepth: e.scroll_depth == null ? null : Number(e.scroll_depth),
-			revenueAmount: e.revenue_amount ?? null,
-			revenueCurrency: e.revenue_currency ?? null,
-			revenueReportingAmount: e.revenue_reporting_amount ?? null,
-			revenueReportingCurrency: e.revenue_reporting_currency ?? null,
-		}));
+	private mapJourneys(rows: DuckDBValue[][]): JourneyEvent[] {
+		const out = new Array<JourneyEvent>(rows.length);
+		for (let i = 0; i < rows.length; i++) {
+			const e = rows[i]!;
+			const rawProps = e[7];
+			const props =
+				rawProps == null || rawProps === "{}"
+					? EMPTY_PROPS
+					: typeof rawProps === "string"
+						? JSON.parse(rawProps)
+						: (rawProps as unknown as Record<string, string>);
+			out[i] = {
+				id: String(e[0]),
+				session: String(e[1]),
+				visitor: String(e[2]),
+				time: Number(e[3]),
+				sequence: String(e[4]),
+				name: String(e[5]),
+				page: String(e[6]),
+				props,
+				eligible: Boolean(e[8]),
+				lastAt: Number(e[9]),
+				orderQuality: e[10] == null ? undefined : String(e[10]),
+				scrollDepth: e[11] == null ? null : Number(e[11]),
+				revenueAmount: e[12] == null ? null : String(e[12]),
+				revenueCurrency: e[13] == null ? null : String(e[13]),
+				revenueReportingAmount: e[14] == null ? null : String(e[14]),
+				revenueReportingCurrency: e[15] == null ? null : String(e[15]),
+			};
+		}
+		return out;
 	}
 	async funnel(q: ReportRequest, input: unknown) {
 		const definition = validFunnel(input);
 		const crossSession = Boolean(definition.crossSession && definition.counting === "visitors");
-		const rows = await this.serial(async () => {
-			const timer = setTimeout(() => this.connection.interrupt(), 15000);
+		const includeEngagement = definition.steps.some((s) => s.scrollThreshold !== undefined);
+		const needProps = definition.steps.some((s) => Boolean(s.condition));
+		const step0 = definition.steps[0]!;
+		const canPushdown =
+			!crossSession &&
+			!includeEngagement &&
+			!step0.condition &&
+			step0.match !== "glob" &&
+			step0.scrollThreshold === undefined;
+		const fetched = await this.readConcurrent(q.teamId, async (conn, db) => {
+			const timer = setTimeout(() => conn.interrupt(), 15000);
 			try {
 				return await this.fetchJourneys(
 					q,
 					"forward",
-					definition.steps.some((s) => s.scrollThreshold !== undefined),
+					includeEngagement,
 					crossSession,
 					definition.windowMinutes,
+					conn,
+					db,
+					canPushdown ? { step0, needProps } : undefined,
+					needProps,
 				);
 			} finally {
 				clearTimeout(timer);
 			}
-		}, "read");
+		});
 		if (this.request.getStore()?.signal?.aborted) throw new HttpError(499, "Analytics request cancelled");
-		return funnelResult(this.mapJourneys(rows), definition, q);
+		return funnelResult(this.mapJourneys(fetched.rows), definition, q, Date.now(), fetched.precomputed);
 	}
 	async explore(q: ReportRequest, input: unknown) {
 		const request = validExplore(input);
-		const rows = await this.serial(async () => {
-			const timer = setTimeout(() => this.connection.interrupt(), 15000);
+		const fetched = await this.readConcurrent(q.teamId, async (conn, db) => {
+			const timer = setTimeout(() => conn.interrupt(), 15000);
 			try {
-				return await this.fetchJourneys(q, request.direction);
+				return await this.fetchJourneys(q, request.direction, false, false, 0, conn, db, undefined, false);
 			} finally {
 				clearTimeout(timer);
 			}
-		}, "read");
+		});
 		if (this.request.getStore()?.signal?.aborted) throw new HttpError(499, "Analytics request cancelled");
-		return exploreResult(this.mapJourneys(rows), request);
+		return exploreResult(this.mapJourneys(fetched.rows), request);
 	}
 	async retention(
 		q: Omit<ReportRequest, "interval"> & {
@@ -1293,12 +1873,12 @@ export class AnalyticsStore {
 			identityMode?: "cookieless" | "browser";
 		},
 	) {
-		return this.serial(async () => {
-			const baseDb = await this.catalog(q.teamId), db = this.readScope(baseDb, q.start);
-			const timer = setTimeout(() => this.connection.interrupt(), 15000);
+		return this.readConcurrent(q.teamId, async (conn, baseDb) => {
+			const db = this.readScope(baseDb, q.start);
+			const timer = setTimeout(() => conn.interrupt(), 15000);
 			try {
 				return await queryRetention(
-					this.connection,
+					conn,
 					db,
 					{
 						siteId: q.siteId,
@@ -1320,46 +1900,46 @@ export class AnalyticsStore {
 			} finally {
 				clearTimeout(timer);
 			}
-		}, "read");
+		});
 	}
 	/** Web Vitals p75, distribution and samples; a trend when the request names an interval. */
 	async webVitals(q: ReportRequest) {
-		return this.serial(async () => {
-			const baseDb = await this.catalog(q.teamId), db = this.readScope(baseDb, q.start);
-			const timer = setTimeout(() => this.connection.interrupt(), 15000);
-			try { return await queryWebVitals(this.connection, db, q); }
+		return this.readConcurrent(q.teamId, async (conn, baseDb) => {
+			const db = this.readScope(baseDb, q.start);
+			const timer = setTimeout(() => conn.interrupt(), 15000);
+			try { return await queryWebVitals(conn, db, q); }
 			finally { clearTimeout(timer); }
-		}, "read");
+		});
 	}
 	/** One Web Vitals metric ranked by a fixed dimension; options are validated before queueing. */
 	async webVitalsBreakdown(q: ReportRequest, input: Record<string, unknown>) {
 		const options = validWebVitalsBreakdown(input);
-		return this.serial(async () => {
-			const baseDb = await this.catalog(q.teamId), db = this.readScope(baseDb, q.start);
-			const timer = setTimeout(() => this.connection.interrupt(), 15000);
-			try { return await queryWebVitalsBreakdown(this.connection, db, q, options); }
+		return this.readConcurrent(q.teamId, async (conn, baseDb) => {
+			const db = this.readScope(baseDb, q.start);
+			const timer = setTimeout(() => conn.interrupt(), 15000);
+			try { return await queryWebVitalsBreakdown(conn, db, q, options); }
 			finally { clearTimeout(timer); }
-		}, "read");
+		});
 	}
 	/** JavaScript error issues grouped by fingerprint; options are validated before queueing. */
 	async errors(q: ReportRequest, input: Record<string, unknown>) {
 		const options = validErrorsOptions(input);
-		return this.serial(async () => {
-			const baseDb = await this.catalog(q.teamId), db = this.readScope(baseDb, q.start);
-			const timer = setTimeout(() => this.connection.interrupt(), 15000);
-			try { return await queryErrors(this.connection, db, q, options); }
+		return this.readConcurrent(q.teamId, async (conn, baseDb) => {
+			const db = this.readScope(baseDb, q.start);
+			const timer = setTimeout(() => conn.interrupt(), 15000);
+			try { return await queryErrors(conn, db, q, options); }
 			finally { clearTimeout(timer); }
-		}, "read");
+		});
 	}
 	/** One error issue: frames, breakdowns and recent occurrences. */
 	async errorIssue(q: ReportRequest, fingerprint: unknown) {
 		const print = validErrorFingerprint(fingerprint);
-		return this.serial(async () => {
-			const baseDb = await this.catalog(q.teamId), db = this.readScope(baseDb, q.start);
-			const timer = setTimeout(() => this.connection.interrupt(), 15000);
-			try { return await queryErrorIssue(this.connection, db, q, print); }
+		return this.readConcurrent(q.teamId, async (conn, baseDb) => {
+			const db = this.readScope(baseDb, q.start);
+			const timer = setTimeout(() => conn.interrupt(), 15000);
+			try { return await queryErrorIssue(conn, db, q, print); }
 			finally { clearTimeout(timer); }
-		}, "read");
+		});
 	}
 	async deleteSiteData(teamId: string, siteId: string) {
 		return this.serial(async () => {
@@ -1369,6 +1949,7 @@ export class AnalyticsStore {
 			try {
 				hot = await deleteSiteAnalytics(this.connection, db, siteId);
 			} finally {
+				await dropSessionRollup(this.connection, db);
 				// Always invalidate RAM caches even if post-COMMIT checkpointCatalog throws.
 				this.invalidateTeamCache(db);
 			}
@@ -1386,6 +1967,8 @@ export class AnalyticsStore {
 			} catch (err) {
 				const meta = await rebuildTieredViews(this.connection, db, this.dir).catch(() => undefined);
 				if (meta) this.coldMeta.set(db, meta);
+				await dropSessionRollup(this.connection, db);
+				this.rollupStates.delete(db);
 				throw err;
 			}
 		}, "write", teamId);
@@ -1398,6 +1981,7 @@ export class AnalyticsStore {
 			try {
 				hot = await pruneSiteRetention(this.connection, db, siteId, retentionDays, now);
 			} finally {
+				await dropSessionRollup(this.connection, db);
 				// Always invalidate RAM caches even if post-COMMIT checkpointCatalog throws.
 				this.invalidateTeamCache(db);
 			}
@@ -1419,6 +2003,8 @@ export class AnalyticsStore {
 			} catch (err) {
 				const meta = await rebuildTieredViews(this.connection, db, this.dir).catch(() => undefined);
 				if (meta) this.coldMeta.set(db, meta);
+				await dropSessionRollup(this.connection, db);
+				this.rollupStates.delete(db);
 				throw err;
 			}
 		}, "background", teamId);
@@ -1439,7 +2025,8 @@ export class AnalyticsStore {
 				});
 				this.coldMeta.set(db, meta);
 				if (result.archivedEvents + result.archivedSessions > 0) {
-					this.invalidateTeamCache(db);
+					// Preserve rollupStates across cold archiving so subsequent ingestMany keeps syncing incrementally.
+					this.invalidateTeamCache(db, true);
 				}
 				return result;
 			} catch (err) {
@@ -1458,10 +2045,16 @@ export class AnalyticsStore {
 			try {
 				const res = await compactColdPartitionsImpl(this.connection, db, this.dir, this.storageOptions, maxPartitionsPerRun);
 				this.coldMeta.set(db, res.meta);
+				if (res.compacted + res.dropped > 0) {
+					await dropSessionRollup(this.connection, db);
+					this.rollupStates.delete(db);
+				}
 				return { compacted: res.compacted, dropped: res.dropped, pendingCompactions: res.meta.pendingCompactions };
 			} catch (err) {
 				const meta = await rebuildTieredViews(this.connection, db, this.dir).catch(() => undefined);
 				if (meta) this.coldMeta.set(db, meta);
+				await dropSessionRollup(this.connection, db);
+				this.rollupStates.delete(db);
 				throw err;
 			}
 		}, "background", teamId);
@@ -1515,6 +2108,7 @@ export class AnalyticsStore {
           throw new HttpError(409, "Cannot repair dimensions across cold-archived Parquet partitions");
         }
         const res = await repairDimensions(this.connection, db, q, input);
+        await dropSessionRollup(this.connection, db);
         this.invalidateTeamCache(db);
         return res;
       }
@@ -1530,6 +2124,7 @@ export class AnalyticsStore {
           throw new HttpError(409, "Cannot repair clock across cold-archived Parquet partitions");
         }
         const res = await repairClock(this.connection, db, q, input);
+        await dropSessionRollup(this.connection, db);
         this.invalidateTeamCache(db);
         return res;
       }
@@ -1564,16 +2159,18 @@ export class AnalyticsStore {
 		const start = end - 86_400_000;
 		const startHour = Math.floor(start / 3_600_000);
 		if (!uniqueIds.length) return {};
-		return this.serial(async () => {
-			const baseDb = await this.catalog(teamId);
+		return this.readConcurrent(teamId, async (conn, baseDb) => {
 			const db = this.readScope(baseDb, start - 86_400_000);
-			const timer = setTimeout(() => this.connection.interrupt(), 15000);
+			const pruned = buildPrunedTableSources(baseDb, this.coldMeta.get(baseDb), start - 86_400_000, end, uniqueIds.length === 1 ? uniqueIds[0] : undefined);
+			const eventsSource = pruned?.events ?? `${db}.events`;
+			const timer = setTimeout(() => conn.interrupt(), 15000);
 			try {
 				const inClause = uniqueIds.length === 1 ? "= ?" : `IN (${uniqueIds.map(() => "?").join(",")})`;
-				const rows = await this.rows(
+				const rows = await this.rowsOn(
+					conn,
 					`WITH scoped AS (
 						SELECT site_id, visitor_id, received_at
-						FROM ${db}.events
+						FROM ${eventsSource}
 						WHERE site_id ${inClause} AND received_at>=? AND received_at<? AND session_id!='' AND ${excludeNonTrafficSQL()}
 					),
 					counts AS (
@@ -1632,7 +2229,7 @@ export class AnalyticsStore {
 				}
 				return out;
 			} finally { clearTimeout(timer); }
-		}, "read");
+		});
 	}
 	/**
 	 * Computes OverviewCards for up to 50 sites in one team: all native-only sites
@@ -1709,7 +2306,8 @@ export class AnalyticsStore {
 									max(received_at) FILTER(WHERE ${excludeNonTrafficSQL()}) last_all,
 									min(received_at) FILTER(WHERE source_id='native' AND ${excludeNonTrafficSQL()}) first_native,
 									max(received_at) FILTER(WHERE source_id='native' AND ${excludeNonTrafficSQL()}) last_native,
-									bool_or(revenue_amount IS NOT NULL OR revenue_reporting_amount IS NOT NULL) has_revenue
+									bool_or(revenue_amount IS NOT NULL OR revenue_reporting_amount IS NOT NULL) has_revenue,
+									bool_or(name='engagement') has_engagement
 								FROM ${fullReadDb}.events WHERE site_id ${uncIn} GROUP BY site_id`,
 								uncachedIds,
 							);
@@ -1727,6 +2325,7 @@ export class AnalyticsStore {
 									firstNativeAt: toNum(r?.first_native),
 									lastNativeAt: toNum(r?.last_native),
 									hasRevenue: Boolean(r?.has_revenue),
+									hasEngagement: Boolean(r?.has_engagement),
 								});
 							}
 						}
@@ -1751,54 +2350,57 @@ export class AnalyticsStore {
 							BigInt(start),
 							BigInt(end),
 						];
+						const prunedRollup = buildPrunedTableSources(db, this.coldMeta.get(db), start, end, nativeIds.length === 1 ? nativeIds[0] : undefined);
+						const rollupEvents = prunedRollup?.events ?? `${readDb}.events`;
+						const rollupSessions = prunedRollup?.sessions ?? `${readDb}.sessions`;
 						const rows = await this.rows(
-							`WITH filtered AS (
+							`WITH filtered AS MATERIALIZED (
 								SELECT e.site_id, ${bucket} group_key, e.visitor_id, e.session_id, e.name,
 									s.is_bounce, (s.last_behavior_at - s.started_at)/1000.0 duration
-								FROM ${readDb}.events e
-								LEFT JOIN ${readDb}.sessions s ON e.session_id=s.id AND s.id!='' AND s.site_id=e.site_id AND s.site_id ${natIn} AND s.last_at>=? AND s.started_at<?${asofJoin}
+								FROM ${rollupEvents} e
+								LEFT JOIN ${rollupSessions} s ON e.session_id=s.id AND s.id!='' AND s.site_id=e.site_id AND s.site_id ${natIn} AND s.last_at>=? AND s.started_at<?${asofJoin}
 								WHERE e.site_id ${natIn} AND e.received_at>=? AND e.received_at<? AND (e.session_id='' OR s.id IS NOT NULL) AND ${excludeNonTrafficSQL("e")}${nativeOnlyClause}
 							),
 							tot_counts AS (
 								SELECT site_id,
 									count(DISTINCT visitor_id) FILTER(WHERE session_id!='')::HUGEINT visitors,
-									count(DISTINCT session_id) FILTER(WHERE session_id!='')::HUGEINT visits,
 									count(*) FILTER(WHERE name='pageview')::HUGEINT pageviews,
 									count(*)::HUGEINT events
 								FROM filtered GROUP BY site_id
 							),
 							tot_sessions AS (
 								SELECT site_id,
-									count(*) FILTER(WHERE session_id!='' AND is_bounce)::HUGEINT bounces,
-									coalesce(sum(duration) FILTER(WHERE session_id!=''), 0.0) duration,
-									count(*) FILTER(WHERE session_id!='')::HUGEINT bounce_visits
-								FROM (SELECT DISTINCT site_id, session_id, is_bounce, duration FROM filtered) GROUP BY site_id
+									count(*)::HUGEINT visits,
+									count(*) FILTER(WHERE is_bounce)::HUGEINT bounces,
+									coalesce(sum(duration), 0.0) duration,
+									count(*)::HUGEINT bounce_visits
+								FROM (SELECT DISTINCT site_id, session_id, is_bounce, duration FROM filtered WHERE session_id!='') GROUP BY site_id
 							),
-							ser_filtered AS (SELECT * FROM filtered WHERE session_id!=''),
+							ser_filtered AS (SELECT site_id, group_key, visitor_id, session_id, name, is_bounce, duration FROM filtered WHERE session_id!=''),
 							ser_counts AS (
 								SELECT site_id, group_key,
 									count(DISTINCT visitor_id)::HUGEINT visitors,
-									count(DISTINCT session_id)::HUGEINT visits,
 									count(*) FILTER(WHERE name='pageview')::HUGEINT pageviews,
 									count(*)::HUGEINT events
 								FROM ser_filtered GROUP BY site_id, group_key
 							),
 							ser_sessions AS (
 								SELECT site_id, group_key,
+									count(*)::HUGEINT visits,
 									count(*) FILTER(WHERE is_bounce)::HUGEINT bounces,
 									coalesce(sum(duration), 0.0) duration,
 									count(*)::HUGEINT bounce_visits
 								FROM (SELECT DISTINCT site_id, group_key, session_id, is_bounce, duration FROM ser_filtered) GROUP BY site_id, group_key
 							)
 							SELECT '__total__' AS row_kind, tc.site_id, NULL::VARCHAR AS group_key,
-								tc.visitors::VARCHAR visitors, tc.visits::VARCHAR visits, tc.pageviews::VARCHAR pageviews, tc.events::VARCHAR events,
-								ts.bounces::VARCHAR bounces, ts.duration::VARCHAR duration, ts.bounce_visits::VARCHAR bounce_visits
-							FROM tot_counts tc JOIN tot_sessions ts USING (site_id)
+								tc.visitors::VARCHAR visitors, coalesce(ts.visits, 0::HUGEINT)::VARCHAR visits, tc.pageviews::VARCHAR pageviews, tc.events::VARCHAR events,
+								coalesce(ts.bounces, 0::HUGEINT)::VARCHAR bounces, coalesce(ts.duration, 0.0)::VARCHAR duration, coalesce(ts.bounce_visits, 0::HUGEINT)::VARCHAR bounce_visits
+							FROM tot_counts tc LEFT JOIN tot_sessions ts USING (site_id)
 							UNION ALL
 							SELECT 'series' AS row_kind, sc.site_id, sc.group_key,
-								sc.visitors::VARCHAR visitors, sc.visits::VARCHAR visits, sc.pageviews::VARCHAR pageviews, sc.events::VARCHAR events,
-								ss.bounces::VARCHAR bounces, ss.duration::VARCHAR duration, ss.bounce_visits::VARCHAR bounce_visits
-							FROM ser_counts sc JOIN ser_sessions ss ON sc.site_id=ss.site_id AND sc.group_key IS NOT DISTINCT FROM ss.group_key
+								sc.visitors::VARCHAR visitors, coalesce(ss.visits, 0::HUGEINT)::VARCHAR visits, sc.pageviews::VARCHAR pageviews, sc.events::VARCHAR events,
+								coalesce(ss.bounces, 0::HUGEINT)::VARCHAR bounces, coalesce(ss.duration, 0.0)::VARCHAR duration, coalesce(ss.bounce_visits, 0::HUGEINT)::VARCHAR bounce_visits
+							FROM ser_counts sc LEFT JOIN ser_sessions ss ON sc.site_id=ss.site_id AND sc.group_key IS NOT DISTINCT FROM ss.group_key
 							ORDER BY row_kind ASC, site_id ASC, group_key ASC`,
 							params,
 						);
@@ -1905,10 +2507,10 @@ export class AnalyticsStore {
         case 'read': return m.readFrames(db,id,v.after,v.limit);
         case 'ack': return m.acknowledge(db,id,v.cursor,v.hash);
         case 'receive-start': return m.receiveStart(db,v.teamId,id,v.manifest);
-        case 'receive-chunk': { const r = await m.receiveChunk(db,id,v.chunk); this.invalidateTeamCache(db); return r; }
+        case 'receive-chunk': { const r = await m.receiveChunk(db,id,v.chunk); await dropSessionRollup(this.connection, db); this.invalidateTeamCache(db); return r; }
         case 'receive-seal': return m.receiveSeal(db,id);
-        case 'apply-many': { const r = await m.applyMany(db,id,v.frames); this.invalidateTeamCache(db); return r; }
-        case 'apply': { const r = await m.apply(db,id,v.frame); this.invalidateTeamCache(db); return r; }
+        case 'apply-many': { const r = await m.applyMany(db,id,v.frames); await dropSessionRollup(this.connection, db); this.invalidateTeamCache(db); return r; }
+        case 'apply': { const r = await m.apply(db,id,v.frame); await dropSessionRollup(this.connection, db); this.invalidateTeamCache(db); return r; }
         case 'status': return m.status(db,id);
         case 'fingerprints': return m.fingerprints(db,id);
         case 'end': return m.end(db,id,v.cursor);
@@ -1917,8 +2519,12 @@ export class AnalyticsStore {
   }
 	async close() {
 		this.closed = true;
-		if (this.running || this.pending) await new Promise<void>(resolve => { this.idle.push(resolve); this.settle(); });
+		if (this.running || this.activeReaders.size > 0 || this.pending) await new Promise<void>(resolve => { this.idle.push(resolve); this.settle(); });
     this.nativeMigration?.close();
+		for (const slot of this.readPool) {
+			try { slot.conn.closeSync(); } catch {}
+		}
+		this.readPool.length = 0;
 		this.connection.closeSync();
 		this.instance.closeSync();
 	}

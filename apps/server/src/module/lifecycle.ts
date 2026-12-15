@@ -35,7 +35,6 @@ export function lifecycleModule(
   return new Elysia({
     name: "evumi-lifecycle",
     prefix: "/sites/:id",
-    aot: false,
   })
     .use(authPlugin(services.auth))
     .guard({ auth: true })

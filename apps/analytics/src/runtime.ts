@@ -2,6 +2,7 @@ import { migrationRequest } from './migration-http';
 import { Elysia } from 'elysia';
 import { validRetentionRequest, validRetentionDays, validOptionalCurrency, validExchangeRates, type BotCategory, type BreakdownOrder } from '@evumi/shared';
 import { timingSafeEqual } from 'node:crypto';
+import { availableParallelism } from 'node:os';
 import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { AnalyticsStore, storageFromEnv, migrationLimitsFromEnv } from '@evumi/analytics';
@@ -76,7 +77,7 @@ store = await AnalyticsStore.open(cfg.dataDir, {
   ...(migrationMode ? {migration:{mode:migrationMode as "source"|"receiver",...migrationLimits}} : {}),
   extensionDirectory: process.env.DUCKDB_EXTENSION_DIRECTORY,
   memoryLimit: process.env.DUCKDB_MEMORY_LIMIT || '256MB',
-  threads: envInt('DUCKDB_THREADS', 1, 1, 128),
+  threads: envInt('DUCKDB_THREADS', Math.max(1, Math.min(4, availableParallelism())), 1, 128),
   maxAttached: envInt('DUCKDB_MAX_ATTACHED', 4, 1, 64),
   ...(process.env.DUCKDB_CHECKPOINT_THRESHOLD ? { checkpointThreshold: process.env.DUCKDB_CHECKPOINT_THRESHOLD } : {}),
   ...(process.env.DUCKDB_MAX_TEMP_SIZE ? { maxTempDirectorySize: process.env.DUCKDB_MAX_TEMP_SIZE } : {}),
@@ -111,14 +112,15 @@ importer=importWorker(cfg.redisUrl,async job=>{
 }
 function importScope(body:unknown){const v=object(body);return {teamId:string(v.teamId,'team',200),siteId:string(v.siteId,'site',200),id:typeof v.id==='string'?v.id:''};}
 function importPolicy(body:unknown){const policy=object(body).nativePolicy;if(policy!==undefined&&policy!=='preserve-sequences')throw new HttpError(422,'Invalid native event policy');return {nativePolicy:policy as 'preserve-sequences'|undefined};}
-app = new Elysia({ aot: false })
+app = new Elysia({ systemRouter: false })
   .onBeforeHandle(({ request }) => {
     const token = Buffer.from(request.headers.get('authorization') || ''); const expected = Buffer.from(`Bearer ${cfg.internalSecret}`);
     if (token.length !== expected.length || !timingSafeEqual(token, expected)) return new Response('Unauthorized', { status: 401 });
   })
   .onError(({ error, set }) => {
-    set.status = error instanceof HttpError ? error.status : 500;
-    return { error: error instanceof HttpError ? error.message : 'Analytics operation failed' };
+    const resolved = error instanceof HttpError ? error : error instanceof Error && error.cause instanceof HttpError ? error.cause : error;
+    set.status = resolved instanceof HttpError ? resolved.status : 500;
+    return { error: resolved instanceof HttpError ? resolved.message : 'Analytics operation failed' };
   })
   .get('/health', () => store.health())
   // Internal operator API: no corresponding public application route.

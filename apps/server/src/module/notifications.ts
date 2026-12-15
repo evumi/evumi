@@ -13,7 +13,6 @@ export function notificationsModule(services: ServerServices) {
   return new Elysia({
     name: "evumi-notifications",
     prefix: "/teams/:teamId",
-    aot: false,
   })
     .use(authPlugin(services.auth))
     .guard({ auth: true })

@@ -638,8 +638,8 @@ test("CUSTOM_SCRIPT_PATH and CUSTOM_EVENT_PATH validate reserved paths and serve
     },
     { customEventPath: "/e" },
   );
-  const app = new Elysia({ name: "test-root", aot: false }).use(
-    new Elysia({ name: "test-api", prefix: "/api", aot: false }).use(ingest),
+  const app = new Elysia({ name: "test-root" }).use(
+    new Elysia({ name: "test-api", prefix: "/api" }).use(ingest),
   );
   const optRes = await app.handle(new Request("http://localhost/e", { method: "OPTIONS" }));
   expect(optRes.status).toBe(204);

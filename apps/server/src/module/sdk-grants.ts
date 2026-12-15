@@ -6,7 +6,7 @@ import type { ServerServices } from "../services";
 
 export function sdkGrantsModule(services: ServerServices) {
   const grants = new SdkGrantService(services);
-  return new Elysia({ name: "evumi-sdk-grants", aot: false })
+  return new Elysia({ name: "evumi-sdk-grants" })
     .use(authPlugin(services.auth))
     .guard({ auth: true })
     .onParse(parseJsonBody)

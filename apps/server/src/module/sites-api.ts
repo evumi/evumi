@@ -223,7 +223,6 @@ export function sitesApiModule(
   return new Elysia({
     name: "evumi-sites-api",
     prefix: "/v1/sites",
-    aot: false,
   })
     .onParse(
       createJsonBodyParser({

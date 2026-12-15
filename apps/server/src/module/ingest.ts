@@ -1,6 +1,6 @@
 import { Elysia } from "elysia";
 import { HttpError } from "@evumi/shared";
-import { eventHeaders } from "../constants";
+import { eventHeaders, fastPathname } from "../constants";
 import { createIngestService, type IngestDependencies } from "../services/ingest";
 
 /** Correlation IDs from nginx/Cloudflare; anything else is dropped rather than logged. */
@@ -87,13 +87,13 @@ export function ingestModule(
       },
     });
   };
-  const app = new Elysia({ name: "evumi-ingest", prefix: "/event", aot: false });
+  const app = new Elysia({ name: "evumi-ingest", prefix: "/event" });
   if (customPath) {
     // Mounted inside apiModule (/api prefix): register root-level alias via a global onRequest hook
     // so CUSTOM_EVENT_PATH (e.g. "/e") accepts events without consuming body streams elsewhere.
-    const alias = new Elysia({ name: "evumi-ingest-alias", aot: false })
+    const alias = new Elysia({ name: "evumi-ingest-alias" })
       .onRequest(async ({ request }) => {
-        const pathname = new URL(request.url).pathname;
+        const pathname = fastPathname(request.url);
         if (pathname !== customPath && pathname !== `${customPath}/`) return;
         if (request.method === "OPTIONS") {
           if (!validEventPreflight(request))

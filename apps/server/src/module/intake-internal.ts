@@ -19,7 +19,7 @@ export function intakeInternalModule(options: { secret: string; db: ControlDatab
     return supplied.length === expected.length && timingSafeEqual(supplied, expected);
   };
   const param = (request: Request, name: string) => new URL(request.url).searchParams.get(name) || '';
-  return new Elysia({ name: 'evumi-intake-internal', prefix: '/_evumi/intake', aot: false })
+  return new Elysia({ name: 'evumi-intake-internal', prefix: '/_evumi/intake' })
     .get('/site', ({ request }) => {
       if (!authorized(request)) return notFound();
       const domain = normalizeDomain(param(request, 'domain'));

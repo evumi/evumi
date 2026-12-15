@@ -184,6 +184,10 @@ export function dimensionNeedsSessions(dimension: ReportDimension): boolean {
 export function filtersNeedSessions(filters: ReportFilter[] = []): boolean {
 	return filters.some((f) => dimensionNeedsSessions(f.dimension));
 }
+export type ReportTableSources = {
+	events?: string;
+	sessions?: string;
+};
 export function reportScope(
 	q: ReportRequest,
 	db: string,
@@ -193,6 +197,7 @@ export function reportScope(
 	strictSessions = false,
 	includeDiagnostic = false,
 	skipNativePrecedence = false,
+	tableSources?: ReportTableSources,
 ) {
 	const filters = filterSQL(q.filters, field, q.goalDefinitions);
 	const scrollFilter = q.filters?.some(
@@ -208,11 +213,13 @@ export function reportScope(
 	// their session's [started_at, last_at], so widen session lookup bounds across range edges.
 	const sessionStart = BigInt(q.start - SESSION_WINDOW_MS);
 	const sessionEnd = BigInt(q.end + SESSION_WINDOW_MS);
+	const eventsSource = tableSources?.events ?? `${db}.events`;
+	const sessionsSource = tableSources?.sessions ?? `${db}.sessions`;
 	const sessionJoin = !withSessions
 		? ""
 		: requireSession
-			? ` JOIN ${db}.sessions s ON e.session_id=s.id`
-			: ` LEFT JOIN ${db}.sessions s ON e.session_id=s.id AND s.id!='' AND s.site_id=? AND s.last_at>=? AND s.started_at<?`;
+			? ` JOIN ${sessionsSource} s ON e.session_id=s.id`
+			: ` LEFT JOIN ${sessionsSource} s ON e.session_id=s.id AND s.id!='' AND s.site_id=? AND s.last_at>=? AND s.started_at<?`;
 	const sessionWhere = !withSessions
 		? ""
 		: requireSession
@@ -226,7 +233,7 @@ export function reportScope(
 			? excludeDiagnosticSQL("e")
 			: excludeNonTrafficSQL("e");
 	return {
-		from: `FROM ${db}.events e${sessionJoin} WHERE e.site_id=? AND e.received_at>=? AND e.received_at<?${sessionWhere} AND ${eventFilter}${q.includeImported === false ? " AND e.source_id='native'" : aggregate && !skipNativePrecedence ? nativePrecedenceSQL(db) : ""}${filters.sql}`,
+		from: `FROM ${eventsSource} e${sessionJoin} WHERE e.site_id=? AND e.received_at>=? AND e.received_at<?${sessionWhere} AND ${eventFilter}${q.includeImported === false ? " AND e.source_id='native'" : aggregate && !skipNativePrecedence ? nativePrecedenceSQL(db) : ""}${filters.sql}`,
 		values: [
 			...(withSessions && !requireSession ? [q.siteId, sessionStart, sessionEnd] : []),
 			q.siteId,

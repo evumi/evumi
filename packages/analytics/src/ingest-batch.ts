@@ -4,7 +4,9 @@ import { DELIVERY_QUEUE_LIMIT_MS, ERROR_EVENT_NAME, UNATTRIBUTED_PAYMENT_SOURCE,
 import { checkpointCatalog } from "./checkpoint";
 import { visitorKey, type AppenderTablePlan, type ColumnSpec, type TeamIngestCache } from "./ingest-cache";
 import type { NativeMutation } from "./native-mutations";
-import { SESSION_WINDOW_MS, excludeNonTrafficSQL } from "./report-sql";
+import { SESSION_WINDOW_MS, NON_TRAFFIC_EVENT_NAMES, excludeNonTrafficSQL } from "./report-sql";
+import type { RollupIngestDelta } from "./rollup";
+const NON_TRAFFIC_SET = new Set<string>(NON_TRAFFIC_EVENT_NAMES);
 type Row = Record<string, any>;
 const attributionKeys = [
   "referrer",
@@ -532,6 +534,7 @@ export type CommittedSiteFact = {
 export type InsertReceiptsResult = {
   written: number;
   committedFacts: CommittedSiteFact[];
+  rollupDelta?: RollupIngestDelta;
   /** Call ONLY after DuckDB COMMIT succeeds to publish new receipts and sessions into hot caches. */
   commitCache: () => void;
 };
@@ -911,6 +914,8 @@ export async function insertReceiptsWithCache(
   const repair = new Set<string>();
   const attributionChanged = new Set<string>();
   const mergedDeletedIds: string[] = [];
+  const attachedWebhookSessions = new Map<string, { startedAt: number; lastAt: number }>();
+  let committedDeletedCount = 0;
   const dirty = new Map<string, Row>(),
     inserted: Row[] = [];
   for (let e of events) {
@@ -1007,6 +1012,9 @@ export async function insertReceiptsWithCache(
           ? overlapping[0]
           : undefined;
       const inherit = originSession ?? attached;
+      if (attached?.id) {
+        attachedWebhookSessions.set(attached.id, { startedAt: attached.started_at, lastAt: attached.last_at });
+      }
       const a = (inherit?.attribution ? { ...e, ...inherit.attribution } : e) as Receipt;
       inserted.push({
         id: e.id,
@@ -1054,6 +1062,7 @@ export async function insertReceiptsWithCache(
       mergedDeletedIds.push(other.id);
       const otherOrig = originalSessions.get(other.id);
       if (otherOrig) {
+        committedDeletedCount++;
         mutations?.push({ kind: "merge-session", into: session!.id, from: other.id, site: e.siteId });
         await connection.run(
           `UPDATE ${db}.events SET session_id=? WHERE session_id=? AND site_id=? AND received_at>=? AND received_at<=?`,
@@ -1338,9 +1347,47 @@ export async function insertReceiptsWithCache(
     receivedAt: Number(row.received_at),
     hasRevenue: row.revenue_amount != null || row.revenue_reporting_amount != null,
   }));
+  let minSessionTs = minTime;
+  let maxSessionTs = maxTime;
+  let maxBatchLastAt = 0;
+  for (let i = 0; i < dirtyRows.length; i++) {
+    const s = dirtyRows[i]!;
+    const orig = originalSessions.get(s.id);
+    if (s.started_at < minSessionTs) minSessionTs = s.started_at;
+    if (orig && orig.startedAt < minSessionTs) minSessionTs = orig.startedAt;
+    if (s.last_at > maxSessionTs) maxSessionTs = s.last_at;
+    if (orig && orig.lastAt > maxSessionTs) maxSessionTs = orig.lastAt;
+    if (s.last_at > maxBatchLastAt) maxBatchLastAt = s.last_at;
+  }
+  const dirtyIdSet = new Set<string>(dirty.keys());
+  for (const [sid, bounds] of attachedWebhookSessions.entries()) {
+    dirtyIdSet.add(sid);
+    if (bounds.startedAt < minSessionTs) minSessionTs = bounds.startedAt;
+    if (bounds.lastAt > maxSessionTs) maxSessionTs = bounds.lastAt;
+  }
+  const hasSessionlessInBatch = inserted.some(
+    (row) => row.session_id === "" && !NON_TRAFFIC_SET.has(String(row.name)),
+  );
+  let maxInsertedTs = 0;
+  for (let i = 0; i < inserted.length; i++) {
+    const ts = Number(inserted[i]!.received_at);
+    if (ts > maxInsertedTs) maxInsertedTs = ts;
+  }
+  const rollupDelta: RollupIngestDelta = {
+    dirtyIds: [...dirtyIdSet],
+    deletedIds: mergedDeletedIds,
+    minSessionTs,
+    maxSessionTs,
+    newSessionsDelta: dirty.size - existingDirtyIds.length - committedDeletedCount,
+    maxBatchLastAt,
+    insertedEventsCount: inserted.length,
+    maxEventTs: maxInsertedTs,
+    hasSessionlessInBatch,
+  };
   return {
     written: inserted.length,
     committedFacts,
+    rollupDelta,
     commitCache: () => {
       if (!cache) return;
       cache.dedup.recordCommitted(inserted as Array<{ id: string; received_at: number }>);

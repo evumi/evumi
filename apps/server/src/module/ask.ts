@@ -13,7 +13,7 @@ import { ASK_LIMITS, AskLimitError, AskService } from "../services/ai/ask";
 export function askModule(services: ServerServices) {
   const { auth, db } = services;
   const ask = new AskService(services, services.ai);
-  return new Elysia({ name: "evumi-ask", aot: false })
+  return new Elysia({ name: "evumi-ask" })
     .use(authPlugin(auth))
     .onParse(createJsonBodyParser({ maxBytes: ASK_LIMITS.maxBodyBytes }))
     .guard({ auth: true })

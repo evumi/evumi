@@ -249,7 +249,7 @@ export function sdkModule({ auth, db, analytics, config }: ServerServices) {
     return userPrincipal(session.user.id);
   }
 
-  return new Elysia({ name: "evumi-sdk", prefix: "/sdk/v1", aot: false })
+  return new Elysia({ name: "evumi-sdk", prefix: "/sdk/v1" })
     .use(authPlugin(auth))
     .macro({
       sdkReader: {

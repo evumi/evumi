@@ -289,10 +289,10 @@ describe("ShareLinkService", () => {
     const f = fixture();
     try {
       const link = await f.service.create("owner", f.site.id, { name: "Scoped cache" });
-      const app = new Elysia({ aot: false })
+      const app = new Elysia()
         .use(assetsModule())
         .use(
-          new Elysia({ prefix: "/api", aot: false }).use(
+          new Elysia({ prefix: "/api" }).use(
             shareLinksModule({
               db: f.db,
               auth: { api: { getSession: async () => null } },
@@ -343,7 +343,7 @@ describe("securityHeaders embed iframe policy", () => {
       });
       f.service.revoke("owner", f.site.id, revoked.id);
 
-      const app = new Elysia({ aot: false })
+      const app = new Elysia()
         .use(
           securityHeaders("https://analytics.example.test", {
             canEmbedShareSlug: (slug) =>

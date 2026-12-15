@@ -40,7 +40,7 @@ export function statsModule({ db, analytics }: ServerServices) {
     });
   }
 
-  return new Elysia({ name: "evumi-stats", aot: false })
+  return new Elysia({ name: "evumi-stats" })
     .onParse(parseJsonBody)
     .post("/v2/query", async ({ request, body, set }) => {
       set.headers["cache-control"] = "no-store";

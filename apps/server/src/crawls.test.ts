@@ -24,10 +24,11 @@ function fixture(enqueue: (events: BotReceipt[]) => Promise<boolean> = async () 
   const outside = db.createSite("owner", other.id, "outside.test", "UTC");
   const queued: BotReceipt[][] = [];
   const bots = { enqueue: async (events: BotReceipt[]) => { queued.push(events); return enqueue(events); } };
-  const app = new Elysia({ prefix: "/api", aot: false })
+  const app = new Elysia({ prefix: "/api" })
     .onError(({ error, set }) => {
-      set.status = error instanceof HttpError ? error.status : error instanceof Error && error.name === "ValidationError" ? 400 : 500;
-      return { error: error instanceof Error ? error.message : "failed" };
+      const resolved = error instanceof HttpError ? error : error instanceof Error && error.cause instanceof HttpError ? error.cause : error;
+      set.status = resolved instanceof HttpError ? resolved.status : resolved instanceof Error && resolved.name === "ValidationError" ? 400 : 500;
+      return { error: resolved instanceof Error ? resolved.message : "failed" };
     })
     .use(crawlsModule({ db, bots, classifier } as never));
   const keys = {

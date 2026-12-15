@@ -3,14 +3,18 @@ import { readFileSync, statSync } from "node:fs";
 import spamDomains from "../data/referrer-spam.json";
 
 const spammers = new Set(spamDomains);
+export function isSpamReferrerHost(hostname: string): boolean {
+  let host = hostname.toLowerCase().replace(/\.$/, "");
+  while (host.includes(".")) {
+    if (spammers.has(host)) return true;
+    host = host.slice(host.indexOf(".") + 1);
+  }
+  return false;
+}
 export function isSpamReferrer(referrer: string): boolean {
   if (!referrer) return false;
   try {
-    let host = new URL(referrer).hostname.toLowerCase().replace(/\.$/, "");
-    while (host.includes(".")) {
-      if (spammers.has(host)) return true;
-      host = host.slice(host.indexOf(".") + 1);
-    }
+    return isSpamReferrerHost(new URL(referrer).hostname);
   } catch {
     /* Invalid referrers are not evidence of a robot. */
   }
@@ -125,8 +129,10 @@ export function createTrafficFilter(blocklistPath?: string) {
   }
   // User-Agent rules run in the isolated classifier process (ua-classifier.ts), never here.
   const normalize = (ip: string) => ip.replace(/^::ffff:/i, "");
+  const hasBlocklist = Boolean(blocklistPath);
   return {
     blocked(ip: string) {
+      if (!hasBlocklist) return false;
       const normalized = normalize(ip), family = isIP(normalized);
       return !!family && blocks.check(normalized, family === 4 ? "ipv4" : "ipv6");
     },
