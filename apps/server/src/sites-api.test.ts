@@ -13,7 +13,7 @@ import { HttpError } from "@evumi/shared";
 import { sitesApiModule } from "./module/sites-api";
 import { shareLinksMigration } from "../../../packages/db/src/share-links";
 const sitesApi = (...args: Parameters<typeof sitesApiModule>) =>
-  new Elysia({ prefix: "/api", aot: false }).use(sitesApiModule(...args));
+  new Elysia({ prefix: "/api" }).use(sitesApiModule(...args));
 
 function fixture() {
   const db = new ControlDatabase(":memory:");
@@ -42,11 +42,12 @@ function fixture() {
       kind: "sites",
       siteIds: [sites[0]!.id],
     });
-  const app = new Elysia({ aot: false })
+  const app = new Elysia()
     .onError(({ error, set }) => {
-      set.status = error instanceof HttpError ? error.status : 500;
+      const resolved = error instanceof HttpError ? error : error instanceof Error && error.cause instanceof HttpError ? error.cause : error;
+      set.status = resolved instanceof HttpError ? resolved.status : 500;
       return {
-        error: error instanceof Error ? error.message : "Request failed",
+        error: resolved instanceof Error ? resolved.message : "Request failed",
       };
     })
     .use(

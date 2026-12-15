@@ -539,10 +539,11 @@ describe("apps/server site-lifecycle service", () => {
       },
     };
 
-    const app = new Elysia({ prefix: "/api", aot: false })
+    const app = new Elysia({ prefix: "/api" })
       .onError(({ error, set }) => {
-        set.status = error instanceof HttpError ? error.status : 500;
-        return { error: error instanceof HttpError ? error.message : "Internal error" };
+        const resolved = error instanceof HttpError ? error : error instanceof Error && error.cause instanceof HttpError ? error.cause : error;
+        set.status = resolved instanceof HttpError ? resolved.status : 500;
+        return { error: resolved instanceof HttpError ? resolved.message : "Internal error" };
       })
       .use(
         lifecycleModule({

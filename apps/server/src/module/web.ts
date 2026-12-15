@@ -9,7 +9,7 @@ export async function webModule(options: { cacheDirectory?: string } = {}) {
   const ssr = (await Bun.file(serverEntry).exists())
     ? (await import(serverEntry)).default
     : null;
-  return new Elysia({ name: "evumi-web", aot: false }).get(
+  return new Elysia({ name: "evumi-web" }).get(
     "/*",
     async ({ request }) => {
       const url = new URL(request.url);

@@ -3,15 +3,15 @@ import type { ControlDatabase } from "@evumi/db";
 // The settings entry point avoids loading the ORM schema in intake replicas.
 import { excludes, sitePreferences, allowsCollection } from "@evumi/db/settings";
 import { readEvent } from "@evumi/plausible-compat";
-import { ERROR_EVENT_NAME, HttpError, WEB_VITALS_EVENT_NAME, sanitizeErrorProps, type Receipt, type BotReceipt, type SitePreferences } from "@evumi/shared";
+import { ERROR_EVENT_NAME, HttpError, WEB_VITALS_EVENT_NAME, normalizeDomain, sanitizeErrorProps, type Receipt, type BotReceipt, type SitePreferences } from "@evumi/shared";
 import {
   dimensions,
   resolveClient,
   identityScope,
   visitorId,
-  safeReferrer,
+  visitorIdPair,
 } from "./identity";
-import { createTrafficFilter, isSpamReferrer } from "./traffic-filter";
+import { createTrafficFilter, isSpamReferrerHost } from "./traffic-filter";
 import { geoLookup, geoFromHeaders, mergeGeo, parseGeoHeaderSources } from "./geoip";
 import { trustedProxiesFromEnv } from "./trusted-proxies";
 import type { ServerServices } from "./index";
@@ -133,21 +133,44 @@ export function createIngestService({
     const client = resolveClient(request, peer, geoHeaders.includes("berth"), trustedProxies);
     const ip = client.address;
     const locationSources = !client.edgeHeaders ? [] : client.cloudflare ? geoHeaders : geoHeaders.filter(name => name !== "cloudflare");
+    // Parse referrer URL once for spam check, safe scrubbing, and source extraction.
+    let parsedRef: URL | null = null;
+    if (input.referrer) {
+      try {
+        parsedRef = new URL(input.referrer);
+      } catch {
+        /* Invalid referrers are neither spam nor usable sources. */
+      }
+    }
     // Spam referrers are dropped without diagnostics, bot or not.
-    if (isSpamReferrer(input.referrer)) return { dropped: true, name: input.name, outcome: "spam_referrer", receipts: [] as string[] };
+    if (parsedRef && isSpamReferrerHost(parsedRef.hostname)) return { dropped: true, name: input.name, outcome: "spam_referrer", receipts: [] as string[] };
     const blockedNetwork = trafficFilter.blocked(ip);
     const geo = mergeGeo(locate(ip), geoFromHeaders(request.headers, locationSources));
     const { domains, browserId, referralSource, deliveryId, queueTime, ...data } = input;
     if (data.name === ERROR_EVENT_NAME || data.name === WEB_VITALS_EVENT_NAME) data.interactive = false;
     if (data.name === ERROR_EVENT_NAME) data.props = sanitizeErrorProps(data.props);
     const source = typeof sourceOrLoader === "function" ? await sourceOrLoader({ domains, occurredAt, now }) : sourceOrLoader;
-    data.referrer = safeReferrer(data.referrer, input.hostname);
+    let referrerHost = "";
+    if (parsedRef) {
+      const normalizedRefHost = parsedRef.hostname ? normalizeDomain(parsedRef.hostname) : "";
+      if (['http:', 'https:', 'android-app:'].includes(parsedRef.protocol) && parsedRef.hostname && normalizedRefHost !== input.hostname && parsedRef.hostname !== 'localhost') {
+        parsedRef.username = ""; parsedRef.password = ""; parsedRef.search = ""; parsedRef.hash = "";
+        data.referrer = parsedRef.href;
+        referrerHost = normalizedRefHost;
+      } else {
+        data.referrer = "";
+      }
+    } else {
+      data.referrer = "";
+    }
     const seen = new Set<string>();
     const receipts: Receipt[] = [];
     const diagnostics: BotReceipt[] = [];
     const eligible: { site: IntakeSite; preferences: SitePreferences }[] = [];
     // Why nothing was enqueued, for the intake diagnostic log (no IP, User-Agent or URL).
     const reasons = new Set<string>();
+    const excludeInput = { pathname: input.pathname, hostname: input.hostname, country: geo.country };
+    const reqOrigin = request.headers.get("origin");
     for (const domain of domains) {
       const site = source.resolveDomain(domain);
       if (!site) { reasons.add("unknown_site"); continue; }
@@ -155,8 +178,8 @@ export function createIngestService({
       seen.add(site.id);
       const preferences = source.preferences(site.id);
       if (!preferences.collectionEnabled) { reasons.add("paused"); continue; }
-      if (excludes(preferences, { ...input, country: geo.country }, ip)) { reasons.add("excluded"); continue; }
-      if (!allowsCollection(preferences, input.hostname, request.headers.get("origin"))) { reasons.add("host_not_allowed"); continue; }
+      if (excludes(preferences, excludeInput, ip)) { reasons.add("excluded"); continue; }
+      if (!allowsCollection(preferences, input.hostname, reqOrigin)) { reasons.add("host_not_allowed"); continue; }
       eligible.push({ site, preferences });
     }
     // Classify only events some site would accept. The bounded classifier runs the
@@ -164,6 +187,7 @@ export function createIngestService({
     const agent = eligible.length ? await classifier.classify(ua) : null;
     // Only sites that exclude data centers wait for (and, the first time, build) that list.
     const datacenter = !blockedNetwork && eligible.some(({ preferences }) => preferences.excludeDatacenters) && await trafficFilter.datacenter(ip);
+    let resolvedDims: ReturnType<typeof dimensions> | undefined;
     for (const { site, preferences } of eligible) {
       const diagnostic = (label: Pick<BotReceipt, "bot" | "category" | "detector">) =>
         diagnostics.push({
@@ -192,9 +216,16 @@ export function createIngestService({
       // Shared with payment attribution tokens; see identityScope.
       const { identityDomain, stableId } = identityScope(site, preferences, input.hostname, browserId, cfg.authSecret);
       if (!stableId) salts ??= source.salts(occurredAt);
+      const [vid, prevVid] = stableId ? [stableId, stableId] : visitorIdPair(salts!, identityDomain, ip, ua);
+      resolvedDims ??= dimensions(
+        data.referrer === input.referrer ? input : { ...input, referrer: data.referrer },
+        ua,
+        request.headers,
+        referrerHost,
+      );
       receipts.push({
         ...data,
-        ...dimensions({ ...input, referrer: data.referrer }, ua, request.headers),
+        ...resolvedDims,
         ...geo,
         referrer: data.referrer,
         revenue: preferences.clientRevenue ? data.revenue : null,
@@ -203,11 +234,10 @@ export function createIngestService({
         receivedAt: occurredAt,
         siteId: site.id,
         teamId: site.teamId,
-        visitorId: stableId ?? visitorId(salts![0], identityDomain, ip, ua),
+        visitorId: vid,
         ...(occurredAt < Math.floor(now / 86400000) * 86400000 && !stableId
           ? { followingVisitorId: visitorId(source.salts(now)[0], identityDomain, ip, ua) } : {}),
-        previousVisitorId:
-          stableId ?? visitorId(salts![1], identityDomain, ip, ua),
+        previousVisitorId: prevVid,
       });
     }
     // Diagnostics do not hold normal intake slots while waiting for their slower flush.

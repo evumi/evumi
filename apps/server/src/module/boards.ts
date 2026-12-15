@@ -10,7 +10,7 @@ import type { ServerServices } from "../services";
  * queries analytics, and public share pages, API keys and SDK hosts never see boards.
  */
 export function boardsModule({ db, auth }: ServerServices) {
-  return new Elysia({ name: "evumi-boards", aot: false })
+  return new Elysia({ name: "evumi-boards" })
     .use(authPlugin(auth))
     .onParse(parseJsonBody)
     .guard({ auth: true })

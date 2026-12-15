@@ -81,16 +81,17 @@ export function createIntakeHandler(options: IntakeOptions) {
   );
   const customPaths: IntakeCustomPaths = { customEventPath, customScriptPath };
   const ready = readiness({ role: 'intake', queue: options.queue, directory: options.directory, ...options.readiness });
-  const app = new Elysia({ name: 'evumi-intake', aot: false })
+  const app = new Elysia({ name: 'evumi-intake', systemRouter: false })
     .use(corsPolicy(options.config.appUrl))
     // The app's error handler pulls in the control database; intake only needs HttpError mapping.
     .onError({ as: 'global' }, ({ error, code, set, request }) => {
+      const resolved = error instanceof HttpError ? error : error instanceof Error && error.cause instanceof HttpError ? error.cause : error;
       const pathname = new URL(request.url).pathname;
       const isEvent = matchesEventPath(pathname, customEventPath);
       if (isEvent) Object.assign(set.headers, eventHeaders);
-      set.status = error instanceof HttpError ? error.status : code === 'PARSE' || code === 'VALIDATION' ? 400 : code === 'NOT_FOUND' ? 404 : 500;
+      set.status = resolved instanceof HttpError ? resolved.status : code === 'PARSE' || code === 'VALIDATION' ? 400 : code === 'NOT_FOUND' ? 404 : 500;
       if (isEvent && set.status === 503) set.headers['retry-after'] = '1';
-      return { error: error instanceof HttpError ? error.message : code === 'NOT_FOUND' ? 'Route not found' : 'Request could not be completed' };
+      return { error: resolved instanceof HttpError ? resolved.message : code === 'NOT_FOUND' ? 'Route not found' : 'Request could not be completed' };
     })
     .get('/health/live', () => ({ status: 'ok', service: 'evumi', role: 'intake', version }))
     .get('/health/ready', async ({ set }) => {
@@ -104,7 +105,7 @@ export function createIntakeHandler(options: IntakeOptions) {
       return new Response(ok ? 'ok' : 'not ready', { status: ok ? 200 : 503, headers: noStore });
     })
     .use(assetsModule({ customScriptPath: customScriptPath ?? "" }))
-    .use(new Elysia({ name: 'evumi-intake-api', prefix: API_PREFIX, aot: false })
+    .use(new Elysia({ name: 'evumi-intake-api', prefix: API_PREFIX })
       .use(ingestModule({ ...options, source: options.directory.load }, { customEventPath: customEventPath ?? "" })));
   return (request: Request): Promise<Response> | Response => intakeRoute(request.method, new URL(request.url).pathname, customPaths)
     ? app.handle(request)

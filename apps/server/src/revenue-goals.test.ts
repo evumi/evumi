@@ -24,13 +24,14 @@ function setup() {
 	const team = db.createTeam("owner", "Commerce");
 	const site = db.createSite("owner", team.id, "shop.test", "UTC");
 	const key = createApiKey(db, "owner", team.id, { name: "mgmt", kind: "sites" });
-	const app = new Elysia({ aot: false })
+	const app = new Elysia()
 		.onError(({ error, set }) => {
-			set.status = error instanceof HttpError ? error.status : 500;
-			return { error: error instanceof Error ? error.message : "Request failed" };
+			const resolved = error instanceof HttpError ? error : error instanceof Error && error.cause instanceof HttpError ? error.cause : error;
+			set.status = resolved instanceof HttpError ? resolved.status : 500;
+			return { error: resolved instanceof Error ? resolved.message : "Request failed" };
 		})
 		.use(
-			new Elysia({ prefix: "/api", aot: false }).use(
+			new Elysia({ prefix: "/api" }).use(
 				sitesApiModule(db, "revenue-sites-api-test-secret", async () => []),
 			),
 		);

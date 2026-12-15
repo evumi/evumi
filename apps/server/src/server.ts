@@ -13,7 +13,7 @@ import { mcpModule } from './module/mcp';
 import { intakeInternalModule } from './module/intake-internal';
 export function createApp(options: ServerOptions) {
   const services = createServices(options);
-  return new Elysia({ name: "evumi", aot: false })
+  return new Elysia({ name: "evumi", systemRouter: false })
     .use(
       securityHeaders(options.config.appUrl, {
         canEmbedShareSlug: (slug) =>

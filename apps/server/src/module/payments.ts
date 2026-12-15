@@ -17,7 +17,7 @@ import { PaymentService } from "../services/payments";
  * Session routes manage a site's connections; team owners and administrators only.
  */
 export function paymentsModule(services: ServerServices, payments = new PaymentService(services)) {
-  const open = new Elysia({ name: "evumi-payments-public", prefix: "/payments", aot: false })
+  const open = new Elysia({ name: "evumi-payments-public", prefix: "/payments" })
     .post(
       "/webhook/:provider/:publicId",
       ({ request, params }) => payments.webhook(params.provider, params.publicId, request),
@@ -35,12 +35,12 @@ export function paymentsModule(services: ServerServices, payments = new PaymentS
       },
       { parse: () => ({}) },
     );
-  const managed = new Elysia({ name: "evumi-payments", prefix: "/sites/:id/payments", aot: false })
+  const managed = new Elysia({ name: "evumi-payments", prefix: "/sites/:id/payments" })
     .use(authPlugin(services.auth))
     .guard({ auth: true })
     .onParse(parseJsonBody)
     .get("", ({ user, params }) => payments.settings(user.id, params.id))
     .put("/:provider", ({ user, params, body }) => payments.save(user.id, params.id, params.provider, body))
     .delete("/:provider", ({ user, params }) => payments.disconnect(user.id, params.id, params.provider));
-  return new Elysia({ name: "evumi-payments-routes", aot: false }).use(open).use(managed);
+  return new Elysia({ name: "evumi-payments-routes" }).use(open).use(managed);
 }

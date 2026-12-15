@@ -11,7 +11,7 @@ import type { ServerServices } from "../services";
  */
 export function crawlsModule({ db, bots, classifier }: ServerServices) {
   const ingest = createCrawlService({ db, bots, classifier });
-  return new Elysia({ name: "evumi-crawls", prefix: "/v1/crawls", aot: false })
+  return new Elysia({ name: "evumi-crawls", prefix: "/v1/crawls" })
     .onParse(createJsonBodyParser({ maxBytes: CRAWL_MAX_BODY_BYTES, invalidMessage: "Invalid JSON body" }))
     .post("", async ({ request, body, set }) => {
       set.headers["cache-control"] = "no-store";

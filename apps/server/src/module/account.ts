@@ -6,7 +6,7 @@ import { authPlugin } from "../plugins/auth";
 import { object, string, validTimezone } from "@evumi/shared";
 export function accountModule(services: ServerServices) {
   const { db, auth } = services;
-  return new Elysia({ name: "evumi-account", prefix: "", aot: false })
+  return new Elysia({ name: "evumi-account", prefix: "" })
     .use(authPlugin(auth))
     .guard({ auth: true })
     .onParse(parseJsonBody)

@@ -10,7 +10,6 @@ export function rollupModule({ db, auth, analytics }: ServerServices) {
   return new Elysia({
     name: "evumi-rollup",
     prefix: "/teams/:teamId",
-    aot: false,
   })
     .use(authPlugin(auth))
     .onParse(parseJsonBody)

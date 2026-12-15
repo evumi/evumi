@@ -9,7 +9,7 @@ import type { ServerServices } from "../services";
  * them; only site editors add, change or delete them.
  */
 export function annotationsModule({ db, auth }: ServerServices) {
-  return new Elysia({ name: "evumi-annotations", prefix: "/sites/:id/annotations", aot: false })
+  return new Elysia({ name: "evumi-annotations", prefix: "/sites/:id/annotations" })
     .use(authPlugin(auth))
     .onParse(parseJsonBody)
     .guard({ auth: true })

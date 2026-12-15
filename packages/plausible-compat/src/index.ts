@@ -2,20 +2,27 @@ import { DELIVERY_QUEUE_LIMIT_MS, ERROR_EVENT_NAME, HttpError, WEB_VITALS_EVENT_
 
 const fail = (message: string): never => { throw new HttpError(400, message, 'invalid_event'); };
 const byteLength = (s: string) => Buffer.byteLength(s, 'utf8');
+const utf8Decoder = new TextDecoder('utf-8', { ignoreBOM: true });
 function integer(v: unknown): number | null {
   if (typeof v === 'string' && /^\d+$/.test(v)) v = Number(v);
   return typeof v === 'number' && Number.isSafeInteger(v) ? v : null;
 }
-function decode(path: string) { try { return decodeURIComponent(path); } catch { return path; } }
+function decode(path: string) {
+  if (!path.includes('%')) return path;
+  try { return decodeURIComponent(path); } catch { return path; }
+}
 function properties(value: unknown): Properties {
   if (typeof value === 'string') { try { value = JSON.parse(value); } catch { return {}; } }
   if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
   const props: Properties = Object.create(null);
+  let count = 0;
   for (const [key, v] of Object.entries(value)) {
-    if (Object.keys(props).length === 30) break;
+    if (count === 30) break;
     if (v == null || typeof v === 'object' || !key.trim() || !String(v).trim()) continue;
-    if (byteLength(key) > 300 || byteLength(String(v)) > 2000) fail('Property key or value is too long');
-    props[key] = String(v);
+    const sv = String(v);
+    if (byteLength(key) > 300 || byteLength(sv) > 2000) fail('Property key or value is too long');
+    props[key] = sv;
+    count++;
   }
   return props;
 }
@@ -33,7 +40,7 @@ export function parseEvent(payload: unknown): EventInput {
   }
   const rawName = v.n ?? v.name;
   const name = typeof rawName === 'string' || (typeof rawName === 'number' && Number.isInteger(rawName)) ? String(rawName) : '';
-  if (!name.trim() || [...name].length > 120) fail('Event name is required and must be at most 120 characters');
+  if (!name.trim() || (name.length > 120 && [...name].length > 120)) fail('Event name is required and must be at most 120 characters');
   const rawUrl = v.u ?? v.url;
   if (typeof rawUrl !== 'string' || byteLength(rawUrl) > 2000) fail('A URL of at most 2000 bytes is required');
   let url: URL;
@@ -41,8 +48,11 @@ export function parseEvent(payload: unknown): EventInput {
   if (url.protocol === 'data:') fail('URL scheme is not allowed');
   const hostname = normalizeDomain(url.hostname || '(none)');
   const rawDomains = v.d ?? v.domain ?? hostname;
-  if (typeof rawDomains !== 'string' || !rawDomains.trim()) fail('Domain is required');
-  const domains = [...new Set((rawDomains as string).split(',').map(normalizeDomain))];
+  if (typeof rawDomains !== 'string' || !rawDomains.trim()) return fail('Domain is required');
+  const domainsStr = rawDomains as string;
+  const domains = domainsStr.includes(',')
+    ? [...new Set(domainsStr.split(',').map(normalizeDomain))]
+    : [normalizeDomain(domainsStr)];
   if (domains.some(d => !d || d.length > 253) || domains.length > 10) fail('Invalid domains');
   const hash = Number(v.h ?? v.hashMode) === 1 ? decode(url.hash) : '';
   const scroll = integer(v.sd), engagement = integer(v.e);
@@ -59,10 +69,12 @@ export function parseEvent(payload: unknown): EventInput {
   }
   const ref = v.r ?? v.referrer;
   const diagnosticEvent = name === ERROR_EVENT_NAME || name === WEB_VITALS_EVENT_NAME;
+  const hasSearch = url.search.length > 1;
+  const params = hasSearch ? url.searchParams : null;
   return {
     ...(deliveryId ? { deliveryId: String(deliveryId).toLowerCase(), queueTime: queueTime as number } : {}),
     ...(browserId ? {browserId: String(browserId).toLowerCase()} : {}),
-    referralSource: url.searchParams.get('source') || url.searchParams.get('ref') || '',
+    referralSource: params ? (params.get('source') || params.get('ref') || '') : '',
     name, domains, hostname, pathname: decode(url.pathname || '/').trimEnd() + hash,
     referrer: typeof ref === 'string' ? ref.slice(0, 2000) : '',
     props: properties(v.m ?? v.meta ?? v.p ?? v.props),
@@ -70,8 +82,8 @@ export function parseEvent(payload: unknown): EventInput {
     scrollDepth: name === 'engagement' ? scrollDepth : null,
     engagementTime: name === 'engagement' ? engagementTime : 0,
     trackerVersion: integer(v.v) ?? 0, revenue,
-    utmSource: url.searchParams.get('utm_source') || '', utmMedium: url.searchParams.get('utm_medium') || '',
-    utmCampaign: url.searchParams.get('utm_campaign') || '', utmContent: url.searchParams.get('utm_content') || '', utmTerm: url.searchParams.get('utm_term') || '',
+    utmSource: params ? (params.get('utm_source') || '') : '', utmMedium: params ? (params.get('utm_medium') || '') : '',
+    utmCampaign: params ? (params.get('utm_campaign') || '') : '', utmContent: params ? (params.get('utm_content') || '') : '', utmTerm: params ? (params.get('utm_term') || '') : '',
   };
 }
 
@@ -87,8 +99,9 @@ export async function readEvent(request: Request): Promise<EventInput> {
       if (size > 64000) { await reader!.cancel(); throw new HttpError(413, 'Event payload is too large'); }
       chunks.push(value);
     }
+    const text = chunks.length === 1 ? utf8Decoder.decode(chunks[0]!) : Buffer.concat(chunks, size).toString('utf8');
     let payload: unknown;
-    try { payload = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { return fail('Unable to parse request body as json'); }
+    try { payload = JSON.parse(text); } catch { return fail('Unable to parse request body as json'); }
     return parseEvent(payload);
   } finally { reader!.releaseLock(); }
 }

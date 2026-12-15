@@ -25,7 +25,7 @@ export function authModule(services: ServerServices) {
   const { auth, config } = services;
   const handle = (request: Request) =>
     auth.handler(new Request(request, { headers: trustedAuthHeaders(request, services) }));
-  return new Elysia({ name: "evumi-auth", aot: false })
+  return new Elysia({ name: "evumi-auth" })
     .get("/public-config", async () => ({ allowSignup: config.allowSignup, emailOtp: !!authEmailConfig(), selfTrackingDomain: selfTrackingDomainFromEnv(),
       // The button label and policy only: never the issuer, client or secret. `only` hides password and email-code sign-in.
       sso: auth.sso.config ? { name: auth.sso.config.name, only: auth.sso.config.only, available: await auth.sso.ready() } : null }))

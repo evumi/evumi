@@ -3,6 +3,7 @@ import { HttpError } from "@evumi/shared";
 export const DEFAULT_MAX_JSON_BYTES = 256 * 1024;
 
 const UNSAFE_FORM_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const utf8Decoder = new TextDecoder("utf-8", { ignoreBOM: true });
 
 async function readBoundedText(
   request: Request,
@@ -33,6 +34,7 @@ async function readBoundedText(
   } finally {
     reader.releaseLock();
   }
+  if (chunks.length === 1) return utf8Decoder.decode(chunks[0]!);
   return Buffer.concat(chunks, size).toString("utf8");
 }
 
@@ -86,7 +88,7 @@ export function createJsonBodyParser(options?: {
     contentType?: string;
   }) => {
     const method = request.method.toUpperCase();
-    const rawContentType = contentType ?? request.headers.get("content-type") ?? "";
+    const rawContentType = contentType || request.headers.get("content-type") || "";
     const normalized = rawContentType.split(";")[0]!.trim().toLowerCase();
     const contentLength = request.headers.get("content-length");
     const hasTransferEncoding = request.headers.has("transfer-encoding");
@@ -94,15 +96,18 @@ export function createJsonBodyParser(options?: {
       !request.body ||
       (contentLength !== null && Number(contentLength) === 0 && !hasTransferEncoding);
 
+    if ((method === "GET" || method === "HEAD" || method === "OPTIONS") && emptyBody) {
+      return undefined;
+    }
+    if (method === "DELETE" && emptyBody && (!normalized || normalized === "application/json")) {
+      return undefined;
+    }
     if (normalized === "application/json") {
       return readBoundedJson(request, maxBytes, invalidMessage);
     }
     if (allowFormUrlEncoded && normalized === "application/x-www-form-urlencoded") {
       if (emptyBody) return {};
       return readBoundedForm(request, maxBytes, invalidMessage);
-    }
-    if ((method === "GET" || method === "HEAD" || method === "OPTIONS") && emptyBody) {
-      return undefined;
     }
     if (!normalized && emptyBody) {
       return {};

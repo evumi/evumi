@@ -8,7 +8,6 @@ export function ceImportsModule(services: ServerServices) {
   return new Elysia({
     name: "evumi-ce-imports",
     prefix: "/sites/:id/ce-imports",
-    aot: false,
   })
     .use(authPlugin(auth))
     .guard({ auth: true })

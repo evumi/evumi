@@ -8,7 +8,6 @@ export function apiKeysModule(services: ServerServices) {
   return new Elysia({
     name: "evumi-api-keys",
     prefix: "/teams/:teamId/api-keys",
-    aot: false,
   })
     .use(authPlugin(auth))
     .guard({ auth: true })

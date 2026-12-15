@@ -34,12 +34,27 @@ const PASSTHROUGH_TABLES = [
   ...Object.keys(schemas),
 ] as const;
 
+export type ColdPartitionInfo = {
+  path: string;
+  minTs: number;
+  maxTs: number;
+  sites: ReadonlySet<string> | null;
+  excludedSites: readonly string[];
+  groupKey: string;
+  coldColSelect: string;
+  uniformSchema: boolean;
+};
+
 export type ColdTierMeta = {
   hasColdEvents: boolean;
   hasColdSessions: boolean;
   maxColdEventTs: number;
   maxColdSessionTs: number;
   pendingCompactions: number;
+  hotEventSelect?: string;
+  hotSessionSelect?: string;
+  eventPartitions?: readonly ColdPartitionInfo[];
+  sessionPartitions?: readonly ColdPartitionInfo[];
 };
 
 export type ColdArchiveResult = {
@@ -284,7 +299,7 @@ export async function rebuildTieredViews(
   }
   const partitions = await queryRows(
     connection,
-    `SELECT id, table_name, max_ts, path, excluded_sites_json FROM ${db}.cold_partitions ORDER BY day_start, id`,
+    `SELECT id, table_name, min_ts, max_ts, path, sites_json, excluded_sites_json FROM ${db}.cold_partitions ORDER BY day_start, id`,
   );
   const eventParts = partitions.filter((p) => p.table_name === "events");
   const sessionParts = partitions.filter((p) => p.table_name === "sessions");
@@ -308,51 +323,148 @@ export async function rebuildTieredViews(
 
   await connection.run(`CREATE SCHEMA IF NOT EXISTS ${db}.tiered`);
 
-  const buildUnionView = async (tableName: "events" | "sessions", parts: Row[]) => {
+  const buildUnionView = async (
+    tableName: "events" | "sessions",
+    parts: Row[],
+  ): Promise<{ hotColSelect: string; partitionInfos: ColdPartitionInfo[] }> => {
     const cols = await tableColumnInfos(connection, db, tableName);
     const hotColSelect = cols.map((c) => ident(c.name)).join(",");
     const branches: string[] = [`SELECT ${hotColSelect} FROM ${db}.main.${ident(tableName)}`];
     // Group cold partitions by their tombstoned exclusion set so clean partitions share one read_parquet([...]).
-    const groups = new Map<string, { excluded: string[]; paths: string[] }>();
+    const groups = new Map<
+      string,
+      {
+        excluded: string[];
+        entries: Array<{ path: string; minTs: number; maxTs: number; sites: ReadonlySet<string> | null }>;
+      }
+    >();
     for (const p of parts) {
       const excluded = (JSON.parse(String(p.excluded_sites_json || "[]")) as string[]).sort();
       const key = JSON.stringify(excluded);
       let g = groups.get(key);
       if (!g) {
-        g = { excluded, paths: [] };
+        g = { excluded, entries: [] };
         groups.set(key, g);
       }
-      g.paths.push(resolveColdPath(dataDir, String(p.path)));
+      let sites: ReadonlySet<string> | null = null;
+      try {
+        const parsedSites = JSON.parse(String(p.sites_json || "null"));
+        if (Array.isArray(parsedSites)) sites = new Set(parsedSites.map(String));
+      } catch {
+        sites = null;
+      }
+      g.entries.push({
+        path: resolveColdPath(dataDir, String(p.path)),
+        minTs: Number(p.min_ts),
+        maxTs: Number(p.max_ts),
+        sites,
+      });
     }
-    for (const g of groups.values()) {
-      const list = g.paths.map(quote).join(",");
-      const described = await queryRows(
-        connection,
-        `DESCRIBE SELECT * FROM read_parquet([${list}], union_by_name=true)`,
-      );
-      const presentCols = new Set(described.map((r) => String(r.column_name)));
-      const coldColSelect = cols
-        .map((c) => {
-          if (presentCols.has(c.name)) return ident(c.name);
-          const fallback =
-            c.columnDefault !== null ? `CAST(${c.columnDefault} AS ${c.dataType})` : `CAST(NULL AS ${c.dataType})`;
-          return `${fallback} AS ${ident(c.name)}`;
-        })
-        .join(",");
+    const partitionInfos: ColdPartitionInfo[] = [];
+    for (const [groupKey, g] of groups.entries()) {
+      const list = g.entries.map((e) => quote(e.path)).join(",");
       const where = g.excluded.length
         ? ` WHERE site_id NOT IN (${g.excluded.map(quote).join(",")})`
         : "";
-      branches.push(
-        `SELECT ${coldColSelect} FROM read_parquet([${list}], union_by_name=true)${where}`,
-      );
+      // Inspect EVERY partition's Parquet schema (DESCRIBE read_parquet([...]) without
+      // union_by_name only inspects the first file's footer and misses schema evolution).
+      // Grouping by exact (excludedKey, columnNames+types) keeps the fast non-union_by_name
+      // scan for every homogeneous cohort while preserving real column values on newer files.
+      const schemaRows = await queryRows(
+        connection,
+        `SELECT file_name,
+                to_json(list(name))::VARCHAR AS cols_json,
+                to_json(list(coalesce(type,'') || ':' || coalesce(logical_type,'') || ':' || coalesce(converted_type,'') || ':' || coalesce(scale::VARCHAR,'') || ':' || coalesce(precision::VARCHAR,'')))::VARCHAR AS types_json
+         FROM parquet_schema([${list}])
+         WHERE num_children IS NULL
+         GROUP BY file_name`,
+      ).catch(() => [] as Row[]);
+      const byFile = new Map<string, { cols: string[]; sig: string }>();
+      for (const r of schemaRows) {
+        const colsJson = String(r.cols_json || "[]");
+        const typesJson = String(r.types_json || "[]");
+        try {
+          byFile.set(String(r.file_name), {
+            cols: JSON.parse(colsJson) as string[],
+            sig: `${colsJson}|${typesJson}`,
+          });
+        } catch {}
+      }
+      const allResolved = g.entries.every((e) => byFile.has(e.path));
+      if (allResolved) {
+        const cohorts = new Map<string, { cols: Set<string>; entries: typeof g.entries }>();
+        for (const e of g.entries) {
+          const info = byFile.get(e.path)!;
+          let cohort = cohorts.get(info.sig);
+          if (!cohort) {
+            cohort = { cols: new Set(info.cols), entries: [] };
+            cohorts.set(info.sig, cohort);
+          }
+          cohort.entries.push(e);
+        }
+        let cohortIdx = 0;
+        for (const cohort of cohorts.values()) {
+          const subGroupKey = `${groupKey}\0s${cohortIdx++}`;
+          const subList = cohort.entries.map((e) => quote(e.path)).join(",");
+          const coldColSelect = cols
+            .map((c) => {
+              if (cohort.cols.has(c.name)) return ident(c.name);
+              const fallback =
+                c.columnDefault !== null ? `CAST(${c.columnDefault} AS ${c.dataType})` : `CAST(NULL AS ${c.dataType})`;
+              return `${fallback} AS ${ident(c.name)}`;
+            })
+            .join(",");
+          branches.push(`SELECT ${coldColSelect} FROM read_parquet([${subList}])${where}`);
+          for (const e of cohort.entries) {
+            partitionInfos.push({
+              path: e.path,
+              minTs: e.minTs,
+              maxTs: e.maxTs,
+              sites: e.sites,
+              excludedSites: g.excluded,
+              groupKey: subGroupKey,
+              coldColSelect,
+              uniformSchema: true,
+            });
+          }
+        }
+      } else {
+        const described = await queryRows(
+          connection,
+          `DESCRIBE SELECT * FROM read_parquet([${list}], union_by_name=true)`,
+        );
+        const presentCols = new Set(described.map((r) => String(r.column_name)));
+        const coldColSelect = cols
+          .map((c) => {
+            if (presentCols.has(c.name)) return ident(c.name);
+            const fallback =
+              c.columnDefault !== null ? `CAST(${c.columnDefault} AS ${c.dataType})` : `CAST(NULL AS ${c.dataType})`;
+            return `${fallback} AS ${ident(c.name)}`;
+          })
+          .join(",");
+        branches.push(`SELECT ${coldColSelect} FROM read_parquet([${list}], union_by_name=true)${where}`);
+        for (const e of g.entries) {
+          partitionInfos.push({
+            path: e.path,
+            minTs: e.minTs,
+            maxTs: e.maxTs,
+            sites: e.sites,
+            excludedSites: g.excluded,
+            groupKey,
+            coldColSelect,
+            uniformSchema: false,
+          });
+        }
+      }
     }
     await connection.run(
       `CREATE OR REPLACE VIEW ${db}.tiered.${ident(tableName)} AS ${branches.join(" UNION ALL ")}`,
     );
+    return { hotColSelect, partitionInfos };
   };
 
-  await buildUnionView("events", eventParts);
-  await buildUnionView("sessions", sessionParts);
+  const evView = await buildUnionView("events", eventParts);
+  const sesView = await buildUnionView("sessions", sessionParts);
 
   // Mirror auxiliary metadata/import tables as lightweight passthrough views in `${db}.tiered`.
   const existing = new Set(
@@ -378,6 +490,83 @@ export async function rebuildTieredViews(
     maxColdEventTs,
     maxColdSessionTs,
     pendingCompactions,
+    hotEventSelect: evView.hotColSelect,
+    hotSessionSelect: sesView.hotColSelect,
+    eventPartitions: evView.partitionInfos,
+    sessionPartitions: sesView.partitionInfos,
+  };
+}
+
+/**
+ * Builds partition-pruned hot+cold table expressions for `[rangeStart, rangeEnd)` (and optional
+ * `siteId`), so queries only open Parquet files that actually overlap the requested window and site.
+ */
+export function buildPrunedTableSources(
+  db: string,
+  meta: ColdTierMeta | undefined,
+  rangeStart?: number,
+  rangeEnd?: number,
+  siteId?: string,
+): { events: string; sessions: string } | undefined {
+  if (!meta || (!meta.hasColdEvents && !meta.hasColdSessions)) return undefined;
+  const buildOne = (
+    table: "events" | "sessions",
+    hotSelect: string | undefined,
+    parts: readonly ColdPartitionInfo[] | undefined,
+    minBound: number | undefined,
+    maxBound: number | undefined,
+  ): string => {
+    if (!parts || !parts.length || !hotSelect) return `${db}.main.${table}`;
+    const matched: ColdPartitionInfo[] = [];
+    for (let i = 0; i < parts.length; i++) {
+      const p = parts[i]!;
+      if (minBound !== undefined && p.maxTs < minBound) continue;
+      if (maxBound !== undefined && table === "events" && p.minTs >= maxBound) continue;
+      if (siteId !== undefined) {
+        if (p.sites && !p.sites.has(siteId)) continue;
+        if (p.excludedSites.includes(siteId)) continue;
+      }
+      matched.push(p);
+    }
+    if (!matched.length) return `${db}.main.${table}`;
+    // If every single cold partition matched and no per-site tombstone pruning applied, use the pre-built view.
+    if (matched.length === parts.length && siteId === undefined) {
+      return `${db}.tiered.${table}`;
+    }
+    const branches = [`SELECT ${hotSelect} FROM ${db}.main.${table}`];
+    const grouped = new Map<
+      string,
+      { excluded: readonly string[]; coldColSelect: string; uniformSchema: boolean; paths: string[] }
+    >();
+    for (const p of matched) {
+      let g = grouped.get(p.groupKey);
+      if (!g) {
+        g = {
+          excluded: p.excludedSites,
+          coldColSelect: p.coldColSelect,
+          uniformSchema: p.uniformSchema,
+          paths: [],
+        };
+        grouped.set(p.groupKey, g);
+      }
+      g.paths.push(p.path);
+    }
+    for (const g of grouped.values()) {
+      const list = g.paths.map(quote).join(",");
+      const unionOpt = g.uniformSchema ? "" : ", union_by_name=true";
+      const where =
+        siteId === undefined && g.excluded.length
+          ? ` WHERE site_id NOT IN (${g.excluded.map(quote).join(",")})`
+          : "";
+      branches.push(`SELECT ${g.coldColSelect} FROM read_parquet([${list}]${unionOpt})${where}`);
+    }
+    return `(${branches.join(" UNION ALL ")})`;
+  };
+  const sesMin = rangeStart !== undefined ? rangeStart - SESSION_WINDOW_MS : undefined;
+  const sesMax = rangeEnd !== undefined ? rangeEnd + SESSION_WINDOW_MS : undefined;
+  return {
+    events: buildOne("events", meta.hotEventSelect, meta.eventPartitions, rangeStart, rangeEnd),
+    sessions: buildOne("sessions", meta.hotSessionSelect, meta.sessionPartitions, sesMin, sesMax),
   };
 }
 

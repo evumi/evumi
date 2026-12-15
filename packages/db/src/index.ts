@@ -314,7 +314,7 @@ export class ControlDatabase {
 		this.sqlite = new OwnedSQLite(path, { create: true, strict: true });
 		try {
 		this.sqlite.exec(
-			"PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;",
+			"PRAGMA journal_mode = WAL; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -4000; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;",
 		);
 		this.sqlite.exec(
 			"CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL)",

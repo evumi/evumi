@@ -33,7 +33,7 @@ import { rollupModule } from "./rollup";
 import { boardsModule } from "./boards";
 import { askModule } from "./ask";
 export function apiModule(services: ServerServices) {
-  return new Elysia({ name: "evumi-api", prefix: API_PREFIX, aot: false })
+  return new Elysia({ name: "evumi-api", prefix: API_PREFIX })
     .get("/openapi.json", () => apiSpecification(packageInfo.version))
     .use(authModule(services))
     .use(ingestModule({ ...services, source: localIngestSource(services.db) }))

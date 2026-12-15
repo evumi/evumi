@@ -192,7 +192,7 @@ describe("Web Vitals report routes", () => {
     const { db, analytics, calls, team, site, shared, publish } = fixture();
     let session: string | null = "viewer";
     const auth = { api: { getSession: async () => (session ? { user: { id: session } } : null) } };
-    const app = new Elysia({ aot: false }).use(errorHandler()).use(reportsModule({ auth, db, analytics } as unknown as ServerServices));
+    const app = new Elysia().use(errorHandler()).use(reportsModule({ auth, db, analytics } as unknown as ServerServices));
     const post = async (path: string, body: unknown) => {
       const response = await app.handle(new Request(`http://localhost/sites/${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }));
       return { status: response.status, body: await response.json() as Record<string, any> };

@@ -8,7 +8,7 @@ import { userPrincipal } from "../services/report-principal";
 import type { ServerServices } from "../services";
 export function reportsModule({ auth, db, analytics }: ServerServices) {
   const reports = new ReportService(db, analytics);
-  const app = new Elysia({ name: "evumi-reports", prefix: "/sites/:id", aot: false })
+  const app = new Elysia({ name: "evumi-reports", prefix: "/sites/:id" })
     .use(authPlugin(auth))
     .guard({ optionalAuth: true })
     .onParse(parseJsonBody)

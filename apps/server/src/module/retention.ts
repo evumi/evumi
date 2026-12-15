@@ -36,7 +36,7 @@ export function retentionModule(
 ) {
 	const allowPublic = options.allowPublic ?? true;
 	const retention = createRetentionService({ db, analytics });
-	return new Elysia({ name: "evumi-retention", prefix: "/sites/:id", aot: false })
+	return new Elysia({ name: "evumi-retention", prefix: "/sites/:id" })
 		.use(authPlugin(auth))
 		.guard({ optionalAuth: true })
 		.onParse(parseJsonBody)

@@ -29,7 +29,7 @@ function fixture() {
     return path === "/overview-totals" ? { events: 0 } : {};
   };
   const services = { auth, db, analytics, config: { appUrl: "https://evumi.test" } } as unknown as ServerServices;
-  const app = new Elysia({ prefix: "/api", aot: false })
+  const app = new Elysia({ prefix: "/api" })
     .use(errorHandler())
     .use(sdkModule(services));
   const call = async (

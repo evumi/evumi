@@ -1,5 +1,5 @@
 import { browserDimensions } from "./browser";
-import { createHmac } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import { isIP } from "node:net";
 import { getDomain } from "tldts";
 import { normalizeDomain, type EventInput } from "@evumi/shared";
@@ -101,8 +101,12 @@ export type ClientResolution = { address: string; edgeHeaders: boolean; cloudfla
  * count only when the walk reached the visitor through a Cloudflare hop.
  */
 export function resolveClient(request: Request, peer: string | undefined, berth = false, trusted?: TrustedProxies | null): ClientResolution {
-  const header = (name: string) => request.headers.get(name)?.trim() || "";
-  const first = (value: string) => value.split(",")[0]!;
+  const headers = request.headers;
+  const header = (name: string) => headers.get(name)?.trim() || "";
+  const first = (value: string) => {
+    const comma = value.indexOf(",");
+    return comma >= 0 ? value.slice(0, comma) : value;
+  };
   const berthIP = berth ? headerAddress(header("x-berth-client-ip")) : undefined;
   if (trusted) {
     const socket = canonicalAddress(peer || "");
@@ -110,9 +114,20 @@ export function resolveClient(request: Request, peer: string | undefined, berth 
     const walked = walkTrusted([listed(header("x-forwarded-for")), forwardedFor(header("forwarded"))], socket, trusted, header("cf-connecting-ip"));
     return { address: berthIP ?? walked.address, edgeHeaders: true, cloudflare: walked.cloudflare };
   }
-  const forwarded = header("forwarded").match(/for=([^;,]+)/i)?.[1]?.trim().replace(/^"|"$/g, "");
-  const candidate = berthIP || header("x-plausible-ip") || header("cf-connecting-ip")
-    || first(header("b-forwarded-for")) || first(header("x-forwarded-for")) || forwarded || "";
+  let candidate = berthIP || "";
+  if (!candidate) candidate = header("x-plausible-ip") || header("cf-connecting-ip");
+  if (!candidate) {
+    const bf = header("b-forwarded-for");
+    if (bf) candidate = first(bf);
+  }
+  if (!candidate) {
+    const xff = header("x-forwarded-for");
+    if (xff) candidate = first(xff);
+  }
+  if (!candidate) {
+    const fwd = header("forwarded");
+    if (fwd) candidate = fwd.match(/for=([^;,]+)/i)?.[1]?.trim().replace(/^"|"$/g, "") || "";
+  }
   return { address: (candidate && headerAddress(candidate)) || canonicalAddress(peer || ""), edgeHeaders: true, cloudflare: true };
 }
 /** The visitor address alone; see resolveClient. */
@@ -120,8 +135,27 @@ export function clientAddress(request: Request, peer: string | undefined, berth 
   return resolveClient(request, peer, berth, trusted).address;
 }
 /** Registrable domain (public suffix list, private rules included) or the host itself, as Plausible hashes. */
+const ROOT_DOMAIN_CACHE_LIMIT = 2048;
+const rootDomainCache = new Map<string, string>();
 export function rootDomain(hostname: string) {
-  return getDomain(hostname, { allowPrivateDomains: true }) || hostname;
+  const hit = rootDomainCache.get(hostname);
+  if (hit !== undefined) {
+    rootDomainCache.delete(hostname);
+    rootDomainCache.set(hostname, hit);
+    return hit;
+  }
+  const value = getDomain(hostname, { allowPrivateDomains: true }) || hostname;
+  if (rootDomainCache.size >= ROOT_DOMAIN_CACHE_LIMIT) {
+    rootDomainCache.delete(rootDomainCache.keys().next().value!);
+  }
+  rootDomainCache.set(hostname, value);
+  return value;
+}
+function hmacHex32(salt: string, message: string): string {
+  if (typeof Bun !== "undefined" && typeof Bun.CryptoHasher === "function") {
+    return new Bun.CryptoHasher("sha256", salt).update(message).digest("hex").slice(0, 32);
+  }
+  return createHmac("sha256", salt).update(message).digest("hex").slice(0, 32);
 }
 export function visitorId(
   salt: string,
@@ -129,13 +163,19 @@ export function visitorId(
   ip: string,
   ua: string,
 ) {
-  return createHmac("sha256", salt)
-    .update(JSON.stringify([domain, ip, ua]))
-    .digest("hex")
-    .slice(0, 32);
+  return hmacHex32(salt, JSON.stringify([domain, ip, ua]));
+}
+export function visitorIdPair(
+  salts: readonly [string, string],
+  domain: string,
+  ip: string,
+  ua: string,
+): [string, string] {
+  const message = JSON.stringify([domain, ip, ua]);
+  return [hmacHex32(salts[0], message), hmacHex32(salts[1], message)];
 }
 export function browserVisitorId(secret: string, siteId: string, hostPartition: string, id: string) {
-  return createHmac('sha256', secret).update(JSON.stringify(['evumi.browser.v1', siteId, hostPartition, id])).digest('hex').slice(0, 32);
+  return hmacHex32(secret, JSON.stringify(['evumi.browser.v1', siteId, hostPartition, id]));
 }
 /**
  * How a site identifies the visitor of one hostname: the domain partition hashed with the daily
@@ -161,22 +201,52 @@ export function identityScope(
   };
 }
 /** Preserve useful referral paths without retaining credentials, query values or fragments. */
-export function safeReferrer(value: string, hostname: string) {
+export function safeReferrer(value: string, hostname: string, parsed?: URL | null) {
+  if (!value) return '';
   try {
-    const url = new URL(value);
+    const url = parsed ? new URL(parsed.href) : new URL(value);
     if (!['http:', 'https:', 'android-app:'].includes(url.protocol) || !url.hostname || normalizeDomain(url.hostname) === hostname || url.hostname === 'localhost') return '';
     url.username = ''; url.password = ''; url.search = ''; url.hash = '';
     return url.href;
   } catch { return ''; }
 }
-export function dimensions(input: EventInput, userAgent: string, headers?: Headers) {
-  const ua = userAgent.slice(0, 8192);
-  let source = input.utmSource || input.referralSource || '';
-  if (!source && input.referrer) {
-    try {
-      const host = normalizeDomain(new URL(input.referrer).hostname);
-      if (host !== input.hostname) source = host;
-    } catch {}
+type CachedAgentDimensions = {
+  readonly browser: string;
+  readonly browserVersion: string;
+  readonly os: string;
+  readonly osVersion: string;
+  readonly device: string;
+};
+const AGENT_DIM_CACHE_LIMIT = 4096;
+// Per-process random 128-bit seeds prevent offline collision crafting while keeping
+// raw User-Agent strings completely absent from the LRU cache keys.
+const agentSeedBuf = randomBytes(16);
+const agentSeed1 = agentSeedBuf.readBigUInt64LE(0);
+const agentSeed2 = agentSeedBuf.readBigUInt64LE(8);
+const hasBunHash = typeof Bun !== "undefined" && typeof Bun.hash === "function";
+const agentDimCache = new Map<string, CachedAgentDimensions>();
+function agentDimDigest(raw: string): string {
+  if (hasBunHash) {
+    const h1 = Bun.hash(raw, agentSeed1);
+    const h2 = Bun.hash(raw, agentSeed2);
+    return `${h1.toString(36)}:${h2.toString(36)}:${raw.length}`;
+  }
+  return createHash("sha256").update(agentSeedBuf).update(raw).digest("base64url");
+}
+function resolveAgentDimensions(ua: string, headers?: Headers): CachedAgentDimensions {
+  const hFull = headers?.get("sec-ch-ua-full-version-list") || "";
+  const hUa = headers?.get("sec-ch-ua") || "";
+  const hPlatform = headers?.get("sec-ch-ua-platform") || "";
+  const hPlatformVer = headers?.get("sec-ch-ua-platform-version") || "";
+  const hMobile = headers?.get("sec-ch-ua-mobile") || "";
+  const key = agentDimDigest(
+    `${ua.length}:${ua}|${hFull.length}:${hFull}|${hUa.length}:${hUa}|${hPlatform.length}:${hPlatform}|${hPlatformVer.length}:${hPlatformVer}|${hMobile.length}:${hMobile}`,
+  );
+  const hit = agentDimCache.get(key);
+  if (hit) {
+    agentDimCache.delete(key);
+    agentDimCache.set(key, hit);
+    return hit;
   }
   const { browser, browserVersion } = browserDimensions(ua, headers);
   let os = /\b(?:HarmonyOS|OpenHarmony)\b/i.test(ua)
@@ -192,7 +262,7 @@ export function dimensions(input: EventInput, userAgent: string, headers?: Heade
           : /Linux/i.test(ua)
             ? "Linux"
             : "";
-  const hintedOS = headers?.get('sec-ch-ua-platform')?.match(/^"(Android|Windows|macOS|Linux|iOS|Chrome OS)"$/)?.[1];
+  const hintedOS = hPlatform ? hPlatform.match(/^"(Android|Windows|macOS|Linux|iOS|Chrome OS)"$/)?.[1] : undefined;
   // An explicit HarmonyOS token is more specific than its Android compatibility hint.
   if (hintedOS && os !== 'HarmonyOS') os = hintedOS;
   let osVersion = (
@@ -210,17 +280,38 @@ export function dimensions(input: EventInput, userAgent: string, headers?: Heade
   )
     .replaceAll("_", ".")
     .slice(0, 64);
-  const hintedVersion = headers?.get('sec-ch-ua-platform-version')?.match(/^"(\d+(?:\.\d+){0,7})"$/)?.[1];
+  const hintedVersion = hPlatformVer ? hPlatformVer.match(/^"(\d+(?:\.\d+){0,7})"$/)?.[1] : undefined;
   if (hintedOS === os && hintedVersion && os !== 'Windows') osVersion = hintedVersion;
   const device = /iPad|Tablet/i.test(ua) ? 'Tablet'
-    : /Mobile|iPhone|iPod/i.test(ua) || headers?.get('sec-ch-ua-mobile') === '?1' ? 'Mobile'
+    : /Mobile|iPhone|iPod/i.test(ua) || hMobile === '?1' ? 'Mobile'
     : /Android/i.test(ua) ? 'Tablet' : 'Desktop';
+  const resolved: CachedAgentDimensions = { browser, browserVersion, os, osVersion, device };
+  if (agentDimCache.size >= AGENT_DIM_CACHE_LIMIT) {
+    agentDimCache.delete(agentDimCache.keys().next().value!);
+  }
+  agentDimCache.set(key, resolved);
+  return resolved;
+}
+export function dimensions(input: EventInput, userAgent: string, headers?: Headers, referrerHost?: string) {
+  const ua = userAgent.slice(0, 8192);
+  let source = input.utmSource || input.referralSource || '';
+  if (!source && input.referrer) {
+    if (referrerHost !== undefined) {
+      if (referrerHost && referrerHost !== input.hostname) source = referrerHost;
+    } else {
+      try {
+        const host = normalizeDomain(new URL(input.referrer).hostname);
+        if (host !== input.hostname) source = host;
+      } catch {}
+    }
+  }
+  const agent = resolveAgentDimensions(ua, headers);
   return {
-    browser,
-    browserVersion,
-    os,
-    osVersion,
-    device,
+    browser: agent.browser,
+    browserVersion: agent.browserVersion,
+    os: agent.os,
+    osVersion: agent.osVersion,
+    device: agent.device,
     country: "",
     source,
   };

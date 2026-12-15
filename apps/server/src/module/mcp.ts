@@ -16,7 +16,7 @@ export function mcpModule(services: ServerServices) {
     scopes_supported: MCP_SCOPES.filter(s=>s!=="offline_access"),
     bearer_methods_supported: ["header"],
   });
-  return new Elysia({ name: "evumi-mcp", aot: false })
+  return new Elysia({ name: "evumi-mcp" })
     .get("/.well-known/oauth-protected-resource", resource)
     .get("/.well-known/oauth-protected-resource/api/mcp", resource)
     .get("/.well-known/oauth-authorization-server/api/auth", ({ request }) =>
@@ -31,7 +31,6 @@ export function mcpModule(services: ServerServices) {
       new Elysia({
         name: "evumi-mcp-management",
         prefix: "/api/mcp",
-        aot: false,
       })
         .use(authPlugin(services.auth))
         .guard({ auth: true })

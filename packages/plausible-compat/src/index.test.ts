@@ -22,6 +22,40 @@ describe('Plausible event protocol', () => {
     expect(() => parseEvent([])).toThrow();
     expect(() => parseEvent({ n: 'x', u: 'data:text/html,bad' })).toThrow();
     await expect(readEvent(new Request('https://evumi.test/api/event', { method: 'POST', body: 'x'.repeat(64001) }))).rejects.toThrow('too large');
+
+    // Lying Content-Length must never bypass streaming byte bounds.
+    let pulled = 0;
+    const hugeStream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulled++;
+        controller.enqueue(new Uint8Array(16_384).fill(120));
+      },
+    });
+    await expect(
+      readEvent(new Request('https://evumi.test/api/event', {
+        method: 'POST',
+        headers: { 'content-length': '10' },
+        body: hugeStream,
+      })),
+    ).rejects.toThrow('too large');
+    expect(pulled).toBeLessThanOrEqual(6);
+
+    // UTF-8 BOM handling must match across single-chunk and multi-chunk streams.
+    const bomPayload = Buffer.concat([
+      Buffer.from([0xef, 0xbb, 0xbf]),
+      Buffer.from(JSON.stringify({ n: 'pageview', u: 'https://example.com' })),
+    ]);
+    const multiStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(bomPayload.subarray(0, 10));
+        controller.enqueue(bomPayload.subarray(10));
+        controller.close();
+      },
+    });
+    const singleErr = await readEvent(new Request('https://evumi.test/api/event', { method: 'POST', body: bomPayload })).then(() => null, (e) => e.status);
+    const multiErr = await readEvent(new Request('https://evumi.test/api/event', { method: 'POST', body: multiStream })).then(() => null, (e) => e.status);
+    expect(singleErr).toBe(400);
+    expect(multiErr).toBe(400);
   });
 });
 

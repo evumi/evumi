@@ -11,7 +11,7 @@ const nonce = randomBytes(32).toString("base64url");
 
 function fixture(db = new ControlDatabase(":memory:"), key = randomBytes(32)) {
   const services = { db, config: { appUrl } } as unknown as ServerServices;
-  const app = new Elysia({ aot: false }).use(wellKnownModule(services, key));
+  const app = new Elysia().use(wellKnownModule(services, key));
   const get = (query = "") => app.handle(new Request(`${appUrl}/.well-known/evumi${query}`));
   return { db, key, get };
 }

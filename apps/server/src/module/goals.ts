@@ -10,7 +10,6 @@ export function goalsModule(services: ServerServices) {
   return new Elysia({
     name: "evumi-goals",
     prefix: "/sites/:id/goals",
-    aot: false,
   })
     .use(authPlugin(auth))
     .onParse(parseJsonBody)

@@ -17,7 +17,6 @@ export function settingsModule(services: ServerServices) {
   return new Elysia({
     name: "evumi-settings",
     prefix: "/sites/:id/settings",
-    aot: false,
   })
     .use(authPlugin(auth))
     .guard({ auth: true })

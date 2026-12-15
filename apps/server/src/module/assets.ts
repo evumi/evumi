@@ -102,7 +102,7 @@ export function assetsModule(options?: {
     });
   }
 
-  const app = new Elysia({ name: "evumi-assets", prefix: "", aot: false })
+  const app = new Elysia({ name: "evumi-assets", prefix: "" })
     .get("/js/:name", ({ params }) => serveTrackerScript(params.name))
     .get("/sdk/:name", async ({ params }) => {
       if (params.name !== trackerPackageFilename)

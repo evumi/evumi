@@ -7,6 +7,7 @@ import { ControlDatabase, createApiKey } from "@evumi/db";
 import type { IngestQueue } from "@evumi/queue";
 import { HttpError } from "@evumi/shared";
 import { createApp } from "../server";
+import { fastPathname } from "../constants";
 import type { ServerConfig } from "../types";
 import {
   DEFAULT_MAX_JSON_BYTES,
@@ -184,7 +185,7 @@ test("parseJsonBody enforces 256 KiB limit via Content-Length and streaming abor
 
 test("securityHeaders sets baseline headers, enables HSTS only on HTTPS, and respects existing X-Frame-Options", async () => {
   const build = (appUrl: string) =>
-    new Elysia({ aot: false })
+    new Elysia()
       .use(securityHeaders(appUrl))
       .get("/default", () => ({ ok: true }))
       .get("/custom-frame", () =>
@@ -394,8 +395,92 @@ test("mounted app rejects >256 KiB JSON with 413 on JSON routes, admin, and Site
     expect(eventRes.headers.get("access-control-allow-origin")).toBe("*");
     expect(eventRes.headers.get("access-control-allow-credentials")).toBeNull();
     expect(eventRes.headers.get("x-content-type-options")).toBe("nosniff");
+
+    // 5. Empty-body POST under Elysia AOT still enforces Content-Type (415) & invalid empty JSON (400).
+    const emptyTextPlain = await app.handle(
+      new Request(`${config.appUrl}/api/sites`, {
+        method: "POST",
+        headers: {
+          "content-type": "text/plain",
+          "content-length": "0",
+          origin: config.appUrl,
+          cookie,
+        },
+      }),
+    );
+    expect(emptyTextPlain.status).toBe(415);
+
+    const emptyJson = await app.handle(
+      new Request(`${config.appUrl}/api/sites`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "content-length": "0",
+          origin: config.appUrl,
+          cookie,
+        },
+      }),
+    );
+    expect(emptyJson.status).toBe(400);
+
+    // 6. CORS path traversal (/api/auth/.well-known/../get-session) must NEVER bypass Origin check.
+    for (const badPath of [
+      "/api/auth/.well-known/../get-session",
+      "/api/auth/.well-known/%2e%2e/get-session",
+    ]) {
+      const res = await app.handle(
+        new Request(`${config.appUrl}${badPath}`, {
+          method: "GET",
+          headers: { origin: "https://evil.example.test" },
+        }),
+      );
+      expect(res.status).toBe(403);
+      expect(res.headers.get("access-control-allow-origin")).toBeNull();
+    }
+
+    // 7. Real app.listen(0) under Elysia AOT (systemRouter: false) must route OPTIONS preflight through corsPolicy + securityHeaders (never bare Bun 405).
+    app.listen({ hostname: "127.0.0.1", port: 0 });
+    try {
+      const port = app.server!.port;
+      for (const path of ["/api/sites", "/api/mcp", "/.well-known/oauth-protected-resource"]) {
+        const res = await fetch(`http://127.0.0.1:${port}${path}`, {
+          method: "OPTIONS",
+          headers: {
+            origin: config.appUrl,
+            "access-control-request-method": "GET",
+          },
+        });
+        expect(res.status).toBe(204);
+        expect(res.headers.get("x-content-type-options")).toBe("nosniff");
+        expect(res.headers.get("access-control-allow-origin")).toBeTruthy();
+      }
+    } finally {
+      await app.stop(true);
+    }
   } finally {
     db.close();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("fastPathname matches WHATWG URL pathname on traversal, encoded dots, query/hash, backslash, and IPv6 edge cases", () => {
+  const cases = [
+    "http://localhost:8787/api/event?foo=1",
+    "https://stats.example.test/api/auth/.well-known/../get-session",
+    "https://stats.example.test/api/auth/.well-known/%2e%2e/get-session",
+    "https://stats.example.test/api/auth/.well-known/%2E%2E/get-session",
+    "http://example.com?x=/api/event",
+    "http://example.com#x=/e",
+    "http://example.com\\api\\sites",
+    "http://[::1]:3000/api/sites?a=1",
+    "http://user:pass@example.com/api/sites",
+    "HTTP://example.com/api/sites",
+    "/page?next=https://evil.com/api/event",
+    "/api/auth/.well-known/../get-session",
+    "//example.com/api/sites",
+    "http://example.com",
+  ];
+  for (const input of cases) {
+    expect(fastPathname(input)).toBe(new URL(input, "http://localhost").pathname);
   }
 });

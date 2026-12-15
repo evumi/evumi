@@ -336,8 +336,9 @@ describe("createRetentionService", () => {
 		} as unknown as Parameters<typeof retentionModule>[0]["auth"];
 
 		const app = retentionModule({ auth: fakeAuth, db, analytics }).onError(({ error, set }) => {
-			set.status = error instanceof HttpError ? error.status : 500;
-			return { error: error instanceof Error ? error.message : "Error" };
+			const resolved = error instanceof HttpError ? error : error instanceof Error && error.cause instanceof HttpError ? error.cause : error;
+			set.status = resolved instanceof HttpError ? resolved.status : 500;
+			return { error: resolved instanceof Error ? resolved.message : "Error" };
 		});
 
 		const okRes = await app.handle(

@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.4.7] - 2026-12-15
+
+### Changed
+- **End-to-end runtime acceleration across DuckDB analytics, HTTP routing, and event ingestion**:
+  - **Incremental session rollups (`${db}.rollup`)**: Added a derived `rollup` schema (`session_facts`, `session_hour_splits`, `meta`) outside `main` (transparent to native online migration and preserved across cold Parquet archiving) with exact watermark verification (`session_count`, `max_last_at`, `event_count`, `max_received_at`), incremental in-transaction updates during `ingestMany` (including attached payment webhooks), exact range-boundary slicing, multi-hour/multi-visitor/DST parity, and non-blocking background materialization for large/cold/S3 teams.
+  - **DuckDB multi-threading, bounded concurrent read pool & cold-tier partition pruning**: Raised default DuckDB threads from `1` to `min(4, availableParallelism())` (leaving `DUCKDB_THREADS` auto-sized in `compose.yml`), added a bounded read-only connection pool on the same `DuckDBInstance` under RW-lock serialization with isolated `totalsCache` cancellation handling, and implemented per-query cold Parquet pruning by `[minTs, maxTs]`, `sites_json`, tombstones, and per-file `parquet_schema` cohorts so homogeneous partitions skip `union_by_name=true` without breaking schema evolution.
+  - **Report & funnel query rewrites**: Added demand-driven sibling breakdown coalescing in `overviewCard` (guarded against overlapping published imports), moved `page` engagement metrics after `LIMIT` with a two-stage top-N `fastPageBreakdown` path (validated against orphaned sessions), eliminated duplicate `count(DISTINCT session_id)` passes while preserving exact mixed scroll+traffic goal visit counts, and added Step-0 SQL pushdown with DuckDB-computed coverage/watermark and low-allocation `reader.getRows()` mapping for funnels.
+  - **Elysia AOT & ingest hot-path optimizations**: Enabled Elysia AOT compilation across server and analytics modules with `systemRouter: false` (preserving `onRequest` CORS preflight, security headers, and `ParseError` unwrapping), added WHATWG-parity `fastPathname()` path extraction, single-chunk UTF-8 decoding (`ignoreBOM: true`) while preserving strict streaming byte bounds, single-pass referrer parsing, and a per-process randomly-seeded 128-bit digest LRU cache for User-Agent dimension parsing (retaining zero raw UA strings).
+
+### Upgrade
+- Upgrade both `app` and `analytics` images together; existing `0.4.6` data volumes continue working in place with zero `main` schema changes (the derived `${db}.rollup` schema builds lazily and incrementally on teams with 2,000+ sessions).
+- Align application and `@evumi/tracker` artifacts at `0.4.7`.
+
 ## [0.4.6] - 2026-12-14
 
 ### Changed
