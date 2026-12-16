@@ -1,8 +1,9 @@
 import { intakeToken, intakeAuthHeader } from './intake-directory';
 import { test, expect } from 'bun:test';
-import { originGatewayPolicy } from './origin-gateway';
+import { createOriginGatewayHandler, originGatewayPolicy } from './origin-gateway';
 import { clientAddress } from './identity';
 import { geoFromHeaders } from './geoip';
+import { join } from 'node:path';
 
 const secret = 'gateway-fixture-secret-'.repeat(2);
 test('direct preview works while forged visitor and ownership headers are removed', () => {
@@ -177,4 +178,182 @@ test('behind Berth, the gateway Worker\'s visitor replaces the X-Berth-Client-* 
   const direct = policy(new Request('https://evumi.test/.well-known/evumi', { headers: { 'x-berth-client-ip': '203.0.113.8', 'x-berth-client-country': 'SG' } }), '10.0.0.7');
   if (direct.kind === 'reject') throw new Error('server call rejected');
   expect([direct.headers.get('x-berth-client-ip'), direct.headers.get('x-berth-client-country')]).toEqual(['203.0.113.8', 'SG']);
+});
+
+test('originGatewayPolicy strips fixed hop-by-hop headers and refuses Connection-based security header stripping', () => {
+  const internalSecret = 'runtime-proof-'.repeat(4);
+  const policy = originGatewayPolicy({ secret, internalSecret, appUrl: 'https://evumi.test' });
+  const hopHeaders = {
+    'x-evumi-gateway': secret,
+    'x-evumi-client-ip': '198.51.100.5',
+    'x-evumi-client-country': 'BR',
+    origin: 'https://evil.test',
+    connection: 'keep-alive, origin, x-evumi-client-ip, x-evumi-client-country, x-berth-client-ip, x-evumi-handoff-peer',
+    'keep-alive': 'timeout=5',
+    'proxy-connection': 'keep-alive',
+    te: 'trailers',
+    'x-request-id': 'req-1',
+  };
+  const publicDecision = policy(new Request('https://evumi.test/api/event', { method: 'POST', headers: hopHeaders }));
+  expect(publicDecision.kind).toBe('application');
+  if (publicDecision.kind !== 'reject') {
+    for (const h of ['connection', 'keep-alive', 'proxy-connection', 'te']) {
+      expect(publicDecision.headers.has(h)).toBe(false);
+    }
+    expect(publicDecision.headers.get('origin')).toBe('https://evil.test');
+    expect(publicDecision.headers.get('x-forwarded-for')).toBe('198.51.100.5');
+    expect(publicDecision.headers.get('cf-ipcountry')).toBe('BR');
+    expect(publicDecision.headers.get('x-request-id')).toBe('req-1');
+  }
+  const directDecision = policy(new Request('https://evumi.test/.well-known/evumi', {
+    headers: {
+      connection: 'x-berth-client-ip, x-berth-client-country',
+      'x-berth-client-ip': '203.0.113.8',
+      'x-berth-client-country': 'SG',
+    },
+  }), '10.0.0.7');
+  expect(directDecision.kind).toBe('application');
+  if (directDecision.kind !== 'reject') {
+    expect(directDecision.headers.get('x-berth-client-ip')).toBe('203.0.113.8');
+    expect(directDecision.headers.get('x-berth-client-country')).toBe('SG');
+  }
+  const peerDecision = policy(new Request('https://evumi.test/_evumi/owner', {
+    headers: { ...hopHeaders, 'x-evumi-handoff-auth': internalSecret, 'x-evumi-handoff-peer': '198.51.100.4' },
+  }), '10.0.0.2');
+  expect(peerDecision.kind).toBe('application');
+  if (peerDecision.kind !== 'reject') {
+    expect(peerDecision.headers.has('keep-alive')).toBe(false);
+    expect(peerDecision.headers.get('x-evumi-handoff-peer')).toBe('198.51.100.4');
+  }
+});
+
+test('createOriginGatewayHandler retries bodyless GET/HEAD on keep-alive resets, skips retry on ECONNREFUSED/POST, and forwards gzip/health cleanly', async () => {
+  const gz = Bun.gzipSync(Buffer.from('gateway-gzip-ok'));
+  const backend = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    idleTimeout: 120,
+    async fetch(request) {
+      const path = new URL(request.url).pathname;
+      if (path === '/health/ready') return new Response('ready', { status: 200 });
+      if (path === '/gzip') {
+        return new Response(gz, {
+          headers: {
+            'content-type': 'text/plain',
+            'content-encoding': 'gzip',
+            'content-length': String(gz.byteLength),
+            'keep-alive': 'timeout=5',
+          },
+        });
+      }
+      if (path === '/api/event') {
+        return new Response(null, { status: 202, headers: { 'access-control-allow-origin': '*', 'keep-alive': 'timeout=5' } });
+      }
+      return new Response('ok', { headers: { 'keep-alive': 'timeout=5' } });
+    },
+  });
+
+  let getAttempts = 0;
+  let headAttempts = 0;
+  let refusedAttempts = 0;
+  let postAttempts = 0;
+  let simulateReset = false;
+  const wrappedFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    const method = init?.method ?? 'GET';
+    if (simulateReset && method === 'GET' && url.pathname === '/ok' && getAttempts++ === 0) {
+      throw Object.assign(new TypeError('ECONNRESET'), { code: 'ECONNRESET' });
+    }
+    if (simulateReset && method === 'HEAD' && url.pathname === '/ok' && headAttempts++ === 0) {
+      throw Object.assign(new TypeError('ConnectionClosed'), { code: 'ConnectionClosed' });
+    }
+    if (simulateReset && method === 'GET' && url.pathname === '/refused') {
+      refusedAttempts++;
+      throw Object.assign(new TypeError('ECONNREFUSED'), { code: 'ECONNREFUSED' });
+    }
+    if (simulateReset && method === 'POST' && url.pathname === '/api/event') {
+      postAttempts++;
+      throw Object.assign(new TypeError('ECONNRESET'), { code: 'ECONNRESET' });
+    }
+    return fetch(input, init);
+  }) as typeof fetch;
+
+  const handler = createOriginGatewayHandler({
+    secret,
+    appUrl: 'https://evumi.test',
+    upstreamUrl: `http://127.0.0.1:${backend.port}`,
+    fetch: wrappedFetch,
+  });
+  const gateway = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    idleTimeout: 120,
+    fetch: (request, server) => handler(request, server.requestIP(request)?.address),
+  });
+
+  try {
+    const base = `http://127.0.0.1:${gateway.port}`;
+    expect((await fetch(`${base}/health/ready`)).status).toBe(200);
+    expect(await (await fetch(`${base}/health/ready`)).text()).toBe('ok');
+
+    const gzipRes = await fetch(`${base}/gzip`, { headers: { 'x-evumi-gateway': secret } });
+    expect(gzipRes.status).toBe(200);
+    expect(gzipRes.headers.has('keep-alive')).toBe(false);
+    expect(await gzipRes.text()).toBe('gateway-gzip-ok');
+
+    const eventRes = await fetch(`${base}/api/event`, {
+      method: 'POST',
+      headers: { 'x-evumi-gateway': secret, 'content-type': 'text/plain' },
+      body: '{}',
+    });
+    expect(eventRes.status).toBe(202);
+    expect(eventRes.headers.has('keep-alive')).toBe(false);
+
+    // Transient keep-alive resets on bodyless GET/HEAD retry once and succeed.
+    simulateReset = true;
+    const retried = await fetch(`${base}/ok`, { headers: { 'x-evumi-gateway': secret } });
+    expect(retried.status).toBe(200);
+    expect(await retried.text()).toBe('ok');
+    expect(getAttempts).toBe(2);
+
+    const retriedHead = await fetch(`${base}/ok`, { method: 'HEAD', headers: { 'x-evumi-gateway': secret } });
+    expect(retriedHead.status).toBe(200);
+    expect(await retriedHead.text()).toBe('');
+    expect(headAttempts).toBe(2);
+
+    // ECONNREFUSED fails fast without retrying.
+    const refused = await fetch(`${base}/refused`, { headers: { 'x-evumi-gateway': secret } });
+    expect(refused.status).toBe(503);
+    expect(refusedAttempts).toBe(1);
+
+    // Transient reset on POST with body never retries and returns clean 503 Unavailable.
+    const failedPost = await fetch(`${base}/api/event`, {
+      method: 'POST',
+      headers: { 'x-evumi-gateway': secret, 'content-type': 'text/plain' },
+      body: '{"n":"pageview"}',
+    });
+    expect(failedPost.status).toBe(503);
+    expect(failedPost.headers.get('cache-control')).toBe('no-store');
+    expect(await failedPost.text()).toBe('Unavailable');
+    expect(postAttempts).toBe(1);
+  } finally {
+    gateway.stop(true);
+    backend.stop(true);
+  }
+});
+
+test('berth-gateway rejects invalid HTTP_IDLE_TIMEOUT_SECONDS before starting', async () => {
+  const child = Bun.spawn([process.execPath, join(import.meta.dir, '../../../../scripts/berth-gateway.ts')], {
+    env: {
+      ...process.env,
+      EVUMI_ORIGIN_SECRET: secret,
+      APP_URL: 'https://evumi.test',
+      HTTP_IDLE_TIMEOUT_SECONDS: '256',
+      PORT: '0',
+    },
+    stdout: 'pipe',
+    stderr: 'pipe',
+  });
+  expect(await child.exited).not.toBe(0);
+  expect(await new Response(child.stderr).text()).toContain('HTTP_IDLE_TIMEOUT_SECONDS must be an integer between 1 and 255');
 });

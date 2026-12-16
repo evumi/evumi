@@ -12,7 +12,7 @@ parser.add_argument('--candidate-image', help='Published candidate image ID/dige
 parser.add_argument('--redis-image', required=True, help='Cached Redis image ID/digest')
 args = parser.parse_args()
 r = Path(__file__).resolve().parents[2]
-paths=['packages/shared/src/handoff.ts','packages/shared/src/ownership.ts','packages/shared/src/runtime-cleanup.ts','packages/shared/package.json','packages/db/src/index.ts','packages/db/src/owned-sqlite.ts','packages/analytics/src/index.ts','apps/server/src/index.ts','apps/server/src/runtime.ts','apps/analytics/src/index.ts','apps/analytics/src/runtime.ts','apps/server/src/module/auth.ts','apps/server/src/module/web.ts','apps/server/src/services/retained-assets.ts','apps/server/src/services/origin-gateway.ts','scripts/berth-gateway.ts']
+paths=['packages/shared/src/handoff.ts','packages/shared/src/http-server.ts','packages/shared/src/ownership.ts','packages/shared/src/runtime-cleanup.ts','packages/shared/package.json','packages/db/src/index.ts','packages/db/src/owned-sqlite.ts','packages/analytics/src/index.ts','apps/server/src/index.ts','apps/server/src/runtime.ts','apps/analytics/src/index.ts','apps/analytics/src/runtime.ts','apps/server/src/module/auth.ts','apps/server/src/module/web.ts','apps/server/src/services/retained-assets.ts','apps/server/src/services/origin-gateway.ts','scripts/berth-gateway.ts']
 files={p:base64.b64encode((r/p).read_bytes()).decode() for p in paths}
 code=r'''
 import json,base64,pathlib,tempfile,subprocess,time,uuid,threading,urllib.request,urllib.error,shutil,secrets
@@ -28,7 +28,7 @@ def cmd(args,timeout=35):
 for path,b64 in files.items():
  p=root/'overlay'/path;p.parent.mkdir(parents=True,exist_ok=True);p.write_bytes(base64.b64decode(b64))
 proxy="""const routes={app:"",analytics:""};
-for(const [role,port] of [["app",8125],["analytics",8126]])Bun.serve({hostname:"0.0.0.0",port,idleTimeout:60,async fetch(req){const u=new URL(req.url);if(u.pathname==="/__fixture/route"&&req.method==="POST"){routes[role]=await req.text();return new Response("ok");}if(!routes[role])return new Response("not ready",{status:503});return fetch(new URL(u.pathname+u.search,routes[role]),{method:req.method,headers:req.headers,body:req.body,redirect:"manual"});}});"""
+for(const [role,port] of [["app",8125],["analytics",8126]])Bun.serve({hostname:"0.0.0.0",port,idleTimeout:120,async fetch(req){const u=new URL(req.url);if(u.pathname==="/__fixture/route"&&req.method==="POST"){routes[role]=await req.text();return new Response("ok");}if(!routes[role])return new Response("not ready",{status:503});return fetch(new URL(u.pathname+u.search,routes[role]),{method:req.method,headers:req.headers,body:req.body,redirect:"manual"});}});"""
 (root/'proxy.ts').write_text(proxy)
 def inspect(name):return json.loads(cmd(['docker','inspect',name]))[0]
 def ip(name):return inspect(name)['NetworkSettings']['Networks'][network]['IPAddress']

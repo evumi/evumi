@@ -5,6 +5,13 @@ import { controlSource, namesSource, type HostResolver } from './candidate-peer'
 import { RuntimeCleanupError } from './runtime-cleanup';
 import { restartOwner } from './restart-owner';
 import { CutoverFile, cutoverAuthorized, cutoverCommand, validCutoverID, type CutoverOptions } from './cutover';
+import {
+  proxyFetchInit,
+  proxyResponse,
+  serverIdleTimeoutSeconds,
+  stripHopByHopHeaders,
+  validServerIdleTimeoutSeconds,
+} from './http-server';
 
 export interface OwnedRuntime {
   /** Must be reusable through a new factory invocation. No resources may be opened by the factory itself. */
@@ -22,6 +29,7 @@ export interface OwnedRuntime {
 export type HandoffOptions = {
   directory: string; port: number; hostname?: string; secret: string; compatibility: string;
   advertiseHost?: string; advertisePort?: number; bootstrap?: boolean; requestTimeoutMs?: number; drainTimeoutMs?: number; maxWaitingRequests?: number;
+  idleTimeout?: number;
   handoffTimeoutMs?: number;
   /** Ownership record poll while no handoff involves this instance. Assignments also wake the target directly. */
   idlePollMs?: number;
@@ -40,6 +48,7 @@ const delay = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, m
 /** Planned single-writer handoff. This is not a replica election or database replication protocol. */
 export function serveWithHandoff(options: HandoffOptions, factory: () => OwnedRuntime) {
   if (options.secret.length < 32) throw new Error('Handoff requires an internal secret of at least 32 characters');
+  const idleTimeout = options.idleTimeout !== undefined ? validServerIdleTimeoutSeconds(options.idleTimeout) : serverIdleTimeoutSeconds();
   const lease = new OwnershipFile(options.directory);
   const cutover = new CutoverFile(options.directory);
   if (options.cutover && (!validCutoverID(options.cutover.id) || options.cutover.secret.length < 32 || options.cutover.secret === options.secret))
@@ -406,15 +415,16 @@ export function serveWithHandoff(options: HandoffOptions, factory: () => OwnedRu
         if (state.owner.id !== mine.id) {
           const hops = authorized(request) ? Number(request.headers.get(hopHeader) || 0) : 0;
           if (!Number.isInteger(hops) || hops >= 3) return new Response('Handoff forwarding limit', { status: 503 });
-          const headers = new Headers(request.headers);
+          const headers = stripHopByHopHeaders(new Headers(request.headers));
           headers.set(authHeader, options.secret);
           headers.set(peerHeader, authorized(request) && request.headers.has(peerHeader) ? request.headers.get(peerHeader)! : peer || '');
           headers.set(hopHeader, String(hops + 1));
           // No mutation retries: an ambiguous response is never replayed against another owner.
           try {
-            return await fetch(new URL(url.pathname + url.search, state.owner.url), { method: request.method, headers,
+            const response = await fetch(new URL(url.pathname + url.search, state.owner.url), proxyFetchInit({ method: request.method, headers,
               body: request.body, redirect: 'manual', signal: AbortSignal.any([request.signal, AbortSignal.timeout(Math.max(1, deadline - Date.now()))]),
-            });
+            }));
+            return proxyResponse(request.method, response);
           } catch { return new Response('Owner unavailable', { status: 503 }); }
         }
       }
@@ -427,7 +437,7 @@ export function serveWithHandoff(options: HandoffOptions, factory: () => OwnedRu
     return new Response('Handoff request deadline exceeded', { status: 503 });
     } finally { leaveQueue(); }
   }
-  const server = Bun.serve({ port: options.port, hostname: options.hostname ?? '0.0.0.0', idleTimeout: 60, maxRequestBodySize: 512 * 1024 * 1024,
+  const server = Bun.serve({ port: options.port, hostname: options.hostname ?? '0.0.0.0', idleTimeout, maxRequestBodySize: 512 * 1024 * 1024,
     fetch: (request, server) => handle(request, server.requestIP(request)?.address),
     error: () => new Response('Service operation failed', { status: 500 }),
   });

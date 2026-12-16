@@ -319,3 +319,25 @@ test("POST /session-timeline rejects empty, whitespace-only, and missing session
     expect(res.status).toBe(400);
   }
 });
+
+test("analytics entrypoint validates HTTP_IDLE_TIMEOUT_SECONDS before opening storage", async () => {
+  for (const bad of ["0", "256", "abc"]) {
+    const child = Bun.spawn([process.execPath, join(import.meta.dir, "index.ts")], {
+      env: {
+        ...process.env,
+        HTTP_IDLE_TIMEOUT_SECONDS: bad,
+        BETTER_AUTH_SECRET: "x".repeat(32),
+        INTERNAL_API_SECRET: "y".repeat(32),
+        EVUMI_OWNERSHIP: "",
+        EVUMI_HANDOFF: "",
+        ANALYTICS_PORT: "0",
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    expect(await child.exited).not.toBe(0);
+    expect(await new Response(child.stderr).text()).toContain(
+      "HTTP_IDLE_TIMEOUT_SECONDS must be an integer between 1 and 255",
+    );
+  }
+});

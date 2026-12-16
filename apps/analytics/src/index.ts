@@ -1,8 +1,10 @@
 import { config } from '@evumi/shared';
+import { serverIdleTimeoutSeconds } from '@evumi/shared/http-server';
 import { createAnalyticsRuntime } from './runtime';
 import { join } from 'node:path';
 import { advertiseHost, advertisePort, writerModeError } from '@evumi/shared/host-platform';
 const cfg = config();
+const idleTimeout = serverIdleTimeoutSeconds();
 const { storageCutoverFromEnv } = await import('@evumi/shared/storage-cutover');
 const cutover = storageCutoverFromEnv('analytics');
 // Running another mode than the platform deployed would let two instances write the database.
@@ -16,7 +18,7 @@ if (process.env.EVUMI_OWNERSHIP === 'redis') {
   const leaseRedis = redis(cfg.redisUrl);
   const deployment = serveWithLease({
     redis: leaseRedis, name: 'analytics', port: cfg.analyticsPort, hostname: process.env.BIND_HOST || '0.0.0.0',
-    secret: cfg.internalSecret, compatibility: process.env.EVUMI_HANDOFF_COMPATIBILITY || '',
+    secret: cfg.internalSecret, idleTimeout, compatibility: process.env.EVUMI_HANDOFF_COMPATIBILITY || '',
     advertiseHost: advertiseHost(), advertisePort: advertisePort(),
     canAcquire: cutover ? () => cutover.canAcquire() : undefined,
     initialAdmission: cutover ? () => cutover.claimInitial() : undefined,
@@ -35,7 +37,7 @@ if (process.env.EVUMI_OWNERSHIP === 'redis') {
   const deployment = serveWithHandoff({
     directory: join(cfg.dataDir, '.analytics-ownership'), port: cfg.analyticsPort,
     hostname: process.env.BIND_HOST || '127.0.0.1', secret: cfg.internalSecret,
-    compatibility: process.env.EVUMI_HANDOFF_COMPATIBILITY || '',
+    idleTimeout, compatibility: process.env.EVUMI_HANDOFF_COMPATIBILITY || '',
     advertiseHost: advertiseHost(), advertisePort: advertisePort(),
     cutover: cutover?.source(process.env.EVUMI_MIGRATION_SECRET || ''),
     bootstrap: process.env.EVUMI_HANDOFF_BOOTSTRAP === '1',
@@ -49,7 +51,7 @@ if (process.env.EVUMI_OWNERSHIP === 'redis') {
 } else {
   const runtime = createAnalyticsRuntime(cfg);
   await runtime.open();
-  const server = Bun.serve({ port: cfg.analyticsPort, hostname: process.env.BIND_HOST || '127.0.0.1', fetch: request => runtime.fetch(request) });
+  const server = Bun.serve({ port: cfg.analyticsPort, hostname: process.env.BIND_HOST || '127.0.0.1', idleTimeout, fetch: request => runtime.fetch(request) });
   console.log(`Evumi analytics listening on ${cfg.analyticsPort}`);
   let stopping = false;
   async function stop() { if (stopping) return; stopping = true; await server.stop(); await runtime.close(); }

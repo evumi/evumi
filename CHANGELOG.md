@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.4.8] - 2026-12-16
+
+### Fixed
+- **Eliminated HTTP Keep-Alive close races and premature 10 s disconnects across all server entrypoints**:
+  - Added `@evumi/shared/http-server` with a unified `120 s` default `idleTimeout` (configurable via `HTTP_IDLE_TIMEOUT_SECONDS` in Bun's valid `1–255 s` range, validated before listeners or storage open) across `scripts/berth-gateway.ts`, `apps/server/src/app.ts`, `apps/analytics/src/index.ts` (which previously fell back to Bun's 10 s default in single-node mode), `packages/shared/src/handoff.ts`, and `packages/shared/src/lease.ts`.
+  - Hardened internal HTTP forwarding in `origin-gateway.ts`, `berth-gateway.ts`, `handoff.ts`, and `lease.ts`: disabled automatic `fetch()` response decompression (`decompress: false`) so compressed upstream payloads are never corrupted with mismatched `Content-Encoding`/`Content-Length` headers, stripped only fixed RFC 9110 hop-by-hop headers (never honoring untrusted `Connection` header targets that could strip security headers), retried bodyless `GET`/`HEAD` once on keep-alive socket resets (`ECONNRESET`/`EPIPE`/`ConnectionClosed`), and kept `POST` requests non-replayed with clean `503 Unavailable` responses.
+  - Hardened `apps/server/src/services/analytics.ts` (`ANALYTICS_URL` client): expanded `readRoutes` to include all remaining read-only report/metadata endpoints (`/web-vitals`, `/web-vitals/breakdown`, `/errors`, `/errors/issue`, `/bots/crawls`, `/lifecycle/cold-stats`, `/imports/{check,list,report}`, `/ce-imports/{configuration,list}`), handled wrapped `error.cause.code` socket resets, disabled pooled keep-alive reuse (`keepalive: false`, `connection: close`) on unretried mutations/probes, and mapped mid-body stream/parse resets cleanly to `503`.
+
+### Upgrade
+- Upgrade both `app` and `analytics` images together; no schema changes and existing `0.4.7` data volumes continue working in place.
+- Align application and `@evumi/tracker` artifacts at `0.4.8`.
+
 ## [0.4.7] - 2026-12-15
 
 ### Changed

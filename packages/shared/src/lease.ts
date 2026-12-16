@@ -2,6 +2,13 @@ import { timingSafeEqual } from 'node:crypto';
 import { networkInterfaces } from 'node:os';
 import { validOwner, type Owner } from './ownership';
 import type { OwnedRuntime } from './handoff';
+import {
+  proxyFetchInit,
+  proxyResponse,
+  serverIdleTimeoutSeconds,
+  stripHopByHopHeaders,
+  validServerIdleTimeoutSeconds,
+} from './http-server';
 
 /** The part of an ioredis client the lease needs. */
 export interface LeaseRedis {
@@ -107,6 +114,7 @@ export interface LeasedRuntime extends OwnedRuntime {
 export type LeaseServeOptions = {
   redis: LeaseRedis; name: string; port: number; hostname?: string; secret: string; compatibility: string;
   advertiseHost?: string; advertisePort?: number; ttlMs?: number; requestTimeoutMs?: number; drainTimeoutMs?: number; maxWaitingRequests?: number;
+  idleTimeout?: number;
   /** Requests every instance answers itself, holder or not (public event intake). */
   local?: { matches(request: Request): boolean; fetch(request: Request, peer: string | undefined): Response | Promise<Response>; ready(): Promise<boolean> };
   /** A holder that cannot renew stops serving and calls this; the default exits so the platform restarts it. */
@@ -128,6 +136,7 @@ const delay = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, m
  */
 export function serveWithLease(options: LeaseServeOptions, factory: () => LeasedRuntime) {
   if (options.secret.length < 32) throw new Error('Lease forwarding requires an internal secret of at least 32 characters');
+  const idleTimeout = options.idleTimeout !== undefined ? validServerIdleTimeoutSeconds(options.idleTimeout) : serverIdleTimeoutSeconds();
   const ttl = options.ttlMs ?? 15_000;
   const lease = new RedisLease(options.redis, options.name, ttl);
   const maxWaiting = options.maxWaitingRequests ?? 1024;
@@ -233,14 +242,15 @@ export function serveWithLease(options: LeaseServeOptions, factory: () => Leased
   async function forward(request: Request, url: URL, peer: string | undefined, target: Owner, deadline: number) {
     const hops = authorized(request) ? Number(request.headers.get(hopHeader) || 0) : 0;
     if (!Number.isInteger(hops) || hops >= 3) return new Response('Lease forwarding limit', { status: 503 });
-    const headers = new Headers(request.headers);
+    const headers = stripHopByHopHeaders(new Headers(request.headers));
     headers.set(authHeader, options.secret);
     headers.set(peerHeader, authorized(request) && request.headers.has(peerHeader) ? request.headers.get(peerHeader)! : peer || '');
     headers.set(hopHeader, String(hops + 1));
     // No retries: an ambiguous mutation is never replayed against another holder.
     try {
-      return await fetch(new URL(url.pathname + url.search, target.url), { method: request.method, headers, body: request.body,
-        redirect: 'manual', signal: AbortSignal.any([request.signal, AbortSignal.timeout(Math.max(1, deadline - Date.now()))]) });
+      const response = await fetch(new URL(url.pathname + url.search, target.url), proxyFetchInit({ method: request.method, headers, body: request.body,
+        redirect: 'manual', signal: AbortSignal.any([request.signal, AbortSignal.timeout(Math.max(1, deadline - Date.now()))]) }));
+      return proxyResponse(request.method, response);
     } catch { return new Response('Owner unavailable', { status: 503 }); }
   }
   async function serveHere(request: Request, peer: string | undefined) {
@@ -320,7 +330,7 @@ export function serveWithLease(options: LeaseServeOptions, factory: () => Leased
     } finally { if (queued) waiting--; }
   }
 
-  const server = Bun.serve({ port: options.port, hostname: options.hostname ?? '0.0.0.0', idleTimeout: 60, maxRequestBodySize: 512 * 1024 * 1024,
+  const server = Bun.serve({ port: options.port, hostname: options.hostname ?? '0.0.0.0', idleTimeout, maxRequestBodySize: 512 * 1024 * 1024,
     fetch: (request, server) => handle(request, server.requestIP(request)?.address),
     error: () => new Response('Service operation failed', { status: 500 }),
   });

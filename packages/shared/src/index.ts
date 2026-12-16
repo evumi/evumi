@@ -292,3 +292,4 @@ export * from './hours';
 export * from "./notifications";
 export * from "./anomaly";
 export * from "./boards";
+export * from "./http-server";

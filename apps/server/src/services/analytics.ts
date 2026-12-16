@@ -1,4 +1,5 @@
 import { HttpError } from "@evumi/shared";
+import { isTransientConnectionError } from "@evumi/shared/http-server";
 import type { ServerConfig } from "../types";
 export type AnalyticsClient = ReturnType<typeof createAnalyticsClient>;
 export type AnalyticsTiming = { analyticsMs: number; upstreamServerTiming: string | null };
@@ -20,9 +21,11 @@ export function attachServerTiming(
   headers["server-timing"] = existing ? `${existing}, ${value}` : value;
 }
 const readRoutes = new Set([
-  '/stats/query', '/stats/v1', '/bots', '/overview', '/overview-card', '/overview-totals', '/current-visitors', '/breakdown',
-  '/goals', '/properties', '/funnel', '/explore', '/details', '/session-timeline', '/summary', '/summaries', '/team-rollup',
-  '/retention', '/lifecycle/export-plausible', '/lifecycle/export-events', '/lifecycle/export-breakdown',
+  '/stats/query', '/stats/v1', '/bots', '/bots/crawls', '/overview', '/overview-card', '/overview-totals', '/current-visitors', '/breakdown',
+  '/goals', '/properties', '/web-vitals', '/web-vitals/breakdown', '/errors', '/errors/issue', '/funnel', '/explore', '/details',
+  '/session-timeline', '/summary', '/summaries', '/team-rollup', '/retention', '/lifecycle/cold-stats',
+  '/lifecycle/export-plausible', '/lifecycle/export-events', '/lifecycle/export-breakdown',
+  '/imports/check', '/imports/list', '/imports/report', '/ce-imports/configuration', '/ce-imports/list',
 ]);
 type Transport = { fetch: (input: string | URL | Request, init?: RequestInit) => Promise<Response>; now: () => number; sleep: (ms: number) => Promise<void> };
 export function createAnalyticsClient(cfg: ServerConfig, transport: Transport = {
@@ -36,6 +39,7 @@ export function createAnalyticsClient(cfg: ServerConfig, transport: Transport = 
     const startedAt = performance.now();
     const deadline = transport.now() + 20000;
     let registered = false;
+    const isRead = readRoutes.has(path);
     try {
       for (let attempt = 0; !response; attempt++) {
         if (options.signal?.aborted) throw new HttpError(408, "Query cancelled");
@@ -47,7 +51,11 @@ export function createAnalyticsClient(cfg: ServerConfig, transport: Transport = 
             headers: {
               authorization: `Bearer ${cfg.internalSecret}`,
               "content-type": "application/json",
+              // Mutations and unretried probes never reuse pooled keep-alive sockets that an upstream
+              // may close concurrently in flight.
+              ...(isRead ? {} : { connection: "close" }),
             },
+            ...(isRead ? {} : { keepalive: false }),
             body,
             signal: options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(remaining)]) : AbortSignal.timeout(remaining),
           });
@@ -55,8 +63,7 @@ export function createAnalyticsClient(cfg: ServerConfig, transport: Transport = 
           // Only replay read queries after connection loss during writer handover.
           // Never replay mutations or extend a query's existing 20-second deadline.
           if (options.signal?.aborted) throw error;
-          const code = (error as {code?: string}).code;
-          if (!readRoutes.has(path) || !['ECONNREFUSED', 'ECONNRESET', 'EPIPE', 'ConnectionRefused', 'ConnectionClosed'].includes(code || '') || deadline - transport.now() <= 0) throw error;
+          if (!isRead || !isTransientConnectionError(error) || deadline - transport.now() <= 0) throw error;
           if (!registered) {
             if (waiting >= 64) throw error;
             waiting++; registered = true;
@@ -110,7 +117,8 @@ export function createAnalyticsClient(cfg: ServerConfig, transport: Transport = 
       return result;
     } catch (error) {
       if (options.signal?.aborted) throw new HttpError(408, "Query cancelled");
-      throw error;
+      if (error instanceof HttpError) throw error;
+      throw new HttpError(503, "Analytics query could not be completed");
     }
   }
 

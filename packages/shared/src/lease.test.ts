@@ -242,3 +242,13 @@ integration('a forwarding target confirms its holder opened before advertising c
     expect((await metadata()).ready).toBe(true);
   } finally { f.blockOpen(); release(); }
 });
+
+test('serveWithLease validates idleTimeout bounds before binding a listener', () => {
+  const noopRedis: LeaseRedis = { eval: async () => null };
+  for (const bad of [0, 256, -1]) {
+    expect(() => serveWithLease({
+      redis: noopRedis, name: 'test-idle', port: 0, hostname: '127.0.0.1', advertiseHost: '127.0.0.1',
+      secret: 'isolated-fixture-secret-at-least-32-characters', compatibility: 'test-v1', idleTimeout: bad,
+    }, () => ({ async open() {}, fetch: () => new Response('ok'), async close() {} }))).toThrow('idleTimeout');
+  }
+});
