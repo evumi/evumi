@@ -515,3 +515,63 @@ test('an alias names its source only through a private address resolved in time'
   expect(await namesSource('http://10.0.0.5:8787/', '10.0.0.5', () => { throw new Error('not consulted'); })).toBe(true);
   expect(await namesSource('http://10.0.0.5:8787/', '10.0.0.6', to('10.0.0.6'))).toBe(false);
 });
+
+test('serveWithHandoff validates idleTimeout bounds and preserves gzip forwarding without hop-by-hop headers', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'evumi-handoff-idle-'));
+  directories.push(dir);
+  for (const bad of [0, 256, -1]) {
+    expect(() => serveWithHandoff({
+      directory: dir, port: 0, hostname: '127.0.0.1', advertiseHost: '127.0.0.1',
+      secret: 'isolated-fixture-secret-at-least-32-characters', compatibility: 'test-v1', bootstrap: true,
+      idleTimeout: bad, log: () => {},
+    }, () => ({ async open() {}, fetch: () => new Response('ok'), async close() {} }))).toThrow('idleTimeout');
+  }
+
+  const gz = Bun.gzipSync(Buffer.from('forwarded-gzip-body'));
+  let ownerHits = 0;
+  const old = serveWithHandoff({
+    directory: dir, port: 0, hostname: '127.0.0.1', advertiseHost: '127.0.0.1',
+    secret: 'isolated-fixture-secret-at-least-32-characters', compatibility: 'test-v1', bootstrap: true,
+    idleTimeout: 120, log: () => {},
+  }, () => ({
+    async open() {},
+    fetch: () => new Response('old'),
+    async close() {},
+  }));
+  deployments.push(old);
+  await old.ready;
+
+  const active = serveWithHandoff({
+    directory: dir, port: 0, hostname: '127.0.0.1', advertiseHost: '127.0.0.1',
+    secret: 'isolated-fixture-secret-at-least-32-characters', compatibility: 'test-v1',
+    idleTimeout: 120, log: () => {},
+  }, () => ({
+    async open() {},
+    fetch(request) {
+      ownerHits++;
+      if (new URL(request.url).pathname === '/gzip') {
+        return new Response(gz, {
+          headers: {
+            'content-type': 'text/plain',
+            'content-encoding': 'gzip',
+            'content-length': String(gz.byteLength),
+            'keep-alive': 'timeout=5',
+          },
+        });
+      }
+      return new Response('ok');
+    },
+    async close() {},
+  }));
+  deployments.push(active);
+  await active.ready;
+
+  // The retired old instance stays listening and forwards requests to the active owner.
+  const res = await fetch(`http://127.0.0.1:${old.server.port}/gzip`, {
+    headers: { connection: 'keep-alive', 'keep-alive': 'timeout=5' },
+  });
+  expect(res.status).toBe(200);
+  expect(res.headers.has('keep-alive')).toBe(false);
+  expect(await res.text()).toBe('forwarded-gzip-body');
+  expect(ownerHits).toBe(1);
+});

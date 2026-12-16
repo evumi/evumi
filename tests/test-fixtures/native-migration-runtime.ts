@@ -7,7 +7,7 @@ const dir=process.env.FIXTURE_DIR!,mode=process.env.FIXTURE_MODE as 'source'|'re
 const internal=process.env.FIXTURE_INTERNAL!,secret=process.env.FIXTURE_SECRET!;
 const store=await AnalyticsStore.open(dir,{memoryLimit:'192MB',threads:1,maxAttached:8,migration:{mode,minFreeBytes:0}});
 const equal=(a:string,b:string)=>a.length===b.length&&timingSafeEqual(Buffer.from(a),Buffer.from(b));
-const server=Bun.serve({hostname:process.env.FIXTURE_HOST||'127.0.0.1',port:Number(process.env.FIXTURE_PORT||0),maxRequestBodySize:20*1024**2,idleTimeout:60,
+const server=Bun.serve({hostname:process.env.FIXTURE_HOST||'127.0.0.1',port:Number(process.env.FIXTURE_PORT||0),maxRequestBodySize:20*1024**2,idleTimeout:120,
  async fetch(request){
   if(new URL(request.url).pathname==='/migration')return migrationRequest(request,store,internal,secret);
   if(!equal(request.headers.get('authorization')||'',`Bearer ${internal}`)||!equal(request.headers.get('x-evumi-migration-token')||'',secret))return new Response('',{status:401});

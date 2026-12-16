@@ -1,5 +1,11 @@
 import { timingSafeEqual } from 'node:crypto';
 import { isIP } from 'node:net';
+import {
+  isKeepAliveResetError,
+  proxyFetchInit,
+  proxyResponse,
+  stripHopByHopHeaders,
+} from '@evumi/shared/http-server';
 import { intakeAuthHeader, intakeToken } from './intake-directory';
 import { geoHeaderSources } from './geoip';
 
@@ -70,8 +76,7 @@ export function originGatewayPolicy(options: { secret: string; appUrl: string; p
       const actual = Buffer.from(request.headers.get('x-evumi-handoff-auth') || '');
       const expected = Buffer.from(options.internalSecret);
       if (actual.length === expected.length && timingSafeEqual(actual, expected)) {
-        const headers = new Headers(request.headers);
-        headers.delete('connection');
+        const headers = stripHopByHopHeaders(new Headers(request.headers));
         headers.delete('x-evumi-gateway-peer');
         if (peer && isIP(peer)) headers.set('x-evumi-gateway-peer', peer);
         return { kind: 'application', headers };
@@ -83,8 +88,8 @@ export function originGatewayPolicy(options: { secret: string; appUrl: string; p
       const supplied = Buffer.from(request.headers.get(intakeAuthHeader) || '');
       const expected = Buffer.from(intakeToken(options.internalSecret));
       if (supplied.length === expected.length && timingSafeEqual(supplied, expected)) {
-        const headers = new Headers(request.headers);
-        for (const name of ['x-evumi-handoff-auth', 'x-evumi-handoff-peer', 'x-evumi-handoff-hop', 'x-evumi-gateway-peer', 'connection']) headers.delete(name);
+        const headers = stripHopByHopHeaders(new Headers(request.headers));
+        for (const name of ['x-evumi-handoff-auth', 'x-evumi-handoff-peer', 'x-evumi-handoff-hop', 'x-evumi-gateway-peer']) headers.delete(name);
         return { kind: 'application', headers };
       }
     }
@@ -96,10 +101,10 @@ export function originGatewayPolicy(options: { secret: string; appUrl: string; p
     const health = request.method === 'GET' && ['/health/live', '/health/ready', '/health/reports', '/_evumi/ready'].includes(url.pathname);
     const directPreview = preview && url.host === preview.host;
     if (!authenticated && !directPreview && !health && !serverCall(request, url.pathname)) return { kind: 'reject', status: 403 };
-    const headers = new Headers(request.headers);
+    const headers = stripHopByHopHeaders(new Headers(request.headers));
     const forwardedIP = authenticated ? headers.get('x-evumi-client-ip') || '' : peer || '';
     for (const key of ['forwarded', 'x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto', 'x-real-ip', 'cf-connecting-ip', 'true-client-ip',
-      'x-plausible-ip', 'b-forwarded-for', 'x-evumi-client-ip', 'x-evumi-gateway', 'x-evumi-handoff-auth', 'x-evumi-handoff-peer', 'x-evumi-handoff-hop', 'x-evumi-gateway-peer', 'connection']) headers.delete(key);
+      'x-plausible-ip', 'b-forwarded-for', 'x-evumi-client-ip', 'x-evumi-gateway', 'x-evumi-handoff-auth', 'x-evumi-handoff-peer', 'x-evumi-handoff-hop', 'x-evumi-gateway-peer']) headers.delete(key);
     const location = authenticated ? gatewayLocation.map(([from, to, encoded]) => [to, locationValue(headers.get(from), encoded)] as const) : [];
     for (const key of forgeableLocation) headers.delete(key);
     // Behind Berth, its X-Berth-Client-* describe the connection Berth saw: for the gateway Worker
@@ -114,5 +119,67 @@ export function originGatewayPolicy(options: { secret: string; appUrl: string; p
     headers.set('host', app.host);
     headers.set('x-forwarded-proto', app.protocol.slice(0, -1));
     return { kind: health && !authenticated ? 'health' : 'application', headers };
+  };
+}
+
+export type OriginGatewayHandlerOptions = {
+  secret: string;
+  appUrl: string;
+  previewOrigin?: string;
+  internalSecret?: string;
+  upstreamUrl: string;
+  fetch?: typeof fetch;
+};
+
+/**
+ * Forward public and peer requests from the origin gateway listener to the internal app server,
+ * normalizing health probes, stripping hop-by-hop headers, and retrying bodyless GET/HEAD once
+ * if an idle loopback connection closes mid-dispatch.
+ */
+export function createOriginGatewayHandler(options: OriginGatewayHandlerOptions) {
+  const policy = originGatewayPolicy(options);
+  const requestUpstream = options.fetch ?? fetch;
+  const upstreamBase = new URL(options.upstreamUrl);
+
+  return async (request: Request, peer?: string): Promise<Response> => {
+    const decision = policy(request, peer);
+    if (decision.kind === 'reject') {
+      return new Response(decision.status === 404 ? 'Not found' : 'Forbidden', { status: decision.status });
+    }
+    const url = new URL(request.url);
+    const upstream = new URL(upstreamBase.href);
+    upstream.pathname = url.pathname;
+    upstream.search = url.search;
+    const canRetry = (request.method === 'GET' || request.method === 'HEAD') && request.body === null;
+    try {
+      let response: Response;
+      for (let attempt = 0; ; attempt++) {
+        try {
+          response = await requestUpstream(
+            upstream,
+            proxyFetchInit({
+              method: request.method,
+              headers: new Headers(decision.headers),
+              body: request.body,
+              redirect: 'manual',
+              signal: request.signal,
+            }),
+          );
+          break;
+        } catch (error) {
+          if (!canRetry || attempt > 0 || request.signal.aborted || !isKeepAliveResetError(error)) {
+            throw error;
+          }
+        }
+      }
+      if (decision.kind !== 'health') return proxyResponse(request.method, response);
+      await response.body?.cancel();
+      return new Response(response.ok ? 'ok' : 'unavailable', {
+        status: response.ok ? 200 : 503,
+        headers: { 'cache-control': 'no-store' },
+      });
+    } catch {
+      return new Response('Unavailable', { status: 503, headers: { 'cache-control': 'no-store' } });
+    }
   };
 }

@@ -1,4 +1,4 @@
-import { config, normalizeDomain } from "@evumi/shared";
+import { config, normalizeDomain, serverIdleTimeoutSeconds } from "@evumi/shared";
 import { advertiseHost, advertisePort } from "@evumi/shared/host-platform";
 import { createApp } from "./server";
 import { createRuntime } from "./runtime";
@@ -15,6 +15,7 @@ const trustedProxies = trustedProxiesFromEnv();
 oidcConfigFromEnv({ ALLOW_SIGNUP: cfg.allowSignup ? "true" : "false", ...process.env });
 // Partial or invalid AI_* settings fail here too.
 aiConfigFromEnv();
+const idleTimeout = serverIdleTimeoutSeconds();
 if (
   cfg.appUrl.startsWith("https://") &&
   !trustedProxies &&
@@ -57,7 +58,7 @@ if (process.env.EVUMI_OWNERSHIP === 'redis') {
   intakePeer = request => intakePeers.get(request);
   deployment = serveWithLease({
     redis: leaseRedis, name: 'app', port: cfg.port, hostname: process.env.BIND_HOST || '0.0.0.0', secret: cfg.internalSecret,
-    compatibility: process.env.EVUMI_HANDOFF_COMPATIBILITY || '', advertiseHost: advertiseHost(), advertisePort: advertisePort(),
+    idleTimeout, compatibility: process.env.EVUMI_HANDOFF_COMPATIBILITY || '', advertiseHost: advertiseHost(), advertisePort: advertisePort(),
     canAcquire: cutover ? () => cutover.canAcquire() : undefined,
     initialAdmission: cutover ? () => cutover.claimInitial() : undefined,
     local: {
@@ -114,7 +115,7 @@ if (process.env.EVUMI_OWNERSHIP === 'redis') {
   const deployment = serveWithHandoff({
     directory: join(dirname(cfg.sqlitePath), '.app-ownership'), port: cfg.port,
     hostname: process.env.BIND_HOST || '127.0.0.1', secret: cfg.internalSecret,
-    compatibility: process.env.EVUMI_HANDOFF_COMPATIBILITY || '',
+    idleTimeout, compatibility: process.env.EVUMI_HANDOFF_COMPATIBILITY || '',
     advertiseHost: advertiseHost(), advertisePort: advertisePort(),
     cutover: cutover?.source(process.env.EVUMI_MIGRATION_SECRET || ''),
     bootstrap: process.env.EVUMI_HANDOFF_BOOTSTRAP === '1',
@@ -196,7 +197,7 @@ app.listen({
   port: cfg.port,
   hostname: process.env.BIND_HOST || "127.0.0.1",
   maxRequestBodySize: 512 * 1024 * 1024,
-  idleTimeout: 60,
+  idleTimeout,
 });
 getPeer = (request) => app.server?.requestIP(request)?.address;
 runtime.start();

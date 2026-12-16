@@ -91,3 +91,58 @@ test('formatServerTiming allowlists internal duckdb metrics and strips proxy hea
   expect(await api('/overview', {}, { maxBytes: 1024, onTiming: (t) => { receivedTiming = t; } })).toEqual({ ok: true });
   expect(receivedTiming?.upstreamServerTiming).toBe('duckdb-wait;dur=0.1, duckdb;dur=1.5');
 });
+
+test('all read-only report/metadata routes retry transient keep-alive resets (including wrapped cause.code)', async () => {
+  for (const path of [
+    '/web-vitals', '/web-vitals/breakdown', '/errors', '/errors/issue', '/bots/crawls',
+    '/lifecycle/cold-stats', '/imports/check', '/imports/list', '/imports/report',
+    '/ce-imports/configuration', '/ce-imports/list',
+  ]) {
+    let time = 0, calls = 0;
+    const seenKeepalive: unknown[] = [];
+    const api = createAnalyticsClient(cfg, {
+      now: () => time,
+      sleep: async (ms) => { time += ms; },
+      fetch: async (_url, options) => {
+        seenKeepalive.push((options as RequestInit & { keepalive?: boolean })?.keepalive);
+        if (++calls === 1) {
+          throw new TypeError('socket closed', { cause: Object.assign(new Error('reset'), { code: 'ECONNRESET' }) });
+        }
+        return Response.json({ ok: true, path });
+      },
+    });
+    expect(await api(path, { teamId: 't1' })).toEqual({ ok: true, path });
+    expect(calls).toBe(2);
+    expect(seenKeepalive.every(v => v === undefined)).toBe(true);
+  }
+});
+
+test('mutations disable HTTP keep-alive reuse and mid-body stream resets map cleanly to 503', async () => {
+  let seenInit: RequestInit | undefined;
+  const mutationApi = createAnalyticsClient(cfg, {
+    now: Date.now,
+    sleep: async () => {},
+    fetch: async (_url, options) => {
+      seenInit = options;
+      return Response.json({ ok: true });
+    },
+  });
+  expect(await mutationApi('/imports/publish', { id: 'imp-1' })).toEqual({ ok: true });
+  expect((seenInit as RequestInit & { keepalive?: boolean })?.keepalive).toBe(false);
+  expect((seenInit?.headers as Record<string, string>)?.connection).toBe('close');
+
+  const brokenBodyApi = createAnalyticsClient(cfg, {
+    now: Date.now,
+    sleep: async () => {},
+    fetch: async () =>
+      new Response(new ReadableStream({
+        pull(controller) {
+          controller.error(Object.assign(new TypeError('ECONNRESET'), { code: 'ECONNRESET' }));
+        },
+      })),
+  });
+  await expect(brokenBodyApi('/overview', {}, { maxBytes: 1024 })).rejects.toMatchObject({
+    status: 503,
+    message: 'Analytics query could not be completed',
+  });
+});

@@ -314,6 +314,18 @@ test('a partial or invalid OIDC configuration stops the app before it listens', 
   }
 });
 
+test('an invalid HTTP_IDLE_TIMEOUT_SECONDS stops the app before it listens', async () => {
+  for (const bad of ['0', '256', 'fast']) {
+    const child = Bun.spawn([process.execPath, join(import.meta.dir, 'app.ts')], {
+      env: {...process.env, HTTP_IDLE_TIMEOUT_SECONDS: bad, BETTER_AUTH_SECRET: 'x'.repeat(32), INTERNAL_API_SECRET: 'y'.repeat(32),
+        EVUMI_OWNERSHIP: '', EVUMI_HANDOFF: '', PORT: '0', SQLITE_PATH: ':memory:', REDIS_URL: 'redis://127.0.0.1:9/0'},
+      stdout: 'pipe', stderr: 'pipe',
+    });
+    expect(await child.exited).not.toBe(0);
+    expect(await new Response(child.stderr).text()).toContain('HTTP_IDLE_TIMEOUT_SECONDS must be an integer between 1 and 255');
+  }
+});
+
 test('readiness and the public configuration report single sign-on without secrets', async () => {
   let port = 0;
   const idp = Bun.serve({port: 0, hostname: '127.0.0.1', fetch(request): Response {

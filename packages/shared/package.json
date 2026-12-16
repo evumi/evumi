@@ -9,6 +9,7 @@
     "./storage-cutover": "./src/storage-cutover.ts",
     "./handoff": "./src/handoff.ts",
     "./host-platform": "./src/host-platform.ts",
+    "./http-server": "./src/http-server.ts",
     "./lease": "./src/lease.ts",
     "./object-store": "./src/object-store.ts",
     "./ai": "./src/ai.ts",
