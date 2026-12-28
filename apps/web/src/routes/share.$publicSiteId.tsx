@@ -84,11 +84,11 @@ function useEmbedAndTheme(embed: boolean, theme?: EmbedTheme) {
     if (typeof document === "undefined") return;
     if (embed) {
       document.documentElement.setAttribute("data-evumi-embed", "true");
+    } else {
+      document.documentElement.removeAttribute("data-evumi-embed");
     }
     return () => {
-      if (embed) {
-        document.documentElement.removeAttribute("data-evumi-embed");
-      }
+      document.documentElement.removeAttribute("data-evumi-embed");
     };
   }, [embed]);
 

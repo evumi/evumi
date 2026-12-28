@@ -1,6 +1,30 @@
 import { BlockList, isIP } from "node:net";
+import { randomBytes } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import spamDomains from "../data/referrer-spam.json";
+
+const DC_CACHE_LIMIT = 16_384;
+const dcSaltA = randomBytes(8).readBigUInt64LE(0);
+const dcSaltB = randomBytes(8).readBigUInt64LE(0);
+function dcCacheKey(ip: string): string {
+  return `${Bun.hash.wyhash(ip, dcSaltA).toString(36)}:${Bun.hash.wyhash(ip, dcSaltB).toString(36)}`;
+}
+
+/** Fast zero-BigInt IPv4 parser returning unsigned 32-bit integer (caller validated with `isIP(addr) === 4`). */
+function parseIpv4Uint32(address: string): number {
+  let acc = 0;
+  let octet = 0;
+  for (let i = 0; i < address.length; i++) {
+    const code = address.charCodeAt(i);
+    if (code === 46) {
+      acc = ((acc << 8) | octet) >>> 0;
+      octet = 0;
+    } else {
+      octet = octet * 10 + (code - 48);
+    }
+  }
+  return ((acc << 8) | octet) >>> 0;
+}
 
 const spammers = new Set(spamDomains);
 export function isSpamReferrerHost(hostname: string): boolean {
@@ -44,7 +68,8 @@ const before = (a: [bigint, bigint], b: [bigint, bigint]) => (a[0] < b[0] ? -1 :
  * yields to the event loop every 2,000 lines so building a large list never stalls intake.
  */
 export async function cidrRanges(lines: string[], source: string) {
-  const ranges: Record<4 | 6, [bigint, bigint][]> = { 4: [], 6: [] };
+  const v4Raw: Array<[number, number]> = [];
+  const v6Raw: Array<[bigint, bigint]> = [];
   for (let index = 0; index < lines.length; index++) {
     if (index % 2000 === 1999) await pause();
     const line = lines[index]!.split("#")[0]!.trim();
@@ -54,29 +79,72 @@ export async function cidrRanges(lines: string[], source: string) {
     const bits = family === 4 ? 32 : 128;
     if (!family || extra.length || (prefix !== undefined && (!/^\d+$/.test(prefix) || Number(prefix) > bits)))
       throw new Error(`Invalid ${source} entry at line ${index + 1}`);
-    const host = BigInt(bits - Number(prefix ?? bits));
-    const start = (addressValue(address!, family) >> host) << host;
-    ranges[family].push([start, start + (1n << host) - 1n]);
-  }
-  for (const family of [4, 6] as const) {
-    const merged: [bigint, bigint][] = [], list = ranges[family];
-    // The bundled lists are already in address order; sort only input that is not.
-    if (list.some((range, i) => i > 0 && before(list[i - 1]!, range) > 0)) list.sort(before);
-    await pause();
-    for (const range of list) {
-      const previous = merged.at(-1);
-      if (previous && range[0] <= previous[1] + 1n) { if (range[1] > previous[1]) previous[1] = range[1]; }
-      else merged.push(range);
+    const prefixLen = Number(prefix ?? bits);
+    if (family === 4) {
+      const hostBits = 32 - prefixLen;
+      const ip = parseIpv4Uint32(address!);
+      const start = hostBits === 32 ? 0 : ((ip >>> hostBits) << hostBits) >>> 0;
+      const end = hostBits === 32 ? 0xffffffff : (start + (2 ** hostBits - 1)) >>> 0;
+      v4Raw.push([start, end]);
+    } else {
+      const host = BigInt(128 - prefixLen);
+      const start = (addressValue(address!, 6) >> host) << host;
+      v6Raw.push([start, start + (1n << host) - 1n]);
     }
-    ranges[family] = merged;
+  }
+  // Sort & merge IPv4 into flat Uint32Array buffers (zero BigInt / zero GC on hot lookup path).
+  if (v4Raw.some((r, i) => i > 0 && v4Raw[i - 1]![0] > r[0])) {
+    v4Raw.sort((a, b) => a[0] - b[0]);
+  }
+  await pause();
+  const v4Merged: Array<[number, number]> = [];
+  for (const range of v4Raw) {
+    const prev = v4Merged.at(-1);
+    if (prev && range[0] <= prev[1] + 1) {
+      if (range[1] > prev[1]) prev[1] = range[1];
+    } else {
+      v4Merged.push(range);
+    }
+  }
+  const v4Starts = new Uint32Array(v4Merged.length);
+  const v4Ends = new Uint32Array(v4Merged.length);
+  for (let i = 0; i < v4Merged.length; i++) {
+    v4Starts[i] = v4Merged[i]![0];
+    v4Ends[i] = v4Merged[i]![1];
+  }
+  // Sort & merge IPv6 ranges.
+  if (v6Raw.some((r, i) => i > 0 && before(v6Raw[i - 1]!, r) > 0)) {
+    v6Raw.sort(before);
+  }
+  await pause();
+  const v6Merged: Array<[bigint, bigint]> = [];
+  for (const range of v6Raw) {
+    const prev = v6Merged.at(-1);
+    if (prev && range[0] <= prev[1] + 1n) {
+      if (range[1] > prev[1]) prev[1] = range[1];
+    } else {
+      v6Merged.push(range);
+    }
   }
   return (address: string) => {
     const family = isIP(address) as 0 | 4 | 6;
     if (!family) return false;
-    const value = addressValue(address, family), list = ranges[family];
-    let low = 0, high = list.length - 1;
+    if (family === 4) {
+      const value = parseIpv4Uint32(address);
+      let low = 0, high = v4Starts.length - 1;
+      while (low <= high) {
+        const middle = (low + high) >> 1;
+        const start = v4Starts[middle]!;
+        if (value < start) high = middle - 1;
+        else if (value > v4Ends[middle]!) low = middle + 1;
+        else return true;
+      }
+      return false;
+    }
+    const value = addressValue(address, 6);
+    let low = 0, high = v6Merged.length - 1;
     while (low <= high) {
-      const middle = (low + high) >> 1, [start, end] = list[middle]!;
+      const middle = (low + high) >> 1, [start, end] = v6Merged[middle]!;
       if (value < start) high = middle - 1;
       else if (value > end) low = middle + 1;
       else return true;
@@ -130,6 +198,7 @@ export function createTrafficFilter(blocklistPath?: string) {
   // User-Agent rules run in the isolated classifier process (ua-classifier.ts), never here.
   const normalize = (ip: string) => ip.replace(/^::ffff:/i, "");
   const hasBlocklist = Boolean(blocklistPath);
+  const dcCache = new Map<string, boolean>();
   return {
     blocked(ip: string) {
       if (!hasBlocklist) return false;
@@ -139,8 +208,18 @@ export function createTrafficFilter(blocklistPath?: string) {
     async datacenter(ip: string) {
       const normalized = normalize(ip);
       if (!isIP(normalized)) return false;
+      const key = dcCacheKey(normalized);
+      const cached = dcCache.get(key);
+      if (cached !== undefined) {
+        dcCache.delete(key);
+        dcCache.set(key, cached);
+        return cached;
+      }
       datacenters ??= datacenterNetworks();
-      return (await datacenters)(normalized);
+      const matched = (await datacenters)(normalized);
+      dcCache.set(key, matched);
+      if (dcCache.size > DC_CACHE_LIMIT) dcCache.delete(dcCache.keys().next().value!);
+      return matched;
     },
   };
 }

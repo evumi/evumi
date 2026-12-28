@@ -1,4 +1,4 @@
-import { useState, useRef, useMemo, type ReactNode } from "react";
+import { useCallback, useState, useRef, useMemo, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import * as m from "@evumi/i18n/messages";
 import { getLocale } from "@evumi/i18n";
@@ -44,6 +44,7 @@ import {
   NotificationStatus,
 } from "./notification-presentation";
 import { api } from "../../lib/api";
+import { useDebouncedUrlSearch } from "../../lib/use-debounced-value";
 import {
   useNotificationQuery,
   useAgentQuery,
@@ -105,6 +106,17 @@ export function TeamNotifications({
   sites: Site[];
 }) {
   const [state, setState] = useNotificationQuery(),
+    commitSearch = useCallback(
+      (search: string) => {
+        void setState({ search, page: 1 }, { history: "replace" });
+      },
+      [setState],
+    ),
+    [searchDraft, setSearchDraft, resetSearchDraft] = useDebouncedUrlSearch(
+      state.search,
+      commitSearch,
+      200,
+    ),
     client = useQueryClient(),
     [dialog, setDialog] = useState<{
       kind: "channel" | "rule" | "preview" | "delivery";
@@ -126,9 +138,13 @@ export function TeamNotifications({
   const dialogContent = dialog ?? lastDialog.current;
   const base = `/api/teams/${teamId}/notifications`,
     offset = (state.page - 1) * 25;
-  const query = useQuery({
+  const notificationScope = `${teamId}:${state.tab}`;
+  const query = useQuery<{ rows: any[]; total: number }>({
     queryKey: ["notifications", teamId, state],
-    queryFn: () =>
+    meta: { notificationScope },
+    placeholderData: (previous, previousQuery) =>
+      previousQuery?.meta?.notificationScope === notificationScope ? previous : undefined,
+    queryFn: ({ signal }) =>
       api<{ rows: any[]; total: number }>(
         `${base}/${state.tab}?` +
           new URLSearchParams({
@@ -139,6 +155,9 @@ export function TeamNotifications({
             limit: "25",
             offset: String(offset),
           }),
+        undefined,
+        "GET",
+        signal,
       ),
     refetchInterval: state.tab === "deliveries" ? 5000 : false,
   });
@@ -159,6 +178,7 @@ export function TeamNotifications({
   const delivery = deliveryQuery.data ?? dialogContent?.data;
   const channels = useQuery({
     queryKey: ["notification-channel-options", teamId],
+    enabled: dialog?.kind === "rule",
     queryFn: async () => {
       const rows: any[] = [];
       for (const status of ["", "archived"]) {
@@ -539,6 +559,7 @@ export function TeamNotifications({
             value={state.tab}
             onValueChange={(tab) => {
               setError("");
+              resetSearchDraft("");
               void setState({
                 tab: tab as typeof state.tab,
                 page: 1,
@@ -591,10 +612,8 @@ export function TeamNotifications({
             <Input
               aria-label={m.notification_search()}
               placeholder={m.notification_search()}
-              value={state.search}
-              onChange={(e) =>
-                void setState({ search: e.target.value, page: 1 })
-              }
+              value={searchDraft}
+              onChange={(e) => setSearchDraft(e.target.value)}
               className="pl-9"
             />
           </div>

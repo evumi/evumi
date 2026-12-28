@@ -159,6 +159,31 @@ test("analytics query concurrency is bounded and cancelled/failed calls release 
     expect((await queries.query("owner", site.id, input)).results).toHaveLength(
       1,
     );
+
+    // compare() runs current & previous in parallel under ONE site concurrency slot,
+    // so concurrent query()+compare() or compare()+compare() succeed within perSiteConcurrency (2),
+    // while a 3rd concurrent request on the same site still hits 429.
+    let releaseCompare!: () => void;
+    const compareGate = new Promise<void>((resolve) => {
+      releaseCompare = resolve;
+    });
+    const compareQueries = new AnalyticsQueryService(db, async () => {
+      await compareGate;
+      return {
+        results: [{ dimensions: ["/home"], metrics: [1] }],
+        meta: { total_rows: 1 },
+      };
+    });
+    const compareInput = { metrics: ["visitors"], dimensions: ["event:page"], date_range: "day" };
+    const queryPromise = compareQueries.query("owner", site.id, compareInput);
+    const comparePromise = compareQueries.compare("owner", site.id, compareInput);
+    await expect(
+      compareQueries.query("owner", site.id, compareInput),
+    ).rejects.toThrow("budget");
+    releaseCompare();
+    const [qRes, cRes] = await Promise.all([queryPromise, comparePromise]);
+    expect(qRes.results).toHaveLength(1);
+    expect(cRes.results).toHaveLength(1);
   } finally {
     db.close();
   }

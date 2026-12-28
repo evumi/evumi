@@ -398,6 +398,23 @@ export class ActiveSessionCache {
     return out;
   }
 
+  /** Returns cloned candidate sessions from RAM for exact deduplicated `siteId\0visitorId` keys (O(pairs) instead of O(sites×visitors)). */
+  getCandidatesForKeys(keys: Iterable<string>): Row[] {
+    const seen = new Set<string>();
+    const out: Row[] = [];
+    for (const key of keys) {
+      const group = this.byVisitor.get(key);
+      if (!group) continue;
+      for (const session of group) {
+        if (seen.has(session.id)) continue;
+        seen.add(session.id);
+        out.push(cloneSession(session));
+      }
+    }
+    this.hits++;
+    return out;
+  }
+
   /** Looks up the latest session matching a payment origin token from RAM (checking both `latest_visitor_id` and initial `visitor_id`). */
   findOriginInCache(
     siteId: string,

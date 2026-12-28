@@ -1,8 +1,16 @@
 import { Reader, type CityResponse } from "mmdb-lib";
+import { randomBytes } from "node:crypto";
 import { isIP } from "node:net";
 import { statSync, copyFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
+const GEO_CACHE_LIMIT = 16_384;
+const geoSaltA = randomBytes(8).readBigUInt64LE(0);
+const geoSaltB = randomBytes(8).readBigUInt64LE(0);
+function geoCacheKey(ip: string): string {
+  return `${Bun.hash.wyhash(ip, geoSaltA).toString(36)}:${Bun.hash.wyhash(ip, geoSaltB).toString(36)}`;
+}
 export type GeoLocation = {
   country: string;
   region: string;
@@ -12,10 +20,10 @@ export type GeoLocation = {
   regionCode?: string;
   cityGeonameId?: number;
 };
-const empty: GeoLocation = { country: "", region: "", city: "" };
+const empty: GeoLocation = Object.freeze({ country: "", region: "", city: "" });
 /** Never retain addresses. Decode only the local MMDB; the mapped pages are reclaimable. */
 export function geoLookup(path?: string): (ip: string) => GeoLocation {
-  if (!path) return () => ({ ...empty });
+  if (!path) return () => empty;
   if (statSync(path).size > 512 * 1024 * 1024)
     throw new Error("GeoIP MMDB must be smaller than 512 MiB");
   // Bun opens mmap paths read/write even for private maps. Keep the source volume
@@ -35,14 +43,26 @@ export function geoLookup(path?: string): (ip: string) => GeoLocation {
   const reader = new Reader<CityResponse>(
     Buffer.from(mapped.buffer, mapped.byteOffset, mapped.byteLength),
   );
+  // Bounded salted-digest LRU: zero raw IPs retained in memory, O(1) hits for repeat visitors.
+  const cache = new Map<string, GeoLocation>();
   return (ip) => {
     try {
       const normalized = ip.replace(/^::ffff:/i, "");
-      if (!isIP(normalized)) return { ...empty };
+      if (!isIP(normalized)) return empty;
+      const key = geoCacheKey(normalized);
+      const hit = cache.get(key);
+      if (hit !== undefined) {
+        cache.delete(key);
+        cache.set(key, hit);
+        return hit;
+      }
       const entry = reader.get(normalized);
-      return normalizeGeo(entry);
+      const geo = Object.freeze(normalizeGeo(entry));
+      cache.set(key, geo);
+      if (cache.size > GEO_CACHE_LIMIT) cache.delete(cache.keys().next().value!);
+      return geo;
     } catch {
-      return { ...empty };
+      return empty;
     }
   };
 }

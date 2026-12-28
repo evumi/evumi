@@ -1,7 +1,15 @@
-import { createHash } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { resolve } from "node:path";
 import type { Subprocess } from "bun";
 import type { BotDecision } from "./bot-rules";
+
+// Per-process 128-bit salted digest so LRU keys never retain raw User-Agent strings
+// and cache lookups avoid OpenSSL SHA-256 overhead on every event.
+const uaSaltA = randomBytes(8).readBigUInt64LE(0);
+const uaSaltB = randomBytes(8).readBigUInt64LE(0);
+function uaCacheKey(ua: string): string {
+  return `${Bun.hash.wyhash(ua, uaSaltA).toString(36)}:${Bun.hash.wyhash(ua, uaSaltB).toString(36)}`;
+}
 
 // Bot classification with a hard bound on work. A synchronous regex cannot be
 // interrupted in-process (Promise.race does not stop it, and Bun's Worker.terminate
@@ -37,21 +45,30 @@ export type AgentClassifierOptions = {
   entry?: string;
 };
 
-const unclassified = (status: AgentStatus): AgentClassification => ({ bot: false, detector: null, label: null, status });
+const UNCLASSIFIED: Record<AgentStatus, AgentClassification> = {
+  classified: Object.freeze({ bot: false, detector: null, label: null, status: "classified" as const }),
+  too_long: Object.freeze({ bot: false, detector: null, label: null, status: "too_long" as const }),
+  timeout: Object.freeze({ bot: false, detector: null, label: null, status: "timeout" as const }),
+  overloaded: Object.freeze({ bot: false, detector: null, label: null, status: "overloaded" as const }),
+  unavailable: Object.freeze({ bot: false, detector: null, label: null, status: "unavailable" as const }),
+};
+const unclassified = (status: AgentStatus): AgentClassification => UNCLASSIFIED[status];
 
 export function createAgentClassifier(options: AgentClassifierOptions = {}): AgentClassifier {
   const timeoutMs = options.timeoutMs ?? boundedEnv("UA_CLASSIFIER_TIMEOUT_MS", 200);
   const maxWaitMs = options.maxWaitMs ?? 250;
   const maxQueue = options.maxQueue ?? 256;
   const maxLength = options.maxLength ?? 1024;
-  const cacheSize = options.cacheSize ?? 5000;
+  const cacheSize = options.cacheSize ?? 32_768;
   const timeoutCacheTtlMs = options.timeoutCacheTtlMs ?? 60_000;
   const entry = options.entry ?? resolve(import.meta.dir, "ua-classifier-process.ts");
   type CacheEntry = { result: AgentClassification; expiresAt?: number };
-  // Keyed by a digest, so the cache does not retain raw User-Agent strings.
+  // Keyed by a salted 128-bit digest, so the cache does not retain raw User-Agent strings.
   const cache = new Map<string, CacheEntry>();
-  type Item = { id: number; ua: string; key: string; resolve: (r: AgentClassification) => void; wait?: ReturnType<typeof setTimeout> };
+  type Waiter = { resolve: (r: AgentClassification) => void; wait?: ReturnType<typeof setTimeout> };
+  type Item = { id: number; ua: string; key: string; waiters: Waiter[] };
   const queue: Item[] = [];
+  const inFlight = new Map<string, Item>();
   const stats: AgentClassifierStats = { too_long: 0, timeout: 0, overloaded: 0, unavailable: 0, restarts: 0 };
   let child: Subprocess | null = null, ready = false, starting = false, closed = false;
   let current: Item | null = null, timer: ReturnType<typeof setTimeout> | undefined;
@@ -70,9 +87,13 @@ export function createAgentClassifier(options: AgentClassifierOptions = {}): Age
     console.warn(`User-Agent classification ${status}; affected events are counted as unclassified`);
   }
   function finish(item: Item, result: AgentClassification) {
-    clearTimeout(item.wait);
-    if (result.status !== "classified") warn(result.status);
-    item.resolve(result);
+    if (inFlight.get(item.key) === item) inFlight.delete(item.key);
+    const waiters = item.waiters.splice(0);
+    for (const waiter of waiters) {
+      clearTimeout(waiter.wait);
+      if (result.status !== "classified") warn(result.status);
+      waiter.resolve(result);
+    }
   }
   function kill() {
     const old = child;
@@ -101,7 +122,7 @@ export function createAgentClassifier(options: AgentClassifierOptions = {}): Age
             if (!current || message.id !== current.id || !message.result) return;
             clearTimeout(timer);
             const item = current; current = null;
-            const classification: AgentClassification = { ...message.result, status: "classified" };
+            const classification: AgentClassification = Object.freeze({ ...message.result, status: "classified" });
             remember(item.key, classification);
             finish(item, classification);
             pump();
@@ -136,11 +157,11 @@ export function createAgentClassifier(options: AgentClassifierOptions = {}): Age
     }
     cache.delete(key);
     cache.set(key, entry);
-    return { ...entry.result };
+    return entry.result;
   }
   function remember(key: string, result: AgentClassification, expiresAt?: number) {
     cache.delete(key);
-    cache.set(key, { result, expiresAt });
+    cache.set(key, { result: Object.freeze(result), expiresAt });
     if (cache.size > cacheSize) cache.delete(cache.keys().next().value!);
   }
   function pump() {
@@ -153,7 +174,7 @@ export function createAgentClassifier(options: AgentClassifierOptions = {}): Age
     if (!queue.length) return;
     if (!child || !ready) return spawn();
     const item = queue.shift()!;
-    clearTimeout(item.wait);
+    for (const waiter of item.waiters) clearTimeout(waiter.wait);
     current = item;
     timer = setTimeout(() => {
       if (current !== item) return;
@@ -184,21 +205,51 @@ export function createAgentClassifier(options: AgentClassifierOptions = {}): Age
       if (!userAgent) return unclassified("classified");
       if (closed) { warn("unavailable"); return unclassified("unavailable"); }
       if (userAgent.length > maxLength) { warn("too_long"); return unclassified("too_long"); }
-      const key = createHash("sha256").update(userAgent).digest("base64");
+      const key = uaCacheKey(userAgent);
       const cached = cachedResult(key);
       if (cached) {
         if (cached.status !== "classified") warn(cached.status);
         return cached;
       }
+      // Singleflight coalescing: concurrent identical misses share one IPC classification.
+      const existing = inFlight.get(key);
+      if (existing) {
+        return new Promise<AgentClassification>((resolve) => {
+          const waiter: Waiter = { resolve };
+          if (existing !== current) {
+            waiter.wait = setTimeout(() => {
+              const idx = existing.waiters.indexOf(waiter);
+              if (idx < 0) return;
+              existing.waiters.splice(idx, 1);
+              if (!existing.waiters.length) {
+                const qIdx = queue.indexOf(existing);
+                if (qIdx >= 0) queue.splice(qIdx, 1);
+                if (inFlight.get(key) === existing) inFlight.delete(key);
+              }
+              warn("overloaded");
+              resolve(unclassified("overloaded"));
+            }, maxWaitMs);
+          }
+          existing.waiters.push(waiter);
+        });
+      }
       if (queue.length >= maxQueue) { warn("overloaded"); return unclassified("overloaded"); }
       return new Promise<AgentClassification>((resolve) => {
-        const item: Item = { id: ++nextId, ua: userAgent, key, resolve };
-        item.wait = setTimeout(() => {
-          const index = queue.indexOf(item);
-          if (index < 0) return;
-          queue.splice(index, 1);
-          finish(item, unclassified("overloaded"));
+        const waiter: Waiter = { resolve };
+        const item: Item = { id: ++nextId, ua: userAgent, key, waiters: [waiter] };
+        waiter.wait = setTimeout(() => {
+          const idx = item.waiters.indexOf(waiter);
+          if (idx < 0) return;
+          item.waiters.splice(idx, 1);
+          if (!item.waiters.length) {
+            const qIdx = queue.indexOf(item);
+            if (qIdx >= 0) queue.splice(qIdx, 1);
+            if (inFlight.get(key) === item) inFlight.delete(key);
+          }
+          warn("overloaded");
+          resolve(unclassified("overloaded"));
         }, maxWaitMs);
+        inFlight.set(key, item);
         queue.push(item);
         pump();
       });

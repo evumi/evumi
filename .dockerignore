@@ -10,6 +10,14 @@ packages/tracker-assets/public
 .env.*
 data
 coverage
+promo
+docs
+docs-site/.mintlify
+tests
+benchmarks
+examples
+**/*.test.ts
+**/*.test.tsx
 
 .release
 

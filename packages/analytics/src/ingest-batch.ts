@@ -4,7 +4,7 @@ import { DELIVERY_QUEUE_LIMIT_MS, ERROR_EVENT_NAME, UNATTRIBUTED_PAYMENT_SOURCE,
 import { checkpointCatalog } from "./checkpoint";
 import { visitorKey, type AppenderTablePlan, type ColumnSpec, type TeamIngestCache } from "./ingest-cache";
 import type { NativeMutation } from "./native-mutations";
-import { SESSION_WINDOW_MS, NON_TRAFFIC_EVENT_NAMES, excludeNonTrafficSQL } from "./report-sql";
+import { SESSION_WINDOW_MS, NON_TRAFFIC_EVENT_NAMES, classifyAcquisitionChannel, excludeNonTrafficSQL } from "./report-sql";
 import type { RollupIngestDelta } from "./rollup";
 const NON_TRAFFIC_SET = new Set<string>(NON_TRAFFIC_EVENT_NAMES);
 type Row = Record<string, any>;
@@ -301,7 +301,7 @@ function appendEventRowFast(app: DuckDBAppender, r: Row) {
   app.appendDefault();
   if (r.city_geoname_id === null || r.city_geoname_id === undefined) app.appendNull();
   else app.appendUInteger(Number(r.city_geoname_id));
-  app.appendNull();
+  appendStringOrNull(app, classifyAcquisitionChannel(r.utm_medium, r.source));
   app.appendNull();
   app.appendNull();
   app.endRow();
@@ -531,10 +531,13 @@ export type CommittedSiteFact = {
   hasRevenue: boolean;
 };
 
+export type TouchedSiteRange = { minTs: number; maxTs: number };
 export type InsertReceiptsResult = {
   written: number;
   committedFacts: CommittedSiteFact[];
   rollupDelta?: RollupIngestDelta;
+  /** Full prior/new timestamp envelope per site covering inserted events, dirty/long sessions, merges, attribution edits, and webhook attachments. */
+  touchedSiteRanges?: Map<string, TouchedSiteRange>;
   /** Call ONLY after DuckDB COMMIT succeeds to publish new receipts and sessions into hot caches. */
   commitCache: () => void;
 };
@@ -669,16 +672,22 @@ export async function insertReceiptsWithCache(
   }
   if (!events.length) return { written: 0, committedFacts: [], commitCache: () => {} };
 
-  // 2. Collect unique visitors, sites, and time bounds in a single linear pass.
+  // 2. Collect unique visitors, sites, exact (site, visitor) lookup keys, and time bounds in a single linear pass.
   const visitorSet = new Set<string>();
   const siteSet = new Set<string>();
+  const pairKeys = new Set<string>();
   let minTime = events[0]!.receivedAt;
   let maxTime = minTime;
   for (let i = 0; i < events.length; i++) {
     const e = events[i]!;
     visitorSet.add(e.visitorId);
     visitorSet.add(e.previousVisitorId);
-    if (e.followingVisitorId) visitorSet.add(e.followingVisitorId);
+    pairKeys.add(visitorKey(e.siteId, e.visitorId));
+    pairKeys.add(visitorKey(e.siteId, e.previousVisitorId));
+    if (e.followingVisitorId) {
+      visitorSet.add(e.followingVisitorId);
+      pairKeys.add(visitorKey(e.siteId, e.followingVisitorId));
+    }
     siteSet.add(e.siteId);
     if (e.receivedAt < minTime) minTime = e.receivedAt;
     if (e.receivedAt > maxTime) maxTime = e.receivedAt;
@@ -721,7 +730,7 @@ export async function insertReceiptsWithCache(
   if (cache?.sessions) {
     await cache.sessions.ensureHydrated(connection, db, minTime, SESSION_WINDOW_MS, resolveLegacyAttribution, maxColdSessionTs);
     if (cache.sessions.coversWindow(minTime, SESSION_WINDOW_MS)) {
-      candidates = cache.sessions.getCandidates(sites, visitors);
+      candidates = cache.sessions.getCandidatesForKeys(pairKeys);
     } else {
       cache.sessions.dbFallbacks++;
       const siteIn = inListSQL(sites);
@@ -914,7 +923,8 @@ export async function insertReceiptsWithCache(
   const repair = new Set<string>();
   const attributionChanged = new Set<string>();
   const mergedDeletedIds: string[] = [];
-  const attachedWebhookSessions = new Map<string, { startedAt: number; lastAt: number }>();
+  const mergedDeletedRanges: Array<{ siteId: string; startedAt: number; lastAt: number }> = [];
+  const attachedWebhookSessions = new Map<string, { siteId: string; startedAt: number; lastAt: number }>();
   let committedDeletedCount = 0;
   const dirty = new Map<string, Row>(),
     inserted: Row[] = [];
@@ -1013,7 +1023,7 @@ export async function insertReceiptsWithCache(
           : undefined;
       const inherit = originSession ?? attached;
       if (attached?.id) {
-        attachedWebhookSessions.set(attached.id, { startedAt: attached.started_at, lastAt: attached.last_at });
+        attachedWebhookSessions.set(attached.id, { siteId: e.siteId, startedAt: attached.started_at, lastAt: attached.last_at });
       }
       const a = (inherit?.attribution ? { ...e, ...inherit.attribution } : e) as Receipt;
       inserted.push({
@@ -1061,6 +1071,11 @@ export async function insertReceiptsWithCache(
       attributionChanged.add(session!.id);
       mergedDeletedIds.push(other.id);
       const otherOrig = originalSessions.get(other.id);
+      mergedDeletedRanges.push({
+        siteId: String(other.site_id),
+        startedAt: Math.min(other.started_at, otherOrig?.startedAt ?? other.started_at),
+        lastAt: Math.max(other.last_at, otherOrig?.lastAt ?? other.last_at),
+      });
       if (otherOrig) {
         committedDeletedCount++;
         mutations?.push({ kind: "merge-session", into: session!.id, from: other.id, site: e.siteId });
@@ -1228,8 +1243,8 @@ export async function insertReceiptsWithCache(
         session.attribution = Object.fromEntries(attributionKeys.map((k, i) => [k, first[attributionColumns[i]!] ?? null]));
         mutations?.push({ kind: "attribution", session: id, source: first.source, values: attributionColumns.map(c => first[c] ?? null) });
         await connection.run(
-          `UPDATE ${db}.events SET source=?,${attributionColumns.map(c => `${c}=?`).join(",")} WHERE session_id=? AND site_id=? AND received_at>=? AND received_at<=?`,
-          [first.source, ...attributionColumns.map(c => first[c] ?? null), id, session.site_id, minStartedAt - BigInt(SESSION_WINDOW_MS), maxLastAt + BigInt(SESSION_WINDOW_MS)],
+          `UPDATE ${db}.events SET source=?,acquisition_channel=?,${attributionColumns.map(c => `${c}=?`).join(",")} WHERE session_id=? AND site_id=? AND received_at>=? AND received_at<=?`,
+          [first.source, classifyAcquisitionChannel(first.utm_medium, first.source), ...attributionColumns.map(c => first[c] ?? null), id, session.site_id, minStartedAt - BigInt(SESSION_WINDOW_MS), maxLastAt + BigInt(SESSION_WINDOW_MS)],
         );
       }
     }
@@ -1300,8 +1315,8 @@ export async function insertReceiptsWithCache(
         session.attribution = Object.fromEntries(attributionKeys.map((k, i) => [k, first[attributionColumns[i]!] ?? null]));
         mutations?.push({ kind: "attribution", session: session.id, source: first.source, values: attributionColumns.map(c => first[c] ?? null) });
         await connection.run(
-          `UPDATE ${db}.events SET source=?,${attributionColumns.map(c => `${c}=?`).join(",")} WHERE session_id=? AND site_id=? AND received_at>=? AND received_at<=?`,
-          [first.source, ...attributionColumns.map(c => first[c] ?? null), session.id, session.site_id, minStartedAt - BigInt(SESSION_WINDOW_MS), maxLastAt + BigInt(SESSION_WINDOW_MS)],
+          `UPDATE ${db}.events SET source=?,acquisition_channel=?,${attributionColumns.map(c => `${c}=?`).join(",")} WHERE session_id=? AND site_id=? AND received_at>=? AND received_at<=?`,
+          [first.source, classifyAcquisitionChannel(first.utm_medium, first.source), ...attributionColumns.map(c => first[c] ?? null), session.id, session.site_id, minStartedAt - BigInt(SESSION_WINDOW_MS), maxLastAt + BigInt(SESSION_WINDOW_MS)],
         );
       }
     }
@@ -1311,12 +1326,14 @@ export async function insertReceiptsWithCache(
   const existingDirtyIds: string[] = [];
   let minOriginalLastAt = Infinity;
   let maxOriginalLastAt = -Infinity;
+  let minOriginalStartedAt = Infinity;
   for (const id of dirty.keys()) {
     const orig = originalSessions.get(id);
     if (!orig) continue;
     existingDirtyIds.push(id);
     if (orig.lastAt < minOriginalLastAt) minOriginalLastAt = orig.lastAt;
     if (orig.lastAt > maxOriginalLastAt) maxOriginalLastAt = orig.lastAt;
+    if (orig.startedAt < minOriginalStartedAt) minOriginalStartedAt = orig.startedAt;
   }
   if (existingDirtyIds.length) {
     const delIn = inListSQL(existingDirtyIds);
@@ -1360,10 +1377,24 @@ export async function insertReceiptsWithCache(
     if (s.last_at > maxBatchLastAt) maxBatchLastAt = s.last_at;
   }
   const dirtyIdSet = new Set<string>(dirty.keys());
+  const existingRollupIds = [...existingDirtyIds];
+  let minRemoveLastAt = minOriginalLastAt;
+  let maxRemoveLastAt = maxOriginalLastAt;
+  let minRemoveStartedAt = minOriginalStartedAt;
   for (const [sid, bounds] of attachedWebhookSessions.entries()) {
     dirtyIdSet.add(sid);
+    existingRollupIds.push(sid);
     if (bounds.startedAt < minSessionTs) minSessionTs = bounds.startedAt;
     if (bounds.lastAt > maxSessionTs) maxSessionTs = bounds.lastAt;
+    if (bounds.lastAt < minRemoveLastAt) minRemoveLastAt = bounds.lastAt;
+    if (bounds.lastAt > maxRemoveLastAt) maxRemoveLastAt = bounds.lastAt;
+    if (bounds.startedAt < minRemoveStartedAt) minRemoveStartedAt = bounds.startedAt;
+  }
+  if (mergedDeletedIds.length) {
+    // Merged sessions come from within the batch's active window [minSessionTs, maxSessionTs].
+    if (minSessionTs < minRemoveLastAt) minRemoveLastAt = minSessionTs;
+    if (maxSessionTs > maxRemoveLastAt) maxRemoveLastAt = maxSessionTs;
+    if (minSessionTs < minRemoveStartedAt) minRemoveStartedAt = minSessionTs;
   }
   const hasSessionlessInBatch = inserted.some(
     (row) => row.session_id === "" && !NON_TRAFFIC_SET.has(String(row.name)),
@@ -1376,6 +1407,10 @@ export async function insertReceiptsWithCache(
   const rollupDelta: RollupIngestDelta = {
     dirtyIds: [...dirtyIdSet],
     deletedIds: mergedDeletedIds,
+    existingDirtyIds: existingRollupIds,
+    minRemoveLastAt,
+    maxRemoveLastAt,
+    minRemoveStartedAt,
     minSessionTs,
     maxSessionTs,
     newSessionsDelta: dirty.size - existingDirtyIds.length - committedDeletedCount,
@@ -1384,10 +1419,39 @@ export async function insertReceiptsWithCache(
     maxEventTs: maxInsertedTs,
     hasSessionlessInBatch,
   };
+  const touchedSiteRanges = new Map<string, TouchedSiteRange>();
+  const touchRange = (siteId: string, minTs: number, maxTs: number) => {
+    const existing = touchedSiteRanges.get(siteId);
+    if (!existing) {
+      touchedSiteRanges.set(siteId, { minTs, maxTs });
+    } else {
+      if (minTs < existing.minTs) existing.minTs = minTs;
+      if (maxTs > existing.maxTs) existing.maxTs = maxTs;
+    }
+  };
+  for (let i = 0; i < committedFacts.length; i++) {
+    const fact = committedFacts[i]!;
+    touchRange(fact.siteId, fact.receivedAt, fact.receivedAt);
+  }
+  for (let i = 0; i < dirtyRows.length; i++) {
+    const s = dirtyRows[i]!;
+    const orig = originalSessions.get(s.id);
+    const sMin = Math.min(s.started_at, orig?.startedAt ?? s.started_at);
+    const sMax = Math.max(s.last_at, orig?.lastAt ?? s.last_at);
+    touchRange(String(s.site_id), sMin, sMax);
+  }
+  for (let i = 0; i < mergedDeletedRanges.length; i++) {
+    const m = mergedDeletedRanges[i]!;
+    touchRange(m.siteId, m.startedAt, m.lastAt);
+  }
+  for (const bounds of attachedWebhookSessions.values()) {
+    touchRange(bounds.siteId, bounds.startedAt, bounds.lastAt);
+  }
   return {
     written: inserted.length,
     committedFacts,
     rollupDelta,
+    touchedSiteRanges,
     commitCache: () => {
       if (!cache) return;
       cache.dedup.recordCommitted(inserted as Array<{ id: string; received_at: number }>);

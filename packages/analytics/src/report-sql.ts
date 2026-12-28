@@ -123,6 +123,36 @@ export function localTimestampSQL(column: string, start: number, end: number, ti
 	return `make_timestamp((${column}+${shift})*1000)`;
 }
 export const channelFallbackSQL = fields.channel!;
+
+const paidSearchMediums = new Set(["cpc", "ppc", "paidsearch", "paid-search"]);
+const paidSocialMediums = new Set(["paid-social", "paidsocial"]);
+const emailMediums = new Set(["email", "newsletter"]);
+const displayMediums = new Set(["display", "banner", "cpm"]);
+const organicSearchSet = new Set<string>(organicSearchSources);
+const organicSocialSet = new Set<string>(organicSocialSources);
+const aiAssistantSet = new Set<string>(aiAssistantSources);
+
+/** O(1) JS equivalent of `channelFallbackSQL`, persisted at ingest so channel breakdowns avoid 117-domain SQL CASE scans. */
+export function classifyAcquisitionChannel(
+	utmMedium: string | null | undefined,
+	source: string | null | undefined,
+): string {
+	const medium = (utmMedium ?? "").toLowerCase();
+	if (medium) {
+		if (paidSearchMediums.has(medium)) return "Paid Search";
+		if (paidSocialMediums.has(medium)) return "Paid Social";
+		if (emailMediums.has(medium)) return "Email";
+		if (displayMediums.has(medium)) return "Display";
+	}
+	const rawSource = source ?? "";
+	if (!rawSource) return "Direct";
+	const lower = rawSource.toLowerCase();
+	const normalized = lower.startsWith("www.") ? lower.slice(4) : lower;
+	if (organicSearchSet.has(normalized)) return "Organic Search";
+	if (organicSocialSet.has(normalized)) return "Organic Social";
+	if (aiAssistantSet.has(normalized)) return "AI Assistants";
+	return "Referral";
+}
 fields.channel = `coalesce(nullif(e.acquisition_channel,''),${channelFallbackSQL})`;
 export function field(dimension: ReportDimension): {
 	sql: string;

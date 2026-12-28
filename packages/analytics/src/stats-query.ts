@@ -3,7 +3,7 @@ import { HttpError, statsFilterHasDimension, statsDate, statsDayStart, shiftStat
 import { HistoryReports } from './history-reports';
 import type { ReportDimension, ReportFilter, HistoryCoverage } from '@evumi/shared';
 import { goalSQL, goalJSON } from './goal-sql';
-import { SESSION_WINDOW_MS, channelFallbackSQL, excludeDiagnosticSQL, excludeNonTrafficSQL, localTimestampSQL, nativePrecedenceSQL } from './report-sql';
+import { SESSION_WINDOW_MS, channelFallbackSQL, excludeDiagnosticSQL, excludeNonTrafficSQL, localTimestampSQL, nativePrecedenceSQL, type ReportTableSources } from './report-sql';
 
 const nonEmptySessionlessCol: Partial<Record<StatsDimension, string>> = {
   'event:page': "e.pathname!=''",
@@ -34,7 +34,7 @@ const round=(n:number,digits=1)=>Math.round(n*10**digits)/10**digits;
 export class StatsQueryEngine {
   private q:StatsQuery;private scope:StatsScope & RevenueConfig;private db:string;private goals:GoalDefinition[];
   private reportingCurrency?:string;private exchangeRates?:Record<string,number>;
-  constructor(private c:DuckDBConnection,db:string,scope:StatsScope & RevenueConfig,q:StatsQuery,goals:GoalDefinition[],private options:{legacy?:boolean;reportingCurrency?:string;exchangeRates?:Record<string,number>}={}){this.q=q;this.scope=scope;this.db=db;this.goals=goals;this.reportingCurrency=options.reportingCurrency??scope.reportingCurrency;this.exchangeRates=options.exchangeRates??scope.exchangeRates;}
+  constructor(private c:DuckDBConnection,db:string,scope:StatsScope & RevenueConfig,q:StatsQuery,goals:GoalDefinition[],private options:{legacy?:boolean;reportingCurrency?:string;exchangeRates?:Record<string,number>;tableSources?:ReportTableSources;sessionTableSources?:ReportTableSources;fullReadDb?:string;hasPublishedImports?:boolean;getPublishedFiles?:()=>Promise<Row[]>}={}){this.q=q;this.scope=scope;this.db=db;this.goals=goals;this.reportingCurrency=options.reportingCurrency??scope.reportingCurrency;this.exchangeRates=options.exchangeRates??scope.exchangeRates;}
   private async rows(sql:string,values:DuckDBValue[]=[]):Promise<Row[]>{try{return (await this.c.runAndReadAll(sql,values)).getRowObjectsJson() as Row[];}catch(error){if(/invalid perl operator|invalid escape|missing \)|invalid repetition|invalid character class|unterminated|invalid range|pattern too large/i.test(String(error)))throw new HttpError(400,'Invalid regular expression');throw error;}}
   private interval(d:string){return d==='time'?(this.scope.end-this.scope.start<=2*86400000?'hour':this.scope.end-this.scope.start>366*86400000?'month':'day'):d.slice(5);}
   private expr(d:StatsDimension,alias='e'):SQL {
@@ -133,10 +133,17 @@ export class StatsQueryEngine {
   }
   private base(meta:{entry:Set<string>;exit:Set<string>;needed:boolean},needSessions:boolean):SQL{
     const s=this.scope;
-    const parts=[`eligible AS (SELECT * FROM ${this.db}.events e WHERE e.site_id=? AND e.received_at>=? AND e.received_at<? AND ${excludeDiagnosticSQL('e')}${this.q.include.imports ? nativePrecedenceSQL(this.db) : ''})`];
+    const eventsSource=this.options.tableSources?.events ?? `${this.db}.events`;
+    const fullDb=this.options.fullReadDb ?? this.db;
+    // Sessions and session_meta must read across full site hot+cold partitions so sessions
+    // spanning a UTC midnight cold-Parquet boundary never lose entry/exit/bounce context.
+    const sessionsSource=this.options.sessionTableSources?.sessions ?? `${fullDb}.sessions`;
+    const sessionEventsSource=this.options.sessionTableSources?.events ?? `${fullDb}.events`;
+    const applyPrecedence=this.q.include.imports && this.options.hasPublishedImports !== false;
+    const parts=[`eligible AS (SELECT * FROM ${eventsSource} e WHERE e.site_id=? AND e.received_at>=? AND e.received_at<? AND ${excludeDiagnosticSQL('e')}${applyPrecedence ? nativePrecedenceSQL(this.db) : ''})`];
     const values:DuckDBValue[]=[s.siteId,BigInt(s.start),BigInt(s.end)];
     if(needSessions||meta.needed){
-      parts.push(`site_sessions AS (SELECT id,site_id,started_at,last_at,last_behavior_at,is_bounce FROM ${this.db}.sessions WHERE site_id=? AND last_at>=? AND started_at<?)`);
+      parts.push(`site_sessions AS (SELECT id,site_id,started_at,last_at,last_behavior_at,is_bounce FROM ${sessionsSource} WHERE site_id=? AND last_at>=? AND started_at<?)`);
       values.push(s.siteId,BigInt(s.start - SESSION_WINDOW_MS),BigInt(s.end + SESSION_WINDOW_MS));
     }
     if(meta.needed){
@@ -147,7 +154,7 @@ export class StatsQueryEngine {
         ...[...meta.exit].map(col=>`arg_max(a.${col},${exitKey}) exit_${col}`),
       ].join(',');
       parts.push(`selected_sessions AS (SELECT s.id AS session_id,s.started_at,s.last_at FROM site_sessions s WHERE s.id IN (SELECT DISTINCT session_id FROM eligible))`);
-      parts.push(`session_meta AS (SELECT a.session_id,${cols} FROM ${this.db}.events a JOIN selected_sessions ss ON ss.session_id=a.session_id WHERE a.site_id=? AND ${excludeNonTrafficSQL('a')} AND a.received_at>=(SELECT min(started_at) FROM selected_sessions) AND a.received_at<=(SELECT max(last_at) FROM selected_sessions) AND a.received_at>=ss.started_at AND a.received_at<=ss.last_at GROUP BY a.session_id)`);
+      parts.push(`session_meta AS (SELECT a.session_id,${cols} FROM ${sessionEventsSource} a JOIN selected_sessions ss ON ss.session_id=a.session_id WHERE a.site_id=? AND ${excludeNonTrafficSQL('a')} AND a.received_at>=(SELECT min(started_at) FROM selected_sessions) AND a.received_at<=(SELECT max(last_at) FROM selected_sessions) AND a.received_at>=ss.started_at AND a.received_at<=ss.last_at GROUP BY a.session_id)`);
       values.push(s.siteId);
     }
     return {sql:`WITH ${parts.join(',')}`,values};
@@ -229,14 +236,15 @@ export class StatsQueryEngine {
     if(dimensions.some(d=>!d))unsupported=true;
     if(unsupported)filters.push({dimension:'goal',operator:'is',values:['unsupported-public-query']});
     const time=this.q.dimensions.find(d=>d.startsWith('time')),interval=time?this.interval(time):'day';
-    const reports=new HistoryReports(this.c,this.db,{...this.scope,includeImported:this.q.include.imports===true,filters,goalDefinitions:this.goals,interval:interval==='hour'||interval==='minute'?interval:'day'});
+    const reports=new HistoryReports(this.c,this.db,{...this.scope,includeImported:this.q.include.imports===true,filters,goalDefinitions:this.goals,interval:interval==='hour'||interval==='minute'?interval:'day'},{getPublishedFiles:this.options.getPublishedFiles});
     return reports.statsContribution(dimensions.filter(Boolean) as Array<ReportDimension|'date'>,interval);
   }
   async run():Promise<StatsResult>{
     const q=this.q;
     if(q.date_range==='all'){
-      const raw=(await this.rows(`SELECT min(received_at) first_at FROM ${this.db}.events WHERE site_id=? AND ${excludeNonTrafficSQL()}`,[this.scope.siteId]))[0]?.first_at;
-      const imported=q.include.imports?(await this.rows(`SELECT min(epoch_ms(timezone(m.timezone,CAST(f.start_date AS TIMESTAMP)))) first_at FROM ${this.db}.import_manifests m JOIN ${this.db}.import_files f ON f.import_id=m.id WHERE m.site_id=? AND m.state='published'`,[this.scope.siteId]))[0]?.first_at:null;
+      const eventsSource=this.options.tableSources?.events ?? `${this.db}.events`;
+      const raw=(await this.rows(`SELECT min(received_at) first_at FROM ${eventsSource} WHERE site_id=? AND ${excludeNonTrafficSQL()}`,[this.scope.siteId]))[0]?.first_at;
+      const imported=q.include.imports && this.options.hasPublishedImports !== false ? (await this.rows(`SELECT min(epoch_ms(timezone(m.timezone,CAST(f.start_date AS TIMESTAMP)))) first_at FROM ${this.db}.import_manifests m JOIN ${this.db}.import_files f ON f.import_id=m.id WHERE m.site_id=? AND m.state='published'`,[this.scope.siteId]))[0]?.first_at:null;
       const candidates=[raw,imported].filter(x=>x!==null&&x!==undefined).map(Number);
       this.scope={...this.scope,start:statsDayStart(statsDate(candidates.length?Math.min(...candidates,this.scope.end-1):this.scope.end-1,this.scope.timezone),this.scope.timezone)};
     }

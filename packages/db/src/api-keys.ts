@@ -70,7 +70,9 @@ export function authenticateApiKey(db:ControlDatabase,authorization:string|null,
     const usage=db.sqlite.query<{started_at:number;requests:number},[string]>('SELECT started_at,requests FROM api_key_limits WHERE key_id=?').get(key.id)!;
     if(usage.requests>=600)throw new ApiRateLimitError(Math.max(1,Math.ceil((usage.started_at+3600000-now)/1000)));
     db.sqlite.query('UPDATE api_key_limits SET requests=requests+1 WHERE key_id=?').run(key.id);
-    db.sqlite.query('UPDATE api_keys SET last_used_at=? WHERE id=?').run(now,key.id);
+    if (key.lastUsedAt === null || now - key.lastUsedAt >= 60_000) {
+      db.sqlite.query('UPDATE api_keys SET last_used_at=? WHERE id=?').run(now, key.id);
+    }
     return {keyId:key.id,userId:key.userId,kind:key.kind,teamId,siteIds:key.siteIds,remaining:599-usage.requests,resetAt:usage.started_at+3600000};
   })();
 }

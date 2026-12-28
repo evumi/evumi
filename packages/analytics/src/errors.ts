@@ -17,7 +17,7 @@ import {
   type ErrorsReport,
   type ReportRequest,
 } from "@evumi/shared";
-import { SESSION_WINDOW_MS, field, filterSQL, filtersNeedSessions } from "./report-sql";
+import { SESSION_WINDOW_MS, field, filterSQL, filtersNeedSessions, type ReportTableSources } from "./report-sql";
 
 type Row = Record<string, unknown>;
 type SQL = { sql: string; values: DuckDBValue[] };
@@ -39,11 +39,13 @@ const bucketSQL = (ts: string, q: ReportRequest) =>
   `least(${ERROR_TREND_BUCKETS - 1},greatest(0,((${ts}-${Math.trunc(q.start)}::BIGINT)*${ERROR_TREND_BUCKETS})//${Math.max(1, Math.trunc(q.end - q.start))}::BIGINT))`;
 
 /** Site, time range, event name and the dashboard's filters. A page filter addresses the event's own page. */
-function scope(q: ReportRequest, db: string): SQL {
+function scope(q: ReportRequest, db: string, tableSources?: ReportTableSources): SQL {
   const filters = filterSQL(q.filters, field, q.goalDefinitions);
   const withSessions = filtersNeedSessions(q.filters);
+  const eventsSource = tableSources?.events ?? `${db}.events`;
+  const sessionsSource = tableSources?.sessions ?? `${db}.sessions`;
   return {
-    sql: `FROM ${db}.events e${withSessions ? ` JOIN ${db}.sessions s ON e.session_id=s.id` : ""} WHERE e.site_id=? AND e.received_at>=? AND e.received_at<?${withSessions ? " AND s.site_id=? AND s.last_at>=? AND s.started_at<?" : ""} AND e.name=? AND e.source_id='native'${filters.sql}`,
+    sql: `FROM ${eventsSource} e${withSessions ? ` JOIN ${sessionsSource} s ON e.session_id=s.id` : ""} WHERE e.site_id=? AND e.received_at>=? AND e.received_at<?${withSessions ? " AND s.site_id=? AND s.last_at>=? AND s.started_at<?" : ""} AND e.name=? AND e.source_id='native'${filters.sql}`,
     values: [
       q.siteId, BigInt(q.start), BigInt(q.end),
       ...(withSessions ? [q.siteId, BigInt(q.start - SESSION_WINDOW_MS), BigInt(q.end + SESSION_WINDOW_MS)] : []),
@@ -94,19 +96,26 @@ const issueOf = (row: Row, trendJson: unknown): ErrorIssue => {
 };
 
 /** Exported for tests of the SQL invariants. */
-export function buildErrorsSQL(db: string, q: ReportRequest, options: ErrorsListOptions): SQL {
-  const s = scope(q, db);
+export function buildErrorsSQL(db: string, q: ReportRequest, options: ErrorsListOptions, tableSources?: ReportTableSources): SQL {
+  const s = scope(q, db, tableSources);
+  const eventsSource = tableSources?.events ?? `${db}.events`;
   const issueFilters = `${options.origin ? " AND origin=?" : ""}${options.release ? " AND release=?" : ""}`;
   const issueValues: DuckDBValue[] = [...(options.origin ? [options.origin] : []), ...(options.release ? [options.release] : [])];
-  const search = options.search ? " WHERE contains(lower(message||' '||type),lower(?))" : "";
+  // When search is empty, rank and paginate issues_base FIRST so latest_props only scans and parses JSON for the displayed page.
+  const pagingCtes = options.search
+    ? `latest_props AS (SELECT id,coalesce(v.type,'Error') AS type,coalesce(v.message,'') AS message,coalesce(v.source,'') AS source,split_part(coalesce(v.stack,''),chr(10),1) AS culprit,coalesce(pathname,'') AS pathname FROM (SELECT e.id,e.pathname,json_transform(e.props,'${summaryPropsSchema}') AS v,row_number() OVER (PARTITION BY e.id ORDER BY e.received_at DESC,e.sequence DESC) AS rn FROM ${eventsSource} e WHERE e.site_id=? AND e.received_at>=? AND e.received_at<? AND e.name=? AND e.source_id='native' AND e.received_at>=(SELECT min(last_at) FROM issues_base) AND e.received_at<=(SELECT max(last_at) FROM issues_base) AND e.id IN (SELECT latest_id FROM issues_base)) t WHERE rn=1),
+issues AS (SELECT b.fp,b.occ,b.vis,b.first_at,b.last_at,coalesce(p.type,'Error') AS type,coalesce(p.message,'') AS message,b.origin,b.release,coalesce(p.culprit,'') AS culprit,coalesce(p.source,'') AS source,coalesce(p.pathname,'') AS pathname FROM issues_base b LEFT JOIN latest_props p ON p.id=b.latest_id),
+ranked AS (SELECT *,row_number() OVER (ORDER BY ${orderSQL(options)}) AS rk,count(*) OVER () AS total FROM issues WHERE contains(lower(message||' '||type),lower(?))),
+paged AS (SELECT * FROM ranked WHERE rk>? AND rk<=?)`
+    : `ranked_base AS (SELECT *,row_number() OVER (ORDER BY ${orderSQL(options)}) AS rk,count(*) OVER () AS total FROM issues_base),
+paged_base AS MATERIALIZED (SELECT * FROM ranked_base WHERE rk>? AND rk<=?),
+latest_props AS (SELECT id,coalesce(v.type,'Error') AS type,coalesce(v.message,'') AS message,coalesce(v.source,'') AS source,split_part(coalesce(v.stack,''),chr(10),1) AS culprit,coalesce(pathname,'') AS pathname FROM (SELECT e.id,e.pathname,json_transform(e.props,'${summaryPropsSchema}') AS v,row_number() OVER (PARTITION BY e.id ORDER BY e.received_at DESC,e.sequence DESC) AS rn FROM ${eventsSource} e WHERE e.site_id=? AND e.received_at>=? AND e.received_at<? AND e.name=? AND e.source_id='native' AND e.received_at>=(SELECT min(last_at) FROM paged_base) AND e.received_at<=(SELECT max(last_at) FROM paged_base) AND e.id IN (SELECT latest_id FROM paged_base)) t WHERE rn=1),
+paged AS (SELECT b.fp,b.occ,b.vis,b.first_at,b.last_at,coalesce(p.type,'Error') AS type,coalesce(p.message,'') AS message,b.origin,b.release,coalesce(p.culprit,'') AS culprit,coalesce(p.source,'') AS source,coalesce(p.pathname,'') AS pathname,b.rk,b.total FROM paged_base b LEFT JOIN latest_props p ON p.id=b.latest_id)`;
   const sql = `WITH parsed AS (SELECT e.id AS id,e.sequence AS seq,json_transform(e.props,'${lightPropsSchema}') AS v,e.visitor_id AS vid,e.received_at AS ts ${s.sql}),
 ev AS MATERIALIZED (SELECT id,seq,v.fingerprint AS fp,coalesce(nullif(v.origin,''),'unknown') AS origin,coalesce(v.release,'') AS release,vid,ts,${bucketSQL("ts", q)} AS b FROM parsed WHERE ${validFingerprint}),
 fev AS (SELECT * FROM ev WHERE origin NOT IN (${noiseList}) AND fp<>'${ERROR_NOISE_FINGERPRINT}'${issueFilters}),
 issues_base AS (SELECT fp,count(*)::BIGINT AS occ,count(DISTINCT vid)::BIGINT AS vis,min(ts) AS first_at,max(ts) AS last_at,arg_max(origin,row(ts,seq,id)) AS origin,arg_max(release,row(ts,seq,id)) AS release,arg_max(id,row(ts,seq,id)) AS latest_id FROM fev GROUP BY fp),
-latest_props AS (SELECT id,coalesce(v.type,'Error') AS type,coalesce(v.message,'') AS message,coalesce(v.source,'') AS source,split_part(coalesce(v.stack,''),chr(10),1) AS culprit,coalesce(pathname,'') AS pathname FROM (SELECT e.id,e.pathname,json_transform(e.props,'${summaryPropsSchema}') AS v,row_number() OVER (PARTITION BY e.id ORDER BY e.received_at DESC,e.sequence DESC) AS rn FROM ${db}.events e WHERE e.site_id=? AND e.received_at>=? AND e.received_at<? AND e.name=? AND e.source_id='native' AND e.id IN (SELECT latest_id FROM issues_base)) t WHERE rn=1),
-issues AS (SELECT b.fp,b.occ,b.vis,b.first_at,b.last_at,coalesce(p.type,'Error') AS type,coalesce(p.message,'') AS message,b.origin,b.release,coalesce(p.culprit,'') AS culprit,coalesce(p.source,'') AS source,coalesce(p.pathname,'') AS pathname FROM issues_base b LEFT JOIN latest_props p ON p.id=b.latest_id),
-ranked AS (SELECT *,row_number() OVER (ORDER BY ${orderSQL(options)}) AS rk,count(*) OVER () AS total FROM issues${search}),
-paged AS (SELECT * FROM ranked WHERE rk>? AND rk<=?),
+${pagingCtes},
 trends AS (SELECT fp,to_json(list({'b':b,'n':n})) AS t FROM (SELECT fp,b,count(*)::BIGINT AS n FROM fev WHERE fp IN (SELECT fp FROM paged) GROUP BY ALL) GROUP BY fp)
 ${part("issue", "FROM paged p LEFT JOIN trends t ON t.fp=p.fp", { k: "p.fp", s1: "p.type", s2: "p.message", s3: "p.origin", s4: "p.release", s5: "p.culprit", s6: "p.source", s7: "p.pathname", n1: "p.occ", n2: "p.vis", n3: "p.first_at", n4: "p.last_at", n5: "p.total", j: "t.t" })}
 UNION ALL ${part("summary", "FROM (SELECT count(*)::BIGINT AS occ,count(DISTINCT vid)::BIGINT AS vis,count(DISTINCT fp)::BIGINT AS issues FROM fev)", { n1: "occ", n2: "vis", n3: "issues", j: trendJSON("b", "FROM fev") })}
@@ -114,14 +123,15 @@ UNION ALL ${part("noise", "FROM ev WHERE origin IN (" + noiseList + ") GROUP BY 
 UNION ALL ${part("release", "FROM (SELECT release,count(*)::BIGINT AS n FROM ev WHERE origin NOT IN (" + noiseList + ") AND fp<>'" + ERROR_NOISE_FINGERPRINT + "' AND release<>'' GROUP BY release ORDER BY n DESC,release LIMIT 20)", { k: "release", n1: "n" })}`;
   return {
     sql,
-    // Placeholders in statement order: the scope, the issue filters, latest_props bounds, the search, the page.
-    values: [...s.values, ...issueValues, q.siteId, BigInt(q.start), BigInt(q.end), ERROR_EVENT_NAME, ...(options.search ? [options.search] : []), options.offset, options.offset + options.limit],
+    values: options.search
+      ? [...s.values, ...issueValues, q.siteId, BigInt(q.start), BigInt(q.end), ERROR_EVENT_NAME, options.search, options.offset, options.offset + options.limit]
+      : [...s.values, ...issueValues, options.offset, options.offset + options.limit, q.siteId, BigInt(q.start), BigInt(q.end), ERROR_EVENT_NAME],
   };
 }
 
 /** Issues grouped by fingerprint, totals, a trend, the noise bucket and the releases seen. */
-export async function queryErrors(connection: DuckDBConnection, db: string, q: ReportRequest, options: ErrorsListOptions): Promise<ErrorsReport> {
-  const { sql, values } = buildErrorsSQL(db, q, options);
+export async function queryErrors(connection: DuckDBConnection, db: string, q: ReportRequest, options: ErrorsListOptions, tableSources?: ReportTableSources): Promise<ErrorsReport> {
+  const { sql, values } = buildErrorsSQL(db, q, options, tableSources);
   const rows = (await connection.runAndReadAll(sql, values)).getRowObjectsJson() as Row[];
   const issues = rows.filter((row) => row.kind === "issue").map((row) => issueOf(row, row.j));
   const first = rows.find((row) => row.kind === "issue");
@@ -145,8 +155,9 @@ function sortIssues(issues: ErrorIssue[], options: ErrorsListOptions): ErrorIssu
 }
 
 /** Exported for tests of the SQL invariants. */
-export function buildErrorIssueSQL(db: string, q: ReportRequest, fingerprint: string): SQL {
-  const s = scope(q, db);
+export function buildErrorIssueSQL(db: string, q: ReportRequest, fingerprint: string, tableSources?: ReportTableSources): SQL {
+  const s = scope(q, db, tableSources);
+  const eventsSource = tableSources?.events ?? `${db}.events`;
   const dimensionSQL: Record<ErrorBreakdownDimension, string> = { page: "pathname", browser: "browser", os: "os", release: "release", device: "device" };
   const breakdown = (dimension: ErrorBreakdownDimension) => part(`b:${dimension}`,
     `FROM (SELECT ${dimensionSQL[dimension]} AS name,count(*)::BIGINT AS occ,count(DISTINCT vid)::BIGINT AS vis,row_number() OVER (ORDER BY count(*) DESC,${dimensionSQL[dimension]}) AS rn FROM ev GROUP BY ${dimensionSQL[dimension]}) WHERE rn<=${ERROR_DETAIL_ROWS}`,
@@ -154,7 +165,7 @@ export function buildErrorIssueSQL(db: string, q: ReportRequest, fingerprint: st
   const sql = `WITH parsed AS (SELECT e.id AS id,e.sequence AS seq,json_transform(e.props,'${lightPropsSchema}') AS v,e.visitor_id AS vid,e.session_id AS sid,e.received_at AS ts,e.pathname AS pathname,e.browser AS browser,e.os AS os,e.device AS device ${s.sql}),
 ev AS MATERIALIZED (SELECT id,seq,coalesce(nullif(v.origin,''),'unknown') AS origin,coalesce(v.release,'') AS release,vid,sid,ts,pathname,coalesce(nullif(browser,''),'') AS browser,coalesce(nullif(os,''),'') AS os,coalesce(nullif(device,''),'') AS device,${bucketSQL("ts", q)} AS b FROM parsed WHERE v.fingerprint=? AND v.fingerprint<>'${ERROR_NOISE_FINGERPRINT}' AND coalesce(nullif(v.origin,''),'unknown') NOT IN (${noiseList})),
 recent_ev AS MATERIALIZED (SELECT id,seq,ts,sid,pathname,browser,os,device,release,origin FROM ev ORDER BY ts DESC,seq DESC,id DESC LIMIT ${ERROR_RECENT_ROWS}),
-recent_props AS MATERIALIZED (SELECT id,coalesce(v.type,'Error') AS type,coalesce(v.message,'') AS message,coalesce(v.source,'') AS source,coalesce(v.stack,'') AS stack FROM (SELECT e.id,json_transform(e.props,'${detailPropsSchema}') AS v,row_number() OVER (PARTITION BY e.id ORDER BY e.received_at DESC,e.sequence DESC) AS rn FROM ${db}.events e WHERE e.site_id=? AND e.received_at>=? AND e.received_at<? AND e.name=? AND e.source_id='native' AND e.received_at>=(SELECT min(ts) FROM recent_ev) AND e.received_at<=(SELECT max(ts) FROM recent_ev) AND e.id IN (SELECT id FROM recent_ev)) t WHERE rn=1),
+recent_props AS MATERIALIZED (SELECT id,coalesce(v.type,'Error') AS type,coalesce(v.message,'') AS message,coalesce(v.source,'') AS source,coalesce(v.stack,'') AS stack FROM (SELECT e.id,json_transform(e.props,'${detailPropsSchema}') AS v,row_number() OVER (PARTITION BY e.id ORDER BY e.received_at DESC,e.sequence DESC) AS rn FROM ${eventsSource} e WHERE e.site_id=? AND e.received_at>=? AND e.received_at<? AND e.name=? AND e.source_id='native' AND e.received_at>=(SELECT min(ts) FROM recent_ev) AND e.received_at<=(SELECT max(ts) FROM recent_ev) AND e.id IN (SELECT id FROM recent_ev)) t WHERE rn=1),
 latest AS (SELECT r.origin,r.release,r.pathname,p.type,p.message,p.source,p.stack FROM recent_ev r LEFT JOIN recent_props p ON p.id=r.id ORDER BY r.ts DESC,r.seq DESC,r.id DESC LIMIT 1)
 ${part("issue", "FROM (SELECT count(*)::BIGINT AS occ,count(DISTINCT vid)::BIGINT AS vis,min(ts) AS first_at,max(ts) AS last_at FROM ev) a LEFT JOIN latest l ON true", { s1: "l.type", s2: "l.message", s3: "l.origin", s4: "l.release", s5: "l.stack", s6: "l.source", s7: "l.pathname", n1: "a.occ", n2: "a.vis", n3: "a.first_at", n4: "a.last_at", j: trendJSON("b", "FROM ev") })}
 ${errorBreakdownDimensions.map((dimension) => `UNION ALL ${breakdown(dimension)}`).join("\n")}
@@ -163,8 +174,8 @@ UNION ALL ${part("recent", "FROM recent_ev r LEFT JOIN recent_props p ON p.id=r.
 }
 
 /** One issue: its frames, breakdowns by page, browser, OS, device and release, and its latest occurrences. */
-export async function queryErrorIssue(connection: DuckDBConnection, db: string, q: ReportRequest, fingerprint: string): Promise<ErrorIssueDetail> {
-  const { sql, values } = buildErrorIssueSQL(db, q, fingerprint);
+export async function queryErrorIssue(connection: DuckDBConnection, db: string, q: ReportRequest, fingerprint: string, tableSources?: ReportTableSources): Promise<ErrorIssueDetail> {
+  const { sql, values } = buildErrorIssueSQL(db, q, fingerprint, tableSources);
   const rows = (await connection.runAndReadAll(sql, values)).getRowObjectsJson() as Row[];
   const head = rows.find((row) => row.kind === "issue");
   const found = num(head?.n1) > 0;

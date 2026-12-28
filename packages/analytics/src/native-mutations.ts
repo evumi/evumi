@@ -1,6 +1,8 @@
 import type { DuckDBConnection, DuckDBValue } from '@duckdb/node-api';
 import { HttpError } from '@evumi/shared';
 import { attributionColumns, eventTypes, sessionTypes, writeNativeRows } from './ingest-batch';
+import { classifyAcquisitionChannel } from './report-sql';
+const utmMediumIndex = attributionColumns.indexOf('utm_medium');
 
 type Row = Record<string, any>;
 export type NativeMutation =
@@ -67,8 +69,18 @@ export async function applyMutations(c: DuckDBConnection, db: string, mutations:
       case 'merge-session':
         await c.run(`UPDATE ${db}.events SET session_id=? WHERE session_id=? AND site_id=?`,[m.into,m.from,m.site]);
         await c.run(`DELETE FROM ${db}.sessions WHERE id=? AND site_id=?`,[m.from,m.site]); break;
-      case 'attribution':
-        await c.run(`UPDATE ${db}.events SET source=?,${attributionColumns.map(x=>`${x}=?`).join(',')} WHERE session_id=?`,[m.source,...m.values,m.session]); break;
+      case 'attribution': {
+        const rawUtmMedium = utmMediumIndex >= 0 ? m.values[utmMediumIndex] : null;
+        const channel = classifyAcquisitionChannel(
+          typeof rawUtmMedium === 'string' ? rawUtmMedium : null,
+          m.source,
+        );
+        await c.run(
+          `UPDATE ${db}.events SET source=?,acquisition_channel=?,${attributionColumns.map(x=>`${x}=?`).join(',')} WHERE session_id=?`,
+          [m.source, channel, ...m.values, m.session],
+        );
+        break;
+      }
       case 'batch': await c.run(`INSERT INTO ${db}.ingest_batches VALUES (?,?,?)`,[m.id,BigInt(m.at),m.written]); break;
       case 'bots':
         await c.run(`DELETE FROM ${db}.bot_events WHERE received_at<?`,[BigInt(m.cutoff)]);

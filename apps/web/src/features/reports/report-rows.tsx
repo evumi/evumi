@@ -51,6 +51,27 @@ const namesFor = (locale?: "en" | "zh-CN"): Record<string, string> => ({
   get Mobile() { return m.mobile_2e0733({}, { locale }); },
   get Tablet() { return m.tablet_2e48db({}, { locale }); },
 });
+const regionDisplayNames = new Map<string, Intl.DisplayNames>();
+const oneDecimalNumberFormatters = new Map<string, Intl.NumberFormat>();
+
+function getRegionDisplayNames(locale: string): Intl.DisplayNames {
+  let names = regionDisplayNames.get(locale);
+  if (!names) {
+    names = new Intl.DisplayNames([locale], { type: "region" });
+    regionDisplayNames.set(locale, names);
+  }
+  return names;
+}
+
+function getOneDecimalNumberFormatter(locale: string): Intl.NumberFormat {
+  let fmt = oneDecimalNumberFormatters.get(locale);
+  if (!fmt) {
+    fmt = new Intl.NumberFormat(locale, { maximumFractionDigits: 1 });
+    oneDecimalNumberFormatters.set(locale, fmt);
+  }
+  return fmt;
+}
+
 export function displayName(name: string, dimension: string, locale?: "en" | "zh-CN") {
   if (!name || name === "(direct)")
     return dimension === "source" || dimension === "referrer"
@@ -60,9 +81,7 @@ export function displayName(name: string, dimension: string, locale?: "en" | "zh
         : m.unknown_4d8c1c({}, { locale });
   if (name === "(not set)") return m.not_set_2f5f1d({}, { locale });
   if (dimension === "country" && /^[A-Z]{2}$/.test(name))
-    return (
-      new Intl.DisplayNames([(locale ?? getLocale())], { type: "region" }).of(name) || name
-    );
+    return getRegionDisplayNames(locale ?? getLocale()).of(name) || name;
   return namesFor(locale)[name] || name;
 }
 export function brandTarget(dimension: ReportDimension, name: string): { kind: "source" | "browser" | "os" | "device"; name: string } | null {
@@ -218,7 +237,7 @@ export function ReportRows({
             sortDescFirst: true,
             cell: ({ getValue }: { getValue: () => unknown }) => {
               const value = getValue() as number | null | undefined;
-              return value == null ? "—" : `${new Intl.NumberFormat((locale ?? getLocale()), { maximumFractionDigits: 1 }).format(value)}%`;
+              return value == null ? "—" : `${getOneDecimalNumberFormatter(locale ?? getLocale()).format(value)}%`;
             },
           },
           {
@@ -282,7 +301,7 @@ export function GoalReportRows({
           cell: ({ row }) => (
             <Button
               variant="ghost"
-              className="report-bar h-8 min-h-8 w-full justify-start px-2 font-normal hover:underline"
+              className="report-bar w-full justify-start px-2 font-normal hover:underline"
               style={{ "--share": `${(100 * (row.original.visitors ?? 0)) / max}%` } as CSSProperties}
               onClick={() => onFilter("goal", row.original.id)}
             >

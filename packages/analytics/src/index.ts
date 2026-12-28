@@ -107,11 +107,16 @@ type QueuedBreakdownMeta = {
 	offset: number;
 	order: BreakdownOrder;
 };
+type TouchedSiteRange = { minTs: number; maxTs: number };
+type CachedTotalsEntry = { promise: ReturnType<SharedTotals>; team: string; siteId: string; start: number; end: number };
+type CachedBreakdownEntry = { report: DimensionReport; team: string; siteId: string; start: number; end: number };
 type Job = {
 	kind: Lane;
 	team?: string;
 	concurrent?: boolean;
 	breakdownMeta?: QueuedBreakdownMeta;
+	/** Populated by `ingestMany` when a normal commit touches only specific `(siteId, [minTs, maxTs])` ranges. */
+	touchedRanges?: Map<string, TouchedSiteRange>;
 	queuedAt: number;
 	signal?: AbortSignal;
 	timing?: RequestTiming;
@@ -153,9 +158,11 @@ export class AnalyticsStore {
 	private aging = { read: 250, write: 1000, background: 10000 };
 	private writesByTeam = new Map<string, number>();
 	private globalWrites = 0;
-	private totalsCache = new Map<string, ReturnType<SharedTotals>>();
-	private coalescedBreakdowns = new Map<string, DimensionReport>();
+	private totalsCache = new Map<string, CachedTotalsEntry>();
+	private coalescedBreakdowns = new Map<string, CachedBreakdownEntry>();
 	private siteFacts = new Map<string, Map<string, SiteReadFacts>>();
+	/** Cached published import_files rows per `(db, siteId)` so native-only sites skip metadata queries. */
+	private publishedImports = new Map<string, Map<string, Row[]>>();
 	private totalHits = 0;
 	private cancelled = 0;
 	private interrupted = 0;
@@ -303,9 +310,41 @@ export class AnalyticsStore {
 	private invalidateTeamCache(db: string, preserveRollup = false) {
 		this.teamCaches.delete(db);
 		this.siteFacts.delete(db);
+		this.publishedImports.delete(db);
 		if (!preserveRollup) this.rollupStates.delete(db);
-		const prefix = `${db}:`;
-		for (const k of this.coalescedBreakdowns.keys()) if (k.startsWith(prefix)) this.coalescedBreakdowns.delete(k);
+		for (const [k, entry] of this.totalsCache) if (entry.team === db) this.totalsCache.delete(k);
+		for (const [k, entry] of this.coalescedBreakdowns) if (entry.team === db) this.coalescedBreakdowns.delete(k);
+	}
+	private async getPublishedImportFiles(db: string, siteId: string, conn: DuckDBConnection = this.connection): Promise<Row[]> {
+		const useCache = this.isConnectionUnpatched();
+		let teamMap = useCache ? this.publishedImports.get(db) : undefined;
+		const cached = teamMap?.get(siteId);
+		if (cached !== undefined) {
+			teamMap!.delete(siteId);
+			teamMap!.set(siteId, cached);
+			return cached;
+		}
+		const rows = await this.rowsOn(
+			conn,
+			`SELECT m.id,m.source,m.timezone,f.filename,f.dataset,f.columns_json,
+      epoch_ms(timezone(m.timezone,CAST(f.start_date AS TIMESTAMP))) start_at,
+      epoch_ms(timezone(m.timezone,CAST(f.end_date AS TIMESTAMP)+INTERVAL '1 day')) end_at
+      FROM ${db}.import_manifests m JOIN ${db}.import_files f ON f.import_id=m.id
+      WHERE m.site_id=? AND m.state='published' ORDER BY start_at,m.id,f.filename`,
+			[siteId],
+		);
+		if (useCache) {
+			if (!teamMap) {
+				teamMap = new Map();
+				this.publishedImports.set(db, teamMap);
+			}
+			teamMap.delete(siteId);
+			teamMap.set(siteId, rows);
+			while (teamMap.size > MAX_SITE_FACTS_PER_TEAM) {
+				teamMap.delete(teamMap.keys().next().value!);
+			}
+		}
+		return rows;
 	}
 	private getTeamSiteFactsMap(db: string): Map<string, SiteReadFacts> {
 		let map = this.siteFacts.get(db);
@@ -495,7 +534,11 @@ export class AnalyticsStore {
 		}
 		return null;
 	}
-	private serial<T>(operation: () => Promise<T>, kind: Lane = "write", teamId?: string): Promise<T> {
+	private serial<T>(
+		operation: (job: Job) => Promise<T>,
+		kind: Lane = "write",
+		teamId?: string,
+	): Promise<T> {
 		if (this.closed) return Promise.reject(new HttpError(503, "Analytics store is closed"));
 		if (this.pending >= this.maxPending) return Promise.reject(new HttpError(503, "Analytics is busy"));
 		const store = this.request.getStore();
@@ -505,7 +548,7 @@ export class AnalyticsStore {
 		this.pending++;
 		const team = teamId ? teamAlias(teamId) : undefined;
 		return new Promise<T>((resolve, reject) => {
-			const job: Job = { kind, team, queuedAt: performance.now(), signal, timing, run: () => operation() as Promise<unknown>, resolve: resolve as (v: unknown) => void, reject };
+			const job: Job = { kind, team, queuedAt: performance.now(), signal, timing, run: () => operation(job) as Promise<unknown>, resolve: resolve as (v: unknown) => void, reject };
 			if (signal) {
 				job.abort = () => {
 					if (this.running === job) { job.interrupted = true; this.interrupted++; this.connection.interrupt(); return; }
@@ -690,25 +733,43 @@ export class AnalyticsStore {
 				if (job.timing) job.timing.execMs += Math.max(0, performance.now() - startedAt);
 				if (job.abort) job.signal!.removeEventListener("abort", job.abort);
 				if (job.kind === "write" || job.kind === "background") {
-					if (job.team) {
+					if (job.team && job.touchedRanges) {
+						// Site- and time-range-scoped invalidation: live ingestion for site A today
+						// never wipes cached denominators/breakdowns for other sites or closed historical ranges.
+						if (job.touchedRanges.size > 0) {
+							for (const [k, entry] of this.totalsCache) {
+								if (entry.team !== job.team) continue;
+								const range = job.touchedRanges.get(entry.siteId);
+								if (range && entry.start <= range.maxTs + SESSION_WINDOW_MS && entry.end >= range.minTs - SESSION_WINDOW_MS) {
+									this.totalsCache.delete(k);
+								}
+							}
+							for (const [k, entry] of this.coalescedBreakdowns) {
+								if (entry.team !== job.team) continue;
+								const range = job.touchedRanges.get(entry.siteId);
+								if (range && entry.start <= range.maxTs + SESSION_WINDOW_MS && entry.end >= range.minTs - SESSION_WINDOW_MS) {
+									this.coalescedBreakdowns.delete(k);
+								}
+							}
+						}
+					} else if (job.team) {
 						const next = (this.writesByTeam.get(job.team) ?? 0) + 1;
 						this.writesByTeam.delete(job.team);
 						this.writesByTeam.set(job.team, next);
 						if (this.writesByTeam.size > 4096) {
 							const oldest = this.writesByTeam.keys().next().value!;
 							this.writesByTeam.delete(oldest);
-							const oldPrefix = `${oldest}:`;
-							for (const k of this.totalsCache.keys()) if (k.startsWith(oldPrefix)) this.totalsCache.delete(k);
-							for (const k of this.coalescedBreakdowns.keys()) if (k.startsWith(oldPrefix)) this.coalescedBreakdowns.delete(k);
+							for (const [k, entry] of this.totalsCache) if (entry.team === oldest) this.totalsCache.delete(k);
+							for (const [k, entry] of this.coalescedBreakdowns) if (entry.team === oldest) this.coalescedBreakdowns.delete(k);
 						}
-						const prefix = `${job.team}:`;
-						for (const k of this.totalsCache.keys()) if (k.startsWith(prefix)) this.totalsCache.delete(k);
-						for (const k of this.coalescedBreakdowns.keys()) if (k.startsWith(prefix)) this.coalescedBreakdowns.delete(k);
+						for (const [k, entry] of this.totalsCache) if (entry.team === job.team) this.totalsCache.delete(k);
+						for (const [k, entry] of this.coalescedBreakdowns) if (entry.team === job.team) this.coalescedBreakdowns.delete(k);
 					} else {
 						this.globalWrites++;
 						this.totalsCache.clear();
 						this.coalescedBreakdowns.clear();
 						this.siteFacts.clear();
+						this.publishedImports.clear();
 						for (const cache of this.teamCaches.values()) cache.coverage.invalidate();
 					}
 				}
@@ -750,7 +811,7 @@ export class AnalyticsStore {
 			);
 		});
 	}
-	private sharedTotalsFor(db: string): SharedTotals {
+	private sharedTotalsFor(db: string, q: Pick<ReportRequest, "siteId" | "start" | "end">): SharedTotals {
 		return (key, compute) => {
 			const signal = this.request.getStore()?.signal;
 			const scoped = this.totalsScopedKey(db, key);
@@ -759,7 +820,7 @@ export class AnalyticsStore {
 				this.totalsCache.delete(scoped);
 				this.totalsCache.set(scoped, entry);
 				this.totalHits++;
-				return this.awaitWithAbort(entry, signal).then(
+				return this.awaitWithAbort(entry.promise, signal).then(
 					(value) => structuredClone(value),
 					(err) => {
 						if (signal?.aborted || (err instanceof HttpError && err.status === 499)) {
@@ -770,16 +831,16 @@ export class AnalyticsStore {
 					},
 				);
 			}
-			entry = compute();
-			const ownEntry = entry;
-			ownEntry.catch(() => {
-				if (this.totalsCache.get(scoped) === ownEntry) this.totalsCache.delete(scoped);
+			const promise = compute();
+			const cached: CachedTotalsEntry = { promise, team: db, siteId: q.siteId, start: q.start, end: q.end };
+			promise.catch(() => {
+				if (this.totalsCache.get(scoped) === cached) this.totalsCache.delete(scoped);
 			});
-			this.totalsCache.set(scoped, ownEntry);
-			while (this.totalsCache.size > 32) {
+			this.totalsCache.set(scoped, cached);
+			while (this.totalsCache.size > 64) {
 				this.totalsCache.delete(this.totalsCache.keys().next().value!);
 			}
-			return this.awaitWithAbort(ownEntry, signal).then((value) => structuredClone(value));
+			return this.awaitWithAbort(promise, signal).then((value) => structuredClone(value));
 		};
 	}
 	private reportScopeKey(db: string, q: ReportRequest): string {
@@ -800,10 +861,10 @@ export class AnalyticsStore {
 	private breakdownScopedKey(db: string, scopeKey: string, dimension: ReportDimension, limit: number, search: string, offset: number, order: BreakdownOrder): string {
 		return `${this.totalsScopedKey(db, scopeKey)}:${JSON.stringify([dimension, limit, offset, order.sort, order.direction, search])}`;
 	}
-	private putCoalescedBreakdown(key: string, report: DimensionReport) {
+	private putCoalescedBreakdown(key: string, report: DimensionReport, db: string, q: Pick<ReportRequest, "siteId" | "start" | "end">) {
 		this.coalescedBreakdowns.delete(key);
-		this.coalescedBreakdowns.set(key, report);
-		while (this.coalescedBreakdowns.size > 64) {
+		this.coalescedBreakdowns.set(key, { report, team: db, siteId: q.siteId, start: q.start, end: q.end });
+		while (this.coalescedBreakdowns.size > 128) {
 			this.coalescedBreakdowns.delete(this.coalescedBreakdowns.keys().next().value!);
 		}
 	}
@@ -886,9 +947,10 @@ export class AnalyticsStore {
 			tableSources,
 			sessionRollup,
 			rollupDb: db,
+			getPublishedFiles: () => this.getPublishedImportFiles(db, q.siteId, conn),
 			boundaryEventsSource: (winStart, winEnd) =>
 				buildPrunedTableSources(db, coldMeta, winStart, winEnd, q.siteId)?.events ?? `${this.readScope(db, winStart)}.events`,
-			totals: this.sharedTotalsFor(db),
+			totals: this.sharedTotalsFor(db, q),
 			peekTotals: (key) => {
 				const signal = this.request.getStore()?.signal;
 				const scoped = this.totalsScopedKey(db, key);
@@ -897,14 +959,14 @@ export class AnalyticsStore {
 				this.totalsCache.delete(scoped);
 				this.totalsCache.set(scoped, entry);
 				this.totalHits++;
-				return this.awaitWithAbort(entry, signal).then((value) => structuredClone(value));
+				return this.awaitWithAbort(entry.promise, signal).then((value) => structuredClone(value));
 			},
 			putTotals: (key, value) => {
 				const scoped = this.totalsScopedKey(db, key);
-				const entry = Promise.resolve(structuredClone(value));
+				const entry: CachedTotalsEntry = { promise: Promise.resolve(structuredClone(value)), team: db, siteId: q.siteId, start: q.start, end: q.end };
 				this.totalsCache.delete(scoped);
 				this.totalsCache.set(scoped, entry);
-				while (this.totalsCache.size > 32) {
+				while (this.totalsCache.size > 64) {
 					this.totalsCache.delete(this.totalsCache.keys().next().value!);
 				}
 			},
@@ -928,7 +990,7 @@ export class AnalyticsStore {
 									search: meta.search,
 									offset: meta.offset,
 									order: meta.order,
-									onResult: (report) => this.putCoalescedBreakdown(freshKey, report),
+									onResult: (report) => this.putCoalescedBreakdown(freshKey, report, db, q),
 								});
 							}
 							return specs;
@@ -1196,8 +1258,8 @@ export class AnalyticsStore {
 	}
 	checkImportCoverage(teamId:string,siteId:string,input:Parameters<ImportStorage['checkCoverage']>[1]) { return this.withImports(teamId,s=>s.checkCoverage(siteId,input), false); }
 	previewImport(teamId: string, siteId: string, id: string, options?: Parameters<ImportStorage['preview']>[2]) { return this.withImports(teamId, s => s.preview(siteId,id,options), false); }
-	publishImport(teamId: string, siteId: string, id: string, options?: Parameters<ImportStorage['publish']>[2]) { return this.withImports(teamId, async s => { try { return await s.publish(siteId,id,options); } finally { const alias = teamAlias(teamId); this.teamCaches.get(alias)?.coverage.invalidate(); this.siteFacts.get(alias)?.delete(siteId); } }); }
-	revokeImport(teamId: string, siteId: string, id: string) { return this.withImports(teamId, async s => { try { return await s.revoke(siteId,id); } finally { const alias = teamAlias(teamId); this.teamCaches.get(alias)?.coverage.invalidate(); this.siteFacts.get(alias)?.delete(siteId); } }); }
+	publishImport(teamId: string, siteId: string, id: string, options?: Parameters<ImportStorage['publish']>[2]) { return this.withImports(teamId, async s => { try { return await s.publish(siteId,id,options); } finally { const alias = teamAlias(teamId); this.teamCaches.get(alias)?.coverage.invalidate(); this.siteFacts.get(alias)?.delete(siteId); this.publishedImports.get(alias)?.delete(siteId); } }); }
+	revokeImport(teamId: string, siteId: string, id: string) { return this.withImports(teamId, async s => { try { return await s.revoke(siteId,id); } finally { const alias = teamAlias(teamId); this.teamCaches.get(alias)?.coverage.invalidate(); this.siteFacts.get(alias)?.delete(siteId); this.publishedImports.get(alias)?.delete(siteId); } }); }
 	listImports(teamId: string, siteId: string) { return this.withImports(teamId, s => s.list(siteId), false); }
 	importedReport(teamId: string, siteId: string, input: Parameters<ImportStorage['report']>[1]) { return this.withImports(teamId, s => s.report(siteId,input), false); }
 	async ingest(
@@ -1240,10 +1302,11 @@ export class AnalyticsStore {
 				uniqueBatches.push(b);
 			}
 		}
-		return this.serial(async () => {
+		return this.serial(async (job) => {
 			const db = await this.catalog(teamId);
 			const cache = this.getTeamCache(db);
 			const cold = this.coldMeta.get(db);
+			const touchedRanges = new Map<string, TouchedSiteRange>();
 			const coldReceiptOpts = {
 				...(cold?.hasColdSessions
 					? { sessionsOriginSource: `${db}.tiered.sessions`, maxColdSessionTs: cold.maxColdSessionTs }
@@ -1274,6 +1337,7 @@ export class AnalyticsStore {
 				const freshBatches = uniqueBatches.filter((b) => !existingIds.has(b.id));
 				if (!freshBatches.length) {
 					await this.connection.run("ROLLBACK");
+					job.touchedRanges = touchedRanges;
 					return batches.length > 1 ? { duplicate: true, written: 0, batches: 0 } : { duplicate: true, written: 0 };
 				}
 				committedAt = Date.now();
@@ -1324,6 +1388,28 @@ export class AnalyticsStore {
 						? [...kept].sort((a, b) => a.receivedAt - b.receivedAt || compareSequence(a.sequence, b.sequence))
 						: kept;
 					const res = await insertReceiptsWithCache(this.connection, db, events, mutations, receiptOpts);
+					if (res.touchedSiteRanges) {
+						for (const [siteId, r] of res.touchedSiteRanges) {
+							const existing = touchedRanges.get(siteId);
+							if (!existing) {
+								touchedRanges.set(siteId, { minTs: r.minTs, maxTs: r.maxTs });
+							} else {
+								if (r.minTs < existing.minTs) existing.minTs = r.minTs;
+								if (r.maxTs > existing.maxTs) existing.maxTs = r.maxTs;
+							}
+						}
+					} else {
+						for (let i = 0; i < res.committedFacts.length; i++) {
+							const fact = res.committedFacts[i]!;
+							const existing = touchedRanges.get(fact.siteId);
+							if (!existing) {
+								touchedRanges.set(fact.siteId, { minTs: fact.receivedAt, maxTs: fact.receivedAt });
+							} else {
+								if (fact.receivedAt < existing.minTs) existing.minTs = fact.receivedAt;
+								if (fact.receivedAt > existing.maxTs) existing.maxTs = fact.receivedAt;
+							}
+						}
+					}
 					commitCallbacks.push(res.commitCache);
 					commitCallbacks.push(() => this.applyIngestedSiteFacts(db, res.committedFacts));
 					const rollupState = this.rollupStates.get(db);
@@ -1390,6 +1476,8 @@ export class AnalyticsStore {
 			if (dropRollupAfterCommit) {
 				await dropSessionRollup(this.connection, db);
 				this.rollupStates.delete(db);
+			} else {
+				job.touchedRanges = touchedRanges;
 			}
 			// Best-effort post-commit retention check: never fail an already-committed batch.
 			const lastCheck = this.batchPruneCheckedAt.get(db) ?? 0;
@@ -1439,8 +1527,17 @@ export class AnalyticsStore {
   async statsQuery(scope: {teamId:string;siteId:string;timezone:string;reportingCurrency?:string;exchangeRates?:Record<string,number>},input:unknown,definitions:GoalDefinition[]=[],now=Date.now()) {
     const query=validStatsQuery(input),range=statsRange(query.date_range,scope.timezone,now),goals=validGoalDefinitions(definitions);
     return this.readConcurrent(scope.teamId, async (conn, db) => {
-      const readDb=this.readScope(db),timer=setTimeout(()=>conn.interrupt(),15000);
-      try{return await new StatsQueryEngine(conn,readDb,{...scope,...range},query,goals).run();}
+      const isAll=query.date_range==='all';
+      const fullReadDb=this.readScope(db);
+      const readDb=isAll ? fullReadDb : this.readScope(db, range.start);
+      const coldMeta=this.coldMeta.get(db);
+      const tableSources=buildPrunedTableSources(db, coldMeta, isAll ? undefined : range.start, isAll ? undefined : range.end, scope.siteId);
+      const sessionTableSources=buildPrunedTableSources(db, coldMeta, undefined, undefined, scope.siteId);
+      const timer=setTimeout(()=>conn.interrupt(),15000);
+      try{
+        const publishedFiles=query.include.imports ? await this.getPublishedImportFiles(db, scope.siteId, conn) : [];
+        return await new StatsQueryEngine(conn,readDb,{...scope,...range},query,goals,{tableSources,sessionTableSources,fullReadDb,hasPublishedImports:publishedFiles.length>0,getPublishedFiles:async()=>publishedFiles}).run();
+      }
       finally{clearTimeout(timer);}
     });
   }
@@ -1451,9 +1548,19 @@ export class AnalyticsStore {
       if(values.some(name=>!goals.some(g=>g.name===name)))throw new HttpError(400,'A goal in the filter is not configured for this site');
     }
     return this.readConcurrent(scope.teamId, async (conn, db) => {
-      const readDb=this.readScope(db),timer=setTimeout(()=>conn.interrupt(),15000);
+      const timer=setTimeout(()=>conn.interrupt(),15000);
       try {
-        const run=(query:StatsQuery)=>new StatsQueryEngine(conn,readDb,{...scope,...statsRange(query.date_range,scope.timezone,now)},query,goals,{legacy:true}).run();
+        const fullReadDb=this.readScope(db);
+        const coldMeta=this.coldMeta.get(db);
+        const sessionTableSources=buildPrunedTableSources(db, coldMeta, undefined, undefined, scope.siteId);
+        const publishedFiles=(plan.query.include.imports || plan.comparison?.include.imports) ? await this.getPublishedImportFiles(db, scope.siteId, conn) : [];
+        const run=(query:StatsQuery)=>{
+          const r=statsRange(query.date_range,scope.timezone,now);
+          const isAll=query.date_range==='all';
+          const readDb=isAll ? fullReadDb : this.readScope(db, r.start);
+          const tableSources=buildPrunedTableSources(db, coldMeta, isAll ? undefined : r.start, isAll ? undefined : r.end, scope.siteId);
+          return new StatsQueryEngine(conn,readDb,{...scope,...r},query,goals,{legacy:true,tableSources,sessionTableSources,fullReadDb,hasPublishedImports:publishedFiles.length>0,getPublishedFiles:async()=>publishedFiles}).run();
+        };
         const result=await run(plan.query),comparison=plan.comparison?await run(plan.comparison):undefined;
         return formatStatsV1(plan,result,comparison);
       }finally{clearTimeout(timer);}
@@ -1536,7 +1643,7 @@ export class AnalyticsStore {
         this.coalescedBreakdowns.delete(currentKey);
         this.coalescedBreakdowns.set(currentKey, coalesced);
         this.totalHits++;
-        return structuredClone(coalesced);
+        return structuredClone(coalesced.report);
       }
       const readDb = this.readScope(db, q.start);
       const timer = setTimeout(() => conn.interrupt(), 15000);
@@ -1552,24 +1659,55 @@ export class AnalyticsStore {
     const sort = options.sort || (kind === 'sessions' || kind === 'realtime' ? 'startedAt' : kind === 'pages' ? 'pageviews' : 'events');
     if (!allowedSort.includes(sort)) throw new HttpError(400, 'Invalid detail sort');
     return this.serial(async () => {
-      const baseDb = await this.catalog(q.teamId), db = kind === 'sessions' ? this.readScope(baseDb) : this.readScope(baseDb, q.start), { from, values } = reportScope(q, db, false, false, kind === 'pages' || kind === 'events');
+      const baseDb = await this.catalog(q.teamId);
+      const coldMeta = this.coldMeta.get(baseDb);
+      const fullDb = this.readScope(baseDb);
+      const db = kind === 'sessions' ? fullDb : this.readScope(baseDb, q.start);
+      const tableSources = buildPrunedTableSources(baseDb, coldMeta, q.start, q.end, q.siteId);
+      // For kind==='sessions', `selected` and `ev_meta` must span cross-UTC-midnight cold partitions
+      // for long-running sessions, while still pruning unrelated sites' Parquet files.
+      const fullSiteSources = kind === 'sessions'
+        ? buildPrunedTableSources(baseDb, coldMeta, undefined, undefined, q.siteId)
+        : undefined;
+      const scopeSources = kind === 'sessions'
+        ? (tableSources || fullSiteSources
+            ? {
+                events: tableSources?.events ?? `${this.readScope(baseDb, q.start)}.events`,
+                sessions: fullSiteSources?.sessions ?? `${fullDb}.sessions`,
+              }
+            : undefined)
+        : tableSources;
+      const eventsSource = fullSiteSources?.events ?? `${fullDb}.events`;
+      const sessionsSource = fullSiteSources?.sessions ?? `${fullDb}.sessions`;
+      const { from, values } = reportScope(q, db, false, false, kind === 'pages' || kind === 'events', false, false, false, scopeSources);
       const timer = setTimeout(() => this.connection.interrupt(), 15000);
       try {
         let rows: Row[];
         if (kind === 'sessions') {
+          const searchClause = search ? ' AND (contains(lower(s.id),lower(?)) OR contains(lower(s.entry_page),lower(?)))' : '';
+          // Paginate matching sessions FIRST (LIMIT 25) before joining events for geo/device enrichment.
           rows = await this.rows(`WITH eligible AS (SELECT DISTINCT e.session_id ${from} AND e.session_id!=''), selected AS (
-            SELECT s.id,s.started_at,s.last_at,s.last_behavior_at,s.entry_page,s.exit_page,s.source,s.pageviews,s.events,s.is_bounce
-            FROM ${db}.sessions s JOIN eligible x ON x.session_id=s.id
-            WHERE s.site_id=? AND s.last_at>=? AND s.started_at<? AND (contains(lower(s.id),lower(?)) OR contains(lower(s.entry_page),lower(?)))
-          ), details AS (
-            SELECT s.id,s.id AS name,s.started_at "startedAt",s.entry_page "entryPage",s.exit_page "exitPage",s.source,
-            s.pageviews,s.events,1 visitors,1 visits,CASE WHEN s.is_bounce THEN 100 ELSE 0 END "bounceRate",(s.last_behavior_at-s.started_at)/1000.0 duration,
-            arg_min(e.country,e.sequence) country,arg_min(e.city,e.sequence) city,arg_min(e.browser,e.sequence) browser,arg_min(e.os,e.sequence) os,arg_min(e.device,e.sequence) device
-            FROM selected s JOIN ${db}.events e ON e.session_id=s.id AND e.site_id=? AND e.received_at>=s.started_at AND e.received_at<=s.last_at
-            WHERE e.received_at>=(SELECT min(started_at) FROM selected) AND e.received_at<=(SELECT max(last_at) FROM selected) AND ${excludeNonTrafficSQL('e')} GROUP BY ALL)
-            SELECT *,count(*) OVER() total FROM details ORDER BY "${sort}" ${direction},id LIMIT ? OFFSET ?`, [...values,q.siteId,BigInt(q.start - SESSION_WINDOW_MS),BigInt(q.end + SESSION_WINDOW_MS),search,search,q.siteId,limit+1,offset]);
+            SELECT s.id,s.id AS name,s.started_at,s.last_at,s.started_at "startedAt",s.entry_page "entryPage",s.exit_page "exitPage",s.source,
+            s.pageviews,s.events,1 visitors,1 visits,CASE WHEN s.is_bounce THEN 100 ELSE 0 END "bounceRate",(s.last_behavior_at-s.started_at)/1000.0 duration
+            FROM ${sessionsSource} s JOIN eligible x ON x.session_id=s.id
+            WHERE s.site_id=? AND s.last_at>=? AND s.started_at<?${searchClause}
+          ), paged AS MATERIALIZED (
+            SELECT *,count(*) OVER() total FROM selected ORDER BY "${sort}" ${direction},id LIMIT ? OFFSET ?
+          ), ev_meta AS (
+            SELECT e.session_id,
+              arg_min(e.country,e.sequence) country,arg_min(e.city,e.sequence) city,arg_min(e.browser,e.sequence) browser,arg_min(e.os,e.sequence) os,arg_min(e.device,e.sequence) device
+            FROM ${eventsSource} e JOIN paged p ON p.id=e.session_id
+            WHERE e.site_id=? AND e.received_at>=(SELECT min(started_at) FROM paged) AND e.received_at<=(SELECT max(last_at) FROM paged)
+              AND e.received_at>=p.started_at AND e.received_at<=p.last_at AND ${excludeNonTrafficSQL('e')}
+            GROUP BY e.session_id
+          )
+          SELECT p.id,p.name,p."startedAt",p."entryPage",p."exitPage",p.source,p.pageviews,p.events,p.visitors,p.visits,p."bounceRate",p.duration,
+            m.country,m.city,m.browser,m.os,m.device,p.total
+          FROM paged p LEFT JOIN ev_meta m ON m.session_id=p.id
+          ORDER BY p."${sort}" ${direction},p.id`, [...values,q.siteId,BigInt(q.start - SESSION_WINDOW_MS),BigInt(q.end + SESSION_WINDOW_MS),...(search ? [search, search] : []),limit+1,offset,q.siteId]);
         } else if (kind === 'realtime') {
-          rows = await this.rows(`SELECT e.id,CASE WHEN e.name='pageview' THEN e.pathname ELSE e.name END AS name,e.received_at "startedAt",e.pathname "entryPage",e.source,e.country,e.city,e.latitude,e.longitude,e.browser,e.os,e.device,1 visitors,1 visits,CASE WHEN e.name='pageview' THEN 1 ELSE 0 END pageviews,1 events,NULL "bounceRate",NULL duration,count(*) OVER() total ${from} AND (contains(lower(e.name),lower(?)) OR contains(lower(e.pathname),lower(?))) ORDER BY e.received_at DESC,e.sequence DESC LIMIT ? OFFSET ?`, [...values,search,search,limit+1,offset]);
+          const searchClause = search ? ' AND (contains(lower(e.name),lower(?)) OR contains(lower(e.pathname),lower(?)))' : '';
+          rows = await this.rows(`SELECT e.id,CASE WHEN e.name='pageview' THEN e.pathname ELSE e.name END AS name,e.received_at "startedAt",e.pathname "entryPage",e.source,e.country,e.city,e.latitude,e.longitude,e.browser,e.os,e.device,1 visitors,1 visits,CASE WHEN e.name='pageview' THEN 1 ELSE 0 END pageviews,1 events,NULL "bounceRate",NULL duration,count(*) OVER() total ${from}${searchClause} ORDER BY e.received_at DESC,e.sequence DESC LIMIT ? OFFSET ?`, [...values,...(search ? [search, search] : []),limit+1,offset]);
         } else {
           const column = kind === 'pages' ? 'e.pathname' : 'e.name';
           const condition = kind === 'pages' ? "e.name='pageview'" : "e.name!='pageview'";
@@ -1583,7 +1721,7 @@ export class AnalyticsStore {
           if (rows.length) {
             const pageNames = rows.slice(0, limit).map(r => r.name);
             const bucketMs = Math.max(1, Math.ceil((q.end - q.start) / 28));
-            const trendScope = reportScope(q, db, false, false, false);
+            const trendScope = reportScope(q, db, false, false, false, false, false, false, tableSources);
             const trends = await this.rows(`SELECT ${column} AS name,floor((e.received_at-?)/?)::INTEGER AS date,count(*) AS value ${trendScope.from} AND ${condition} AND ${column} IN (${pageNames.map(()=>'?').join(',')}) GROUP BY 1,2`, [q.start,bucketMs,...trendScope.values,...pageNames]);
             const byName = new Map<string, Map<number, number>>();
             for (const t of trends) {
@@ -1606,14 +1744,33 @@ export class AnalyticsStore {
     if (typeof sessionId !== 'string' || !sessionId.trim() || sessionId.length > 200) throw new HttpError(400,'Invalid session');
     const id = sessionId.trim();
     return this.serial(async()=>{
-      const baseDb=await this.catalog(q.teamId), db=this.readScope(baseDb), {from,values}=reportScope(q,db,false,false,true,true,true);
+      const baseDb=await this.catalog(q.teamId), coldMeta=this.coldMeta.get(baseDb), fullDb=this.readScope(baseDb);
+      const windowSources = buildPrunedTableSources(baseDb, coldMeta, q.start, q.end, q.siteId);
+      const fullSiteSources = buildPrunedTableSources(baseDb, coldMeta, undefined, undefined, q.siteId);
+      const authSources = windowSources || fullSiteSources
+        ? {
+            events: windowSources?.events ?? `${this.readScope(baseDb, q.start)}.events`,
+            sessions: fullSiteSources?.sessions ?? `${fullDb}.sessions`,
+          }
+        : undefined;
+      const {from,values}=reportScope(q,fullDb,false,false,true,true,true,false,authSources);
       const timer=setTimeout(()=>this.connection.interrupt(),15000);
       try {
         // Authorize the selected session against the same site, range and filters (including
-        // attached diagnostic events across range boundaries) before revealing its history.
-        const eligible=await this.rows(`SELECT e.id ${from} AND e.session_id=? LIMIT 1`,[...values,id]);
+        // attached diagnostic events across range boundaries) and capture its [started_at, last_at] bounds.
+        const eligible=await this.rows(`SELECT e.id,s.started_at,s.last_at ${from} AND e.session_id=? LIMIT 1`,[...values,id]);
         if(!eligible.length)throw new HttpError(404,'Session not found in this report');
-        const rows=await this.rows(`SELECT id,name,pathname,received_at AS time,props FROM ${db}.events WHERE site_id=? AND session_id=? AND ${excludeNonTrafficSQL()} ORDER BY received_at,sequence LIMIT 501`,[q.siteId,id]);
+        const startedAt = eligible[0]!.started_at == null ? undefined : Number(eligible[0]!.started_at);
+        const lastAt = eligible[0]!.last_at == null ? undefined : Number(eligible[0]!.last_at);
+        const hasBounds = startedAt !== undefined && lastAt !== undefined && Number.isFinite(startedAt) && Number.isFinite(lastAt);
+        const minTs = hasBounds ? startedAt - SESSION_WINDOW_MS : undefined;
+        const maxTs = hasBounds ? lastAt + SESSION_WINDOW_MS : undefined;
+        const evDb = hasBounds ? this.readScope(baseDb, minTs) : this.readScope(baseDb);
+        const evSources = buildPrunedTableSources(baseDb, this.coldMeta.get(baseDb), minTs, maxTs, q.siteId);
+        const eventsSource = evSources?.events ?? `${evDb}.events`;
+        const rows = hasBounds
+          ? await this.rows(`SELECT id,name,pathname,received_at AS time,props FROM ${eventsSource} WHERE site_id=? AND received_at>=? AND received_at<=? AND session_id=? AND ${excludeNonTrafficSQL()} ORDER BY received_at,sequence LIMIT 501`,[q.siteId,BigInt(minTs!),BigInt(maxTs!),id])
+          : await this.rows(`SELECT id,name,pathname,received_at AS time,props FROM ${eventsSource} WHERE site_id=? AND session_id=? AND ${excludeNonTrafficSQL()} ORDER BY received_at,sequence LIMIT 501`,[q.siteId,id]);
         if(JSON.stringify(rows).length>2_000_000)throw new HttpError(422,'Session data exceeds the response limit');
         if(rows.length>500)throw new HttpError(422,'Session contains more than 500 events; narrow the report');
         return rows.map(r=>({...r,time:Number(r.time),props:typeof r.props==='string'?JSON.parse(r.props):r.props})) as import('@evumi/shared').TimelineEvent[];
@@ -1875,6 +2032,7 @@ export class AnalyticsStore {
 	) {
 		return this.readConcurrent(q.teamId, async (conn, baseDb) => {
 			const db = this.readScope(baseDb, q.start);
+			const tableSources = buildPrunedTableSources(baseDb, this.coldMeta.get(baseDb), q.start, undefined, q.siteId);
 			const timer = setTimeout(() => conn.interrupt(), 15000);
 			try {
 				return await queryRetention(
@@ -1896,6 +2054,7 @@ export class AnalyticsStore {
 						cohortEvent: q.cohortEvent,
 						returnEvent: q.returnEvent,
 					},
+					tableSources,
 				);
 			} finally {
 				clearTimeout(timer);
@@ -1906,8 +2065,9 @@ export class AnalyticsStore {
 	async webVitals(q: ReportRequest) {
 		return this.readConcurrent(q.teamId, async (conn, baseDb) => {
 			const db = this.readScope(baseDb, q.start);
+			const tableSources = buildPrunedTableSources(baseDb, this.coldMeta.get(baseDb), q.start, q.end, q.siteId);
 			const timer = setTimeout(() => conn.interrupt(), 15000);
-			try { return await queryWebVitals(conn, db, q); }
+			try { return await queryWebVitals(conn, db, q, tableSources); }
 			finally { clearTimeout(timer); }
 		});
 	}
@@ -1916,8 +2076,9 @@ export class AnalyticsStore {
 		const options = validWebVitalsBreakdown(input);
 		return this.readConcurrent(q.teamId, async (conn, baseDb) => {
 			const db = this.readScope(baseDb, q.start);
+			const tableSources = buildPrunedTableSources(baseDb, this.coldMeta.get(baseDb), q.start, q.end, q.siteId);
 			const timer = setTimeout(() => conn.interrupt(), 15000);
-			try { return await queryWebVitalsBreakdown(conn, db, q, options); }
+			try { return await queryWebVitalsBreakdown(conn, db, q, options, tableSources); }
 			finally { clearTimeout(timer); }
 		});
 	}
@@ -1926,8 +2087,9 @@ export class AnalyticsStore {
 		const options = validErrorsOptions(input);
 		return this.readConcurrent(q.teamId, async (conn, baseDb) => {
 			const db = this.readScope(baseDb, q.start);
+			const tableSources = buildPrunedTableSources(baseDb, this.coldMeta.get(baseDb), q.start, q.end, q.siteId);
 			const timer = setTimeout(() => conn.interrupt(), 15000);
-			try { return await queryErrors(conn, db, q, options); }
+			try { return await queryErrors(conn, db, q, options, tableSources); }
 			finally { clearTimeout(timer); }
 		});
 	}
@@ -1936,8 +2098,9 @@ export class AnalyticsStore {
 		const print = validErrorFingerprint(fingerprint);
 		return this.readConcurrent(q.teamId, async (conn, baseDb) => {
 			const db = this.readScope(baseDb, q.start);
+			const tableSources = buildPrunedTableSources(baseDb, this.coldMeta.get(baseDb), q.start, q.end, q.siteId);
 			const timer = setTimeout(() => conn.interrupt(), 15000);
-			try { return await queryErrorIssue(conn, db, q, print); }
+			try { return await queryErrorIssue(conn, db, q, print, tableSources); }
 			finally { clearTimeout(timer); }
 		});
 	}

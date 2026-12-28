@@ -121,17 +121,18 @@ export async function botReport(
     throw new HttpError(400, "Bot reports use their own search filter");
   const start = Math.max(q.start, Date.now() - 30 * 86400000);
   const categoryClause = category !== undefined ? " AND b.category=?" : "";
+  const searchClause = search
+    ? " AND contains(lower(b.bot || ' ' || b.hostname || b.pathname || ' ' || b.name),lower(?))"
+    : "";
   const sql = `FROM (SELECT b.*,coalesce(d.detector,'') detector FROM ${db}.bot_events b LEFT JOIN ${db}.bot_event_detectors d ON d.id=b.id
     WHERE b.site_id=? AND b.received_at>=? AND b.received_at<?${categoryClause}
-    AND NOT EXISTS (SELECT 1 FROM ${db}.bot_event_crawls k WHERE k.id=b.id)
-    AND (?='' OR contains(lower(b.bot || ' ' || b.hostname || b.pathname || ' ' || b.name),lower(?))))`;
+    AND NOT EXISTS (SELECT 1 FROM ${db}.bot_event_crawls k WHERE k.id=b.id)${searchClause})`;
   const args = [
     q.siteId,
     BigInt(start),
     BigInt(q.end),
     ...(category !== undefined ? [category] : []),
-    search,
-    search,
+    ...(search ? [search] : []),
   ];
   const summary = (
     await c.runAndReadAll(
@@ -177,21 +178,62 @@ export async function crawlReport(c: DuckDBConnection, db: string, q: ReportRequ
   const bucket = interval === "hour"
     ? "CAST(CAST(floor(b.received_at/3600000)*3600000 AS BIGINT) AS VARCHAR)"
     : `strftime(${localTimestampSQL("b.received_at", start, q.end, q.timezone)}, '%Y-%m-%d')`;
-  const sql = `FROM ${db}.bot_events b JOIN ${db}.bot_event_crawls k ON k.id=b.id WHERE b.site_id=? AND b.received_at>=? AND b.received_at<?`;
-  const args = [q.siteId, BigInt(start), BigInt(q.end)];
-  const read = async (text: string) => (await c.runAndReadAll(text, args)).getRowObjectsJson();
-  const [total] = await read(`SELECT count(*) AS requests, count(*) FILTER (WHERE k.verified) AS verified ${sql}`);
-  const series = await read(`SELECT ${bucket} AS bucket, k.operator, count(*) AS requests ${sql} GROUP BY 1,2 ORDER BY 1,2`);
-  const bots = await read(`SELECT b.bot, k.operator, k.purpose, count(*) AS requests, count(*) FILTER (WHERE k.verified) AS verified ${sql} GROUP BY 1,2,3 ORDER BY requests DESC, b.bot LIMIT 50`);
-  const pages = await read(`SELECT b.hostname, b.pathname, count(*) AS requests, count(DISTINCT b.bot) AS bots, max(b.received_at) AS "lastSeen" ${sql} GROUP BY 1,2 ORDER BY requests DESC, b.hostname, b.pathname LIMIT 25`);
-  const statuses = await read(`SELECT k.status, count(*) AS requests ${sql} GROUP BY 1 ORDER BY requests DESC, 1 LIMIT 30`);
-  return {
-    requests: Number(total!.requests),
-    verified: Number(total!.verified),
-    interval,
-    series: series.map((r) => ({ bucket: String(r.bucket), operator: String(r.operator), requests: Number(r.requests) })),
-    bots: bots.map((r) => ({ bot: String(r.bot), operator: String(r.operator), purpose: r.purpose as CrawlReport["bots"][number]["purpose"], requests: Number(r.requests), verified: Number(r.verified) })),
-    pages: pages.map((r) => ({ hostname: String(r.hostname), pathname: String(r.pathname), requests: Number(r.requests), bots: Number(r.bots), lastSeen: Number(r.lastSeen) })),
-    statuses: statuses.map((r) => ({ status: Number(r.status), requests: Number(r.requests) })),
-  };
+  // Single materialized scan of bot_events JOIN bot_event_crawls across all 5 sections (5x fewer scans).
+  const sql = `WITH crawls AS MATERIALIZED (
+    SELECT b.received_at, b.bot, b.hostname, b.pathname, k.operator, k.purpose, k.status, k.verified, ${bucket} AS bucket
+    FROM ${db}.bot_events b
+    JOIN ${db}.bot_event_crawls k ON k.id=b.id
+    WHERE b.site_id=? AND b.received_at>=? AND b.received_at<?
+  )
+  SELECT 'total' AS kind, NULL::VARCHAR AS s1, NULL::VARCHAR AS s2, NULL::VARCHAR AS s3,
+    count(*)::BIGINT AS n1, count(*) FILTER (WHERE verified)::BIGINT AS n2, NULL::BIGINT AS n3
+    FROM crawls
+  UNION ALL
+  SELECT 'series' AS kind, bucket AS s1, operator AS s2, NULL::VARCHAR AS s3,
+    count(*)::BIGINT AS n1, NULL::BIGINT AS n2, NULL::BIGINT AS n3
+    FROM crawls GROUP BY bucket, operator
+  UNION ALL
+  SELECT 'bot' AS kind, bot AS s1, operator AS s2, purpose AS s3,
+    requests AS n1, verified AS n2, NULL::BIGINT AS n3
+    FROM (SELECT bot, operator, purpose, count(*)::BIGINT AS requests, count(*) FILTER (WHERE verified)::BIGINT AS verified FROM crawls GROUP BY 1,2,3 ORDER BY requests DESC, bot LIMIT 50)
+  UNION ALL
+  SELECT 'page' AS kind, hostname AS s1, pathname AS s2, NULL::VARCHAR AS s3,
+    requests AS n1, bots AS n2, last_seen AS n3
+    FROM (SELECT hostname, pathname, count(*)::BIGINT AS requests, count(DISTINCT bot)::BIGINT AS bots, max(received_at)::BIGINT AS last_seen FROM crawls GROUP BY 1,2 ORDER BY requests DESC, hostname, pathname LIMIT 25)
+  UNION ALL
+  SELECT 'status' AS kind, NULL::VARCHAR AS s1, NULL::VARCHAR AS s2, NULL::VARCHAR AS s3,
+    status::BIGINT AS n1, requests AS n2, NULL::BIGINT AS n3
+    FROM (SELECT status, count(*)::BIGINT AS requests FROM crawls GROUP BY 1 ORDER BY requests DESC, 1 LIMIT 30)`;
+  const all = (await c.runAndReadAll(sql, [q.siteId, BigInt(start), BigInt(q.end)])).getRowObjectsJson();
+  let requests = 0;
+  let verified = 0;
+  const series: CrawlReport["series"] = [];
+  const bots: CrawlReport["bots"] = [];
+  const pages: CrawlReport["pages"] = [];
+  const statuses: CrawlReport["statuses"] = [];
+  for (const r of all) {
+    switch (r.kind) {
+      case "total":
+        requests = Number(r.n1);
+        verified = Number(r.n2);
+        break;
+      case "series":
+        series.push({ bucket: String(r.s1), operator: String(r.s2), requests: Number(r.n1) });
+        break;
+      case "bot":
+        bots.push({ bot: String(r.s1), operator: String(r.s2), purpose: r.s3 as CrawlReport["bots"][number]["purpose"], requests: Number(r.n1), verified: Number(r.n2) });
+        break;
+      case "page":
+        pages.push({ hostname: String(r.s1), pathname: String(r.s2), requests: Number(r.n1), bots: Number(r.n2), lastSeen: Number(r.n3) });
+        break;
+      case "status":
+        statuses.push({ status: Number(r.n1), requests: Number(r.n2) });
+        break;
+    }
+  }
+  series.sort((a, b) => (a.bucket < b.bucket ? -1 : a.bucket > b.bucket ? 1 : a.operator < b.operator ? -1 : a.operator > b.operator ? 1 : 0));
+  bots.sort((a, b) => b.requests - a.requests || (a.bot < b.bot ? -1 : a.bot > b.bot ? 1 : 0));
+  pages.sort((a, b) => b.requests - a.requests || (a.hostname < b.hostname ? -1 : a.hostname > b.hostname ? 1 : a.pathname < b.pathname ? -1 : a.pathname > b.pathname ? 1 : 0));
+  statuses.sort((a, b) => b.requests - a.requests || a.status - b.status);
+  return { requests, verified, interval, series, bots, pages, statuses };
 }

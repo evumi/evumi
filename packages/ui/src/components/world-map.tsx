@@ -1,6 +1,6 @@
 import * as m from "@evumi/i18n/messages";
 import { Minus, Plus, RotateCcw } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { geoNaturalEarth1, geoPath, type GeoPermissibleObjects } from "d3-geo";
 import world from "../data/world.json";
 type Country = GeoPermissibleObjects & {
@@ -15,6 +15,52 @@ const clamp = ({ k, x, y }: View): View => {
 	return { k: zoom, x: Math.min(0, Math.max(WIDTH * (1 - zoom), x)), y: Math.min(0, Math.max(HEIGHT * (1 - zoom), y)) };
 };
 
+const WorldMapPaths = memo(function WorldMapPaths({
+	shapes,
+	counts,
+	maximum,
+	visitorsLabel,
+	onHover,
+	onSelect,
+	onKeySelect,
+}: {
+	shapes: { f: Country; d: string }[];
+	counts: Map<string, number | null>;
+	maximum: number;
+	visitorsLabel: string;
+	onHover: (country: Country | null) => void;
+	onSelect: (code: string) => void;
+	onKeySelect: (code: string) => void;
+}) {
+	return (
+		<>
+			{shapes.map(({ f, d }) => {
+				const code = f.properties.code, count = counts.get(code), active = count != null;
+				return (
+					<path
+						key={code + f.properties.name}
+						d={d}
+						fill={active ? `color-mix(in srgb, var(--views-1) ${Math.round(25 + (75 * (count ?? 0)) / maximum)}%, var(--map-empty))` : "var(--map-empty)"}
+						stroke="var(--card)"
+						strokeWidth={0.6}
+						vectorEffect="non-scaling-stroke"
+						tabIndex={active ? 0 : undefined}
+						role={active ? "button" : undefined}
+						aria-label={active ? `${f.properties.name} · ${count} ${visitorsLabel}` : undefined}
+						className={active ? "cursor-pointer outline-none hover:opacity-75 focus-visible:opacity-75" : undefined}
+						onMouseEnter={() => onHover(f)}
+						onMouseLeave={() => onHover(null)}
+						onFocus={() => onHover(f)}
+						onBlur={() => onHover(null)}
+						onClick={() => onSelect(code)}
+						onKeyDown={(e) => { if (active && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); onKeySelect(code); } }}
+					/>
+				);
+			})}
+		</>
+	);
+});
+
 /** Country choropleth. Buttons, pinch or Ctrl/⌘+wheel zoom; drag pans when zoomed; countries filter on click. */
 export function WorldMap({
 	rows,
@@ -27,9 +73,16 @@ export function WorldMap({
 	const [view, setView] = useState<View>({ k: 1, x: 0, y: 0 });
 	const svg = useRef<SVGSVGElement>(null);
 	const drag = useRef({ pointers: new Map<number, { x: number; y: number }>(), moved: 0 });
-	const known = rows.filter((r) => /^[A-Z]{2}$/.test(r.name)),
-		maximum = Math.max(1, ...known.map((r) => r.visitors ?? 0)),
-		counts = new Map(known.map((r) => [r.name, r.visitors]));
+	const { known, maximum, counts } = useMemo(() => {
+		const filtered = rows.filter((r) => /^[A-Z]{2}$/.test(r.name));
+		let max = 1;
+		const map = new Map<string, number | null>();
+		for (const r of filtered) {
+			if ((r.visitors ?? 0) > max) max = r.visitors ?? 0;
+			map.set(r.name, r.visitors);
+		}
+		return { known: filtered, maximum: max, counts: map };
+	}, [rows]);
 	const shapes = useMemo(() => {
 		const path = geoPath(geoNaturalEarth1().fitExtent([[4, 4], [WIDTH - 4, HEIGHT - 4]], world as unknown as GeoPermissibleObjects));
 		return countries.map((f) => ({ f, d: path(f) || "" }));
@@ -78,10 +131,16 @@ export function WorldMap({
 		setView((v) => (v.k > 1 ? clamp({ ...v, x: v.x + dx, y: v.y + dy }) : v));
 	};
 	const onPointerUp = (e: React.PointerEvent<SVGSVGElement>) => { drag.current.pointers.delete(e.pointerId); };
-	const select = (code: string) => {
+	const onCountryRef = useRef(onCountry);
+	onCountryRef.current = onCountry;
+	const select = useCallback((code: string) => {
 		if (drag.current.moved > 4) return;
-		if (counts.has(code)) onCountry?.(code);
-	};
+		if (counts.has(code)) onCountryRef.current?.(code);
+	}, [counts]);
+	const keySelect = useCallback((code: string) => {
+		onCountryRef.current?.(code);
+	}, []);
+	const visitorsLabel = m.visitors_b3cb4d();
 	return (
 		<div className="relative min-w-0">
 			<svg
@@ -98,42 +157,28 @@ export function WorldMap({
 				onPointerCancel={onPointerUp}
 			>
 				<g transform={`translate(${view.x} ${view.y}) scale(${view.k})`}>
-					{shapes.map(({ f, d }) => {
-						const code = f.properties.code, count = counts.get(code), active = count != null;
-						return (
-							<path
-								key={code + f.properties.name}
-								d={d}
-								fill={active ? `color-mix(in srgb, var(--views-1) ${Math.round(25 + (75 * (count ?? 0)) / maximum)}%, var(--map-empty))` : "var(--map-empty)"}
-								stroke="var(--card)"
-								strokeWidth={0.6}
-								vectorEffect="non-scaling-stroke"
-								tabIndex={active ? 0 : undefined}
-								role={active ? "button" : undefined}
-								aria-label={active ? `${f.properties.name} · ${count} ${m.visitors_b3cb4d()}` : undefined}
-								className={active ? "cursor-pointer outline-none hover:opacity-75 focus-visible:opacity-75" : undefined}
-								onMouseEnter={() => setHover(f)}
-								onMouseLeave={() => setHover(null)}
-								onFocus={() => setHover(f)}
-								onBlur={() => setHover(null)}
-								onClick={() => select(code)}
-								onKeyDown={(e) => { if (active && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); onCountry?.(code); } }}
-							/>
-						);
-					})}
+					<WorldMapPaths
+						shapes={shapes}
+						counts={counts}
+						maximum={maximum}
+						visitorsLabel={visitorsLabel}
+						onHover={setHover}
+						onSelect={select}
+						onKeySelect={keySelect}
+					/>
 				</g>
 			</svg>
 			<div className="absolute bottom-6 right-1 flex flex-col overflow-hidden rounded-md border border-border bg-card shadow-sm">
 				{([[m.map_zoom_in(), Plus, () => zoomAt(1.5)], [m.map_zoom_out(), Minus, () => zoomAt(1 / 1.5)], [m.map_reset_view(), RotateCcw, () => setView({ k: 1, x: 0, y: 0 })]] as const).map(([label, Icon, action]) => (
-					<button key={label} type="button" aria-label={label} title={label} onClick={action} className="grid size-8 place-items-center text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring [&+&]:border-t [&+&]:border-border">
+					<button key={label} type="button" aria-label={label} title={label} onClick={action} className="grid size-8 place-items-center text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring [@media(pointer:coarse)]:size-11 [&+&]:border-t [&+&]:border-border">
 						<Icon className="size-4" />
 					</button>
 				))}
 			</div>
 			<p id="world-map-hint" className="sr-only">{m.map_zoom_hint()}</p>
 			{hover && (
-				<div className="pointer-events-none absolute left-3 top-2 rounded bg-popover px-2 py-1 text-xs text-popover-foreground">
-					{hover.properties.name} · {counts.get(hover.properties.code) ?? "—"} {m.visitors_b3cb4d()}
+				<div className="pointer-events-none absolute left-3 top-2 rounded border border-border bg-popover px-2 py-1 text-xs text-popover-foreground shadow-sm">
+					{hover.properties.name} · {counts.get(hover.properties.code) ?? "—"} {visitorsLabel}
 				</div>
 			)}
 			{!known.length && (
