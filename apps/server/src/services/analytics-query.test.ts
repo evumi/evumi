@@ -160,7 +160,7 @@ test("analytics query concurrency is bounded and cancelled/failed calls release 
       1,
     );
 
-    // compare() runs current & previous in parallel under ONE site concurrency slot,
+    // compare() runs current then previous under ONE site concurrency slot,
     // so concurrent query()+compare() or compare()+compare() succeed within perSiteConcurrency (2),
     // while a 3rd concurrent request on the same site still hits 429.
     let releaseCompare!: () => void;
@@ -184,6 +184,24 @@ test("analytics query concurrency is bounded and cancelled/failed calls release 
     const [qRes, cRes] = await Promise.all([queryPromise, comparePromise]);
     expect(qRes.results).toHaveLength(1);
     expect(cRes.results).toHaveLength(1);
+
+    // The slot stands for one analytics request at a time, and a failed first range never starts the second.
+    let active = 0, peak = 0, calls = 0, fail = false;
+    const counted = new AnalyticsQueryService(db, async () => {
+      calls++;
+      peak = Math.max(peak, ++active);
+      await Bun.sleep(1);
+      active--;
+      if (fail) throw new Error("upstream");
+      return { results: [], meta: { total_rows: 0 } };
+    });
+    await Promise.all([1, 2].map(() => counted.compare("owner", site.id, compareInput)));
+    expect({ peak, calls }).toEqual({ peak: 2, calls: 4 });
+    fail = true;
+    calls = 0;
+    await expect(counted.compare("owner", site.id, compareInput)).rejects.toThrow("upstream");
+    await Bun.sleep(5);
+    expect({ calls, active }).toEqual({ calls: 1, active: 0 });
   } finally {
     db.close();
   }

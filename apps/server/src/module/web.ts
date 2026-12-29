@@ -3,6 +3,7 @@ import { readdir, stat } from "node:fs/promises";
 import { resolve, join } from "node:path";
 import { fastPathname } from "../constants";
 import {
+  COMPRESSIBLE_RE,
   etagMatches,
   negotiateEncoding,
   variantEtag,
@@ -17,6 +18,7 @@ type StaticEntry = {
   etag: string;
   cacheControl: string;
   contentType: string;
+  size: number;
 };
 
 function cacheControlFor(pathname: string): string {
@@ -68,6 +70,7 @@ async function buildStaticIndex(dist: string): Promise<Map<string, StaticEntry>>
         etag: `"${info.size.toString(36)}-${Math.trunc(info.mtimeMs).toString(36)}"`,
         cacheControl: cacheControlFor(pathname),
         contentType: bunFile.type || "application/octet-stream",
+        size: info.size,
       });
     }),
   );
@@ -114,7 +117,8 @@ export async function webModule(options: { cacheDirectory?: string; distDirector
           "content-type": entry.contentType,
           etag,
         };
-        if (entry.brPath || entry.gzPath) baseHeaders.vary = "Accept-Encoding";
+        // Also without sidecars, and on 206/304: the compression middleware may encode the plain 200.
+        if (entry.brPath || entry.gzPath || COMPRESSIBLE_RE.test(entry.contentType)) baseHeaders.vary = "Accept-Encoding";
         if (enc) baseHeaders["content-encoding"] = enc;
         if (etagMatches(request.headers.get("if-none-match"), etag)) {
           return new Response(null, { status: 304, headers: baseHeaders });
@@ -125,13 +129,19 @@ export async function webModule(options: { cacheDirectory?: string; distDirector
         if (enc === "gzip" && entry.gzPath) {
           return new Response(Bun.file(entry.gzPath), { headers: baseHeaders });
         }
+        // The declared length keeps small files out of dynamic compression; Bun sets its own for ranges.
+        if (!isRange) baseHeaders["content-length"] = String(entry.size);
         return new Response(Bun.file(entry.path), { headers: baseHeaders });
       }
       if (options.cacheDirectory && pathname.startsWith("/assets/")) {
         const cached = await retainedAsset(options.cacheDirectory, pathname);
         if (cached) {
-          return new Response(Bun.file(cached), {
-            headers: { "cache-control": "public, max-age=31536000, immutable" },
+          const file = Bun.file(cached);
+          return new Response(file, {
+            headers: {
+              "cache-control": "public, max-age=31536000, immutable",
+              ...(COMPRESSIBLE_RE.test(file.type) ? { vary: "Accept-Encoding" } : {}),
+            },
           });
         }
       }

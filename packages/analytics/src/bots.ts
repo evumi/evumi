@@ -195,7 +195,7 @@ export async function crawlReport(c: DuckDBConnection, db: string, q: ReportRequ
   UNION ALL
   SELECT 'bot' AS kind, bot AS s1, operator AS s2, purpose AS s3,
     requests AS n1, verified AS n2, NULL::BIGINT AS n3
-    FROM (SELECT bot, operator, purpose, count(*)::BIGINT AS requests, count(*) FILTER (WHERE verified)::BIGINT AS verified FROM crawls GROUP BY 1,2,3 ORDER BY requests DESC, bot LIMIT 50)
+    FROM (SELECT bot, operator, purpose, count(*)::BIGINT AS requests, count(*) FILTER (WHERE verified)::BIGINT AS verified FROM crawls GROUP BY 1,2,3 ORDER BY requests DESC, bot, operator, purpose LIMIT 50)
   UNION ALL
   SELECT 'page' AS kind, hostname AS s1, pathname AS s2, NULL::VARCHAR AS s3,
     requests AS n1, bots AS n2, last_seen AS n3
@@ -232,7 +232,9 @@ export async function crawlReport(c: DuckDBConnection, db: string, q: ReportRequ
     }
   }
   series.sort((a, b) => (a.bucket < b.bucket ? -1 : a.bucket > b.bucket ? 1 : a.operator < b.operator ? -1 : a.operator > b.operator ? 1 : 0));
-  bots.sort((a, b) => b.requests - a.requests || (a.bot < b.bot ? -1 : a.bot > b.bot ? 1 : 0));
+  // One bot name can carry several operators or purposes; compare them too so equal counts keep one order.
+  const botKey = (row: CrawlReport["bots"][number]) => `${row.bot}\0${row.operator}\0${row.purpose}`;
+  bots.sort((a, b) => b.requests - a.requests || (botKey(a) < botKey(b) ? -1 : botKey(a) > botKey(b) ? 1 : 0));
   pages.sort((a, b) => b.requests - a.requests || (a.hostname < b.hostname ? -1 : a.hostname > b.hostname ? 1 : a.pathname < b.pathname ? -1 : a.pathname > b.pathname ? 1 : 0));
   statuses.sort((a, b) => b.requests - a.requests || a.status - b.status);
   return { requests, verified, interval, series, bots, pages, statuses };

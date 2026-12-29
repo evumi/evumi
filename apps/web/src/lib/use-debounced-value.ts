@@ -84,6 +84,7 @@ export function createDebouncedUrlSearchController(
   let lastExternal = initialExternal;
   let pendingCommits: string[] = [];
   let timer: ReturnType<typeof setTimeout> | null = null;
+  let resetPending = false;
 
   const clearTimer = () => {
     if (timer !== null) {
@@ -112,6 +113,7 @@ export function createDebouncedUrlSearchController(
     },
     reset(value: string): string {
       clearTimer();
+      resetPending = true;
       pendingCommits = value !== lastExternal ? [value] : [];
       return value;
     },
@@ -128,6 +130,18 @@ export function createDebouncedUrlSearchController(
       pendingCommits = [];
       return external;
     },
+    /** The search now belongs to another view (Back to another tab): drop unsent text, never commit it there. */
+    changeScope(external: string): string | null {
+      // `reset` already prepared this change; text typed since then belongs to the new view, so keep it.
+      if (resetPending) {
+        resetPending = false;
+        return null;
+      }
+      clearTimer();
+      pendingCommits = [];
+      lastExternal = external;
+      return external;
+    },
     dispose() {
       clearTimer();
     },
@@ -138,6 +152,7 @@ export function useDebouncedUrlSearch(
   externalValue: string,
   onCommit: (value: string) => void,
   delayMs = 200,
+  scopeKey = "",
 ) {
   const onCommitRef = useRef(onCommit);
   onCommitRef.current = onCommit;
@@ -154,6 +169,14 @@ export function useDebouncedUrlSearch(
   useEffect(() => {
     setDraftState((current) => controllerRef.current!.syncExternal(externalValue, current));
   }, [externalValue]);
+
+  const scopeRef = useRef(scopeKey);
+  useEffect(() => {
+    if (scopeRef.current === scopeKey) return;
+    scopeRef.current = scopeKey;
+    const next = controllerRef.current!.changeScope(externalValue);
+    if (next !== null) setDraftState(next);
+  }, [scopeKey, externalValue]);
 
   useEffect(() => () => controllerRef.current?.dispose(), []);
 

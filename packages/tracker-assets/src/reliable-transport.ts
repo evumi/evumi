@@ -18,27 +18,6 @@ type Pending = Saved & {
   savedBytes: number;
 };
 
-function utf8Bytes(text: string): number {
-  let total = 0;
-  for (let i = 0; i < text.length; i++) {
-    const code = text.charCodeAt(i);
-    if (code < 0x80) total += 1;
-    else if (code < 0x800) total += 2;
-    else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
-      const next = text.charCodeAt(i + 1);
-      if (next >= 0xdc00 && next <= 0xdfff) {
-        total += 4;
-        i++;
-        continue;
-      }
-      total += 3;
-    } else {
-      total += 3;
-    }
-  }
-  return total;
-}
-
 export type DeliveryEnvironment = {
   now(): number;
   monotonic(): number;
@@ -51,23 +30,18 @@ export type DeliveryEnvironment = {
   post(endpoint: string, body: string, callback: Callback): () => void;
   /** Fire-and-forget delivery that survives page unload (navigator.sendBeacon). */
   beacon?(endpoint: string, body: string): boolean;
-  /** UTF-8 byte length of serialized JSON. Defaults to an allocation-free UTF-8 length counter. */
+  /** UTF-8 byte length of serialized JSON. Defaults to Blob; React Native passes its own, since a Blob there is a native resource. */
   size?(json: string): number;
 };
 
 export function createDelivery(env: DeliveryEnvironment) {
   const lanes = new Map<string, { send(payload: Payload, callback?: Callback): void; wake(): void; flush(): void }>();
-  const strBytes = (json: string) => (env.size ? env.size(json) : utf8Bytes(json));
+  const strBytes = (json: string) => (env.size ? env.size(json) : new Blob([json]).size);
   function lane(endpoint: string, domain: unknown) {
     const key = 'evumi:delivery:v1:' + JSON.stringify([endpoint, domain]);
     const existing = lanes.get(key);
     if (existing) return existing;
-    let pending: Pending[] = [], timer: unknown, attempt = 0, next = 0, pendingItemBytes = 0;
-    const recountBytes = () => {
-      let total = 0;
-      for (let i = 0; i < pending.length; i++) total += pending[i]!.savedBytes;
-      pendingItemBytes = total;
-    };
+    let pending: Pending[] = [], timer: unknown, attempt = 0, next = 0;
     const age = (item: Pending) => Math.max(0, item.age + env.monotonic() - item.start, env.now() - item.created);
     function persist() {
       try {
@@ -90,29 +64,18 @@ export function createDelivery(env: DeliveryEnvironment) {
               const savedJson = JSON.stringify({ payload: item.payload, created: item.created });
               return { ...item, age: env.now() - item.created, start: env.monotonic(), savedJson, savedBytes: strBytes(savedJson) };
             });
-          recountBytes();
         }
       }
     } catch { /* A corrupt buffer must not break the host page. */ }
     function notify(item: Pending, result: Result) {
       try { item.callback?.(result); } catch { /* Host callback is outside delivery state. */ }
     }
-    function expire() {
-      let hasStale = false;
-      for (let i = 0; i < pending.length; i++) {
-        if (age(pending[i]!) >= DELIVERY_TTL) { hasStale = true; break; }
-      }
-      if (!hasStale) return;
-      const stale: Pending[] = [];
-      const kept: Pending[] = [];
-      for (let i = 0; i < pending.length; i++) {
-        const item = pending[i]!;
-        if (age(item) >= DELIVERY_TTL) stale.push(item);
-        else kept.push(item);
-      }
-      pending = kept;
-      recountBytes();
-      persist();
+    function expire(leaving?: boolean) {
+      const stale = pending.filter(item => age(item) >= DELIVERY_TTL);
+      pending = pending.filter(item => !stale.includes(item));
+      // The host page may have cleared storage, or an earlier write may have failed: while events wait
+      // for a retry or the page is being left, always write the buffer again.
+      if (stale.length || attempt || leaving) persist();
       for (const item of stale) notify(item, { error: new Error('Tracker delivery expired after 5 minutes') });
     }
     // A healthy lane sends each event at once, like Plausible: waiting behind a slow response loses
@@ -123,7 +86,6 @@ export function createDelivery(env: DeliveryEnvironment) {
       if (env.enabled && !env.enabled()) {
         const cancelled = pending;
         pending = [];
-        pendingItemBytes = 0;
         persist();
         for (const item of cancelled) notify(item, {});
         return;
@@ -139,15 +101,8 @@ export function createDelivery(env: DeliveryEnvironment) {
         deliver(pending[0]!);
         return;
       }
-      let inFlight = 0;
-      for (let i = 0; i < pending.length; i++) if (pending[i]!.sending) inFlight++;
-      for (const item of pending) {
-        if (inFlight >= MAX_IN_FLIGHT) break;
-        if (!item.sending) {
-          inFlight++;
-          deliver(item);
-        }
-      }
+      let free = MAX_IN_FLIGHT - pending.filter(item => item.sending).length;
+      for (const item of pending) if (!item.sending && free-- > 0) deliver(item);
     }
     function deliver(item: Pending) {
       item.sending = true;
@@ -166,7 +121,6 @@ export function createDelivery(env: DeliveryEnvironment) {
         const retry = !!result.error || result.status === 0 || result.status === 408 || result.status === 429 || (result.status !== undefined && result.status >= 500);
         if (!retry) {
           pending = pending.filter(other => other !== item);
-          recountBytes();
           persist();
           // Any acknowledgement shows the collector is reachable again.
           attempt = 0;
@@ -197,15 +151,14 @@ export function createDelivery(env: DeliveryEnvironment) {
         const created = env.now();
         const savedJson = `{"payload":${payloadJson},"created":${created}}`;
         const savedBytes = strBytes(savedJson);
-        // Serialized array byte size: '[' + items joined by ',' + ']' = 2 + sum(savedBytes) + (count - 1).
-        const nextTotalBytes = 2 + pendingItemBytes + savedBytes + pending.length;
+        // Bytes of the saved array: brackets, every item and one comma per item already waiting.
+        const nextTotalBytes = pending.reduce((total, other) => total + other.savedBytes + 1, savedBytes + 2);
         if (pending.length >= MAX_EVENTS || strBytes(payloadJson) > 60_000 || nextTotalBytes > MAX_BYTES) {
           callback?.({ error: new Error('Tracker delivery buffer is full or event is too large') });
           return;
         }
         const item: Pending = { payload: copy!, created, age: 0, start: env.monotonic(), callback, savedJson, savedBytes };
         pending.push(item);
-        pendingItemBytes += savedBytes;
         persist(); // Save before sending, including the response-lost case.
         pump();
       },
@@ -213,6 +166,7 @@ export function createDelivery(env: DeliveryEnvironment) {
         // Back on the page: a beacon's outcome is unknown (it may have met a 500/503), so the next
         // departure beacons every still-buffered event again. Duplicates are deduplicated by ID.
         for (const item of pending) item.beaconed = false;
+        persist();
         pump();
       },
       // The page is being left: events still waiting (backoff, in-flight limit) would otherwise only
@@ -220,7 +174,7 @@ export function createDelivery(env: DeliveryEnvironment) {
       // buffered because the outcome is unknown, and the collector deduplicates by event ID.
       flush() {
         if (!env.beacon || (env.enabled && !env.enabled())) return;
-        expire();
+        expire(true);
         for (const item of pending) {
           if (item.sending || item.beaconed) continue;
           try { item.beaconed = env.beacon(endpoint, JSON.stringify({ ...item.payload, evumi_qt: Math.floor(age(item)) })); }

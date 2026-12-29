@@ -79,7 +79,7 @@ export function GlobeMap({ locations, onSelect }: { locations: GlobeLocation[]; 
 	const view = useRef<View>({ lon: top ? top.longitude : 10, lat: top ? clampLat(top.latitude * 0.6) : 20, zoom: 1 });
 	const [active, setActive] = useState<string | null>(null);
 	const [tip, setTip] = useState<{ x: number; y: number; location: GlobeLocation } | null>(null);
-	const state = useRef({ size: 0, dragging: false, idleUntil: 0, tween: null as null | { from: View; to: View; start: number }, frame: 0, last: 0 });
+	const state = useRef({ size: 0, dragging: false, idleUntil: 0, tween: null as null | { from: View; to: View; start: number }, frame: 0, last: 0, resume: undefined as ReturnType<typeof setTimeout> | undefined });
 	const draw = useRef<() => void>(() => {});
 	const request = () => { if (!state.current.frame) state.current.frame = requestAnimationFrame(tick); };
 	function tick(now: number) {
@@ -104,7 +104,12 @@ export function GlobeMap({ locations, onSelect }: { locations: GlobeLocation[]; 
 		}
 		draw.current();
 		if (moving) request();
-		else s.last = 0;
+		else {
+			s.last = 0;
+			// Frames stop during the pause after an interaction, so schedule the one that resumes the rotation.
+			clearTimeout(s.resume);
+			if (!s.dragging && now <= s.idleUntil && !matchMedia("(prefers-reduced-motion: reduce)").matches) s.resume = setTimeout(request, s.idleUntil - now + 1);
+		}
 	}
 	const pause = (ms = 5000) => { state.current.idleUntil = performance.now() + ms; };
 	const bubbles = () => {
@@ -223,10 +228,10 @@ export function GlobeMap({ locations, onSelect }: { locations: GlobeLocation[]; 
 		document.addEventListener("visibilitychange", onVis);
 		resize();
 		request();
-		return () => { document.removeEventListener("visibilitychange", onVis); observer.disconnect(); theme.disconnect(); cancelAnimationFrame(state.current.frame); state.current.frame = 0; };
+		return () => { document.removeEventListener("visibilitychange", onVis); observer.disconnect(); theme.disconnect(); cancelAnimationFrame(state.current.frame); state.current.frame = 0; clearTimeout(state.current.resume); };
 	}, []);
 
-	useEffect(() => { draw.current(); }, [markersData]);
+	useEffect(() => { draw.current(); request(); }, [markersData]);
 
 	const activeRef = useRef<string | null>(null);
 	activeRef.current = active;

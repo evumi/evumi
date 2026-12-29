@@ -8,8 +8,10 @@ import {
 } from "node:zlib";
 
 const MIN_COMPRESS_BYTES = 1024;
-const COMPRESSIBLE_RE =
+export const COMPRESSIBLE_RE =
   /^(?:application\/(?:json|javascript|xml|x-ndjson|manifest\+json)|text\/(?!event-stream)|image\/svg\+xml)/i;
+/** Downloads keep their exact Content-Length so clients can show progress and detect truncation. */
+const isAttachment = (disposition: string | null | undefined) => /^\s*attachment\b/i.test(disposition ?? "");
 const NO_TRANSFORM_RE = /(?:^|,)\s*no-transform(?:\s*,|$)/i;
 
 export type SupportedEncoding = "zstd" | "br" | "gzip";
@@ -250,6 +252,7 @@ export function compression() {
           getSetHeader(setHeaders, "content-encoding") !== undefined ||
           getSetHeader(setHeaders, "content-range") !== undefined ||
           isRangeRequest ||
+          isAttachment(res.headers.get("content-disposition") ?? getSetHeader(setHeaders, "content-disposition")) ||
           hasNoTransform(res.headers.get("cache-control")) ||
           hasNoTransform(getSetHeader(setHeaders, "cache-control"))
         ) {
@@ -353,6 +356,7 @@ export function compression() {
         getSetHeader(setHeaders, "content-encoding") !== undefined ||
         getSetHeader(setHeaders, "content-range") !== undefined ||
         isRangeRequest ||
+        isAttachment(getSetHeader(setHeaders, "content-disposition")) ||
         hasNoTransform(getSetHeader(setHeaders, "cache-control")) ||
         !COMPRESSIBLE_RE.test(contentType)
       ) {
@@ -380,7 +384,8 @@ export function compression() {
           deleteSetHeader(setHeaders, "content-length");
           return new Response(null, { status: 304, headers });
         }
-        return new Response(request.method === "HEAD" ? null : raw, { status, headers });
+        // The server drops a HEAD body itself but takes Content-Length from it; a null body would report 0.
+        return new Response(raw, { status, headers });
       }
 
       const compressed = compressBuffer(raw, encoding);

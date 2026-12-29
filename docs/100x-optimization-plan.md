@@ -152,7 +152,7 @@ sequenceDiagram
 - **终结队列 100ms 空转风暴**（[`teams.ts:471-592`](../packages/queue/src/teams.ts#L471-L592)）：基于 `{prefix}:active-queues` 的事件驱动调度 + Pub/Sub 唤醒 + `EVALSHA` + `SCARD` O(1) 检查（目标显著降低空载 Redis 命令数）。
 - **延迟 GeoIP + Salted LRU + `Uint32Array` 扁平 CIDR 表**（[`geoip.ts`](../apps/server/src/services/geoip.ts#L16-L82)、[`traffic-filter.ts`](../apps/server/src/services/traffic-filter.ts#L23-L98)）：16k 加盐 IP LRU + 扁平 `Uint32Array` 消除 67k `BigInt` 二分与 GC。
 - **消除 SQLite 缺失索引与 N+1**（[`packages/db/src/index.ts`](../packages/db/src/index.ts#L114-L442)、[`notifications.ts`](../packages/db/src/notifications.ts#L32-L67)）：为 `outbox`/`ce_import_runs`/`notification_runs`/`site_domains`/`sites`/`funnels` 补齐索引；合并 `publicSites()`、`/api/me`（带 `organization.logo`）、`/api/workspace`。
-- **通知引擎与 AI Ask 提速**：通知调度用 O(1) 时区偏移替代 1,440 步 `Intl` 循环；在单站点并发配额内并行化 `AnalyticsQueryService.compare()` 与多站通知构建；预编译 Ask 14 个 Zod JSON Schema、1 次 SQLite 预检、`content_block_stop` 提前并行派发工具；ZIP 导出改用 `Bun.hash.crc32` + 异步压缩；`public-reports.ts` 预编译脱敏正则。
+- **通知引擎与 AI Ask 提速**：通知调度用 O(1) 时区偏移替代 1,440 步 `Intl` 循环；`AnalyticsQueryService.compare()` 在一个单站点并发配额内依次查询两个时段（不并行，避免实际并发超过配额），并在配额内并行化多站通知构建；预编译 Ask 14 个 Zod JSON Schema、1 次 SQLite 预检、`content_block_stop` 提前并行派发工具；ZIP 导出改用 `Bun.hash.crc32` + 异步压缩；`public-reports.ts` 预编译脱敏正则。
 
 ---
 

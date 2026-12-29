@@ -185,6 +185,30 @@ describe("Wave 1 analytics optimizations", () => {
 
 		const timeline = await store.sessionTimeline(q, page1.rows[0]!.id);
 		expect(timeline.map((e) => e.pathname)).toEqual(["/p-11", "/p-11/next"]);
+
+		// An event attached long after the visit ended still belongs to its timeline.
+		const conn = (store as unknown as { connection: DuckDBConnection }).connection;
+		const db = await (store as unknown as { catalog(team: string): Promise<string> }).catalog("team-1");
+		await conn.run(`UPDATE ${db}.events SET received_at=received_at+? WHERE session_id=? AND pathname='/p-11/next'`, [BigInt(5 * HOUR), page1.rows[0]!.id]);
+		expect((await store.sessionTimeline(q, page1.rows[0]!.id)).map((e) => e.pathname)).toEqual(["/p-11", "/p-11/next"]);
+	});
+
+	test("bot batches keep cached human totals, and tied crawler rows have one order", async () => {
+		const store = await openStore();
+		const now = Date.now();
+		await store.ingest({ id: "human", teamId: "team-1", events: [makeReceipt({ receivedAt: now - HOUR })] });
+		const q: ReportRequest = { teamId: "team-1", siteId: "site-a", start: now - DAY, end: now + HOUR, timezone: "UTC" };
+		const cache = (store as unknown as { totalsCache: Map<string, unknown> }).totalsCache;
+		cache.set("probe", { team: "team-1", siteId: "site-a", start: q.start, end: q.end });
+		const crawl = (operator: string, purpose: string) => ({
+			id: crypto.randomUUID(), siteId: "site-a", teamId: "team-1", receivedAt: now - HOUR, name: "pageview", hostname: "example.com", pathname: "/",
+			bot: "SameBot", category: "ai_crawler", crawl: { status: 200, bytes: 1, purpose, operator, verified: false },
+		});
+		const rows = [crawl("Zeta", "search"), crawl("Alpha", "training"), crawl("Alpha", "search")];
+		await store.ingestBots({ id: "bots", teamId: "team-1", events: rows } as never);
+		expect(cache.has("probe")).toBe(true);
+		cache.delete("probe");
+		expect((await store.crawls(q)).bots.map((b) => `${b.operator}/${b.purpose}`)).toEqual(["Alpha/search", "Alpha/training", "Zeta/search"]);
 	});
 
 	test("native-mutations attribution replay keeps receiver acquisition_channel identical to source after out-of-order earlier event", async () => {

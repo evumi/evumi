@@ -82,7 +82,24 @@ export function displayName(name: string, dimension: string, locale?: "en" | "zh
   if (name === "(not set)") return m.not_set_2f5f1d({}, { locale });
   if (dimension === "country" && /^[A-Z]{2}$/.test(name))
     return getRegionDisplayNames(locale ?? getLocale()).of(name) || name;
-  return namesFor(locale)[name] || name;
+  // Only these dimensions hold Evumi's own fixed names; a UTM value "Mobile" stays as it was collected.
+  if (!hasTranslatedValues(dimension) && !(dimension === "source" && name === "Direct")) return name;
+  const names = namesFor(locale);
+  return Object.hasOwn(names, name) ? names[name]! : name;
+}
+/** Whether a dimension is listed under translated labels, which the server cannot search. */
+export const hasTranslatedValues = (dimension: string) => /^(country|device|channel)$/.test(dimension);
+/** The stored value for text typed into a filter: a shown label ("美国") or a code in any case ("us") both give "US". */
+export function storedValue(text: string, dimension: string, locale?: "en" | "zh-CN"): string {
+  if (!hasTranslatedValues(dimension)) return text;
+  const typed = text.trim().toLowerCase(), values = dimension === "country" ? [] : Object.keys(namesFor(locale));
+  if (dimension === "country")
+    for (let i = 0; i < 676; i++) {
+      const code = String.fromCharCode(65 + i / 26, 65 + i % 26);
+      // Retired codes share a label with their successor (DD and DE are both "Germany"); keep the current one.
+      if (new Intl.Locale("und-" + code).maximize().region === code) values.push(code);
+    }
+  return values.find(value => [value, displayName(value, dimension, locale)].some(shown => shown.toLowerCase() === typed)) ?? text;
 }
 export function brandTarget(dimension: ReportDimension, name: string): { kind: "source" | "browser" | "os" | "device"; name: string } | null {
   if (dimension === "source" || dimension === "referrer") return { kind: "source", name };

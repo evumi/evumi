@@ -9,6 +9,7 @@ import {
 import { isShareEmbedLocation, PRE_PAINT_THEME_SCRIPT } from "./pre-paint-theme";
 import { validateSiteSearch } from "./site-search";
 import { settingSections } from "./site-routes";
+import { displayName, storedValue } from "../features/reports/report-rows";
 import { resolveTeamRoute } from "../features/boards/team-route";
 
 function fakeTimers() {
@@ -101,6 +102,22 @@ describe("debounced URL search controller (TeamNotifications)", () => {
     expect(draft).toBe("ab");
     ft.advance(500);
     expect(commits).toEqual(["a", "ab", ""]);
+  });
+
+  test("Back to another tab with the same search drops unsent text; a tab click keeps newly typed text", () => {
+    const ft = fakeTimers();
+    const commits: string[] = [];
+    const ctrl = createDebouncedUrlSearchController("", (v) => commits.push(v), 200, ft.timers);
+    ctrl.setDraft("typed for rules");
+    expect(ctrl.changeScope("")).toBe("");
+    ft.advance(500);
+    expect(commits).toEqual([]);
+
+    ctrl.reset("");
+    ctrl.setDraft("new tab");
+    expect(ctrl.changeScope("")).toBeNull();
+    ft.advance(500);
+    expect(commits).toEqual(["new tab"]);
   });
 
   test("tab reset cancels pending debounce timers without committing stale search", () => {
@@ -257,5 +274,23 @@ describe("synchronous scoped pagination (DetailPage / BotPage)", () => {
     // Clicking "Next" in scopeB increments from 0 -> 1 (not 3 -> 4!)
     state = updateScopedState(state, scopeB, 0, (p) => p + 1);
     expect(resolveScopedState(state, scopeB, 0)).toBe(1);
+  });
+});
+
+describe("filter value labels", () => {
+  test("typed labels and codes resolve to stored values", () => {
+    expect(storedValue("美国", "country", "zh-CN")).toBe("US");
+    expect(storedValue(" us ", "country", "zh-CN")).toBe("US");
+    // Retired codes (DD, BU) share these labels.
+    expect(storedValue("Germany", "country", "en")).toBe("DE");
+    expect(storedValue(displayName("MM", "country", "en"), "country", "en")).toBe("MM");
+    expect(storedValue(displayName("Mobile", "device", "zh-CN"), "device", "zh-CN")).toBe("Mobile");
+    expect(storedValue("us", "city", "en")).toBe("us");
+    expect(storedValue("nowhere", "country", "en")).toBe("nowhere");
+  });
+  test("only Evumi's own values are translated", () => {
+    expect(displayName("Mobile", "utm_source", "zh-CN")).toBe("Mobile");
+    expect(displayName("Mobile", "device", "zh-CN")).not.toBe("Mobile");
+    expect(displayName("constructor", "channel", "en")).toBe("constructor");
   });
 });

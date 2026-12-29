@@ -116,6 +116,7 @@ export function TeamNotifications({
       state.search,
       commitSearch,
       200,
+      state.tab,
     ),
     client = useQueryClient(),
     [dialog, setDialog] = useState<{

@@ -5,7 +5,8 @@ import { SESSION_WINDOW_MS, channelFallbackSQL, excludeNonTrafficSQL } from "./r
 
 type Row = Record<string, any>;
 
-const ROLLUP_VERSION = 3;
+/** 4: version 3 marked every team as mixed when a visit spanned the release that began storing acquisition_channel. */
+const ROLLUP_VERSION = 4;
 export const MIN_SESSIONS_FOR_ROLLUP = 2_000;
 
 export type RollupWatermark = {
@@ -141,6 +142,16 @@ export function canUseSessionRollup(
 const nullableMixed = (col: string) =>
 	`(min(coalesce(${col}, '')) IS DISTINCT FROM max(coalesce(${col}, '')) OR (bool_or(${col} IS NULL) AND bool_or(${col} IS NOT NULL)))`;
 
+/**
+ * Reports read the channel as stored-or-derived, and releases before stored native channels wrote NULL.
+ * Only a stored value that differs from another stored value, or from what the empty rows derive, is mixed.
+ * Medium and source are compared separately above, so one derivation per session is enough.
+ */
+const mixedChannel = `(
+		min(nullif(acquisition_channel, '')) IS DISTINCT FROM max(nullif(acquisition_channel, ''))
+		OR (bool_or(coalesce(acquisition_channel, '') = '') AND coalesce(max(nullif(acquisition_channel, '')) != ${channelFallbackSQL.replaceAll(/\be\.(\w+)/g, "min($1)")}, false))
+	)`;
+
 const mixedAttrExpr = `(
 	min(source) IS DISTINCT FROM max(source)
 	OR min(referrer) IS DISTINCT FROM max(referrer)
@@ -157,7 +168,7 @@ const mixedAttrExpr = `(
 	OR min(country) IS DISTINCT FROM max(country)
 	OR ${nullableMixed("region")}
 	OR ${nullableMixed("city")}
-	OR ${nullableMixed("acquisition_channel")}
+	OR ${mixedChannel}
 )`;
 
 async function queryRows(conn: DuckDBConnection, sql: string, values: DuckDBValue[] = []): Promise<Row[]> {

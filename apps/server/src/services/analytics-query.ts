@@ -328,26 +328,27 @@ export class AnalyticsQueryService {
       ? statsRange(comparison, site.timezone, now)
       : previousAnalyticsRange(currentRange, site.timezone);
     requireReportRange(previousRange);
-    // Fetch complete bounded groups concurrently under ONE site concurrency slot so a single
-    // compare() never exhausts perSiteConcurrency (2) and causes 429s for concurrent queries.
+    // Fetch complete bounded groups one after the other under ONE site concurrency slot: the slot
+    // then stands for one analytics request, and a failed first range never starts the second.
     const dimensions = checked.dimensions;
     const all = { ...raw, pagination: { limit: 1000, offset: 0 } };
     const [current, previous] = await this.withConcurrencySlot(
       site.id,
       signal,
-      () =>
-        Promise.all([
-          this.executeQuery(
-            site,
-            { ...all, date_range: statsTimestamps(currentRange) },
-            signal,
-          ),
-          this.executeQuery(
-            site,
-            { ...all, date_range: statsTimestamps(previousRange) },
-            signal,
-          ),
-        ]),
+      async () => {
+        const current = await this.executeQuery(
+          site,
+          { ...all, date_range: statsTimestamps(currentRange) },
+          signal,
+        );
+        if (signal?.aborted) throw new HttpError(408, "Query cancelled");
+        const previous = await this.executeQuery(
+          site,
+          { ...all, date_range: statsTimestamps(previousRange) },
+          signal,
+        );
+        return [current, previous] as const;
+      },
     );
     if (
       current.meta.pagination.nextOffset !== null ||

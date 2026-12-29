@@ -1,7 +1,7 @@
 import { getLocale } from "@evumi/i18n";
 import * as m from "@evumi/i18n/messages";
 import { useState, useMemo } from "react";
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { Bot, ChevronLeft, ChevronRight, Search } from "lucide-react";
 import type { BotCategory, BotReport, Site } from "@evumi/shared";
 import { DataTable } from "@evumi/data-table";
@@ -60,6 +60,7 @@ export function BotPage({
       () => safeReportRange(selection, now ?? Date.now(), site.timezone),
       [selection.period, selection.from, selection.to, now, site.timezone],
     );
+  const context = `${site.id}:${scopeKey}`;
   const query = useQuery({
     queryKey: ["bots", site.id, range.start, range.end, deferred, category, page, limit],
     queryFn: ({ signal }: { signal: AbortSignal }) =>
@@ -70,7 +71,9 @@ export function BotPage({
         offset: page * limit,
         limit,
       }, undefined, signal),
-    placeholderData: keepPreviousData,
+    meta: { reportContext: context },
+    // Paging and searching keep the current rows; another range or site never shows the old ones.
+    placeholderData: (previous, previousQuery) => previousQuery?.meta?.reportContext === context ? previous : undefined,
   });
   return (
     <section className="min-w-0 space-y-4">

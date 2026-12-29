@@ -18,7 +18,7 @@ function isPrimaryContainerProcess(): boolean {
   }
 }
 
-/** PID 1 (or the sole child of docker-init/tini under `init: true`) cannot outlive a container restart. */
+/** PID 1 (or a direct child of docker-init/tini under `init: true`) cannot outlive a container restart. */
 export function restartOwner(directory: string): { id: string; canRecover: boolean } {
   if (!isPrimaryContainerProcess())
     return { id: randomUUID(), canRecover: false };

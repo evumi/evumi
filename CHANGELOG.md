@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+- `compose.yml` now defaults `INTAKE_DIAGNOSTICS` to `errors`: successfully enqueued `/api/event` requests no longer write a log line, dropped and rejected ones still do. Set `INTAKE_DIAGNOSTICS=true` to log every request as before.
+- Session rollups rebuild once per team after this upgrade, in the background for large teams. Reports read raw events until the rebuild finishes.
+
 ## [0.4.8] - 2026-12-16
 
 ### Fixed

@@ -1505,7 +1505,9 @@ export class AnalyticsStore {
 	}
   async ingestBots(batch: QueueBatch<BotReceipt>) {
     if (this.pending) throw new HttpError(503, 'Interactive analytics has priority');
-    return this.serial(async () => {
+    return this.serial(async (job) => {
+      // Bot rows live in their own tables, which no cached total or breakdown reads.
+      job.touchedRanges = new Map();
       const db = await this.catalog(batch.teamId), capture = await this.nativeMigration?.capturing(db);
       return insertBots(this.connection, db, batch, capture ? mutation => this.nativeMigration!.append(db,[mutation]) : undefined);
     }, "background", batch.teamId);
@@ -1757,20 +1759,13 @@ export class AnalyticsStore {
       const timer=setTimeout(()=>this.connection.interrupt(),15000);
       try {
         // Authorize the selected session against the same site, range and filters (including
-        // attached diagnostic events across range boundaries) and capture its [started_at, last_at] bounds.
-        const eligible=await this.rows(`SELECT e.id,s.started_at,s.last_at ${from} AND e.session_id=? LIMIT 1`,[...values,id]);
+        // attached diagnostic events across range boundaries).
+        const eligible=await this.rows(`SELECT e.id ${from} AND e.session_id=? LIMIT 1`,[...values,id]);
         if(!eligible.length)throw new HttpError(404,'Session not found in this report');
-        const startedAt = eligible[0]!.started_at == null ? undefined : Number(eligible[0]!.started_at);
-        const lastAt = eligible[0]!.last_at == null ? undefined : Number(eligible[0]!.last_at);
-        const hasBounds = startedAt !== undefined && lastAt !== undefined && Number.isFinite(startedAt) && Number.isFinite(lastAt);
-        const minTs = hasBounds ? startedAt - SESSION_WINDOW_MS : undefined;
-        const maxTs = hasBounds ? lastAt + SESSION_WINDOW_MS : undefined;
-        const evDb = hasBounds ? this.readScope(baseDb, minTs) : this.readScope(baseDb);
-        const evSources = buildPrunedTableSources(baseDb, this.coldMeta.get(baseDb), minTs, maxTs, q.siteId);
-        const eventsSource = evSources?.events ?? `${evDb}.events`;
-        const rows = hasBounds
-          ? await this.rows(`SELECT id,name,pathname,received_at AS time,props FROM ${eventsSource} WHERE site_id=? AND received_at>=? AND received_at<=? AND session_id=? AND ${excludeNonTrafficSQL()} ORDER BY received_at,sequence LIMIT 501`,[q.siteId,BigInt(minTs!),BigInt(maxTs!),id])
-          : await this.rows(`SELECT id,name,pathname,received_at AS time,props FROM ${eventsSource} WHERE site_id=? AND session_id=? AND ${excludeNonTrafficSQL()} ORDER BY received_at,sequence LIMIT 501`,[q.siteId,id]);
+        // Attached events (payments, diagnostics) can lie far outside the session's own start and end,
+        // so the timeline is scoped by site and session, never by time.
+        const eventsSource = fullSiteSources?.events ?? `${fullDb}.events`;
+        const rows = await this.rows(`SELECT id,name,pathname,received_at AS time,props FROM ${eventsSource} WHERE site_id=? AND session_id=? AND ${excludeNonTrafficSQL()} ORDER BY received_at,sequence LIMIT 501`,[q.siteId,id]);
         if(JSON.stringify(rows).length>2_000_000)throw new HttpError(422,'Session data exceeds the response limit');
         if(rows.length>500)throw new HttpError(422,'Session contains more than 500 events; narrow the report');
         return rows.map(r=>({...r,time:Number(r.time),props:typeof r.props==='string'?JSON.parse(r.props):r.props})) as import('@evumi/shared').TimelineEvent[];

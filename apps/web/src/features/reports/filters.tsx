@@ -40,7 +40,7 @@ import type {
 	GoalDefinition,
 } from "@evumi/shared";
 import { dimensionLabel } from "./report-panel";
-import { displayName } from "./report-rows";
+import { displayName, hasTranslatedValues, storedValue } from "./report-rows";
 import { api } from "../../lib/api";
 import { safeReportRange, type DateSelection } from "../../lib/report-range";
 import { useDebouncedValue } from "../../lib/use-debounced-value";
@@ -253,7 +253,11 @@ function DimensionFilterEditor({
 		[values, setValues] = useState(initial.values),
 		[search, setSearch] = useState(""),
 		[now] = useState(() => Date.now());
-	const debouncedSearch = useDebouncedValue(search, 200);
+	const translated = hasTranslatedValues(initial.dimension);
+	// What the typed text stands for; for translated dimensions "美国" and "us" both become "US".
+	const typed = search && storedValue(search, initial.dimension, props.adapter?.locale);
+	// The server only knows stored values: send a resolved one, and match partial labels in the list below.
+	const debouncedSearch = useDebouncedValue(translated && typed === search ? "" : typed, 200);
 	const scope = useMemo(
 		() => (props.adapter ? undefined : safeReportRange(props.selection, now, props.site.timezone)),
 		[props.adapter, props.selection, now, props.site.timezone],
@@ -296,6 +300,14 @@ function DimensionFilterEditor({
 					? [...v, value]
 					: v,
 		);
+	const valueLabel = (value: string) =>
+		value ? displayName(value, initial.dimension, props.adapter?.locale) : m.empty_value_3d872b({}, { locale: props.adapter?.locale });
+	const matches = (name: string) =>
+		!translated || (name + "\n" + valueLabel(name)).toLowerCase().includes(search.trim().toLowerCase());
+	const addTyped = () => {
+		if (!values.includes(typed)) toggle(typed);
+		setSearch("");
+	};
 	const exists = operator.endsWith("set"),
 		label = dimensionLabel(initial.dimension, props.adapter?.locale);
 	return (
@@ -332,7 +344,7 @@ function DimensionFilterEditor({
 									className="max-w-full"
 									onClick={() => toggle(v)}
 								>
-									<span className="truncate">{v || m.empty_value_3d872b({}, { locale: props.adapter?.locale })}</span>
+									<span className="truncate">{valueLabel(v)}</span>
 									<X className="size-3" />
 								</Button>
 							))}
@@ -349,8 +361,7 @@ function DimensionFilterEditor({
 								onKeyDown={(e) => {
 									if (e.key === "Enter" && search) {
 										e.preventDefault();
-										if (!values.includes(search)) toggle(search);
-										setSearch("");
+										addTyped();
 									}
 								}}
 							/>
@@ -368,7 +379,7 @@ function DimensionFilterEditor({
 									{m.loading_21bd73({}, { locale: props.adapter?.locale })}</p>
 							) : (
 								query.data.rows
-									.filter((r) => !r.missing)
+									.filter((r) => !r.missing && matches(r.name))
 									.map((r) => (
 										<Button
 											key={r.name}
@@ -383,11 +394,9 @@ function DimensionFilterEditor({
 												)}
 											</span>
 											<span className="min-w-0 flex-1 truncate text-left">
-												{r.name
-													? displayName(r.name, initial.dimension, props.adapter?.locale)
-													: initial.dimension === "source"
-														? m.direct_none_16a099({}, { locale: props.adapter?.locale })
-														: m.empty_value_3d872b({}, { locale: props.adapter?.locale })}
+												{!r.name && initial.dimension === "source"
+													? m.direct_none_16a099({}, { locale: props.adapter?.locale })
+													: valueLabel(r.name)}
 											</span>
 											<span className="text-xs text-muted-foreground">
 												{r.visitors}
@@ -395,17 +404,14 @@ function DimensionFilterEditor({
 										</Button>
 									))
 							)}
-							{search && !query.data?.rows.some((r) => r.name === search) && (
+							{search && !query.data?.rows.some((r) => r.name === typed) && (
 								<Button
 									variant="ghost"
 									className="h-10 w-full justify-start"
-									onClick={() => {
-										if (!values.includes(search)) toggle(search);
-										setSearch("");
-									}}
+									onClick={addTyped}
 								>
 									<Plus className="size-4" />
-									<span className="truncate">{m.use_be79dc({}, { locale: props.adapter?.locale })}{search}”</span>
+									<span className="truncate">{m.use_be79dc({}, { locale: props.adapter?.locale })}{valueLabel(typed)}”</span>
 								</Button>
 							)}
 							{!search && query.data && !query.data.rows.length && (
@@ -462,7 +468,7 @@ export function FilterChips(props: FilterProps & {
 						>
 							<span className="truncate">
 								{dimensionLabel(f.dimension, props.adapter?.locale)} {operatorsFor(props.adapter?.locale)[f.operator]}{" "}
-								{f.values.map((v) => f.dimension==='goal'?(goals.data?.find(g=>g.id===v)?.name||m.goals_57060c({}, { locale: props.adapter?.locale })):v || m.empty_value_3d872b({}, { locale: props.adapter?.locale })).join(m.or_60ab74({}, { locale: props.adapter?.locale }))}
+								{f.values.map((v) => f.dimension==='goal'?(goals.data?.find(g=>g.id===v)?.name||m.goals_57060c({}, { locale: props.adapter?.locale })):v ? displayName(v, f.dimension, props.adapter?.locale) : m.empty_value_3d872b({}, { locale: props.adapter?.locale })).join(m.or_60ab74({}, { locale: props.adapter?.locale }))}
 							</span>
 						</Button>
 						<Button

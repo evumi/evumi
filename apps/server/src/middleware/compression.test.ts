@@ -70,6 +70,61 @@ describe("HTTP response compression middleware", () => {
     expect(sseRes.headers.get("content-encoding")).toBeNull();
   });
 
+  test("over a real server: HEAD reports the GET length, downloads keep theirs, and every compressible file varies", async () => {
+    const dist = await mkdtemp(join(tmpdir(), "evumi-http-"));
+    const cache = await mkdtemp(join(tmpdir(), "evumi-http-cache-"));
+    const css = "a{color:red}".repeat(400);
+    await mkdir(join(dist, "assets"));
+    await writeFile(join(dist, "site.webmanifest"), JSON.stringify({ name: "Evumi" }));
+    await writeFile(join(dist, "plain.css"), css);
+    await mkdir(join(cache, "assets"));
+    await writeFile(join(cache, "assets", "old.css"), css);
+    const payload = { rows: "x".repeat(4000) }, csv = "a,b\n".repeat(1000);
+    const app = new Elysia()
+      .use(compression())
+      .get("/json", () => payload)
+      .get("/export", () => new Response(csv, { headers: { "content-type": "text/csv", "content-disposition": 'attachment; filename="x.csv"', "content-length": String(csv.length) } }))
+      .use(await webModule({ distDirectory: dist, cacheDirectory: cache }))
+      .listen({ port: 0, hostname: "127.0.0.1" });
+    const get = (path: string, init: RequestInit = {}) =>
+      fetch(`http://127.0.0.1:${app.server!.port}${path}`, { ...init, headers: { "accept-encoding": "gzip", ...(init.headers as Record<string, string>) } });
+    try {
+      const head = await get("/json", { method: "HEAD" });
+      expect(head.headers.get("content-length")).toBe(String(JSON.stringify(payload).length));
+
+      const download = await get("/export");
+      expect(download.headers.get("content-encoding")).toBeNull();
+      expect(download.headers.get("content-length")).toBe(String(csv.length));
+      expect(await download.text()).toBe(csv);
+
+      const tiny = await get("/site.webmanifest");
+      expect(tiny.headers.get("content-encoding")).toBeNull();
+      expect(tiny.headers.get("vary")).toContain("Accept-Encoding");
+      expect(await tiny.json()).toEqual({ name: "Evumi" });
+
+      const plain = await get("/plain.css", { headers: { "accept-encoding": "identity" } });
+      expect(plain.headers.get("content-length")).toBe(String(css.length));
+      expect(await plain.text()).toBe(css);
+      const unchanged = await get("/plain.css", { headers: { "if-none-match": plain.headers.get("etag")! } });
+      expect(unchanged.status).toBe(304);
+      expect(unchanged.headers.get("vary")).toContain("Accept-Encoding");
+
+      for (const path of ["/plain.css", "/assets/old.css"]) {
+        const encoded = await get(path);
+        expect(encoded.headers.get("content-encoding")).toBe("gzip");
+        expect(await encoded.text()).toBe(css);
+        const part = await get(path, { headers: { range: "bytes=0-9" } });
+        expect(part.status).toBe(206);
+        expect(part.headers.get("vary")).toContain("Accept-Encoding");
+        expect(await part.text()).toBe(css.slice(0, 10));
+      }
+    } finally {
+      await app.stop(true);
+      await rm(dist, { recursive: true, force: true });
+      await rm(cache, { recursive: true, force: true });
+    }
+  });
+
   test("preserves streaming SSR HTML ReadableStream without blocking until stream close", async () => {
     let finishStream!: () => void;
     const app = new Elysia()

@@ -7,6 +7,7 @@ import { DuckDBInstance } from "@duckdb/node-api";
 import type { GoalDefinition, Receipt, ReportDimension, ReportRequest } from "@evumi/shared";
 import { buildPrunedTableSources } from "./cold-tier";
 import { AnalyticsStore } from "./index";
+import { ensureSessionRollup, rollupFieldExpr } from "./rollup";
 
 function makeReceipt(overrides: Partial<Receipt> & { id: string; receivedAt: number }): Receipt {
 	return {
@@ -422,6 +423,37 @@ describe("session rollup exact parity and lifecycle", () => {
 			await store.close();
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("visits spanning the release that began storing native channels keep the rollup usable", async () => {
+		const instance = await DuckDBInstance.create(":memory:");
+		const conn = await instance.connect();
+		try {
+			await conn.run("ATTACH ':memory:' AS t");
+			const text = ["site_id", "session_id", "visitor_id", "name", "source_id", "source", "referrer", "utm_source", "utm_medium", "utm_campaign", "utm_content", "utm_term", "browser", "browser_version", "os", "os_version", "device", "country", "region", "city", "acquisition_channel"];
+			await conn.run(`CREATE TABLE t.main.events (received_at BIGINT, ${text.map((c) => `${c} VARCHAR`).join(",")})`);
+			await conn.run("CREATE TABLE t.main.sessions (id VARCHAR, site_id VARCHAR, visitor_id VARCHAR, started_at BIGINT, last_at BIGINT, last_behavior_at BIGINT, is_bounce BOOLEAN, entry_page VARCHAR, exit_page VARCHAR, source VARCHAR, import_id VARCHAR)");
+			await conn.run("INSERT INTO t.main.sessions SELECT 's' || i, 'site', 'v' || i, 0, 1000, 1000, false, '/', '/', 'Google', NULL FROM range(2000) r(i)");
+			// Every visit: first event written by the old release (NULL channel), second by the new one.
+			await conn.run(`INSERT INTO t.main.events BY NAME SELECT k * 1000 AS received_at, 'site' AS site_id, 's' || i AS session_id, 'v' || i AS visitor_id, 'pageview' AS name, 'native' AS source_id,
+				'Google' AS source, '' AS referrer, '' AS utm_source, '' AS utm_medium, '' AS utm_campaign, '' AS utm_content, '' AS utm_term, 'Chrome' AS browser, 'Mac' AS os, 'Desktop' AS device, 'US' AS country,
+				CASE WHEN k = 1 THEN 'Organic Search' END AS acquisition_channel FROM range(2000) r(i), range(2) x(k)`);
+			expect(await ensureSessionRollup(conn, "t", "t.main")).toMatchObject({ ready: true, hasMixedAttr: false });
+			const channels = async () => (await conn.runAndReadAll(`SELECT DISTINCT ${rollupFieldExpr("channel")} FROM t.rollup.session_facts sf`)).getRows().flat();
+			expect(await channels()).toEqual(["Organic Search"]);
+
+			// A database the previous version already marked as mixed rebuilds instead of staying disabled.
+			await conn.run("UPDATE t.rollup.meta SET version=3, has_mixed_attr=true");
+			expect(await ensureSessionRollup(conn, "t", "t.main")).toMatchObject({ ready: true, hasMixedAttr: false });
+
+			// A stored channel that differs from what the empty rows derive really is mixed.
+			await conn.run("UPDATE t.main.events SET acquisition_channel='Paid Search' WHERE session_id='s7' AND received_at=1000");
+			await conn.run("DROP SCHEMA t.rollup CASCADE");
+			expect(await ensureSessionRollup(conn, "t", "t.main")).toMatchObject({ ready: true, hasMixedAttr: true });
+		} finally {
+			conn.closeSync();
+			instance.closeSync();
 		}
 	});
 });
