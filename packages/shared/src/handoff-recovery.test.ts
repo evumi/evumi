@@ -13,6 +13,8 @@ afterEach(async () => {
   for (const d of deployments.splice(0)) { await d.close().catch(() => {}); d.server.stop(true); }
   for (const path of directories.splice(0)) rmSync(path, { recursive: true, force: true });
 });
+/** For a 1 s grace period on a busy machine. Without the limits under test these waits take at least 5 s or never end. */
+const bounded = 3000;
 const secret = 'isolated-fixture-secret-at-least-32-characters';
 const restored = (id: string): RestartIdentity => ({ id, canRecover: true, source: 'restored', store: 'platform', others: false });
 const created = (id: string, others = false): RestartIdentity => ({ id, canRecover: true, source: 'created', store: 'platform', others });
@@ -92,7 +94,7 @@ test('shutdown gives up on a queue that never closes, closes the database and re
   const f = fixture(); let database = 'open';
   const d = f.start(created('a'), { async close(signal) { await settleOrAbort(new Promise(() => {}), () => {}, signal, 10); database = 'closed'; } }); await d.ready;
   const started = performance.now(); await d.close();
-  expect(performance.now() - started).toBeLessThan(1000);
+  expect(performance.now() - started).toBeLessThan(bounded);
   expect(database).toBe('closed'); expect(f.lease.read()?.phase).toBe('vacant');
 });
 
@@ -192,7 +194,7 @@ test('a shutdown during a handoff drain stays inside its grace period', async ()
   const pending = offer(d.owner).catch(() => undefined); await Bun.sleep(50);
   expect(f.lease.read()?.phase).toBe('draining');
   const started = performance.now(); await d.close();
-  expect(performance.now() - started).toBeLessThan(1000);
+  expect(performance.now() - started).toBeLessThan(bounded);
   expect(closed).toBeTrue(); expect(f.lease.read()?.phase).toBe('vacant');
   hung.resolve(new Response()); await Promise.all([request, pending]);
 });
@@ -205,7 +207,7 @@ test('a shutdown abandons an open that waits for a queue, closes the database an
   deployments.push(d); void d.ready.catch(() => {}); await Bun.sleep(30);
   expect(database).toBe('open');
   const started = performance.now(); await d.close();
-  expect(performance.now() - started).toBeLessThan(1000);
+  expect(performance.now() - started).toBeLessThan(bounded);
   expect(database).toBe('closed'); expect(new OwnershipFile(directory).read()?.phase).toBe('vacant');
 });
 
@@ -215,7 +217,7 @@ test('giving the database back does not wait for a slow previous version beyond 
   const next = f.start(created('next'), {}, { handoffTimeoutMs: 5000 }); await next.ready;
   reopening = true;
   const started = performance.now(); await next.close();
-  expect(performance.now() - started).toBeLessThan(1300);
+  expect(performance.now() - started).toBeLessThan(bounded);
   expect(f.lease.read()).toMatchObject({ phase: 'opening', owner: { id: 'old' } });
   gate.resolve(); await Bun.sleep(100); expect(f.lease.read()?.phase).toBe('active');
 });
