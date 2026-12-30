@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.4.10] - 2026-12-30
 
 ### Fixed
 - **Single-writer recovery after an unclean stop** (`EVUMI_HANDOFF=1`):
