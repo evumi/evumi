@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -318,6 +318,31 @@ test("POST /session-timeline rejects empty, whitespace-only, and missing session
     const res = await post(runtime, "/session-timeline", payload);
     expect(res.status).toBe(400);
   }
+});
+
+test("a request's cancellation leaves no listener behind, and a closing runtime cancels reports", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "evumi-rt-cancel-"));
+  dirs.push(dir);
+  const runtime = createAnalyticsRuntime(makeConfig(dir), { startConsumers: false });
+  await runtime.open();
+  const body = JSON.stringify({ teamId: "team-rt", siteId: "site-rt", timezone: "UTC", start: at - 3600_000, end: at + 3600_000 });
+  const request = () => new Request("http://localhost/overview-totals", { method: "POST", body,
+    headers: { authorization: `Bearer ${makeConfig(dir).internalSecret}`, "content-type": "application/json" } });
+  // A combined signal that outlives its request would leak memory on every report.
+  const any = spyOn(AbortSignal, "any"), served = request(), listeners = new Set<unknown>();
+  const { signal } = served, add = signal.addEventListener.bind(signal), remove = signal.removeEventListener.bind(signal);
+  signal.addEventListener = ((type: string, listener: any, options: any) => { listeners.add(listener); add(type as "abort", listener, options); }) as typeof signal.addEventListener;
+  signal.removeEventListener = ((type: string, listener: any) => { listeners.delete(listener); remove(type as "abort", listener); }) as typeof signal.removeEventListener;
+  expect((await runtime.fetch(served)).status).toBe(200);
+  expect(listeners.size).toBe(0);
+  expect(any).not.toHaveBeenCalled();
+  any.mockRestore();
+  const cancelled = new AbortController();
+  cancelled.abort();
+  expect((await runtime.fetch(new Request(request(), { signal: cancelled.signal }))).status).toBe(499);
+  const closing = runtime.close();
+  expect((await runtime.fetch(request())).status).toBe(499);
+  await closing;
 });
 
 test("analytics entrypoint validates HTTP_IDLE_TIMEOUT_SECONDS before opening storage", async () => {

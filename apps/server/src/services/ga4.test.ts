@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { mkdtempSync, rmSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, rmSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomBytes } from "node:crypto";
@@ -425,6 +425,31 @@ test("GA4 interrupted day is replaced on retry; outbox carries no tokens; real D
     await s.close();
   }
 });
+test("a GA4 download abandoned by a handoff writes nothing more to the shared spool", async () => {
+  const s = await fixture();
+  try {
+    const created = await s.service.create("owner", s.site.id, s.params, s.analytics);
+    await s.service.dispatch(); // create() already started one while the queue was unavailable.
+    s.state.available = true;
+    await s.service.dispatch();
+    const spool = join(s.dir, "spool", created.id);
+    const file = () => readdirSync(spool).filter(name => name.endsWith(".csv")).map(name => readFileSync(join(spool, name), "utf8")).join("");
+    let atAbort: string | undefined;
+    const google = new GoogleIntegration(s.db, "http://localhost:8787", (async (input: any, init: any) => {
+      const response = await s.fetcher(input, init);
+      // The queues were given up while Google was still answering.
+      if (String(input).endsWith(":runReport") && existsSync(spool) && atAbort === undefined) { old.abort(); atAbort = file(); }
+      return response;
+    }) as typeof fetch);
+    const old = new Ga4Imports(s.db, google, { ...s.queue, abort() {} } as never, join(s.dir, "spool"));
+    await expect(old.download(s.jobs.get(created.id)!)).rejects.toThrow("重启后继续");
+    expect(atAbort).toBeDefined();
+    expect(file()).toBe(atAbort!);
+  } finally {
+    await s.close();
+  }
+});
+
 test("GA4 preflight refuses unconfirmed/overlapping ranges and changed connections; failed downloads can be removed", async () => {
   const s = await fixture();
   try {

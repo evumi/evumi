@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Local Docker fault injection, isolated volume/network, no host bind mounts."""
-import json, pathlib, shutil, subprocess, tempfile, time, urllib.request, uuid, os, socket
+import json, pathlib, re, shutil, subprocess, tempfile, time, urllib.request, uuid, os, socket
 root = pathlib.Path(__file__).resolve().parents[2]
 name = 'evumi-restart-' + uuid.uuid4().hex[:10]
 base = os.environ.get('EVUMI_RESTART_TEST_IMAGE', 'oven/bun:1.4.4-slim')
+# runc keeps a container's writable layer across restarts. For runsc use single-writer-containers.py.
+runtime = os.environ.get('EVUMI_RESTART_TEST_RUNTIME', 'runc')
 containers = []
 def docker(*args):
  return subprocess.check_output(['docker', *args], text=True).strip()
@@ -20,8 +22,13 @@ def ready(port):
  raise AssertionError('fixture did not recover readiness')
 try:
  with tempfile.TemporaryDirectory() as tmp:
-  for file in ['handoff.ts','ownership.ts','restart-owner.ts','runtime-cleanup.ts']:
-   shutil.copy(root/'packages/shared/src'/file, tmp)
+  # The handoff module and everything it imports; a hand-kept list went stale once already.
+  copied, queue = set(), ['handoff.ts']
+  while queue:
+   file = queue.pop()
+   if file in copied: continue
+   copied.add(file); shutil.copy(root/'packages/shared/src'/file, tmp)
+   queue += [name+'.ts' for name in re.findall(r"from '\./([a-z-]+)'", (root/'packages/shared/src'/file).read_text())]
   source = (root/'tests/fixtures/restart-owner/server.ts').read_text().replace('../../../packages/shared/src/handoff', './handoff')
   pathlib.Path(tmp, 'server.ts').write_text(source)
   pathlib.Path(tmp, 'Dockerfile').write_text(f'FROM {base}\nUSER root\nCOPY . /restart-test/\nCMD ["bun", "/restart-test/server.ts"]\n')
@@ -32,7 +39,7 @@ try:
   c = name+'-'+suffix
   with socket.socket() as listener:
    listener.bind(('127.0.0.1', 0)); assigned_port = listener.getsockname()[1]
-  docker('run', '-d', '--name', c, '--network', name, '--memory', '192m', '--restart', 'on-failure:5', '-v', name+':/data', '-p', f'127.0.0.1:{assigned_port}:8787', name)
+  docker('run', '-d', '--runtime', runtime, '--name', c, '--network', name, '--memory', '192m', '--restart', 'on-failure:5', '-v', name+':/data', '-p', f'127.0.0.1:{assigned_port}:8787', name)
   containers.append(c)
   port = docker('port', c, '8787/tcp').rsplit(':',1)[1]
   ready(port)

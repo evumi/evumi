@@ -112,6 +112,10 @@ export class BotQueue {
     await this.queue.close();
     this.connection.disconnect();
   }
+  abort() {
+    this.queue.abort();
+    this.connection.disconnect();
+  }
 }
 
 export function botWorker(

@@ -59,7 +59,10 @@ WORKDIR /app
 ENV NODE_ENV=production BIND_HOST=0.0.0.0
 COPY --from=litestream /usr/local/bin/litestream /usr/local/bin/litestream
 COPY --from=runtime --chown=bun:bun /app /app
-RUN mkdir -p /data/control /data/analytics /data/imports && chown -R bun:bun /data
+# /var/lib/evumi-instance is the mount point for a private per-container identity directory
+# (docs/single-writer-recovery.md); a new Docker volume mounted there inherits this ownership.
+RUN mkdir -p /data/control /data/analytics /data/imports /var/lib/evumi-instance && chown -R bun:bun /data /var/lib/evumi-instance \
+    && chmod 0700 /var/lib/evumi-instance
 USER bun
 EXPOSE 8787
 CMD ["bun", "run", "apps/server/src/index.ts"]

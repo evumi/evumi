@@ -1,5 +1,5 @@
 import { Queue, Worker } from 'bullmq';
-import { redis } from './index';
+import { abortWorker, redis } from './index';
 import { outage } from './outage';
 import { HttpError } from '@evumi/shared';
 export type ImportJob = { id:string; teamId:string; siteId:string; manifestSha256:string; kind?:'ce' };
@@ -29,6 +29,7 @@ export class ImportQueue {
     await this.spool?.afterRemove(id).catch(()=>console.error('Unable to remove remote import spool'));
   }
   async close(){await this.queue.close();this.connection.disconnect();}
+  abort(){this.connection.disconnect();}
 }
 export function importWorker(url:string,consume:(job:ImportJob)=>Promise<unknown>) {
   const connection=redis(url,true);connection.on('error',()=>{});
@@ -36,5 +37,5 @@ export function importWorker(url:string,consume:(job:ImportJob)=>Promise<unknown
   const down=outage('Import worker connection',0);
   worker.on('error',error=>down.fail(error));connection.on('ready',()=>down.ok());
   worker.on('failed',job=>console.error('Import job failed',job?.id));
-  return {close:async()=>{await worker.close();connection.disconnect();}};
+  return {close:async()=>{await worker.close();connection.disconnect();},abort:()=>{abortWorker(worker);connection.disconnect();}};
 }

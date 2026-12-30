@@ -77,7 +77,7 @@ tracker / SDK ──POST /api/event──► app ──► BullMQ (per-team queu
 ### Deployment modes
 
 - **Single node (default)**: one app and one analytics process share a node-local volume (control SQLite, DuckDB files, import spool).
-- **Ownership handoff** (`EVUMI_HANDOFF=1`): single-writer handoff between an old and new analytics process on one volume for zero-downtime upgrades. See `docs/rolling-deploy.md`.
+- **Ownership handoff** (`EVUMI_HANDOFF=1`): single-writer handoff between an old and new analytics process on one volume for zero-downtime upgrades. See `docs/rolling-deploy.md`; shutdown order, restart identity and offline recovery are in `docs/single-writer-recovery.md`.
 - **Multi-node** (`EVUMI_OWNERSHIP=redis`, requires `DUCKDB_STORAGE=s3`): any number of app and analytics replicas; one of each holds a Redis writer lease with a monotonically increasing generation and fences itself before expiry, others forward to it. The control SQLite is streamed with Litestream to object storage. `DUCKDB_WRITER` must match the deployed protocol (`handoff-v1` / `lease-v1`) or analytics refuses to start. See `docs/multi-node.md`.
 - Migrations between installations: `docs/native-online-migration.md`, `docs/online-storage-migration.md`, `docs/ce-migration.md`.
 

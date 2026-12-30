@@ -12,7 +12,9 @@ parser.add_argument('--candidate-image', help='Published candidate image ID/dige
 parser.add_argument('--redis-image', required=True, help='Cached Redis image ID/digest')
 args = parser.parse_args()
 r = Path(__file__).resolve().parents[2]
-paths=['packages/shared/src/handoff.ts','packages/shared/src/http-server.ts','packages/shared/src/ownership.ts','packages/shared/src/runtime-cleanup.ts','packages/shared/package.json','packages/db/src/index.ts','packages/db/src/owned-sqlite.ts','packages/analytics/src/index.ts','apps/server/src/index.ts','apps/server/src/runtime.ts','apps/analytics/src/index.ts','apps/analytics/src/runtime.ts','apps/server/src/module/auth.ts','apps/server/src/module/web.ts','apps/server/src/services/retained-assets.ts','apps/server/src/services/origin-gateway.ts','scripts/berth-gateway.ts']
+# Every runtime source file, so that a new module cannot be missing from the overlay.
+sources=['packages/shared/src','packages/queue/src','packages/db/src','packages/analytics/src','apps/server/src','apps/analytics/src']
+paths=['packages/shared/package.json','scripts/berth-gateway.ts']+sorted(str(p.relative_to(r)) for d in sources for p in (r/d).rglob('*.ts') if not p.name.endswith('.test.ts'))
 files={p:base64.b64encode((r/p).read_bytes()).decode() for p in paths}
 code=r'''
 import json,base64,pathlib,tempfile,subprocess,time,uuid,threading,urllib.request,urllib.error,shutil,secrets
@@ -48,7 +50,7 @@ def create(role,argv,bootstrap=False,overrides=None,start=True,patched=True):
   if role.startswith('analytics') and k=='control':continue
   args+=['--mount','type=volume,source='+volumes[k]+',target='+target]
  cmd(args+[(candidate_image or image) if patched else image,*argv]);
- for path in (files if patched and not candidate_image else []):cmd(['docker','cp',str(root/'overlay'/path),name+':/app/'+path])
+ if patched and not candidate_image:cmd(['docker','cp',str(root/'overlay')+'/.',name+':/app/'])
  if role=='app1':
   legacy=root/'handoff-old-v1.js';legacy.write_text('console.log("retained old page");')
   cmd(['docker','cp',str(legacy),name+':/app/apps/web/dist/client/assets/handoff-old-v1.js'])

@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.4.10] - 2026-12-30
+
+### Fixed
+- **Single-writer recovery after an unclean stop** (`EVUMI_HANDOFF=1`):
+  - Shutdown no longer waits forever for Redis. Requests and queue clients get a bounded share of `EVUMI_SHUTDOWN_GRACE_MS` (default 8 s), then the database always closes and ownership is released. Previously, losing Redis or DNS first left the record in `draining` until Docker killed the container.
+  - A container can recover its own ownership on runtimes that discard the root filesystem on restart (gVisor `runsc`), using a private per-container directory from the host platform (`BERTH_INSTANCE_STATE_DIR` and `BERTH_INSTANCE_ID`). Without one, behaviour on ordinary Docker is unchanged, and a container without proof is still refused.
+  - A failed start releases ownership instead of returning it to a version that is already gone, and a resumed owner no longer hands over to a candidate that has died.
+
+### Added
+- `scripts/ownership.ts` inspects, backs up and recovers a stranded ownership record offline, with an audit trail. See `docs/single-writer-recovery.md`.
+- Ownership logs name the reason an instance cannot start: a missing or foreign identity, a stuck transition, a held lock, a storage or queue failure, or a shutdown timeout.
+
 ## [0.4.9] - 2026-12-30
 
 ### Changed

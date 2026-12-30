@@ -11,6 +11,8 @@ import { loadImportSource } from '@evumi/imports';
 import { loadCeImportSource } from '@evumi/imports/ce';
 import { remoteSpool } from '@evumi/imports/remote-spool';
 import { objectStoreFromEnv } from '@evumi/shared/object-store';
+import { openStage } from '@evumi/shared/runtime-cleanup';
+import { settleOrAbort } from '@evumi/shared/shutdown';
 import { config, HttpError, validateReport, object, string, validDimension, type GoalDefinition, type Receipt, type StatsV1Endpoint } from '@evumi/shared';
 
 export function createAnalyticsRuntime(
@@ -36,6 +38,10 @@ export function createAnalyticsRuntime(
     await consumer?.close(); consumer = undefined;
   }
   let closed = false;
+  // Reports still running when the store closes have lost their readers; they must not delay it.
+  // One controller per running request: AbortSignal.any() on a shared signal is never freed by Bun.
+  const reports = new Set<AbortController>();
+  let reportsStopped = false;
   return {
     async prepareCutover() {
       if (migrationMode !== 'source') throw new Error('Online cutover requires a migration source');
@@ -72,7 +78,7 @@ const maxPending = optionalEnvInt('ANALYTICS_MAX_PENDING', 16, 4096);
 const dedupCacheMb = optionalEnvInt('INGEST_DEDUP_CACHE_MB', 1, 256);
 const sessionCacheMax = optionalEnvInt('INGEST_SESSION_CACHE_MAX', 100, 5_000_000);
 const coldArchiveDays = optionalEnvInt('DUCKDB_COLD_ARCHIVE_DAYS', 1, 3650);
-store = await AnalyticsStore.open(cfg.dataDir, {
+store = await openStage('storage', () => AnalyticsStore.open(cfg.dataDir, {
   storage: storageFromEnv(),
   ...(migrationMode ? {migration:{mode:migrationMode as "source"|"receiver",...migrationLimits}} : {}),
   extensionDirectory: process.env.DUCKDB_EXTENSION_DIRECTORY,
@@ -85,7 +91,7 @@ store = await AnalyticsStore.open(cfg.dataDir, {
   ...(dedupCacheMb !== undefined ? { dedupCacheBytes: dedupCacheMb * 1024 * 1024 } : {}),
   ...(sessionCacheMax !== undefined ? { sessionCacheMax } : {}),
   ...(coldArchiveDays !== undefined ? { coldArchiveDays } : {}),
-});
+}));
 // Consumers write; a lease lost while the store opened must not start them.
 if (!holds()) throw new Error('Lease lost while opening');
 // Sweep orphaned per-import temp directories left behind by an earlier crash before imports run.
@@ -268,7 +274,13 @@ app = new Elysia({ systemRouter: false })
         : new Response('Not found',{status:404});
       // A client that disconnects or times out removes its queued report, or interrupts it.
       const timing = { waitMs: 0, execMs: 0 };
-      const response = await store.withSignal(request.signal, () => app.handle(request), timing);
+      const running = new AbortController(), cancel = () => running.abort();
+      if (reportsStopped || request.signal.aborted) cancel();
+      request.signal.addEventListener('abort', cancel, { once: true });
+      reports.add(running);
+      let response: Response;
+      try { response = await store.withSignal(running.signal, () => app.handle(request), timing); }
+      finally { reports.delete(running); request.signal.removeEventListener('abort', cancel); }
       if (timing.execMs > 0 || timing.waitMs > 0) {
         const headers = new Headers(response.headers);
         headers.append(
@@ -283,9 +295,18 @@ app = new Elysia({ systemRouter: false })
       }
       return response;
     },
-    async close() {
-      // Wait for committed work before releasing the persistent owner catalog.
-      await stopConsumers();
+    /**
+     * Consumers may be abandoned once `signal` fires: a batch is acknowledged only after its DuckDB
+     * transaction, and a redelivered one is recognized by its ID. The store still finishes the
+     * transactions it accepted, refuses new ones, and closes before this resolves.
+     */
+    async close(signal?: AbortSignal) {
+      reportsStopped = true;
+      for (const running of reports) running.abort();
+      const outcome = await settleOrAbort(stopConsumers(), () => {
+        for (const client of [importer, bots, humanQueue, consumer]) client?.abort();
+      }, signal);
+      if (outcome !== 'settled') console.error(`Evumi analytics shutdown abandoned its queue connections reason=${outcome === 'aborted' ? 'queue-close-timeout' : 'queue-close-failed'}`);
       if (store && !closed) { await store.close(); closed = true; }
     },
   };

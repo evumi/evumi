@@ -1,4 +1,4 @@
-import { mkdirSync, openSync, closeSync, writeFileSync, readFileSync, renameSync, unlinkSync, rmdirSync, fsyncSync } from 'node:fs';
+import { existsSync, mkdirSync, openSync, closeSync, writeFileSync, readFileSync, renameSync, unlinkSync, rmdirSync, fsyncSync } from 'node:fs';
 import { join } from 'node:path';
 
 export type Owner = { id: string; url: string; compatibility: string };
@@ -8,8 +8,8 @@ export class OwnershipConflict extends Error {}
 /** No clock-based expiry: a slow/partitioned writer must never lose its files to a second writer. */
 export class OwnershipFile {
   private readonly file: string;
-  private readonly mutex: string;
-  constructor(private readonly directory: string) {
+  protected readonly mutex: string;
+  constructor(protected readonly directory: string) {
     mkdirSync(directory, { recursive: true, mode: 0o700 });
     this.file = join(directory, 'ownership.json');
     this.mutex = join(directory, 'mutation.lock');
@@ -26,6 +26,8 @@ export class OwnershipFile {
     }
     return state;
   }
+  /** Someone is changing the record right now, or crashed while doing so. */
+  locked(): boolean { return existsSync(this.mutex); }
   /** Only a restarted container's PID 1 may call this, for its own durable identity. */
   recoverOwnProcess(owner: Owner): Ownership | null {
     const state = this.read();
@@ -42,6 +44,10 @@ export class OwnershipFile {
       if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new OwnershipConflict('Ownership update in progress or requires recovery');
       throw error;
     }
+    return this.commit(expected, next);
+  }
+  /** Compare, write, sync, rename, sync. The caller holds the mutex; this releases it. */
+  protected commit(expected: Ownership | null, next: Omit<Ownership, 'protocol' | 'generation'>, release = () => rmdirSync(this.mutex)): Ownership {
     let temporary: string | undefined;
     try {
       const actual = this.read();
@@ -56,7 +62,7 @@ export class OwnershipFile {
       return record;
     } finally {
       if (temporary) unlinkSync(temporary);
-      rmdirSync(this.mutex);
+      release();
     }
   }
 }

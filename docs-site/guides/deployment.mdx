@@ -27,6 +27,7 @@ Evumi enforces a **single-writer DuckDB invariant** per deployment:
 
 - **Single node (default)**: One `app` and one `analytics` container share a node-local volume (control SQLite, team DuckDB files, and import spool).
 - **Zero-downtime rolling upgrades (`EVUMI_HANDOFF=1`)**: Hands off exclusive DuckDB ownership cleanly from an old `analytics` container to a new one on the same volume (`DUCKDB_WRITER=handoff-v1`).
+  Set `EVUMI_SHUTDOWN_GRACE_MS` (default `8000`) slightly below your platform's kill timeout so ownership is released before the container is killed. On gVisor (`runsc`), also give each container a private persistent directory through `EVUMI_INSTANCE_STATE_DIR` and a unique `EVUMI_INSTANCE_ID`; otherwise a hard kill requires offline recovery.
 - **Multi-node (`EVUMI_OWNERSHIP=redis` + `DUCKDB_STORAGE=s3`)**: Scale stateless `app` replicas behind a reverse proxy while `analytics` replicas coordinate a single active DuckDB writer via a Redis lease (`DUCKDB_WRITER=lease-v1`), backed by S3/R2 object storage (`duckdb_object_storage`) and Litestream replication for the control SQLite database.
 
 ## Storage, geolocation, and email
