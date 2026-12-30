@@ -1,10 +1,20 @@
 # Changelog
 
-## [Unreleased]
+## [0.4.9] - 2026-12-30
 
 ### Changed
+- **Faster reports, dashboard and delivery**:
+  - Ingest writes events in bulk batches and clears only the cached reports of the sites and time ranges it touched; bot batches clear none.
+  - Native events now store their acquisition channel. The sessions list pages before it reads session details, and the crawler report reads its rows once.
+  - The server compresses JSON, HTML and static assets with zstd, Brotli or gzip. Streaming, range requests, downloads and `no-transform` responses are left as they are, and web builds ship precompressed assets.
+  - The dashboard debounces search and filter requests, keeps the current rows while paging, and redraws the globe with far less work per frame.
+- Country, device and channel filters show translated names everywhere and accept either the name or the stored code. UTM values are no longer translated.
 - `compose.yml` now defaults `INTAKE_DIAGNOSTICS` to `errors`: successfully enqueued `/api/event` requests no longer write a log line, dropped and rejected ones still do. Set `INTAKE_DIAGNOSTICS=true` to log every request as before.
+
+### Upgrade
+- Upgrade both `app` and `analytics` images together; existing `0.4.8` data volumes continue working in place. The app adds indexes to the control database on first start.
 - Session rollups rebuild once per team after this upgrade, in the background for large teams. Reports read raw events until the rebuild finishes.
+- Align application and `@evumi/tracker` artifacts at `0.4.9`.
 
 ## [0.4.8] - 2026-12-16
 
