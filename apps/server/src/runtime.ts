@@ -1,5 +1,6 @@
 import { ControlDatabase } from "@evumi/db";
-import { RuntimeCleanupError } from '@evumi/shared/runtime-cleanup';
+import { RuntimeCleanupError, openStage } from '@evumi/shared/runtime-cleanup';
+import { settleOrAbort } from '@evumi/shared/shutdown';
 import { IngestQueue, ImportQueue, Ga4Queue, BotQueue, NotificationQueue } from "@evumi/queue";
 import { CeImportService } from "./services/ce-imports";
 import { ImportService } from "./services/imports";
@@ -24,7 +25,7 @@ export async function createRuntime(config: ServerConfig) {
   const allocated: { close(): void | Promise<void> }[] = [];
   const own = <T extends { close(): void | Promise<void> }>(value: T): T => { allocated.push(value); return value; };
   try {
-  const db = own(new ControlDatabase(config.sqlitePath));
+  const db = own(await openStage('storage', () => new ControlDatabase(config.sqlitePath)));
   const enrollment = process.env.BERTH_ENROLL_URL
     ? own(new HostEnrollment(db, config.appUrl, process.env.BERTH_ENROLL_URL, process.env.BERTH_CONFIG_TOKEN ?? "", identityKey()))
     : undefined;
@@ -102,21 +103,31 @@ export async function createRuntime(config: ServerConfig) {
       timer = setInterval(dispatch, 2000);
       retentionTimer = setInterval(runRetentionSweep, 3_600_000);
     },
-    async close() {
+    /**
+     * Everything that needs Redis or the network may be abandoned once `signal` fires: the outbox and
+     * the queues redeliver it. The database always closes, last, and its failure is the caller's to
+     * handle, because only a closed database may be handed to another process.
+     */
+    async close(signal?: AbortSignal) {
       clearInterval(timer);
       clearInterval(notificationTimer);
       clearInterval(retentionTimer);
       timer = undefined;
-      await enrollment?.close();
-      await pending;
-      await Promise.allSettled([notificationSchedule, notificationDispatch, retentionSweep]);
-      await notificationQueue.close();
-      await ga4.close();
-      await imports.close();
-      await ceImports.close();
-      await bots.close();
-      await queue.close();
-      await askLimiter?.close();
+      const outcome = await settleOrAbort((async () => {
+        await enrollment?.close();
+        await pending;
+        await Promise.allSettled([notificationSchedule, notificationDispatch, retentionSweep]);
+        await notificationQueue.close();
+        await ga4.close();
+        await imports.close();
+        await ceImports.close();
+        await bots.close();
+        await queue.close();
+        await askLimiter?.close();
+      })(), () => {
+        for (const client of [notificationQueue, ga4, imports, ceImports, bots, queue, askLimiter]) client?.abort();
+      }, signal);
+      if (outcome !== 'settled') console.error(`Evumi app shutdown abandoned its queue connections reason=${outcome === 'aborted' ? 'queue-close-timeout' : 'queue-close-failed'}`);
       classifier.close();
       db.close();
     },

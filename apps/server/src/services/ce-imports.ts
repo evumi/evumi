@@ -684,4 +684,5 @@ export class CeImportService {
     if (this.dispatching) await this.dispatching;
     await this.queue.close();
   }
+  abort() { this.queue.abort(); }
 }

@@ -6,6 +6,21 @@ export const advertiseHost = (env: Record<string, string | undefined> = process.
   env.BERTH_INSTANCE_HOST || env.EVUMI_HANDOFF_HOST;
 
 /**
+ * A directory the platform mounts into exactly one container, keeps across that container's
+ * restarts and never hands to another one, plus that container's unique ID. See
+ * docs/single-writer-recovery.md for the contract. Undefined: no platform support.
+ */
+export function instanceState(env: Record<string, string | undefined> = process.env): { directory: string; instance: string } | undefined {
+  const directory = env.BERTH_INSTANCE_STATE_DIR || env.EVUMI_INSTANCE_STATE_DIR;
+  if (!directory) return undefined;
+  const instance = env.BERTH_INSTANCE_ID || env.EVUMI_INSTANCE_ID || '';
+  if (!directory.startsWith('/')) throw new Error('The instance state directory must be an absolute path');
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{7,127}$/.test(instance))
+    throw new Error('An instance state directory requires BERTH_INSTANCE_ID (or EVUMI_INSTANCE_ID): 8 to 128 characters, unique to this container');
+  return { directory, instance };
+}
+
+/**
  * The DuckDB writer protocol the platform deployed analytics under (DUCKDB_WRITER) must be the
  * mode this process runs, or another instance may open the database at the same time. Returns
  * why not, or undefined. Unset means the platform runs one writer at a time.

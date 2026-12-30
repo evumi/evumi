@@ -1,5 +1,5 @@
 import { Queue, Worker } from "bullmq";
-import { redis } from "./index";
+import { abortWorker, redis } from "./index";
 
 /** IDs only. SQLite remains the durable outbox; queue replay is safe after Redis loss. */
 export class NotificationQueue {
@@ -43,6 +43,11 @@ export class NotificationQueue {
   async close() {
     await this.worker?.close();
     await this.queue.close();
+    this.connection.disconnect();
+    this.workerConnection?.disconnect();
+  }
+  abort() {
+    abortWorker(this.worker);
     this.connection.disconnect();
     this.workerConnection?.disconnect();
   }

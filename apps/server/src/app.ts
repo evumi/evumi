@@ -7,6 +7,8 @@ import { webModule } from "./module/web";
 import { oidcConfigFromEnv } from "@evumi/shared/oidc";
 import { aiConfigFromEnv } from "@evumi/shared/ai";
 import { trustedProxiesFromEnv } from "./services/trusted-proxies";
+import { abandonOn, exitOnSignal, settleOrAbort, shutdownGraceMs } from "@evumi/shared/shutdown";
+import { openStage } from "@evumi/shared/runtime-cleanup";
 
 const cfg = config();
 // An invalid TRUSTED_PROXIES entry fails here, before any listener, in every deployment mode.
@@ -16,6 +18,7 @@ oidcConfigFromEnv({ ALLOW_SIGNUP: cfg.allowSignup ? "true" : "false", ...process
 // Partial or invalid AI_* settings fail here too.
 aiConfigFromEnv();
 const idleTimeout = serverIdleTimeoutSeconds();
+const graceMs = shutdownGraceMs();
 if (
   cfg.appUrl.startsWith("https://") &&
   !trustedProxies &&
@@ -122,8 +125,8 @@ if (process.env.EVUMI_OWNERSHIP === 'redis') {
     idleTimeout, compatibility: process.env.EVUMI_HANDOFF_COMPATIBILITY || '',
     advertiseHost: advertiseHost(), advertisePort: advertisePort(),
     cutover: cutover?.source(process.env.EVUMI_MIGRATION_SECRET || ''),
-    bootstrap: process.env.EVUMI_HANDOFF_BOOTSTRAP === '1',
-  }, () => {
+    bootstrap: process.env.EVUMI_HANDOFF_BOOTSTRAP === '1', shutdownGraceMs: graceMs,
+  }, signal => {
     let runtime: Awaited<ReturnType<typeof createRuntime>> | undefined;
     let app: { handle(request: Request): Promise<Response> } | undefined;
     const peers = new WeakMap<Request, string | undefined>();
@@ -170,24 +173,26 @@ if (process.env.EVUMI_OWNERSHIP === 'redis') {
         app = createApp({ ...runtime.services, getPeer: request => peers.get(request) }).use(web);
         // Validate intake before handing new traffic to this version. The full queue inspection
         // stays a start condition; readiness probes only run health().
-        await runtime.services.queue.health();
-        await runtime.services.queue.status();
+        const { queue } = runtime.services;
+        // A connected Redis that stops answering would hold these, and a shutdown, forever.
+        await openStage('queue', () => abandonOn(signal, (async () => { await queue.health(); await queue.status(); })()));
         runtime.start();
       },
       fetch(request, peer) { peers.set(request, peer); return app!.handle(request); },
-      close() {
+      close(signal) {
         return closePromise ??= (async () => {
-          await runtime?.close(); runtime = undefined; app = undefined;
+          await runtime?.close(signal); runtime = undefined; app = undefined;
           await replica?.close(); replica = undefined;
           seedRedis?.disconnect(); seedRedis = undefined;
         })();
       },
     };
   });
-  process.on('SIGTERM', () => { void deployment.close().catch(() => { process.exitCode = 1; }); });
-  process.on('SIGINT', () => { void deployment.close().catch(() => { process.exitCode = 1; }); });
-  void deployment.ready.then(() => console.log('Evumi app handoff ready'), () => {
+  exitOnSignal('Evumi app', () => deployment.close());
+  void deployment.ready.then(() => console.log('Evumi app handoff ready'), async () => {
     console.error('Evumi app handoff failed; exiting so the container can restart');
+    // An owner may still be handing over to this instance: give that back before leaving.
+    await deployment.close().catch(() => {});
     process.exit(1);
   });
 } else {
@@ -207,18 +212,11 @@ getPeer = (request) => app.server?.requestIP(request)?.address;
 runtime.start();
 console.log(`Evumi app listening on ${cfg.port}`);
 
-let stopping = false;
-async function stop() {
-  if (stopping) return;
-  stopping = true;
-  await app.stop();
-  await runtime.close();
-}
-process.on("SIGTERM", () => {
-  void stop();
-});
-process.on("SIGINT", () => {
-  void stop();
+exitOnSignal("Evumi app", async () => {
+  // Requests and queues share one limit; the database closes whatever they do.
+  const signal = AbortSignal.timeout(graceMs * 0.6);
+  await settleOrAbort(Promise.resolve(app.stop()), () => { void app.stop(true); }, signal);
+  await runtime.close(signal);
 });
 
 }

@@ -95,6 +95,16 @@ function isTransientStorageError(error: unknown): boolean {
 export function redis(url: string, worker = false) {
   return new IORedis(url, { maxRetriesPerRequest: worker ? null : 1, enableOfflineQueue: worker, connectTimeout: 5000 });
 }
+/**
+ * Stops a worker from taking more jobs without waiting for Redis. BullMQ's close() waits for its
+ * blocking connection to end, which never happens while that connection is reconnecting, so a
+ * shutdown that lost Redis must be able to walk away. An interrupted job keeps its Redis lock and
+ * is redelivered later; ingestion deduplicates it by batch ID.
+ */
+export function abortWorker(worker: Worker<any> | undefined) {
+  // Already closing: its blocking connection was told to disconnect by that first call.
+  void worker?.close(true).catch(() => {});
+}
 /** Consumption stopped and waits for an operator; intake may still be buffering. */
 export class RecoveryRequired extends HttpError { constructor() { super(503, 'Ingestion requires recovery'); } }
 /** No Redis connection became ready in time. */
@@ -246,7 +256,9 @@ export function orderedWorker<T extends QueueEvent = Receipt>(url: string, consu
       .catch(() => console.error('Unable to pause failed ingestion queue'));
   });
   const recovering = (multiNode() ? recoverStalled(queue, connection) : Promise.resolve(0)).catch(() => console.error('Unable to recover stalled ingestion batches'));
-  return { worker, connection, close: async () => { await recovering; await worker.close(); await queue.close(); await connection.quit(); } };
+  return { worker, connection,
+    close: async () => { await recovering; await worker.close(); await queue.close(); await connection.quit(); },
+    abort: () => { abortWorker(worker); connection.disconnect(); } };
 }
 const multiNode = () => process.env.EVUMI_OWNERSHIP === 'redis';
 const stalledReason = /stalled more than allowable limit/i;
@@ -413,6 +425,8 @@ export class OrderedIngestQueue<T extends QueueEvent = Receipt> {
     if (this.connection.status === 'ready') await this.connection.quit();
     else this.connection.disconnect();
   }
+  /** Drops the connection: waiting batches fail, so their senders are never told they were accepted. */
+  abort() { this.closed = true; this.connection.disconnect(); }
 }
 
 export { Ga4Queue, ga4Worker, type Ga4Job } from './ga4';

@@ -442,6 +442,8 @@ export class Ga4Imports {
           await handle.truncate(cp.fileBytes);
           let position = cp.fileBytes;
           const write = async (text: string) => {
+            // After a handoff gave up on this job, the new owner downloads into the same file.
+            if (this.stopping) throw new HttpError(503, "导入将在重启后继续");
             const bytes = Buffer.from(text);
             let n = 0;
             while (n < bytes.length) {
@@ -635,5 +637,10 @@ export class Ga4Imports {
     this.stopping = true;
     await this.worker?.close();
     await this.queue.close();
+  }
+  abort() {
+    this.stopping = true;
+    this.worker?.abort();
+    this.queue.abort();
   }
 }

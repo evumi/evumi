@@ -196,4 +196,5 @@ export class RedisAskLimiter implements AskLimiter {
       this.client.disconnect();
     });
   }
+  abort() { this.client.disconnect(); }
 }

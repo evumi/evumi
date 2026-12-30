@@ -415,6 +415,14 @@ export class IngestQueue<T extends QueueEvent = Receipt> {
     this.fanoutConnection = undefined;
     this.connection.disconnect();
   }
+  /** Drops every connection without waiting for Redis; pending sends fail. */
+  abort() {
+    this.closed = true;
+    for (const lane of this.lanes.values()) lane.queue.abort();
+    this.legacy.abort();
+    this.fanoutConnection?.disconnect();
+    this.connection.disconnect();
+  }
 }
 
 export function selectWorkerEvictions(
@@ -609,6 +617,13 @@ export function ingestWorker<T extends QueueEvent = Receipt>(
       await tick;
       await Promise.all([...active.values()].map((item) => item.owner.close()));
       await legacy.close();
+      connection.disconnect();
+    },
+    abort: () => {
+      stopping = true;
+      clearTimeout(timer);
+      for (const item of active.values()) item.owner.abort();
+      legacy.abort();
       connection.disconnect();
     },
   };

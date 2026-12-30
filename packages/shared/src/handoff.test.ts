@@ -472,7 +472,7 @@ test('a candidate URL naming a third party is refused whatever the request claim
 });
 test('the gateway peer is honoured from loopback, with an alias as with an address', async () => {
   for (const url of ['http://10.255.0.9:8787/', 'http://candidate-alias:8787/']) {
-    const f = fixture(), a = f.start('old', false, { resolveHost: async () => ['10.255.0.9'] }); await a.ready;
+    const f = fixture(), a = f.start('old', false, { resolveHost: async () => ['10.255.0.9'], candidateAnswers: async () => true }); await a.ready;
     expect((await offer(a.owner.url, url, { 'x-evumi-gateway-peer': '10.255.0.8' })).status).toBe(400);
     const accepted = await offer(a.owner.url, url, { 'x-evumi-gateway-peer': '10.255.0.9' });
     expect(await accepted.text()).toBe('Ownership released');
@@ -481,7 +481,7 @@ test('the gateway peer is honoured from loopback, with an alias as with an addre
   }
 });
 test.skipIf(!external)('a gateway peer header from a non-loopback source is ignored', async () => {
-  const f = fixture(), a = f.start('old', false, { hostname: '0.0.0.0', resolveHost: async () => ['10.255.0.9'] }); await a.ready;
+  const f = fixture(), a = f.start('old', false, { hostname: '0.0.0.0', resolveHost: async () => ['10.255.0.9'], candidateAnswers: async () => true }); await a.ready;
   const before = new OwnershipFile(f.directory).read();
   const direct = `http://${external}:${a.server.port}/`;
   for (const url of ['http://10.255.0.9:8787/', 'http://candidate-alias:8787/'])

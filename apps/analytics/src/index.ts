@@ -2,9 +2,11 @@ import { config } from '@evumi/shared';
 import { serverIdleTimeoutSeconds } from '@evumi/shared/http-server';
 import { createAnalyticsRuntime } from './runtime';
 import { join } from 'node:path';
+import { exitOnSignal, settleOrAbort, shutdownGraceMs } from '@evumi/shared/shutdown';
 import { advertiseHost, advertisePort, writerModeError } from '@evumi/shared/host-platform';
 const cfg = config();
 const idleTimeout = serverIdleTimeoutSeconds();
+const graceMs = shutdownGraceMs();
 const { storageCutoverFromEnv } = await import('@evumi/shared/storage-cutover');
 const cutover = storageCutoverFromEnv('analytics');
 // Running another mode than the platform deployed would let two instances write the database.
@@ -40,12 +42,13 @@ if (process.env.EVUMI_OWNERSHIP === 'redis') {
     idleTimeout, compatibility: process.env.EVUMI_HANDOFF_COMPATIBILITY || '',
     advertiseHost: advertiseHost(), advertisePort: advertisePort(),
     cutover: cutover?.source(process.env.EVUMI_MIGRATION_SECRET || ''),
-    bootstrap: process.env.EVUMI_HANDOFF_BOOTSTRAP === '1',
+    bootstrap: process.env.EVUMI_HANDOFF_BOOTSTRAP === '1', shutdownGraceMs: graceMs,
   }, () => createAnalyticsRuntime(cfg));
-  process.on('SIGTERM', () => { void deployment.close().catch(() => { process.exitCode = 1; }); });
-  process.on('SIGINT', () => { void deployment.close().catch(() => { process.exitCode = 1; }); });
-  void deployment.ready.then(() => console.log('Evumi analytics handoff ready'), () => {
+  exitOnSignal('Evumi analytics', () => deployment.close());
+  void deployment.ready.then(() => console.log('Evumi analytics handoff ready'), async () => {
     console.error('Evumi analytics handoff failed; exiting so the container can restart');
+    // An owner may still be handing over to this instance: give that back before leaving.
+    await deployment.close().catch(() => {});
     process.exit(1);
   });
 } else {
@@ -53,7 +56,10 @@ if (process.env.EVUMI_OWNERSHIP === 'redis') {
   await runtime.open();
   const server = Bun.serve({ port: cfg.analyticsPort, hostname: process.env.BIND_HOST || '127.0.0.1', idleTimeout, fetch: request => runtime.fetch(request) });
   console.log(`Evumi analytics listening on ${cfg.analyticsPort}`);
-  let stopping = false;
-  async function stop() { if (stopping) return; stopping = true; await server.stop(); await runtime.close(); }
-  process.on('SIGTERM', () => { void stop(); }); process.on('SIGINT', () => { void stop(); });
+  exitOnSignal('Evumi analytics', async () => {
+    // Requests and queues share one limit; the database closes whatever they do.
+    const signal = AbortSignal.timeout(graceMs * 0.6);
+    await settleOrAbort(server.stop(), () => { void server.stop(true); }, signal);
+    await runtime.close(signal);
+  });
 }
