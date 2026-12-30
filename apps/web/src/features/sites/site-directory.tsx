@@ -5,7 +5,7 @@ import {
 	Link,
 } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@evumi/ui/components/button";
 import { Input } from "@evumi/ui/components/input";
 import { Card, CardContent } from "@evumi/ui/components/card";
@@ -42,6 +42,7 @@ export function SiteDirectory({ me, teamId }: { me: Me | null; teamId?: string }
   const currentPage = Math.min(page, Math.max(0, Math.ceil(sites.length / 12) - 1));
   const visibleSites = sites.slice(currentPage * 12, (currentPage + 1) * 12);
   const visibleSiteIds = visibleSites.map(s => s.id);
+  const cachedSummaries = useRef(new Map<string, SiteSummary>());
   const batchSummaries = useQuery({
     queryKey: ["team-summaries", teamId, visibleSiteIds],
     queryFn: ({ signal }) =>
@@ -55,6 +56,11 @@ export function SiteDirectory({ me, teamId }: { me: Me | null; teamId?: string }
     refetchInterval: 30000,
     retry: false,
   });
+  if (teamId && batchSummaries.data?.summaries) {
+    for (const [id, summary] of Object.entries(batchSummaries.data.summaries)) {
+      if (summary) cachedSummaries.current.set(`${teamId}:${id}`, summary);
+    }
+  }
   const useBatch = scoped && !!teamId && !batchSummaries.isError;
   const chooseTeam = (id: string) => {
     if (!me) return;
@@ -102,16 +108,22 @@ export function SiteDirectory({ me, teamId }: { me: Me | null; teamId?: string }
     {!scoped && listed.isPending ? <Skeleton className="mt-6 h-48"/> : !scoped && listed.error ?
       <ErrorState error={listed.error} retry={() => void listed.refetch()}/> : sites.length ? <>
       <div className="mt-6 grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">
-        {visibleSites.map(site => (
-          <SiteCard
-            key={site.id}
-            site={site}
-            batch={useBatch ? {
-              isPending: batchSummaries.isPending,
-              data: batchSummaries.data?.summaries[site.id] ?? null,
-            } : undefined}
-          />
-        ))}
+        {visibleSites.map(site => {
+          const live = batchSummaries.data?.summaries[site.id] ?? null;
+          const cached = teamId ? (cachedSummaries.current.get(`${teamId}:${site.id}`) ?? null) : null;
+          const data = live ?? (batchSummaries.isPending ? cached : null);
+          return (
+            <SiteCard
+              key={site.id}
+              site={site}
+              batch={useBatch ? {
+                isPending: batchSummaries.isPending && !data,
+                data,
+                retry: () => void batchSummaries.refetch(),
+              } : undefined}
+            />
+          );
+        })}
       </div>
       {sites.length > 12 && <div className="mt-6 flex items-center justify-end gap-4">
         <span className="text-sm text-muted-foreground">{currentPage+1} / {Math.ceil(sites.length/12)}</span>
@@ -129,7 +141,7 @@ function SiteCard({
 	batch,
 }: {
 	site: Site;
-	batch?: { isPending: boolean; data: SiteSummary | null };
+	batch?: { isPending: boolean; data: SiteSummary | null; retry: () => void };
 }) {
 	const single = useQuery({
 		queryKey: ["site-summary", site.publicAccess ? "public" : "member", site.teamId, site.id],
@@ -164,7 +176,9 @@ function SiteCard({
 							<Skeleton className="h-5 w-40" />
 						</div>
 					) : error || !data ? (
-						<ErrorState error={error} />
+						<div onClick={(e) => { e.preventDefault(); e.stopPropagation(); }}>
+							<ErrorState error={error} retry={batch ? batch.retry : () => void single.refetch()} />
+						</div>
 					) : (
 						<>
 							<div className="mt-5 -mx-4">

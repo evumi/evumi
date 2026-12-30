@@ -51,6 +51,27 @@ const namesFor = (locale?: "en" | "zh-CN"): Record<string, string> => ({
   get Mobile() { return m.mobile_2e0733({}, { locale }); },
   get Tablet() { return m.tablet_2e48db({}, { locale }); },
 });
+const regionDisplayNames = new Map<string, Intl.DisplayNames>();
+const oneDecimalNumberFormatters = new Map<string, Intl.NumberFormat>();
+
+function getRegionDisplayNames(locale: string): Intl.DisplayNames {
+  let names = regionDisplayNames.get(locale);
+  if (!names) {
+    names = new Intl.DisplayNames([locale], { type: "region" });
+    regionDisplayNames.set(locale, names);
+  }
+  return names;
+}
+
+function getOneDecimalNumberFormatter(locale: string): Intl.NumberFormat {
+  let fmt = oneDecimalNumberFormatters.get(locale);
+  if (!fmt) {
+    fmt = new Intl.NumberFormat(locale, { maximumFractionDigits: 1 });
+    oneDecimalNumberFormatters.set(locale, fmt);
+  }
+  return fmt;
+}
+
 export function displayName(name: string, dimension: string, locale?: "en" | "zh-CN") {
   if (!name || name === "(direct)")
     return dimension === "source" || dimension === "referrer"
@@ -60,10 +81,25 @@ export function displayName(name: string, dimension: string, locale?: "en" | "zh
         : m.unknown_4d8c1c({}, { locale });
   if (name === "(not set)") return m.not_set_2f5f1d({}, { locale });
   if (dimension === "country" && /^[A-Z]{2}$/.test(name))
-    return (
-      new Intl.DisplayNames([(locale ?? getLocale())], { type: "region" }).of(name) || name
-    );
-  return namesFor(locale)[name] || name;
+    return getRegionDisplayNames(locale ?? getLocale()).of(name) || name;
+  // Only these dimensions hold Evumi's own fixed names; a UTM value "Mobile" stays as it was collected.
+  if (!hasTranslatedValues(dimension) && !(dimension === "source" && name === "Direct")) return name;
+  const names = namesFor(locale);
+  return Object.hasOwn(names, name) ? names[name]! : name;
+}
+/** Whether a dimension is listed under translated labels, which the server cannot search. */
+export const hasTranslatedValues = (dimension: string) => /^(country|device|channel)$/.test(dimension);
+/** The stored value for text typed into a filter: a shown label ("美国") or a code in any case ("us") both give "US". */
+export function storedValue(text: string, dimension: string, locale?: "en" | "zh-CN"): string {
+  if (!hasTranslatedValues(dimension)) return text;
+  const typed = text.trim().toLowerCase(), values = dimension === "country" ? [] : Object.keys(namesFor(locale));
+  if (dimension === "country")
+    for (let i = 0; i < 676; i++) {
+      const code = String.fromCharCode(65 + i / 26, 65 + i % 26);
+      // Retired codes share a label with their successor (DD and DE are both "Germany"); keep the current one.
+      if (new Intl.Locale("und-" + code).maximize().region === code) values.push(code);
+    }
+  return values.find(value => [value, displayName(value, dimension, locale)].some(shown => shown.toLowerCase() === typed)) ?? text;
 }
 export function brandTarget(dimension: ReportDimension, name: string): { kind: "source" | "browser" | "os" | "device"; name: string } | null {
   if (dimension === "source" || dimension === "referrer") return { kind: "source", name };
@@ -218,7 +254,7 @@ export function ReportRows({
             sortDescFirst: true,
             cell: ({ getValue }: { getValue: () => unknown }) => {
               const value = getValue() as number | null | undefined;
-              return value == null ? "—" : `${new Intl.NumberFormat((locale ?? getLocale()), { maximumFractionDigits: 1 }).format(value)}%`;
+              return value == null ? "—" : `${getOneDecimalNumberFormatter(locale ?? getLocale()).format(value)}%`;
             },
           },
           {
@@ -282,7 +318,7 @@ export function GoalReportRows({
           cell: ({ row }) => (
             <Button
               variant="ghost"
-              className="report-bar h-8 min-h-8 w-full justify-start px-2 font-normal hover:underline"
+              className="report-bar w-full justify-start px-2 font-normal hover:underline"
               style={{ "--share": `${(100 * (row.original.visitors ?? 0)) / max}%` } as CSSProperties}
               onClick={() => onFilter("goal", row.original.id)}
             >

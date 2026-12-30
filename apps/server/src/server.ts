@@ -1,5 +1,6 @@
 import { Elysia } from "elysia";
 import { resolveShareLinkBySlug } from "@evumi/db";
+import { compression } from "./middleware/compression";
 import { errorHandler } from "./middleware/error-handler";
 import { corsPolicy } from "./middleware/cors";
 import { securityHeaders } from "./middleware/security-headers";
@@ -22,6 +23,7 @@ export function createApp(options: ServerOptions) {
     )
     .use(corsPolicy(options.config.appUrl))
     .use(errorHandler())
+    .use(compression())
     .use(healthModule(services))
     .use(wellKnownModule(services))
     .use(assetsModule())

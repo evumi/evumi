@@ -1,6 +1,6 @@
 import { breakdownCard, canViewSection, canFilterDimension, isSegmentFilter, maxReportFilters } from "@evumi/shared";
 import * as m from "@evumi/i18n/messages";
-import { useState, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Button } from "@evumi/ui/components/button";
 import { Input } from "@evumi/ui/components/input";
@@ -40,8 +40,10 @@ import type {
 	GoalDefinition,
 } from "@evumi/shared";
 import { dimensionLabel } from "./report-panel";
+import { displayName, hasTranslatedValues, storedValue } from "./report-rows";
 import { api } from "../../lib/api";
 import { safeReportRange, type DateSelection } from "../../lib/report-range";
+import { useDebouncedValue } from "../../lib/use-debounced-value";
 type FilterProps = {
 	/** Report filters and saved-segment references; the server expands segments. */
 	filters: DashboardFilter[];
@@ -235,7 +237,7 @@ function FilterEditor(props: FilterProps & {initial:ReportFilter;onClose:()=>voi
 function GoalFilterEditor({initial,onClose,onSave,site}:FilterProps & {initial:ReportFilter;onClose:()=>void;onSave:(filter:ReportFilter)=>void}) {
   const [selected,setSelected]=useState(initial.values),[search,setSearch]=useState('');
   const query=useQuery({queryKey:['filter-goals',site.id],queryFn:()=>api<GoalDefinition[]>(`/api/sites/${site.id}/goals`)});
-  return <Dialog open onOpenChange={open=>!open&&onClose()}><DialogContent className="max-h-[85dvh] overflow-y-auto" onCloseAutoFocus={e=>{e.preventDefault();document.querySelector<HTMLButtonElement>('[data-add-filter]')?.focus();}}><DialogHeader><DialogTitle>{m.filter_goals_e80e81()}</DialogTitle><DialogDescription>{m.matches_the_complete_rule_of_8de424()}</DialogDescription></DialogHeader><Input aria-label={m.search_goals_0bc327()} placeholder={m.search_goals_cf6543()} value={search} onChange={e=>setSearch(e.target.value)}/><div className="max-h-64 overflow-y-auto">{query.error?<ErrorState error={query.error}/>:query.isPending?<p className="py-4 text-sm text-muted-foreground">{m.loading_21bd73()}</p>:query.data.filter(g=>g.name.toLowerCase().includes(search.toLowerCase())).map(g=><Button key={g.id} variant="ghost" className="min-h-11 w-full justify-start" aria-pressed={selected.includes(g.id)} onClick={()=>setSelected(prev=>prev.includes(g.id)?prev.filter(v=>v!==g.id):prev.length<20?[...prev,g.id]:prev)}><span className="size-4 shrink-0">{selected.includes(g.id)&&<Check className="size-4"/>}</span><span className="truncate">{g.name}</span></Button>)}</div><Button disabled={query.isPending||!!query.error||!selected.length||selected.some(id=>!query.data?.some(g=>g.id===id))} onClick={()=>onSave({dimension:'goal',operator:'is',values:selected})}>{m.apply_filter_dd0a97()}</Button>{query.data&&selected.some(id=>!query.data?.some(g=>g.id===id))&&<p className="text-sm text-destructive">{m.the_selected_goal_was_deleted_6d8c5e()}</p>}</DialogContent></Dialog>;
+  return <Dialog open onOpenChange={open=>!open&&onClose()}><DialogContent className="max-h-[85dvh] overflow-y-auto" onCloseAutoFocus={e=>{e.preventDefault();document.querySelector<HTMLButtonElement>('[data-add-filter]')?.focus();}}><DialogHeader><DialogTitle>{m.filter_goals_e80e81()}</DialogTitle><DialogDescription>{m.matches_the_complete_rule_of_8de424()}</DialogDescription></DialogHeader><Input aria-label={m.search_goals_0bc327()} placeholder={m.search_goals_cf6543()} value={search} onChange={e=>setSearch(e.target.value)}/><div className="max-h-64 overflow-y-auto">{query.error?<ErrorState error={query.error} retry={()=>void query.refetch()}/>:query.isPending?<p className="py-4 text-sm text-muted-foreground">{m.loading_21bd73()}</p>:query.data.filter(g=>g.name.toLowerCase().includes(search.toLowerCase())).map(g=><Button key={g.id} variant="ghost" className="min-h-11 w-full justify-start" aria-pressed={selected.includes(g.id)} onClick={()=>setSelected(prev=>prev.includes(g.id)?prev.filter(v=>v!==g.id):prev.length<20?[...prev,g.id]:prev)}><span className="size-4 shrink-0">{selected.includes(g.id)&&<Check className="size-4"/>}</span><span className="truncate">{g.name}</span></Button>)}</div><Button disabled={query.isPending||!!query.error||!selected.length||selected.some(id=>!query.data?.some(g=>g.id===id))} onClick={()=>onSave({dimension:'goal',operator:'is',values:selected})}>{m.apply_filter_dd0a97()}</Button>{query.data&&selected.some(id=>!query.data?.some(g=>g.id===id))&&<p className="text-sm text-destructive">{m.the_selected_goal_was_deleted_6d8c5e()}</p>}</DialogContent></Dialog>;
 }
 function DimensionFilterEditor({
 	initial,
@@ -249,8 +251,21 @@ function DimensionFilterEditor({
 }) {
 	const [operator, setOperator] = useState(initial.operator),
 		[values, setValues] = useState(initial.values),
-		[search, setSearch] = useState("");
-	const scope = props.adapter ? undefined : safeReportRange(props.selection, Date.now(), props.site.timezone), card = breakdownCard(initial.dimension);
+		[search, setSearch] = useState(""),
+		[now] = useState(() => Date.now());
+	const translated = hasTranslatedValues(initial.dimension);
+	// What the typed text stands for; for translated dimensions "美国" and "us" both become "US".
+	const typed = search && storedValue(search, initial.dimension, props.adapter?.locale);
+	// The server only knows stored values: send a resolved one, and match partial labels in the list below.
+	const debouncedSearch = useDebouncedValue(translated && typed === search ? "" : typed, 200);
+	const scope = useMemo(
+		() => (props.adapter ? undefined : safeReportRange(props.selection, now, props.site.timezone)),
+		[props.adapter, props.selection, now, props.site.timezone],
+	), card = breakdownCard(initial.dimension);
+	const filterScope = useMemo(
+		() => JSON.stringify([props.site.teamId, props.adapter?.cacheKey ?? null, props.site.id, props.selection, props.includeImported, props.filters, initial.dimension]),
+		[props.site.teamId, props.adapter?.cacheKey, props.site.id, props.selection, props.includeImported, props.filters, initial.dimension],
+	);
 	const query = useQuery({
 		queryKey: [
 			"filter-values",
@@ -261,17 +276,20 @@ function DimensionFilterEditor({
             props.includeImported,
 			props.filters,
 			initial.dimension,
-			search,
+			debouncedSearch,
 		],
+		meta: { filterScope },
+		placeholderData: (previous, previousQuery) =>
+			previousQuery?.meta?.filterScope === filterScope ? previous : undefined,
 		queryFn: ({ signal }: { signal: AbortSignal }) =>
-            props.adapter ? props.adapter.request(initial.dimension, props.filters.filter((f): f is ReportFilter => !isSegmentFilter(f) && f.dimension !== initial.dimension), search, signal) :
+            props.adapter ? props.adapter.request(initial.dimension, props.filters.filter((f): f is ReportFilter => !isSegmentFilter(f) && f.dimension !== initial.dimension), debouncedSearch, signal) :
 			api<DimensionReport>(`/api/sites/${props.site.id}${card.path}`, {
 				property: card.property,
 				...scope,
                 includeImported: props.includeImported,
 				filters: props.filters.filter((f) => f.dimension !== initial.dimension),
 				limit: 100,
-				search,
+				search: debouncedSearch,
 			}, undefined, signal),
 	});
 	const toggle = (value: string) =>
@@ -282,6 +300,14 @@ function DimensionFilterEditor({
 					? [...v, value]
 					: v,
 		);
+	const valueLabel = (value: string) =>
+		value ? displayName(value, initial.dimension, props.adapter?.locale) : m.empty_value_3d872b({}, { locale: props.adapter?.locale });
+	const matches = (name: string) =>
+		!translated || (name + "\n" + valueLabel(name)).toLowerCase().includes(search.trim().toLowerCase());
+	const addTyped = () => {
+		if (!values.includes(typed)) toggle(typed);
+		setSearch("");
+	};
 	const exists = operator.endsWith("set"),
 		label = dimensionLabel(initial.dimension, props.adapter?.locale);
 	return (
@@ -318,7 +344,7 @@ function DimensionFilterEditor({
 									className="max-w-full"
 									onClick={() => toggle(v)}
 								>
-									<span className="truncate">{v || m.empty_value_3d872b({}, { locale: props.adapter?.locale })}</span>
+									<span className="truncate">{valueLabel(v)}</span>
 									<X className="size-3" />
 								</Button>
 							))}
@@ -335,8 +361,7 @@ function DimensionFilterEditor({
 								onKeyDown={(e) => {
 									if (e.key === "Enter" && search) {
 										e.preventDefault();
-										if (!values.includes(search)) toggle(search);
-										setSearch("");
+										addTyped();
 									}
 								}}
 							/>
@@ -354,7 +379,7 @@ function DimensionFilterEditor({
 									{m.loading_21bd73({}, { locale: props.adapter?.locale })}</p>
 							) : (
 								query.data.rows
-									.filter((r) => !r.missing)
+									.filter((r) => !r.missing && matches(r.name))
 									.map((r) => (
 										<Button
 											key={r.name}
@@ -369,10 +394,9 @@ function DimensionFilterEditor({
 												)}
 											</span>
 											<span className="min-w-0 flex-1 truncate text-left">
-												{r.name ||
-													(initial.dimension === "source"
-														? m.direct_none_16a099({}, { locale: props.adapter?.locale })
-														: m.empty_value_3d872b({}, { locale: props.adapter?.locale }))}
+												{!r.name && initial.dimension === "source"
+													? m.direct_none_16a099({}, { locale: props.adapter?.locale })
+													: valueLabel(r.name)}
 											</span>
 											<span className="text-xs text-muted-foreground">
 												{r.visitors}
@@ -380,17 +404,14 @@ function DimensionFilterEditor({
 										</Button>
 									))
 							)}
-							{search && !query.data?.rows.some((r) => r.name === search) && (
+							{search && !query.data?.rows.some((r) => r.name === typed) && (
 								<Button
 									variant="ghost"
 									className="h-10 w-full justify-start"
-									onClick={() => {
-										if (!values.includes(search)) toggle(search);
-										setSearch("");
-									}}
+									onClick={addTyped}
 								>
 									<Plus className="size-4" />
-									<span className="truncate">{m.use_be79dc({}, { locale: props.adapter?.locale })}{search}”</span>
+									<span className="truncate">{m.use_be79dc({}, { locale: props.adapter?.locale })}{valueLabel(typed)}”</span>
 								</Button>
 							)}
 							{!search && query.data && !query.data.rows.length && (
@@ -447,7 +468,7 @@ export function FilterChips(props: FilterProps & {
 						>
 							<span className="truncate">
 								{dimensionLabel(f.dimension, props.adapter?.locale)} {operatorsFor(props.adapter?.locale)[f.operator]}{" "}
-								{f.values.map((v) => f.dimension==='goal'?(goals.data?.find(g=>g.id===v)?.name||m.goals_57060c({}, { locale: props.adapter?.locale })):v || m.empty_value_3d872b({}, { locale: props.adapter?.locale })).join(m.or_60ab74({}, { locale: props.adapter?.locale }))}
+								{f.values.map((v) => f.dimension==='goal'?(goals.data?.find(g=>g.id===v)?.name||m.goals_57060c({}, { locale: props.adapter?.locale })):v ? displayName(v, f.dimension, props.adapter?.locale) : m.empty_value_3d872b({}, { locale: props.adapter?.locale })).join(m.or_60ab74({}, { locale: props.adapter?.locale }))}
 							</span>
 						</Button>
 						<Button

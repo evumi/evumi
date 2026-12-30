@@ -1,9 +1,8 @@
 import * as m from "@evumi/i18n/messages";
-import { geoCentroid, geoOrthographic, type GeoPermissibleObjects } from "d3-geo";
 import { Minus, Plus, RotateCcw } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import countryCentroids from "../data/country-centroids.json";
 import dots from "../data/globe-dots.json";
-import world from "../data/world.json";
 
 /** A located group (city or country) with a visitor count; coordinates are approximate. */
 export type GlobeLocation = { key: string; label: string; longitude: number; latitude: number; visitors: number };
@@ -29,10 +28,10 @@ const bandX = Array.from({ length: ALPHA_BANDS }, () => new Float32Array(landCou
 const bandY = Array.from({ length: ALPHA_BANDS }, () => new Float32Array(landCount));
 const bandLen = new Int32Array(ALPHA_BANDS);
 
-const centroids = new Map(world.features.map((f) => [f.properties.code, geoCentroid(f as unknown as GeoPermissibleObjects)]));
+const centroids = countryCentroids as unknown as Record<string, [number, number]>;
 /** Approximate country position for country-level bubbles; undefined for unknown codes. */
 export function countryCentroid(code: string): [number, number] | undefined {
-	return centroids.get(code);
+	return centroids[code];
 }
 
 /** Resolve theme tokens (including color-mix) to colors the canvas understands. */
@@ -59,11 +58,28 @@ function themeColors(element: HTMLElement) {
 export function GlobeMap({ locations, onSelect }: { locations: GlobeLocation[]; onSelect?: (location: GlobeLocation) => void }) {
 	const wrap = useRef<HTMLDivElement>(null), canvas = useRef<HTMLCanvasElement>(null);
 	const sorted = useMemo(() => [...locations].filter((l) => l.visitors > 0).sort((a, b) => b.visitors - a.visitors), [locations]);
+	const markersData = useMemo(
+		() =>
+			sorted.map((location) => {
+				const [ux, uy, uz] = unit(location.longitude, location.latitude);
+				return {
+					location,
+					ux,
+					uy,
+					uz,
+					// CSS-pixel radius stays compact at every zoom, even for the busiest location.
+					r: Math.min(5.5, 3 + 0.4 * Math.log2(location.visitors)),
+				};
+			}),
+		[sorted],
+	);
+	const markersRef = useRef(markersData);
+	markersRef.current = markersData;
 	const top = sorted[0];
 	const view = useRef<View>({ lon: top ? top.longitude : 10, lat: top ? clampLat(top.latitude * 0.6) : 20, zoom: 1 });
 	const [active, setActive] = useState<string | null>(null);
 	const [tip, setTip] = useState<{ x: number; y: number; location: GlobeLocation } | null>(null);
-	const state = useRef({ size: 0, dragging: false, idleUntil: 0, tween: null as null | { from: View; to: View; start: number }, frame: 0, last: 0 });
+	const state = useRef({ size: 0, dragging: false, idleUntil: 0, tween: null as null | { from: View; to: View; start: number }, frame: 0, last: 0, resume: undefined as ReturnType<typeof setTimeout> | undefined });
 	const draw = useRef<() => void>(() => {});
 	const request = () => { if (!state.current.frame) state.current.frame = requestAnimationFrame(tick); };
 	function tick(now: number) {
@@ -88,22 +104,35 @@ export function GlobeMap({ locations, onSelect }: { locations: GlobeLocation[]; 
 		}
 		draw.current();
 		if (moving) request();
-		else s.last = 0;
+		else {
+			s.last = 0;
+			// Frames stop during the pause after an interaction, so schedule the one that resumes the rotation.
+			clearTimeout(s.resume);
+			if (!s.dragging && now <= s.idleUntil && !matchMedia("(prefers-reduced-motion: reduce)").matches) s.resume = setTimeout(request, s.idleUntil - now + 1);
+		}
 	}
 	const pause = (ms = 5000) => { state.current.idleUntil = performance.now() + ms; };
-	const projection = () => {
-		const { size } = state.current, v = view.current;
-		return geoOrthographic().rotate([-v.lon, -v.lat]).translate([size / 2, size / 2]).scale((size / 2 - 12) * v.zoom).clipAngle(90);
-	};
 	const bubbles = () => {
-		const center = unit(view.current.lon, view.current.lat), p = projection();
-		return sorted.flatMap((location) => {
-			const u = unit(location.longitude, location.latitude);
-			if (u[0] * center[0] + u[1] * center[1] + u[2] * center[2] <= 0.02) return [];
-			const xy = p([location.longitude, location.latitude]);
-			// CSS-pixel radius stays compact at every zoom, even for the busiest location.
-			return xy ? [{ location, x: xy[0], y: xy[1], r: Math.min(5.5, 3 + 0.4 * Math.log2(location.visitors)) }] : [];
-		});
+		const { size } = state.current, v = view.current;
+		if (!size) return [];
+		const radius = (size / 2 - 12) * v.zoom, c = size / 2;
+		const lonRad = v.lon * radians, latRad = v.lat * radians;
+		const sinL = Math.sin(lonRad), cosL = Math.cos(lonRad);
+		const sinP = Math.sin(latRad), cosP = Math.cos(latRad);
+		const fx = cosL * cosP, fy = sinL * cosP, fz = sinP;
+		const sx = -sinL, sy = cosL;
+		const yx = -cosL * sinP, yy = -sinL * sinP, yz = cosP;
+		const projected: { location: GlobeLocation; x: number; y: number; r: number }[] = [];
+		for (const item of markersRef.current) {
+			if (item.ux * fx + item.uy * fy + item.uz * fz <= 0.02) continue;
+			projected.push({
+				location: item.location,
+				x: c + radius * (item.ux * sx + item.uy * sy),
+				y: c - radius * (item.ux * yx + item.uy * yy + item.uz * yz),
+				r: item.r,
+			});
+		}
+		return projected;
 	};
 
 	useEffect(() => {
@@ -199,8 +228,10 @@ export function GlobeMap({ locations, onSelect }: { locations: GlobeLocation[]; 
 		document.addEventListener("visibilitychange", onVis);
 		resize();
 		request();
-		return () => { document.removeEventListener("visibilitychange", onVis); observer.disconnect(); theme.disconnect(); cancelAnimationFrame(state.current.frame); state.current.frame = 0; };
-	}, [sorted]);
+		return () => { document.removeEventListener("visibilitychange", onVis); observer.disconnect(); theme.disconnect(); cancelAnimationFrame(state.current.frame); state.current.frame = 0; clearTimeout(state.current.resume); };
+	}, []);
+
+	useEffect(() => { draw.current(); request(); }, [markersData]);
 
 	const activeRef = useRef<string | null>(null);
 	activeRef.current = active;
@@ -244,9 +275,14 @@ export function GlobeMap({ locations, onSelect }: { locations: GlobeLocation[]; 
 				const distance = (b.x - x) ** 2 + (b.y - y) ** 2;
 				if (distance <= nearestDistance) { hit = b; nearestDistance = distance; }
 			}
-			setTip(hit ? { x, y, location: hit.location } : null);
-			setActive(hit?.location.key ?? null);
-			if (hit) pause();
+			if (hit) {
+				setTip({ x, y, location: hit.location });
+				setActive((prev) => (prev === hit.location.key ? prev : hit.location.key));
+				pause();
+			} else {
+				setTip((prev) => (prev ? null : prev));
+				setActive((prev) => (prev !== null ? null : prev));
+			}
 			return;
 		}
 		if (pointers.current.size === 2) {
@@ -314,7 +350,7 @@ export function GlobeMap({ locations, onSelect }: { locations: GlobeLocation[]; 
 				)}
 				<div className="absolute bottom-1 right-1 flex flex-col overflow-hidden rounded-md border border-border bg-card shadow-sm">
 					{([[m.map_zoom_in(), Plus, () => zoomBy(1.4)], [m.map_zoom_out(), Minus, () => zoomBy(1 / 1.4)], [m.map_reset_view(), RotateCcw, reset]] as const).map(([label, Icon, action]) => (
-						<button key={label} type="button" aria-label={label} title={label} onClick={action} className="grid size-8 place-items-center text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring [&+&]:border-t [&+&]:border-border">
+						<button key={label} type="button" aria-label={label} title={label} onClick={action} className="grid size-8 place-items-center text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring [@media(pointer:coarse)]:size-11 [&+&]:border-t [&+&]:border-border">
 							<Icon className="size-4" />
 						</button>
 					))}

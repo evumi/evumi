@@ -5,7 +5,8 @@ import { SESSION_WINDOW_MS, channelFallbackSQL, excludeNonTrafficSQL } from "./r
 
 type Row = Record<string, any>;
 
-const ROLLUP_VERSION = 3;
+/** 4: version 3 marked every team as mixed when a visit spanned the release that began storing acquisition_channel. */
+const ROLLUP_VERSION = 4;
 export const MIN_SESSIONS_FOR_ROLLUP = 2_000;
 
 export type RollupWatermark = {
@@ -27,6 +28,14 @@ export type SessionRollupState = RollupWatermark & {
 export type RollupIngestDelta = {
 	dirtyIds: string[];
 	deletedIds: string[];
+	/** Subset of `dirtyIds` that pre-existed in DuckDB before this batch (brand-new sessions skip DELETE). */
+	existingDirtyIds?: string[];
+	/** Pre-update minimum `last_at` among existing/deleted sessions, for zone-map pruning DELETEs. */
+	minRemoveLastAt?: number;
+	/** Pre-update maximum `last_at` among existing/deleted sessions, for zone-map pruning DELETEs. */
+	maxRemoveLastAt?: number;
+	/** Pre-update minimum `started_at` among existing/deleted sessions, for pruning `session_hour_splits` DELETEs. */
+	minRemoveStartedAt?: number;
 	minSessionTs: number;
 	maxSessionTs: number;
 	newSessionsDelta: number;
@@ -133,6 +142,16 @@ export function canUseSessionRollup(
 const nullableMixed = (col: string) =>
 	`(min(coalesce(${col}, '')) IS DISTINCT FROM max(coalesce(${col}, '')) OR (bool_or(${col} IS NULL) AND bool_or(${col} IS NOT NULL)))`;
 
+/**
+ * Reports read the channel as stored-or-derived, and releases before stored native channels wrote NULL.
+ * Only a stored value that differs from another stored value, or from what the empty rows derive, is mixed.
+ * Medium and source are compared separately above, so one derivation per session is enough.
+ */
+const mixedChannel = `(
+		min(nullif(acquisition_channel, '')) IS DISTINCT FROM max(nullif(acquisition_channel, ''))
+		OR (bool_or(coalesce(acquisition_channel, '') = '') AND coalesce(max(nullif(acquisition_channel, '')) != ${channelFallbackSQL.replaceAll(/\be\.(\w+)/g, "min($1)")}, false))
+	)`;
+
 const mixedAttrExpr = `(
 	min(source) IS DISTINCT FROM max(source)
 	OR min(referrer) IS DISTINCT FROM max(referrer)
@@ -149,7 +168,7 @@ const mixedAttrExpr = `(
 	OR min(country) IS DISTINCT FROM max(country)
 	OR ${nullableMixed("region")}
 	OR ${nullableMixed("city")}
-	OR ${nullableMixed("acquisition_channel")}
+	OR ${mixedChannel}
 )`;
 
 async function queryRows(conn: DuckDBConnection, sql: string, values: DuckDBValue[] = []): Promise<Row[]> {
@@ -460,15 +479,40 @@ export async function syncSessionRollupInTx(
 	eventsSource = `${db}.main.events`,
 ): Promise<SessionRollupState> {
 	if (!state.ready) return state;
-	const removeIds = [...new Set([...delta.dirtyIds, ...delta.deletedIds])];
+	const removeSource = delta.existingDirtyIds ?? delta.dirtyIds;
+	const removeIds = [...new Set([...removeSource, ...delta.deletedIds])];
 	if (removeIds.length) {
 		const inSql =
 			removeIds.length <= 64
 				? `(${removeIds.map(() => "?").join(",")})`
 				: `(SELECT unnest(from_json(?, '["VARCHAR"]')))`;
 		const inArgs: DuckDBValue[] = removeIds.length <= 64 ? removeIds : [JSON.stringify(removeIds)];
-		await conn.run(`DELETE FROM ${db}.rollup.session_facts WHERE id IN ${inSql}`, inArgs);
-		await conn.run(`DELETE FROM ${db}.rollup.session_hour_splits WHERE session_id IN ${inSql}`, inArgs);
+		const hasLastBounds =
+			delta.minRemoveLastAt !== undefined &&
+			delta.maxRemoveLastAt !== undefined &&
+			Number.isFinite(delta.minRemoveLastAt) &&
+			Number.isFinite(delta.maxRemoveLastAt);
+		if (hasLastBounds) {
+			const minLast = BigInt(delta.minRemoveLastAt! - SESSION_WINDOW_MS);
+			const maxLast = BigInt(delta.maxRemoveLastAt! + SESSION_WINDOW_MS);
+			await conn.run(
+				`DELETE FROM ${db}.rollup.session_facts WHERE last_at >= ? AND last_at <= ? AND id IN ${inSql}`,
+				[minLast, maxLast, ...inArgs],
+			);
+			const minStartMs =
+				delta.minRemoveStartedAt !== undefined && Number.isFinite(delta.minRemoveStartedAt)
+					? delta.minRemoveStartedAt
+					: Math.min(delta.minSessionTs, delta.minRemoveLastAt!);
+			const minHour = BigInt(Math.floor((minStartMs - SESSION_WINDOW_MS) / 3_600_000) * 3_600_000);
+			const maxHour = BigInt(Math.floor((delta.maxRemoveLastAt! + SESSION_WINDOW_MS) / 3_600_000) * 3_600_000);
+			await conn.run(
+				`DELETE FROM ${db}.rollup.session_hour_splits WHERE hour_ts >= ? AND hour_ts <= ? AND session_id IN ${inSql}`,
+				[minHour, maxHour, ...inArgs],
+			);
+		} else {
+			await conn.run(`DELETE FROM ${db}.rollup.session_facts WHERE id IN ${inSql}`, inArgs);
+			await conn.run(`DELETE FROM ${db}.rollup.session_hour_splits WHERE session_id IN ${inSql}`, inArgs);
+		}
 	}
 	let batchMixed = false;
 	let batchMultiVisitor = false;
@@ -534,8 +578,8 @@ export async function syncSessionRollupInTx(
 			await queryRows(
 				conn,
 				`SELECT coalesce(bool_or(mixed_attr), false) AS ma, coalesce(bool_or(multi_visitor), false) AS mv, coalesce(bool_or(multi_hour OR multi_visitor), false) AS need_splits
-				FROM ${db}.rollup.session_facts WHERE id IN ${inSql}`,
-				inArgs,
+				FROM ${db}.rollup.session_facts WHERE last_at >= ? AND last_at <= ? AND id IN ${inSql}`,
+				[minBound, maxBound, ...inArgs],
 			)
 		)[0];
 		batchMixed = Boolean(flags?.ma);
@@ -549,9 +593,10 @@ export async function syncSessionRollupInTx(
 				FROM ${eventsSource} e
 				JOIN ${db}.rollup.session_facts sf ON sf.site_id = e.site_id AND sf.id = e.session_id
 				WHERE e.received_at >= ? AND e.received_at <= ? AND e.session_id IN ${inSql}
+					AND sf.last_at >= ? AND sf.last_at <= ?
 					AND (sf.multi_hour OR sf.multi_visitor) AND ${excludeNonTrafficSQL("e")}
 				GROUP BY e.site_id, e.session_id, 3, e.visitor_id`,
-				[minBound, maxBound, ...inArgs],
+				[minBound, maxBound, ...inArgs, minBound, maxBound],
 			);
 		}
 	}

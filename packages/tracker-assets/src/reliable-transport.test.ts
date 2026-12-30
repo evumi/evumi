@@ -201,3 +201,25 @@ test('a beacon the browser refuses (quota) is not marked sent and is tried again
   delivery.flush();
   expect(beacons).toHaveLength(1);
 });
+test('waiting events are saved again after the page clears storage, on retry and on departure', () => {
+  const h = harness(), delivery = createDelivery({ ...h.env, beacon: () => true });
+  delivery.send(endpoint, payload);
+  h.requests[0]!.finish({ status: 503 }); h.advance(0);
+  h.storage.clear();
+  delivery.flush();
+  expect(JSON.parse([...h.storage.values()][0]!)).toHaveLength(1);
+  h.storage.clear();
+  h.advance(1500); // The retry probe.
+  expect(h.requests).toHaveLength(2);
+  expect(JSON.parse([...h.storage.values()][0]!)).toHaveLength(1);
+  h.storage.clear();
+  delivery.wake();
+  expect(JSON.parse([...h.storage.values()][0]!)).toHaveLength(1);
+});
+test('the buffer limit counts UTF-8 bytes', () => {
+  const h = harness(), delivery = createDelivery(h.env), errors: unknown[] = [];
+  delivery.send(endpoint, { ...payload, p: { t: '\u6f22'.repeat(19_000) } }, r => r.error && errors.push(r));
+  expect(errors).toHaveLength(0);
+  delivery.send(endpoint, { ...payload, p: { t: '\u6f22'.repeat(20_001) } }, r => r.error && errors.push(r));
+  expect(errors).toHaveLength(1);
+});

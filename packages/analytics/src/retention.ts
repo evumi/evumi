@@ -21,7 +21,7 @@ import {
 	type RetentionReport,
 } from "../../shared/src/retention-cohorts";
 import { goalSQL } from "./goal-sql";
-import { SESSION_WINDOW_MS, excludeDiagnosticSQL, field, filterSQL, filtersNeedSessions, localTimestampSQL } from "./report-sql";
+import { SESSION_WINDOW_MS, excludeDiagnosticSQL, field, filterSQL, filtersNeedSessions, localTimestampSQL, type ReportTableSources } from "./report-sql";
 
 export type RetentionQueryScope = {
 	siteId: string;
@@ -105,6 +105,7 @@ export function buildRetentionSQL(
 	scope: RetentionQueryScope,
 	req: RetentionQueryOptions,
 	now: number,
+	tableSources?: ReportTableSources,
 ): { sql: string; values: DuckDBValue[]; interval: RetentionInterval; maxBuckets: number } {
 	const interval = validRetentionInterval(req.interval);
 	const maxLimit = RETENTION_MAX_BUCKETS[interval];
@@ -154,6 +155,8 @@ export function buildRetentionSQL(
 	const nowOffsetMs = zoneOffset(now, timezone);
 	const dateFmt = interval === "month" ? "%Y-%m" : "%Y-%m-%d";
 	const nativeOnly = scope.includeImported === false;
+	const eventsSource = tableSources?.events ?? `${db}.events`;
+	const sessionsSource = tableSources?.sessions ?? `${db}.sessions`;
 
 	const sql = `
 WITH
@@ -165,7 +168,7 @@ WITH
       e.visitor_id,
       arg_min(date_trunc('${interval}', ${localTs})::DATE, e.received_at) AS cohort_bucket,
       min(e.received_at) AS first_at
-    FROM ${db}.events e${withSessions ? ` JOIN ${db}.sessions s ON e.session_id = s.id` : ""}
+    FROM ${eventsSource} e${withSessions ? ` JOIN ${sessionsSource} s ON e.session_id = s.id` : ""}
     WHERE e.site_id = ?
       AND e.received_at >= ?
       AND e.received_at < ?
@@ -204,7 +207,7 @@ WITH
       e.visitor_id,
       date_trunc('${interval}', ${localTs})::DATE AS activity_bucket,
       max(e.received_at) AS max_received_at
-    FROM ${db}.events e
+    FROM ${eventsSource} e
     WHERE e.site_id = ?
       AND e.received_at >= ?
       AND e.received_at < ?
@@ -268,10 +271,11 @@ export async function queryRetention(
 	db: string,
 	scope: RetentionQueryScope,
 	req: RetentionQueryOptions,
+	tableSources?: ReportTableSources,
 ): Promise<RetentionReport> {
 	const now = scope.now ?? Date.now();
 	const identityMode = scope.identityMode ?? "cookieless";
-	const { sql, values, interval, maxBuckets } = buildRetentionSQL(db, scope, req, now);
+	const { sql, values, interval, maxBuckets } = buildRetentionSQL(db, scope, req, now, tableSources);
 
 	if (scope.start >= scope.end || scope.start > now) {
 		return {

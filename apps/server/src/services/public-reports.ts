@@ -90,16 +90,23 @@ export function publicReportData<T>(
         )
         .all(site.id)
         .map((x) => x.domain)
+        .filter(Boolean)
+        .sort((a, b) => b.length - a.length)
     : [];
+  const domainRegex = domains.length
+    ? new RegExp(
+        domains.map((d) => d.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"),
+        "gi",
+      )
+    : null;
   const maskText = (value: string): string => {
     if (p.hidePaths && (value.startsWith("/") || /^https?:\/\//i.test(value)))
       return "***";
     if (p.hideName && site.name && value === site.name) return p.label;
-    for (const domain of domains)
-      value = value.replace(
-        new RegExp(domain.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi"),
-        () => p.label,
-      );
+    if (domainRegex) {
+      domainRegex.lastIndex = 0;
+      value = value.replace(domainRegex, () => p.label);
+    }
     return value;
   };
   const overview = input.report === "overview";

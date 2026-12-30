@@ -20,11 +20,15 @@ const Report = memo(function Report({ locale, signedIn }: { locale: Locale; sign
   // React 19 rewrites innerHTML whenever this object identity changes, which would wipe the animated DOM.
   const content = useMemo(() => ({ __html: html }), [html]);
 
+  const mountedOnce = useRef(false);
   useEffect(() => {
     const element = root.current;
     if (!element) return;
-    // Recreate imperative descendants on effect replay as well as route entry.
-    element.innerHTML = html;
+    // Preserve SSR-hydrated DOM on initial mount; recreate imperative descendants on replay or locale change.
+    if (mountedOnce.current || element.childNodes.length === 0) {
+      element.innerHTML = html;
+    }
+    mountedOnce.current = true;
     setLanguageHost(element.querySelector<HTMLElement>("[data-landing-language]"));
     return initializeReport(element, translate);
   }, [html, translate]);

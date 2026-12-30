@@ -277,6 +277,50 @@ CREATE UNIQUE INDEX host_enrollments_token_hash ON host_enrollments(token_hash) 
   crawlIngestKeyMigration,
   aiAssistantMigration,
   oidcSingleLinkMigration,
+  function performanceIndexesMigration(sqlite: ControlDatabase["sqlite"]) {
+    const hasColumns = (table: string, cols: readonly string[]) => {
+      const info = sqlite
+        .query<{ name: string }, [string]>("SELECT name FROM pragma_table_info(?)")
+        .all(table);
+      if (!info.length) return false;
+      const names = new Set(info.map((c) => c.name));
+      return cols.every((col) => names.has(col));
+    };
+    if (hasColumns("outbox", ["kind", "created_at", "dispatched_at"])) {
+      sqlite.exec("CREATE INDEX IF NOT EXISTS outbox_pending ON outbox(kind, created_at) WHERE dispatched_at IS NULL");
+    }
+    if (hasColumns("ce_import_runs", ["id", "state"])) {
+      sqlite.exec("CREATE INDEX IF NOT EXISTS ce_import_runs_revoking ON ce_import_runs(id) WHERE state='revoking'");
+    }
+    if (hasColumns("notification_runs", ["rule_id", "rule_version", "status", "created_at", "id"])) {
+      sqlite.exec("CREATE INDEX IF NOT EXISTS notification_runs_rule_ver_status ON notification_runs(rule_id, rule_version, status, created_at DESC, id DESC)");
+    }
+    if (hasColumns("notification_previews", ["expires_at", "rule_id"])) {
+      sqlite.exec("CREATE INDEX IF NOT EXISTS notification_previews_expires ON notification_previews(expires_at)");
+      sqlite.exec("CREATE INDEX IF NOT EXISTS notification_previews_rule ON notification_previews(rule_id)");
+    }
+    if (hasColumns("notification_idempotency", ["created_at"])) {
+      sqlite.exec("CREATE INDEX IF NOT EXISTS notification_idempotency_created ON notification_idempotency(created_at)");
+    }
+    if (hasColumns("notification_audit", ["created_at"])) {
+      sqlite.exec("CREATE INDEX IF NOT EXISTS notification_audit_created ON notification_audit(created_at)");
+    }
+    if (hasColumns("site_domains", ["site_id"])) {
+      sqlite.exec("CREATE INDEX IF NOT EXISTS site_domains_site ON site_domains(site_id)");
+    }
+    if (hasColumns("sites", ["is_public", "created_at"])) {
+      sqlite.exec("CREATE INDEX IF NOT EXISTS sites_public_created ON sites(created_at) WHERE is_public = 1");
+    }
+    if (hasColumns("funnels", ["site_id", "archived", "created_at"])) {
+      sqlite.exec("CREATE INDEX IF NOT EXISTS funnels_site_active ON funnels(site_id, archived, created_at)");
+    }
+    if (hasColumns("site_grants", ["user_id"])) {
+      sqlite.exec("CREATE INDEX IF NOT EXISTS site_grants_user ON site_grants(user_id)");
+    }
+    if (hasColumns("site_share_aliases", ["site_id"])) {
+      sqlite.exec("CREATE INDEX IF NOT EXISTS site_share_aliases_site ON site_share_aliases(site_id)");
+    }
+  },
 ];
 
 /** Versions the integration grant upgrade tests replay. */
@@ -314,7 +358,7 @@ export class ControlDatabase {
 		this.sqlite = new OwnedSQLite(path, { create: true, strict: true });
 		try {
 		this.sqlite.exec(
-			"PRAGMA journal_mode = WAL; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -4000; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;",
+			"PRAGMA journal_mode = WAL; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -32000; PRAGMA mmap_size = 134217728; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;",
 		);
 		this.sqlite.exec(
 			"CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL)",
@@ -571,7 +615,25 @@ export class ControlDatabase {
         return { ...siteRow, publicAccess: !effectiveRole, publicSettings, publicPath, routeKey: effectiveRole ? siteRow.domain : publicPath, isListed: !!isListedRaw, isPublic: !!siteRow.isPublic, isDemo: !!siteRow.isDemo, canEdit: !!effectiveRole && effectiveRole !== "viewer", canManage: ["owner","admin"].includes(effectiveRole || "") };
     }
     publicSites(): Site[] {
-        return this.sqlite.query<{id:string},[]>("SELECT id FROM sites WHERE is_public=1 AND is_listed=1 ORDER BY created_at").all().map(({id})=>this.publicSiteView(this.reportSite(null,id)));
+        return this.sqlite.query<Site & { publicSettingsJson: string | null; publicSlug: string; isListedRaw: number }, []>(
+            "SELECT s.id,s.name,s.team_id teamId,s.domain,s.timezone,s.created_at createdAt,s.is_public isPublic,s.public_settings publicSettingsJson,s.public_slug publicSlug,s.is_listed isListedRaw,EXISTS(SELECT 1 FROM demo_datasets d WHERE d.site_id=s.id) isDemo FROM sites s WHERE s.is_public=1 AND s.is_listed=1 ORDER BY s.created_at",
+        ).all().map((row) => {
+            const { publicSettingsJson, publicSlug, isListedRaw, ...siteRow } = row;
+            const publicSettings = publicSettingsJson ? validPublicSettings(JSON.parse(publicSettingsJson)) : defaultPublicSettings();
+            const publicPath = publicSettings.hideName || !isListedRaw ? `share/${publicSlug}` : siteRow.domain;
+            return this.publicSiteView({
+                ...siteRow,
+                publicAccess: true,
+                publicSettings,
+                publicPath,
+                routeKey: publicPath,
+                isListed: !!isListedRaw,
+                isPublic: !!siteRow.isPublic,
+                isDemo: !!siteRow.isDemo,
+                canEdit: false,
+                canManage: false,
+            });
+        });
     }
     /** Only this projection may leave report endpoints; internal routing keeps the real tenant/domain. */
     publicSiteView(site: Site): Site {

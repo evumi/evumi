@@ -10,7 +10,7 @@ import { reportCsv } from "./report-export";
 import { HistoryNote } from "./history-note";
 import { BrandIcon } from "./brand-icon";
 import { Input } from "@evumi/ui/components/input";
-import { useDeferredValue, useRef } from "react";
+import { memo, useRef } from "react";
 import {
   DropdownMenu,
   DropdownMenuTrigger,
@@ -18,7 +18,7 @@ import {
   DropdownMenuItem,
 } from "@evumi/ui/components/dropdown-menu";
 import { ChevronDown } from "lucide-react";
-import { lazy, Suspense, useState, type CSSProperties, type ReactNode } from "react";
+import { Suspense, useState, type CSSProperties, type ReactNode } from "react";
 import { hashKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent } from "@evumi/ui/components/card";
 import { Button } from "@evumi/ui/components/button";
@@ -37,8 +37,10 @@ import {
 } from "@evumi/ui/components/dialog";
 import { Skeleton } from "@evumi/ui/components/skeleton";
 import { ErrorState, formatNumber, formatExactNumber } from "@evumi/ui";
-const LazyWorldMap = lazy(() =>
-  import("@evumi/ui/components/world-map").then((mod) => ({ default: mod.WorldMap })),
+import { preloadableLazy } from "../../lib/preloadable-lazy";
+import { useDebouncedValue } from "../../lib/use-debounced-value";
+const LazyWorldMap = preloadableLazy(() =>
+  import("@evumi/ui/components/world-map").then((mod) => mod.WorldMap),
 );
 import { DataTable, type SortingState } from "@evumi/data-table";
 import {
@@ -79,7 +81,7 @@ export type ReportAdapter = {
   enabled?: boolean;
   filterable?: boolean;
 };
-export function ReportPanel({
+export const ReportPanel = memo(function ReportPanel({
   scope,
   tabs,
   initial,
@@ -154,6 +156,8 @@ export function ReportPanel({
                     key={t.id}
                     value={t.id}
                     className={reportTabClass}
+                    onMouseEnter={t.id === "map" ? () => void LazyWorldMap.preload().catch(() => {}) : undefined}
+                    onFocus={t.id === "map" ? () => void LazyWorldMap.preload().catch(() => {}) : undefined}
                   >
                     {t.label}
                   </TabsTrigger>
@@ -229,7 +233,7 @@ export function ReportPanel({
       </Dialog>
     </Card>
   );
-}
+});
 export function ExpandedReport({
   scope,
   dimension,
@@ -247,7 +251,7 @@ export function ExpandedReport({
     [order, setOrder] = useState<BreakdownOrder>({ sort: "visitors", direction: "desc" }),
     [exportingAll, setExportingAll] = useState(false),
     [exportNote, setExportNote] = useState<{ kind: "error" | "info"; text: string } | null>(null),
-    deferred = useDeferredValue(search),
+    deferred = useDebouncedValue(search, 200),
     limit = 100,
     card = breakdownCard(dimension);
   const canExportAll = !adapter && !scope.site.publicAccess && dimension !== "goal";

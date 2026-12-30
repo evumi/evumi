@@ -1,7 +1,7 @@
 import { getLocale } from "@evumi/i18n";
 import * as m from "@evumi/i18n/messages";
-import { useDeferredValue, useState, useMemo } from "react";
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { useState, useMemo } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { Bot, ChevronLeft, ChevronRight, Search } from "lucide-react";
 import type { BotCategory, BotReport, Site } from "@evumi/shared";
 import { DataTable } from "@evumi/data-table";
@@ -11,6 +11,7 @@ import { Skeleton } from "@evumi/ui/components/skeleton";
 import { ErrorState, formatNumber } from "@evumi/ui";
 import { api } from "../../lib/api";
 import { safeReportRange, type DateSelection } from "../../lib/report-range";
+import { useDebouncedValue, useScopedState } from "../../lib/use-debounced-value";
 import { CrawlerSection } from "./crawler-section";
 
 type CategoryFilter = "all" | BotCategory;
@@ -46,15 +47,20 @@ export function BotPage({
   selection: DateSelection;
   now?: number;
 }) {
+  const scopeKey = useMemo(
+    () => JSON.stringify([selection.period ?? null, selection.from ?? null, selection.to ?? null]),
+    [selection.period, selection.from, selection.to],
+  );
   const [search, setSearch] = useState(""),
     [category, setCategory] = useState<CategoryFilter>("all"),
-    [page, setPage] = useState(0);
-  const deferred = useDeferredValue(search),
+    [page, setPage] = useScopedState(scopeKey, 0);
+  const deferred = useDebouncedValue(search, 200),
     limit = 25,
     range = useMemo(
       () => safeReportRange(selection, now ?? Date.now(), site.timezone),
       [selection.period, selection.from, selection.to, now, site.timezone],
     );
+  const context = `${site.id}:${scopeKey}`;
   const query = useQuery({
     queryKey: ["bots", site.id, range.start, range.end, deferred, category, page, limit],
     queryFn: ({ signal }: { signal: AbortSignal }) =>
@@ -65,7 +71,9 @@ export function BotPage({
         offset: page * limit,
         limit,
       }, undefined, signal),
-    placeholderData: keepPreviousData,
+    meta: { reportContext: context },
+    // Paging and searching keep the current rows; another range or site never shows the old ones.
+    placeholderData: (previous, previousQuery) => previousQuery?.meta?.reportContext === context ? previous : undefined,
   });
   return (
     <section className="min-w-0 space-y-4">

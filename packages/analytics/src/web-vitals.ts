@@ -14,7 +14,7 @@ import {
   type WebVitalsBreakdownOptions,
   type WebVitalsReport,
 } from "@evumi/shared";
-import { SESSION_WINDOW_MS, field, filterSQL, filtersNeedSessions, localTimestampSQL } from "./report-sql";
+import { SESSION_WINDOW_MS, field, filterSQL, filtersNeedSessions, localTimestampSQL, type ReportTableSources } from "./report-sql";
 
 type Row = Record<string, unknown>;
 type SQL = { sql: string; values: DuckDBValue[] };
@@ -54,13 +54,15 @@ const metricSQL = "json_extract_string(e.props,'$.metric')";
 const valueSQL = "TRY_CAST(json_extract_string(e.props,'$.value') AS DOUBLE)";
 /** Both fields from one parse of the properties; a value that is not a number becomes NULL. */
 const sampleSQL = `json_transform(e.props,'{"metric":"VARCHAR","value":"DOUBLE"}')`;
+/** All breakdown fields from one JSON parse of the properties. */
+const breakdownSampleSQL = `json_transform(e.props,'{"metric":"VARCHAR","value":"DOUBLE","path":"VARCHAR"}')`;
 /** The page a sample belongs to: the load or interaction path the tracker recorded, else the event's own page. */
 const pageSQL = "coalesce(nullif(json_extract_string(e.props,'$.path'),''),e.pathname)";
 const dimensionSQL: Record<WebVitalsBreakdownOptions["dimension"], string> = {
-  page: pageSQL,
-  device: "e.device",
-  browser: "e.browser",
-  country: "e.country",
+  page: "coalesce(nullif(v.path,''),pathname)",
+  device: "device",
+  browser: "browser",
+  country: "country",
 };
 
 /**
@@ -68,11 +70,13 @@ const dimensionSQL: Record<WebVitalsBreakdownOptions["dimension"], string> = {
  * received_at range prunes row groups, then the event name. Imported history holds no
  * Web Vitals, so only native rows are read. A page filter addresses the sample's page.
  */
-function sampleScope(q: ReportRequest, db: string, join = ""): SQL {
+function sampleScope(q: ReportRequest, db: string, join = "", tableSources?: ReportTableSources): SQL {
   const filters = filterSQL(q.filters, (d: ReportDimension) => (d === "page" ? { sql: pageSQL, values: [] } : field(d)), q.goalDefinitions);
   const withSessions = filtersNeedSessions(q.filters);
+  const eventsSource = tableSources?.events ?? `${db}.events`;
+  const sessionsSource = tableSources?.sessions ?? `${db}.sessions`;
   return {
-    sql: `FROM ${db}.events e${withSessions ? ` JOIN ${db}.sessions s ON e.session_id=s.id` : ""}${join} WHERE e.site_id=? AND e.received_at>=? AND e.received_at<?${withSessions ? " AND s.site_id=? AND s.last_at>=? AND s.started_at<?" : ""} AND e.name=? AND e.source_id='native'${filters.sql}`,
+    sql: `FROM ${eventsSource} e${withSessions ? ` JOIN ${sessionsSource} s ON e.session_id=s.id` : ""}${join} WHERE e.site_id=? AND e.received_at>=? AND e.received_at<?${withSessions ? " AND s.site_id=? AND s.last_at>=? AND s.started_at<?" : ""} AND e.name=? AND e.source_id='native'${filters.sql}`,
     values: [
       q.siteId, BigInt(q.start), BigInt(q.end),
       ...(withSessions ? [q.siteId, BigInt(q.start - SESSION_WINDOW_MS), BigInt(q.end + SESSION_WINDOW_MS)] : []),
@@ -89,10 +93,10 @@ function stat(metric: WebVitalName, row: Row | undefined): WebVitalStat {
 }
 
 /** Exported for tests of the SQL invariants. Buckets use the same keys as the overview series. */
-export function buildWebVitalsSQL(db: string, q: ReportRequest): SQL {
+export function buildWebVitalsSQL(db: string, q: ReportRequest, tableSources?: ReportTableSources): SQL {
   const interval = q.interval;
   // Hour keys are the shared hourBuckets start instants, so DST changes get their own bucket.
-  const scope = sampleScope(q, db, interval === "hour" ? ` ASOF JOIN (SELECT unnest(from_json(?, '["BIGINT"]')) AS at) hb ON e.received_at>=hb.at` : "");
+  const scope = sampleScope(q, db, interval === "hour" ? ` ASOF JOIN (SELECT unnest(from_json(?, '["BIGINT"]')) AS at) hb ON e.received_at>=hb.at` : "", tableSources);
   const values = [...(interval === "hour" ? [JSON.stringify(hourBuckets(q.start, q.end, q.timezone))] : []), ...scope.values];
   // Rows carry a number or timestamp; the key text is formatted once per bucket, after aggregation.
   const bucket = !interval ? null
@@ -119,8 +123,8 @@ UNION ALL SELECT ${label},t.metric,t.samples,NULL,NULL,p.p75 FROM bucket_totals 
 }
 
 /** p75, rating distribution and sample counts for all five metrics, plus a p75 trend when an interval is set. */
-export async function queryWebVitals(connection: DuckDBConnection, db: string, q: ReportRequest): Promise<WebVitalsReport> {
-  const { sql, values } = buildWebVitalsSQL(db, q);
+export async function queryWebVitals(connection: DuckDBConnection, db: string, q: ReportRequest, tableSources?: ReportTableSources): Promise<WebVitalsReport> {
+  const { sql, values } = buildWebVitalsSQL(db, q, tableSources);
   const rows = (await connection.runAndReadAll(sql, values)).getRowObjectsJson() as Row[];
   const series = new Map<string, WebVitalsReport["series"][number]>();
   for (const row of rows) {
@@ -138,11 +142,14 @@ export async function queryWebVitals(connection: DuckDBConnection, db: string, q
   };
 }
 
-export function buildWebVitalsBreakdownSQL(db: string, q: ReportRequest, options: WebVitalsBreakdownOptions): SQL {
-  const scope = sampleScope(q, db), t = thresholds(options.metric), direction = options.direction === "asc" ? "ASC" : "DESC";
+export function buildWebVitalsBreakdownSQL(db: string, q: ReportRequest, options: WebVitalsBreakdownOptions, tableSources?: ReportTableSources): SQL {
+  const scope = sampleScope(q, db, "", tableSources), t = thresholds(options.metric), direction = options.direction === "asc" ? "ASC" : "DESC";
   // Rows without a percentile stay listed after the ranked ones, largest first.
   const order = options.sort === "samples" ? `t.samples ${direction}` : `p.p75 ${direction} NULLS LAST,t.samples DESC`;
-  const sql = `WITH samples AS (SELECT ${dimensionSQL[options.dimension]} AS name,${valueSQL} AS value ${scope.sql} AND ${metricSQL}=?),
+  const selectDim = options.dimension === "page" ? "e.pathname AS pathname" : `e.${options.dimension} AS ${options.dimension}`;
+  const propsParse = options.dimension === "page" ? breakdownSampleSQL : sampleSQL;
+  const sql = `WITH parsed AS (SELECT ${selectDim},${propsParse} AS v ${scope.sql}),
+samples AS (SELECT ${dimensionSQL[options.dimension]} AS name,v.value AS value FROM parsed WHERE v.metric=?),
 units AS (SELECT name,CASE WHEN value>=0 AND value<=${t.highest} THEN TRY_CAST(round(value*${t.scale}) AS BIGINT) END AS u FROM samples),
 binned AS MATERIALIZED (SELECT name,${binSQL("u")} AS bin,count(*) AS n FROM units GROUP BY ALL),
 hist AS (SELECT * FROM binned WHERE bin IS NOT NULL),
@@ -153,8 +160,8 @@ SELECT t.name,t.samples,t.good,t.poor,p.p75,count(*) OVER () AS total FROM total
 }
 
 /** One metric ranked by page, device, browser or country. Rows below the minimum sample keep their counts and get no percentile. */
-export async function queryWebVitalsBreakdown(connection: DuckDBConnection, db: string, q: ReportRequest, options: WebVitalsBreakdownOptions): Promise<WebVitalsBreakdown> {
-  const { sql, values } = buildWebVitalsBreakdownSQL(db, q, options);
+export async function queryWebVitalsBreakdown(connection: DuckDBConnection, db: string, q: ReportRequest, options: WebVitalsBreakdownOptions, tableSources?: ReportTableSources): Promise<WebVitalsBreakdown> {
+  const { sql, values } = buildWebVitalsBreakdownSQL(db, q, options, tableSources);
   const rows = (await connection.runAndReadAll(sql, values)).getRowObjectsJson() as Row[];
   const total = Number(rows[0]?.total ?? 0);
   return {

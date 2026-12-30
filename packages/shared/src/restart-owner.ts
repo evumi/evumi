@@ -4,10 +4,23 @@ import { homedir, hostname } from 'node:os';
 import { join } from 'node:path';
 
 const claimed = new Set<string>();
+const INIT_REAPERS = new Set(['docker-init', 'tini', 'dumb-init']);
 
-/** PID 1 cannot outlive a container restart. A second process must never reuse its identity. */
+function isPrimaryContainerProcess(): boolean {
+  if (process.platform !== 'linux') return false;
+  if (process.pid === 1) return true;
+  if (process.ppid !== 1) return false;
+  try {
+    const comm = readFileSync('/proc/1/comm', 'utf8').trim();
+    return INIT_REAPERS.has(comm);
+  } catch {
+    return false;
+  }
+}
+
+/** PID 1 (or a direct child of docker-init/tini under `init: true`) cannot outlive a container restart. */
 export function restartOwner(directory: string): { id: string; canRecover: boolean } {
-  if (process.platform !== 'linux' || process.pid !== 1)
+  if (!isPrimaryContainerProcess())
     return { id: randomUUID(), canRecover: false };
   const canonical = realpathSync(directory);
   if (claimed.has(canonical)) throw new Error('This process already owns the handoff directory');

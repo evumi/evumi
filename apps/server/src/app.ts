@@ -42,14 +42,18 @@ const { storageCutoverFromEnv } = await import('@evumi/shared/storage-cutover');
 const cutover = storageCutoverFromEnv('app');
 if (process.env.EVUMI_OWNERSHIP === 'redis') {
   // Multi-node mode: no shared volume. The lease picks the writer, Litestream carries SQLite.
-  const [{ serveWithLease }, { objectStoreFromEnv }, { redis }, { ControlReplica }, { createIntakeRuntime, intakeRoute }, { mkdtempSync }, { tmpdir }, { join }] = await Promise.all([
+  const [{ serveWithLease }, { objectStoreFromEnv }, { redis }, { ControlReplica }, { createIntakeRuntime, intakeRoute }, { fastPathname }] = await Promise.all([
     import('@evumi/shared/lease'), import('@evumi/shared/object-store'), import('@evumi/queue'),
-    import('./storage/control-replica'), import('./intake'), import('node:fs'), import('node:os'), import('node:path'),
+    import('./storage/control-replica'), import('./intake'), import('./constants'),
   ]);
   const store = objectStoreFromEnv();
   if (!store) throw new Error('EVUMI_OWNERSHIP=redis requires EVUMI_S3_BUCKET for the control database replica');
-  // Each node keeps its own copy of retained assets; they are only a cache of the image's files.
-  const web = await webModule({ cacheDirectory: mkdtempSync(join(tmpdir(), 'evumi-web-assets-')) });
+  // No ephemeral /tmp cacheDirectory needed here: each multi-node pod serves assets directly from its image.
+  const web = await webModule();
+  const customPaths = {
+    customEventPath: process.env.CUSTOM_EVENT_PATH ?? null,
+    customScriptPath: process.env.CUSTOM_SCRIPT_PATH ?? null,
+  };
   const leaseRedis = redis(cfg.redisUrl);
   let deployment: ReturnType<typeof serveWithLease> | undefined;
   let intakePeer: (request: Request) => string | undefined = () => undefined;
@@ -62,7 +66,7 @@ if (process.env.EVUMI_OWNERSHIP === 'redis') {
     canAcquire: cutover ? () => cutover.canAcquire() : undefined,
     initialAdmission: cutover ? () => cutover.claimInitial() : undefined,
     local: {
-      matches: request => intakeRoute(request.method, new URL(request.url).pathname),
+      matches: request => intakeRoute(request.method, fastPathname(request.url), customPaths),
       fetch: (request, peer) => { intakePeers.set(request, peer); return intake.handler(request); },
       ready: async () => (await intake.handler(new Request('http://intake/_evumi/ready'))).ok,
     },

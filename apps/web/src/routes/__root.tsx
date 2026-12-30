@@ -9,6 +9,7 @@ import {
 	HeadContent,
 	Outlet,
 	Scripts,
+	useRouter,
 } from "@tanstack/react-router";
 import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
 import "@evumi/ui/theme.css";
@@ -21,6 +22,7 @@ import {
 	OG_IMAGE_WIDTH,
 	ogImageUrl,
 } from "../lib/route-meta";
+import { isShareEmbedLocation, PRE_PAINT_THEME_SCRIPT } from "../lib/pre-paint-theme";
 export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
 	{
 		head: () => {
@@ -61,7 +63,25 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
 	},
 );
 function Root() {
-    useEffect(()=>{try{const message=sessionStorage.getItem("evumi-action-success");if(message){sessionStorage.removeItem("evumi-action-success");toast.success(message);}}catch{}},[]);
+	const router = useRouter();
+	useEffect(() => {
+		try {
+			const message = sessionStorage.getItem("evumi-action-success");
+			if (message) {
+				sessionStorage.removeItem("evumi-action-success");
+				toast.success(message);
+			}
+		} catch {}
+	}, []);
+	useEffect(() => {
+		const syncEmbedMarker = () => {
+			if (!isShareEmbedLocation(window.location.pathname, window.location.search)) {
+				document.documentElement.removeAttribute("data-evumi-embed");
+			}
+		};
+		syncEmbedMarker();
+		return router.subscribe("onResolved", syncEmbedMarker);
+	}, [router]);
 	const { queryClient } = Route.useRouteContext();
 	return (
 		<html lang={getLocale()} suppressHydrationWarning>
@@ -69,8 +89,7 @@ function Root() {
 				<HeadContent />
 				<script
 					dangerouslySetInnerHTML={{
-						__html:
-							"try{if((localStorage.getItem('evumi-theme')||localStorage.getItem('mizu-theme'))==='dark'||(!(localStorage.getItem('evumi-theme')||localStorage.getItem('mizu-theme'))&&matchMedia('(prefers-color-scheme: dark)').matches))document.documentElement.classList.add('dark')}catch(e){}",
+						__html: PRE_PAINT_THEME_SCRIPT,
 					}}
 				/>
 			</head>

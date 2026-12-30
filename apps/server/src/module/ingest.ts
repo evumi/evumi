@@ -6,12 +6,17 @@ import { createIngestService, type IngestDependencies } from "../services/ingest
 /** Correlation IDs from nginx/Cloudflare; anything else is dropped rather than logged. */
 export const correlation = (value: string | null) => (value && /^[A-Za-z0-9-]{1,64}$/.test(value) ? value : undefined);
 /**
- * One line per intake request so an operator can tell application rejection, intentional drop
- * (and why), enqueue and the receipt IDs to look up after persistence. Never logs IP addresses,
- * User-Agents, URLs, referrers or properties. Disable with INTAKE_DIAGNOSTICS=false.
+ * Structured intake diagnostics.
+ * - Unset or `true`: log every intake request (errors, drops, and enqueued events).
+ * - `errors`: log errors (4xx/5xx) and non-enqueued drops while skipping steady-state `enqueued`
+ *   events so high-throughput deployments avoid synchronous stdout writes on every event.
+ * - `false`: disable completely.
+ * Never logs IP addresses, User-Agents, URLs, referrers or properties.
  */
 export function intakeLog(request: Request, started: number, entry: { status: number; outcome: string; name?: string; receipts?: string[] }) {
-  if (process.env.INTAKE_DIAGNOSTICS === "false") return;
+  const mode = process.env.INTAKE_DIAGNOSTICS;
+  if (mode === "false") return;
+  if (mode === "errors" && entry.status < 400 && entry.outcome === "enqueued") return;
   console.log(JSON.stringify({
     event: "intake",
     requestId: correlation(request.headers.get("x-request-id")),

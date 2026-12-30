@@ -9,6 +9,7 @@ import { TeamRollupPage } from "../features/sites/rollup-page";
 import { TeamTwoFactorNotice } from "../features/account/team-two-factor";
 import { api, isTwoFactorRequired } from "../lib/api";
 import type { Me } from "../lib/session";
+import { resolveTeamRoute } from "../features/boards/team-route";
 import { noIndexHead } from "../lib/route-meta";
 
 export const Route = createFileRoute("/$teamSlug/rollup")({
@@ -28,11 +29,11 @@ function TeamRollupRoute({ me }: { me: Me }) {
       api<{ id: string; slug: string }>(
         `/api/teams/by-slug/${encodeURIComponent(teamSlug)}`,
       ),
+    enabled: !directTeam,
     staleTime: 60_000,
     retry: false,
   });
-  const team = me.teams.find((t) => t.id === query.data?.id) ?? directTeam;
-  const resolvedSlug = query.data?.slug ?? directTeam?.slug;
+  const { team, resolvedSlug, error, isPending } = resolveTeamRoute(me.teams, teamSlug, query);
   useEffect(() => {
     if (!team || !resolvedSlug) return;
     if (resolvedSlug !== teamSlug) {
@@ -45,21 +46,21 @@ function TeamRollupRoute({ me }: { me: Me }) {
     }
   }, [team?.id, resolvedSlug, teamSlug, navigate]);
 
-  if (isTwoFactorRequired(query.error)) {
+  if (isTwoFactorRequired(error)) {
     return (
       <AppFrame me={me} teamId={team?.id}>
         <TeamTwoFactorNotice teamName={team?.name} />
       </AppFrame>
     );
   }
-  if (query.error) {
+  if (error) {
     return (
       <AppFrame me={me}>
-        <ErrorState error={query.error} retry={() => void query.refetch()} />
+        <ErrorState error={error} retry={() => void query.refetch()} />
       </AppFrame>
     );
   }
-  if (!directTeam && query.isPending) {
+  if (isPending) {
     return (
       <AppFrame me={me}>
         <Skeleton className="h-48" />

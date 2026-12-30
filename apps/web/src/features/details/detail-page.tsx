@@ -1,6 +1,6 @@
 import { getLocale } from "@evumi/i18n";
 import * as m from "@evumi/i18n/messages";
-import { useDeferredValue, useEffect, useState, useMemo } from 'react';
+import { useEffect, useState, useMemo } from 'react';
 import { hashKey, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useReactTable, getCoreRowModel, flexRender, type ColumnDef, type SortingState, type VisibilityState } from '@evumi/data-table';
 import { Button } from '@evumi/ui/components/button';
@@ -16,14 +16,16 @@ import { BrandIcon } from '../reports/brand-icon';
 import { api } from '../../lib/api';
 import { onReportResume, reportQueryOptions, reportRefreshWindow, type ReportScope } from '../../lib/report-query';
 import { safeReportRange,type DateSelection } from '../../lib/report-range';
+import { useDebouncedValue, useScopedState } from '../../lib/use-debounced-value';
 export const detailTitles={get pages() { return m.pages_452c7b(); },get events() { return m.events_c56020(); },get sessions() { return m.sessions_a63280(); },get realtime() { return m.realtime_c69ec2(); },seo:'SEO'};
 const duration=(v:number|null|undefined)=>{if(v==null)return '—';const seconds=Math.max(0,Math.round(v));return seconds<60?m.values_e9dc5d({p0: seconds}):m.valuem_values_ce597b({p0: Math.floor(seconds/60), p1: seconds%60});};
 const numericColumns=new Set(['duration','events','pageviews','visitors','visits','bounceRate']);
 function Sparkline({data=[]}:{data?:DetailRow['trend']}){const max=Math.max(1,...data.map(p=>p.value));return <svg role="img" aria-label={m.trend_for_the_selected_period_435b5d()} viewBox="0 0 112 26" className="h-7 w-28 text-primary"><title>{m.event_trend_for_the_selected_81b1f5()}</title>{data.map((p,i)=><rect key={i} x={i*4} y={25-p.value/max*23} width="3" height={p.value/max*23} rx=".5" fill="currentColor"/>)}</svg>}
 export function DetailPage({site,kind,selection,filters,now}:{site:Site;kind:Exclude<DetailKind,'realtime'>;selection:DateSelection;filters:DashboardFilter[];now?:number}){
  const client=useQueryClient();
- const [search,setSearch]=useState(''),[page,setPage]=useState(0),[sorting,setSorting]=useState<SortingState>([]),[visibility,setVisibility]=useState<VisibilityState>({}),[session,setSession]=useState<DetailRow|null>(null);
- const deferred=useDeferredValue(search);
+ const scopeKey=useMemo(()=>JSON.stringify([selection.period??null,selection.from??null,selection.to??null,filters]),[selection.period,selection.from,selection.to,filters]);
+ const [search,setSearch]=useState(''),[page,setPage]=useScopedState(scopeKey,0),[sorting,setSorting]=useState<SortingState>([]),[visibility,setVisibility]=useState<VisibilityState>({}),[session,setSession]=useScopedState<DetailRow|null>(scopeKey,null);
+ const deferred=useDebouncedValue(search, 200);
  const [localNow,setLocalNow]=useState(Date.now);
  useEffect(()=>{if(now!==undefined)return;return onReportResume(()=>setLocalNow(Date.now()));},[now]);
  const cutoff=now??localNow;
@@ -64,4 +66,4 @@ export function DetailPage({site,kind,selection,filters,now}:{site:Site;kind:Exc
  <p className="text-right text-[10px] text-muted-foreground"><a href="https://db-ip.com" target="_blank" rel="noreferrer">IP Geolocation by DB-IP</a></p>
  <Dialog open={!!session} onOpenChange={o=>{if(!o)setSession(null)}}><DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-2xl"><DialogHeader><DialogTitle>{m.visit_timeline_fe4a20()}</DialogTitle><DialogDescription>{session?.id}</DialogDescription></DialogHeader>{session&&<Timeline site={site} scope={scope} id={session.id}/>}</DialogContent></Dialog></section>
 }
-export function Timeline({site,scope,id}:{site:Site;scope:object;id:string}){const q=useQuery({queryKey:['timeline',site.id,id,scope],queryFn:({ signal }: { signal: AbortSignal }) =>api<TimelineEvent[]>(`/api/sites/${site.id}/reports/sessions/timeline`,{...scope,sessionId:id}, undefined, signal)});return q.error?<ErrorState error={q.error}/>:q.isPending?<Skeleton className="h-64"/>:<ol className="space-y-5 border-l border-border pl-5">{q.data.map(e=><li key={e.id}><div className="text-xs text-muted-foreground">{new Date(e.time).toLocaleTimeString(getLocale(),{timeZone:site.timezone})}</div><p className="mt-1 break-all text-sm font-medium">{e.name==='pageview'?e.pathname:e.name}</p>{Object.keys(e.props).length>0&&<details className="mt-1 text-xs text-muted-foreground"><summary className="cursor-pointer">{m.event_properties_5391f4()}</summary><pre className="mt-2 overflow-auto rounded bg-muted-surface p-3">{JSON.stringify(e.props,null,2)}</pre></details>}</li>)}</ol>}
+export function Timeline({site,scope,id}:{site:Site;scope:object;id:string}){const q=useQuery({queryKey:['timeline',site.id,id,scope],queryFn:({ signal }: { signal: AbortSignal }) =>api<TimelineEvent[]>(`/api/sites/${site.id}/reports/sessions/timeline`,{...scope,sessionId:id}, undefined, signal)});return q.error?<ErrorState error={q.error} retry={()=>void q.refetch()}/>:q.isPending?<Skeleton className="h-64"/>:<ol className="space-y-5 border-l border-border pl-5">{q.data.map(e=><li key={e.id}><div className="text-xs text-muted-foreground">{new Date(e.time).toLocaleTimeString(getLocale(),{timeZone:site.timezone})}</div><p className="mt-1 break-all text-sm font-medium">{e.name==='pageview'?e.pathname:e.name}</p>{Object.keys(e.props).length>0&&<details className="mt-1 text-xs text-muted-foreground"><summary className="cursor-pointer">{m.event_properties_5391f4()}</summary><pre className="mt-2 overflow-auto rounded bg-muted-surface p-3">{JSON.stringify(e.props,null,2)}</pre></details>}</li>)}</ol>}

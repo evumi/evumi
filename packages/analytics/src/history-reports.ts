@@ -29,6 +29,7 @@ export type CoalescedBreakdownSpec = {
 };
 export type ReportMetadata = {
   files?: Promise<Row[]>;
+  getPublishedFiles?: () => Promise<Row[]>;
   bounds?: Promise<Row>;
   totals?: SharedTotals;
   peekTotals?: (key: string) => Promise<Totals> | undefined;
@@ -100,7 +101,9 @@ export class HistoryReports {
     return (await this.connection.runAndReadAll(sql,values)).getRowObjectsJson() as Row[];
   }
   private files() {
-    return (this.metadata.files ??= this.rows(`SELECT m.id,m.source,m.timezone,f.filename,f.dataset,f.columns_json,
+    return (this.metadata.files ??= this.metadata.getPublishedFiles
+      ? this.metadata.getPublishedFiles()
+      : this.rows(`SELECT m.id,m.source,m.timezone,f.filename,f.dataset,f.columns_json,
       epoch_ms(timezone(m.timezone,CAST(f.start_date AS TIMESTAMP))) start_at,
       epoch_ms(timezone(m.timezone,CAST(f.end_date AS TIMESTAMP)+INTERVAL '1 day')) end_at
       FROM ${this.db}.import_manifests m JOIN ${this.db}.import_files f ON f.import_id=m.id

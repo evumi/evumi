@@ -654,7 +654,7 @@ function SitePage({ me, loadingUser, onWorkspaceRetry, site, isPlaceholderSite =
           <SegmentDialogs site={site} filters={filters} state={segmentDialog} onState={setSegmentDialog} onChange={setFilters} />
           {!canViewSection(site,view) ? <EmptyState title={m.public_report_unavailable()}>{m.public_report_unavailable_help()}</EmptyState> : view === "bots" ? (
             <Suspense fallback={<Skeleton className="h-96 w-full" />}>
-              <LazyBotPage key={site.id+JSON.stringify([search.period,search.from,search.to])} site={site} selection={search} now={reportNow}/>
+              <LazyBotPage key={site.id} site={site} selection={search} now={reportNow}/>
             </Suspense>
           ) : view === "seo" ? (
             <Suspense fallback={<Skeleton className="h-96 w-full" />}>
@@ -718,11 +718,7 @@ function SitePage({ me, loadingUser, onWorkspaceRetry, site, isPlaceholderSite =
           ) : ["pages", "events", "sessions"].includes(view) ? (
             <Suspense fallback={<Skeleton className="h-96 w-full" />}>
               <LazyDetailPage
-                key={
-                  site.id +
-                  view +
-                  JSON.stringify([search.period, search.from, search.to, filters])
-                }
+                key={`${site.id}:${view}`}
                 site={site}
                 kind={view as "pages" | "events" | "sessions"}
                 selection={search}
@@ -915,6 +911,37 @@ function Analytics({
   // Shares the exact same queryKey already dispatched first by OverviewHeroSection (zero duplicate fetch).
   const overviewQuery = useQuery(overviewCurrentQueryOptions(client, scope, effectiveSelection));
   const data = overviewQuery.data;
+  const locale = getLocale();
+  const hideHostname = Boolean(site.publicAccess && site.publicSettings?.hideName);
+  const sourceTabs = useMemo<{ id: ReportDimension | "map"; label: string }[]>(() => [
+    { id: "channel", label: m.channels_c35ffb() },
+    { id: "source", label: m.sources_a488e9() },
+    { id: "referrer", label: dimensionLabel("referrer") },
+    { id: "utm_campaign", label: m.campaigns_dc4fb5() },
+    { id: "utm_source", label: m.utm_source_4ef45a() },
+    { id: "utm_medium", label: m.utm_medium_2ed975() },
+    { id: "utm_content", label: m.utm_content_fb9d3d() },
+    { id: "utm_term", label: m.utm_term_3ad242() },
+  ], [locale]);
+  const pageTabs = useMemo<{ id: ReportDimension | "map"; label: string }[]>(() => [
+    { id: "page", label: m.top_pages_89d9db() },
+    { id: "entry_page", label: m.entry_pages_b2fc1f() },
+    { id: "exit_page", label: m.exit_pages_68962c() },
+    ...(!hideHostname ? [{ id: "hostname" as const, label: m.hostnames_0224c3() }] : []),
+  ], [locale, hideHostname]);
+  const geoTabs = useMemo<{ id: ReportDimension | "map"; label: string }[]>(() => [
+    { id: "map", label: m.map_41ab2e() },
+    { id: "country", label: m.countries_0cc659() },
+    { id: "region", label: m.regions_0b5daa() },
+    { id: "city", label: m.cities_ed84a1() },
+  ], [locale]);
+  const deviceTabs = useMemo<{ id: ReportDimension | "map"; label: string }[]>(() => [
+    { id: "browser", label: m.browsers_e19c3b() },
+    { id: "browser_version", label: dimensionLabel("browser_version") },
+    { id: "os", label: m.operating_systems_360480() },
+    { id: "os_version", label: dimensionLabel("os_version") },
+    { id: "device", label: m.devices_e15064() },
+  ], [locale]);
   return (
     <div className="grid min-w-0 grid-cols-1 gap-6">
       <OverviewHeroSection
@@ -930,49 +957,22 @@ function Analytics({
           scope={scope}
           initial="source"
           onFilter={onFilter}
-          tabs={[
-            { id: "channel", label: m.channels_c35ffb() },
-            { id: "source", label: m.sources_a488e9() },
-            { id: "referrer", label: dimensionLabel("referrer") },
-            { id: "utm_campaign", label: m.campaigns_dc4fb5() },
-            { id: "utm_source", label: m.utm_source_4ef45a() },
-            { id: "utm_medium", label: m.utm_medium_2ed975() },
-            { id: "utm_content", label: m.utm_content_fb9d3d() },
-            { id: "utm_term", label: m.utm_term_3ad242() },
-          ]}
+          tabs={sourceTabs}
         />}
         {canViewSection(site,"pages") && <ReportPanel
           scope={scope}
           onFilter={onFilter}
-          tabs={[
-            { id: "page", label: m.top_pages_89d9db() },
-            { id: "entry_page", label: m.entry_pages_b2fc1f() },
-            { id: "exit_page", label: m.exit_pages_68962c() },
-            ...(!(site.publicAccess && site.publicSettings?.hideName)
-              ? [{ id: "hostname" as const, label: m.hostnames_0224c3() }]
-              : []),
-          ]}
+          tabs={pageTabs}
         />}
         {canViewSection(site,"geography") && <ReportPanel
           scope={scope}
           onFilter={onFilter}
-          tabs={[
-            { id: "map", label: m.map_41ab2e() },
-            { id: "country", label: m.countries_0cc659() },
-            { id: "region", label: m.regions_0b5daa() },
-            { id: "city", label: m.cities_ed84a1() },
-          ]}
+          tabs={geoTabs}
         />}
         {canViewSection(site,"devices") && <ReportPanel
           scope={scope}
           onFilter={onFilter}
-          tabs={[
-            { id: "browser", label: m.browsers_e19c3b() },
-            { id: "browser_version", label: dimensionLabel("browser_version") },
-            { id: "os", label: m.operating_systems_360480() },
-            { id: "os_version", label: dimensionLabel("os_version") },
-            { id: "device", label: m.devices_e15064() },
-          ]}
+          tabs={deviceTabs}
         />}
       </div>
       <Conversions scope={scope} hasHistory={!!(data?.history?.included.length || data?.history?.excluded.length)} onFilter={onFilter} />
@@ -1221,7 +1221,7 @@ function Goals({
     queryFn: ({ signal }: { signal: AbortSignal }) =>
       api<GoalReport[]>(`/api/sites/${scope.site.id}/reports/goals`, reportBody(scope), undefined, signal),
   });
-  if (query.error) return <ErrorState error={query.error} />;
+  if (query.error) return <ErrorState error={query.error} retry={() => void query.refetch()} />;
   if (query.isPending) return <Skeleton className="h-48" />;
   return (
     <>

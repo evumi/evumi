@@ -1,5 +1,5 @@
 import * as m from "@evumi/i18n/messages";
-import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { Suspense, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, ChevronRight, CircleAlert, LoaderCircle, RotateCcw, Sparkles, Square } from "lucide-react";
 import type { DashboardFilter, Site } from "@evumi/shared";
@@ -24,7 +24,9 @@ import {
   type AskTurn,
 } from "./ask-state";
 import { streamAsk, type AskStatus, type TeamAi } from "./ask-api";
-import { AskMarkdown } from "./ask-markdown";
+import { preloadableLazy } from "../../lib/preloadable-lazy";
+
+const LazyAskMarkdown = preloadableLazy(() => import("./ask-markdown").then((mod) => mod.AskMarkdown));
 
 export const askStatusKey = (siteId: string) => ["ask-status", siteId] as const;
 
@@ -70,9 +72,16 @@ export function AskControl({ site, selection, filters }: { site: Site; selection
   const data = status.data;
   // Not configured: nothing to offer. Turned off for the team: only someone who can turn it on sees the button.
   if (!data || !data.configured || (!data.teamEnabled && !data.canManage)) return null;
-  return <Dialog open={open} onOpenChange={setOpen}>
+  return <Dialog open={open} onOpenChange={(next) => { if (next) void LazyAskMarkdown.preload().catch(() => {}); setOpen(next); }}>
     <DialogTrigger asChild>
-      <Button variant="ghost" size="36" className="gap-1 px-2 sm:px-2.5" aria-label={m.ask_title()}>
+      <Button
+        variant="ghost"
+        size="36"
+        className="gap-1 px-2 sm:px-2.5"
+        aria-label={m.ask_title()}
+        onMouseEnter={() => void LazyAskMarkdown.preload().catch(() => {})}
+        onFocus={() => void LazyAskMarkdown.preload().catch(() => {})}
+      >
         <Sparkles className="size-4 text-primary" /><span className="hidden sm:inline">{m.ask_button()}</span>
       </Button>
     </DialogTrigger>
@@ -239,7 +248,7 @@ function AssistantTurn({ turn, timezone, onRetry }: { turn: AskAssistantTurn; ti
   return <div className="space-y-2" aria-busy={turn.status === "streaming"}>
     {turn.steps.length > 0 && <QueriesUsed steps={turn.steps} />}
     {views.map((step, index) => <StepView key={`${step.id}-${index}`} step={step} timezone={timezone} />)}
-    {turn.text ? <AskMarkdown text={turn.text} />
+    {turn.text ? <Suspense fallback={<p className="whitespace-pre-wrap break-words text-sm leading-6">{turn.text}</p>}><LazyAskMarkdown text={turn.text} /></Suspense>
       : turn.status === "streaming" ? <p className="flex items-center gap-2 text-sm text-muted-foreground"><LoaderCircle className="size-4 animate-spin" />{m.ask_working()}</p> : null}
     {turn.budgetReached && turn.status === "done" && (
       <p className="text-xs leading-5 text-muted-foreground">{m.ask_budget_reached()}</p>
